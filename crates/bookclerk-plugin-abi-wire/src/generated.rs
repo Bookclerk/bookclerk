@@ -6351,6 +6351,13 @@ pub struct NotifySent {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+    /// Where the message landed, as `service:kind:id`
+    /// (`discord:channel:1234`), when the service says. The library keeps it so
+    /// another plugin that posts there can tell what is already there. Never a
+    /// secret, and never the address the message was sent through.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 /// Params of `Notifier.validateDestination`.
@@ -15470,6 +15477,9 @@ pub fn write_notify_sent(
     if let Some(value) = &v.provider_id {
         b.set_provider_id(value);
     }
+    if let Some(value) = &v.place {
+        b.set_place(value);
+    }
     Ok(())
 }
 
@@ -15481,6 +15491,7 @@ pub fn write_notify_sent(
 pub fn read_notify_sent(r: plugin_capnp::notify_sent::Reader<'_>) -> capnp::Result<NotifySent> {
     Ok(NotifySent {
         provider_id: opt_text(r.get_provider_id()?)?,
+        place: opt_text(r.get_place()?)?,
     })
 }
 

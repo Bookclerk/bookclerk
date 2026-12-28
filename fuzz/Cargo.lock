@@ -1207,6 +1207,7 @@ dependencies = [
  "bookclerk-fingerprint",
  "bookclerk-genres",
  "bookclerk-intake",
+ "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-library-schema",
  "bookclerk-media",

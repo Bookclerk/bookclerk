@@ -1,0 +1,3 @@
+GET
+/api/portal/sign-in/0123456789abcdef0123456789abcdef/next?step=2
+accept:image/avif,image/webp

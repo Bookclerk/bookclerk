@@ -1679,7 +1679,9 @@ demo).
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
-   back to `origin` + `path` + something. The host refuses any other URL.
+   back to `origin` + `path` + something. The provider must return with a
+   redirect: the host refuses a form another site posts. The host refuses
+   any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
    the answer `{ status, headers, body, finished, form }`, in the manner of a
@@ -1692,7 +1694,10 @@ demo).
    `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
    opaque origin, no referrer, no caching and no
    `Cross-Origin-Embedder-Policy` (so the store's own scripts and images
-   load); it sets no cookies, and logs show the path without its token.
+   load); it passes on no cookies, and logs show the path without its token.
+   Only the person who started the sign-in is shown its pages. A form's
+   answer page may reach the browser through a second request the guest
+   does not see, so each `loginRequest` still arrives once.
    To ask for the store's user name and password yourself, answer with one
    [`form`](#sign-in-forms) instead of a page (`form` is an empty list
    otherwise).
@@ -2976,7 +2981,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination })` → `{ providerId? }`. Deliver one message; `providerId` is the service's id for it, when it gives one |
+| `send` | `({ message, destination })` → `{ providerId?, place? }`. Deliver one message; `providerId` is the service's id for it, when it gives one, and `place` is where it landed, as `service:kind:id` (`discord:channel:1234`). The library keeps the place so another plugin that posts there can tell what is already there; never put a secret or the address in it |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 

@@ -1259,6 +1259,7 @@ async fn list_author_from(
     .await
     .map_err(catalog_error)?;
     let full = products.len() >= size;
+    let other_ids = other_author_ids(&products, asin);
     let credited: Vec<CatalogProduct> = products
         .into_iter()
         .filter(|p| p.author_asins.iter().any(|(_, a)| *a == asin))
@@ -1275,11 +1276,18 @@ async fn list_author_from(
     // search has not ruled out stays found).
     let found = profile_name.is_some() || page > 1 || full;
     // The host keeps the first page's profile, so only that page asks.
-    let about = if found && page <= 1 {
-        author_profile(http, origin, region, asin).await
-    } else {
-        ContributorProfile::default()
-    };
+    let mut about = ContributorProfile::default();
+    if found && page <= 1 {
+        about = author_profile(http, origin, region, asin).await;
+        for other in other_ids.iter().take(MAX_OTHER_AUTHOR_IDS) {
+            if about.biography.is_some() || about.image_url.is_some() {
+                break;
+            }
+            let known = author_profile(http, origin, region, other).await;
+            about.biography = known.biography;
+            about.image_url = known.image_url;
+        }
+    }
     Ok(bookclerk_storefront::EntityPage {
         found,
         profile: bookclerk_plugin_sdk::EntityProfile {
@@ -1295,6 +1303,52 @@ async fn list_author_from(
         next_page: full.then(|| page.max(1) + 1),
         total: None,
     })
+}
+
+/// Most other ids of one author whose records are asked for when the asked
+/// id's own is empty.
+const MAX_OTHER_AUTHOR_IDS: usize = 2;
+
+/// The other ids Audible lists the author `asin` under, in the order
+/// `products` name them.
+///
+/// Audible moves some authors' books to a new id whose record is empty and
+/// leaves the biography and photo with the old one (J. R. R. Tolkien). A
+/// name alone would also find a namesake, so an id counts only when it has
+/// the same name, dots and spaces aside, on a book of a series that `asin`
+/// is credited in too: the evidence the library joins two people by
+/// (`docs/adr/entity-identity.md`, decision 6).
+fn other_author_ids(products: &[CatalogProduct], asin: &str) -> Vec<String> {
+    let folded = |name: &str| -> String {
+        name.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let mut names = Vec::new();
+    let mut series = Vec::new();
+    for product in products {
+        for (name, _) in product.author_asins.iter().filter(|(_, a)| a == asin) {
+            names.push(folded(name));
+            series.extend(product.series_asin.as_deref());
+        }
+    }
+    let mut others: Vec<String> = Vec::new();
+    for product in products {
+        if !product
+            .series_asin
+            .as_deref()
+            .is_some_and(|s| series.contains(&s))
+        {
+            continue;
+        }
+        for (name, other) in &product.author_asins {
+            if other != asin && !others.contains(other) && names.contains(&folded(name)) {
+                others.push(other.clone());
+            }
+        }
+    }
+    others
 }
 
 /// Audible's biography and photo of an author. The books are what the page
@@ -2255,6 +2309,83 @@ mod tests {
         let titles: Vec<&str> = page.hits.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(titles, ["Hers"]);
         assert_eq!(page.next_page, None);
+    }
+
+    /// An author whose record is empty has the one Audible keeps under
+    /// their other id, known by a series both ids write in; a namesake of
+    /// no shared series gives nothing.
+    #[tokio::test]
+    async fn an_empty_author_record_is_filled_from_the_authors_other_id() {
+        let server = MockServer::start().await;
+        let book = |asin: &str, author: &str, name: &str, series: Option<&str>| {
+            json!({
+                "asin": asin,
+                "title": asin,
+                "authors": [{ "asin": author, "name": name }],
+                "series": series.map(|s| vec![json!({ "asin": s, "title": "Rings" })])
+            })
+        };
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                book("B0BOOK0001", "B0NAMESAKE", "J.R.R. Tolkien", Some("B0SERIES09")),
+                book("B0BOOK0002", "B0EMPTY001", "J. R. R. Tolkien", Some("B0SERIES01")),
+                book("B0BOOK0003", "B0EDITOR01", "Christopher Tolkien", Some("B0SERIES01")),
+                book("B0BOOK0004", "B0KNOWN001", "J.R.R. Tolkien", Some("B0SERIES01")),
+                book("B0BOOK0005", "B0NAMELESS", "J.R.R. Tolkien", None),
+            ] })),
+            )
+            .mount(&server)
+            .await;
+        let record = |asin: &str, contributor: Value| {
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path(format!(
+                    "/1.0/catalog/contributors/{asin}"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "contributor": contributor })),
+                )
+        };
+        record("B0EMPTY001", json!({ "name": "J.R.R. Tolkien" }))
+            .mount(&server)
+            .await;
+        record(
+            "B0KNOWN001",
+            json!({ "name": "J. R. R. Tolkien", "bio": "Wrote The Hobbit.",
+                    "profile_image_url": "https://images.example/tolkien.jpg" }),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+        for stranger in ["B0NAMESAKE", "B0EDITOR01", "B0NAMELESS"] {
+            record(stranger, json!({ "bio": "Someone else." }))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
+        let http = public_http_client().unwrap();
+        let page = list_author_from(
+            &http,
+            &server.uri(),
+            "us",
+            "B0EMPTY001",
+            "J. R. R. Tolkien",
+            1,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.profile.description.as_deref(),
+            Some("Wrote The Hobbit.")
+        );
+        assert_eq!(
+            page.profile.image_url.as_deref(),
+            Some("https://images.example/tolkien.jpg")
+        );
+        let books: Vec<&str> = page.hits.iter().map(|h| h.product_id.as_str()).collect();
+        assert_eq!(books, ["B0BOOK0002"], "only the asked id's books");
     }
 
     /// A failed or unknown profile leaves the author's books listed without

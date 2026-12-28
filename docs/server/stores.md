@@ -225,8 +225,9 @@ patron's wishlist, both ways. There is nothing to set up.
 
 ### Matching to Audible's catalog
 
-After a scan, books from other stores can get an Audible ASIN from
-Audible's public catalog search. This needs no Audible account.
+After a scan, books from other stores, and
+[uploaded](uploads.md) ones, can get an Audible ASIN from Audible's public
+catalog search. This needs no Audible account.
 
 The match is made per edition: every held edition that has no ASIN yet
 is searched in the marketplace of the store that sells it. A confident
@@ -255,7 +256,9 @@ Connect Audible from **Accounts**, which signs in with Amazon OAuth.
 Amazon's sign-in opens in a new tab at an address under the library's own
 (`/api/portal/sign-in/...`), so it works however you reach the library: a
 domain name, a local address, a branch, or the hosted demo. It needs no
-extra port and no `public_origin`. Finish within five minutes; after that,
+extra port and no `public_origin`. Only the browser you started it in can
+open it, so sending the address to someone else does nothing. Finish within
+ten minutes; after that,
 start again from **Accounts**. A clerk's **Accounts** page starts the same
 sign-in on its library (see [Connecting stores from a
 clerk](sign-in.md#connecting-stores-from-a-clerk)).

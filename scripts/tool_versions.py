@@ -131,6 +131,7 @@ TYPESCRIPT_DIRS = (
     "crates/bookclerk-plugins/optional/metadata-hardcover",
     "crates/bookclerk-plugins/optional/metadata-openlibrary",
     "crates/bookclerk-plugins/optional/metadata-wikipedia",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook",
     "crates/bookclerk-plugins/optional/notifier-email",
     "crates/bookclerk-plugins/optional/notifier-webhook",
     "crates/bookclerk-plugins/optional/observability-azure-monitor",

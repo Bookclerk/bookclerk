@@ -1,7 +1,9 @@
 # ADR: Store sign-in from an app goes through the system browser
 
 - **Status:** Accepted. Amended 2026-12-27: the library writes the form
-  that asks for a store's password (decision 8).
+  that asks for a store's password (decision 8). Who may open a sign-in's
+  pages, and what the page of point 7 says about the person, are decided in
+  [Sign-ins finish where they started](sign-ins-finish-where-they-started.md)
 - **Date:** 2026-12-22
 
 ## Context

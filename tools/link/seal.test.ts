@@ -20,7 +20,7 @@ async function keyPair(): Promise<{ privateKey: CryptoKey; publicKey: Uint8Array
 }
 
 describe("seal", () => {
-  it("round-trips a code and an error", async () => {
+  it("round-trips a code", async () => {
     const library = await keyPair();
     assert.equal(library.publicKey.length, KEY_BYTES);
     const sealed = await seal(library.publicKey, {
@@ -30,10 +30,6 @@ describe("seal", () => {
     assert.deepEqual(await open(library.privateKey, library.publicKey, sealed), {
       code: "hc_ac_x",
       iss: "https://api.hardcover.app",
-    });
-    const denied = await seal(library.publicKey, { error: "access_denied" });
-    assert.deepEqual(await open(library.privateKey, library.publicKey, denied), {
-      error: "access_denied",
     });
   });
 

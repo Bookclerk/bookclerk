@@ -672,6 +672,9 @@ async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootst
     // A server that already holds a user can only join as a branch.
     let busy_files = tempfile::tempdir().unwrap();
     let (busy_state, busy_store) = crate::node_api::tests::test_state(&busy_files).await;
+    // Made before the library is asked anything: see the DEK below.
+    let host_files = tempfile::tempdir().unwrap();
+    let (host_state, _host_store) = crate::node_api::tests::test_state(&host_files).await;
     busy_store
         .create_user(UserRole::Member, Some("Sam"), None)
         .await
@@ -692,8 +695,6 @@ async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootst
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "not_empty");
 
-    let host_files = tempfile::tempdir().unwrap();
-    let (host_state, _host_store) = crate::node_api::tests::test_state(&host_files).await;
     let host = host_routes(&host_state);
     let (_, _, status_now) = call(&host, "GET", "/api/config/join", None).await;
     assert_eq!(status_now["shared_branch_eligible"], true, "{status_now}");
@@ -1492,6 +1493,7 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         (status, serde_json::from_slice(&bytes).expect("json"))
     }
 
+    let key = bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]);
     let library = bookclerk_node_client::InspectedLibrary {
         info: serde_json::from_value(json!({
             "library_id": "lib-1",
@@ -1499,6 +1501,7 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
             "origin": "https://library.example",
             "transport": "tls",
             "enrollment": true,
+            "library_key": key,
             "software_version": "1.0.0",
         }))
         .expect("info"),
@@ -1506,10 +1509,13 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         spki_pin: Some("pin-now".into()),
     };
     for replacing in [Replacing::Card, Replacing::Branch, Replacing::PatronLink] {
-        assert!(refuse_other_library(&library, "lib-1", Some("pin-now"), replacing).is_none());
+        assert!(
+            refuse_other_library(&library, "lib-1", Some("pin-now"), Some(&key), replacing)
+                .is_none()
+        );
 
         let (status, body) = error_of(
-            refuse_other_library(&library, "lib-2", Some("pin-now"), replacing)
+            refuse_other_library(&library, "lib-2", Some("pin-now"), Some(&key), replacing)
                 .expect("another library"),
         )
         .await;
@@ -1518,7 +1524,7 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         let other = body["detail"].as_str().expect("detail").to_string();
 
         let (status, body) = error_of(
-            refuse_other_library(&library, "lib-1", Some("pin-then"), replacing)
+            refuse_other_library(&library, "lib-1", Some("pin-then"), Some(&key), replacing)
                 .expect("changed certificate"),
         )
         .await;
@@ -1527,11 +1533,27 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         let changed = body["detail"].as_str().expect("detail").to_string();
 
         let (status, body) = error_of(
-            refuse_other_library(&library, "lib-1", None, replacing).expect("newly pinned"),
+            refuse_other_library(&library, "lib-1", None, Some(&key), replacing)
+                .expect("newly pinned"),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["error"], "fingerprint_unconfirmed");
+
+        let new_key = bookclerk_node_proto::LibraryKey::of_seed(&[9; 32]);
+        let (status, body) = error_of(
+            refuse_other_library(
+                &library,
+                "lib-1",
+                Some("pin-now"),
+                Some(&new_key),
+                replacing,
+            )
+            .expect("changed library key"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "library_key_changed");
 
         let held = match replacing {
             Replacing::Card => "card",

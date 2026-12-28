@@ -8,7 +8,9 @@ sign-in relay, `link.bookclerk.app`.
 Hardcover's API runs every request as a Hardcover account, so the plugin
 also has a `storefront` entrypoint that links one. An administrator links
 an account from Accounts, which signs in through the relay with OAuth and
-PKCE (see the [sign-in relay ADR](../../../../docs/adr/sign-in-relay.md)),
+PKCE and ends with a code the relay shows and the person types into the
+plugin's own page (see
+[Sign-ins finish where they started](../../../../docs/adr/sign-ins-finish-where-they-started.md)),
 then picks it in the plugin's **Lookup account** setting. The host hands
 that account's sign-in to each metadata call, refreshes it ahead of
 expiry, and stores Hardcover's rotated refresh token. Linking asks for

@@ -52,5 +52,8 @@ pub use personal::{
     guest_read_personal_state, guest_write_personal_state, rating_scale, reads as personal_reads,
     writes as personal_writes,
 };
-pub use sync::{collect_account_books, fetch_library_page, LibraryPageRequest, LibraryPageRows};
+pub use sync::{
+    collect_account_books, fetch_library_page, item_to_scan_book, LibraryPageRequest,
+    LibraryPageRows,
+};
 pub use wishlist::guest_list_wanted_titles;

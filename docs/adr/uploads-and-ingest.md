@@ -64,9 +64,14 @@ held by the library's first active Owner.
 
 The job groups files into books: everything in one folder is one book
 (audio in natural order, then covers, ebooks and sidecars), and each loose
-audio file at the top is its own book. It reads the first audio file's tags
-in the confined tag worker and looks for an ASIN or ISBN in the tags or in a
-bracketed token of a folder or file name (`The Hobbit [B0ABCDEF12]`).
+audio file at the top is its own book. A folder named only as a disc (`CD1`,
+`Disc 2`) is part of the book in the folder above it, with the parts in disc
+order. The book's running time is the sum of its audio files', or unknown
+when any file's is.
+
+The job reads the first audio file's tags in the confined tag worker and
+looks for an ASIN or ISBN in the tags or in a bracketed token of a folder or
+file name (`The Hobbit [B0ABCDEF12]`).
 
 Only those identifiers can join an existing edition. A book with neither is
 still stored, under a new local edition, and its files are marked

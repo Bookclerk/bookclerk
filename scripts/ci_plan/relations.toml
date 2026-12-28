@@ -78,6 +78,14 @@ paths = [
 
 # The store's tests run the web app's built-in observability dashboards.
 [[test_input]]
+package = "bookclerk-integrations"
+# The oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/sign_in_visit/**",
+    "fuzz/oracles/sign_in_visit.rs",
+]
+
+[[test_input]]
 package = "bookclerk-plugin-observability-store"
 paths = ["ui/src/lib/observability-dashboards.json"]
 
@@ -291,6 +299,8 @@ package = "bookclerk-plugin-e2e"
 paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/modules/**",
 ]
 
 # The otlp destination test spawns the shipped bundle.
@@ -556,12 +566,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt and widevine_device oracles are shared with the replay
-# tests through `#[path]`.
+# The audible_decrypt, audible_library_item and widevine_device oracles are
+# shared with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
+    "fuzz/corpus/audible_library_item/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
+    "fuzz/oracles/audible_library_item.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
 
@@ -887,10 +899,20 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The join oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/node_enroll/**",
+  "fuzz/oracles/node_enroll.rs",
+  "fuzz/oracles/plain_object.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The branch confirmation oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/branch_confirm_request/**",
   "fuzz/oracles/branch_confirm_request.rs",
+  "fuzz/oracles/plain_object.rs",
 ]
 
 [[test_input]]
