@@ -345,7 +345,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   derived from a network setting's default has a host and a nonzero port.
   Only an observability store takes `data_points`, and a store never takes
   `tail`, and a `[source_ids]` label is 1 to 64 lower-case letters, digits,
-  `-` or `_` and not reserved. The consent scopes parse back from their names and cover every
+  `-` or `_` and not reserved. A `[link_codes]` table names a queue the
+  plugin consumes, comes with `patrons:write`, takes at least one kind of
+  code, and its words are bounded single lines
+  (`fuzz/oracles/link_codes.rs`). The consent scopes parse back from their names and cover every
   event the manifest subscribes to and sends, once per publisher it names,
   with a reason for each required one. That oracle is
   `fuzz/oracles/plugin_scopes.rs`, replayed from
