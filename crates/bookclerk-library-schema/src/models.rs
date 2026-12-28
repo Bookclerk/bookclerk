@@ -2034,6 +2034,7 @@ impl JobKind {
             | Self::ChapterAlign
             | Self::FileProbe
             | Self::FileFingerprint
+            | Self::Transcribe
             | Self::EditionLookup
             | Self::PassageLookup
             | Self::PersonLookup => true,

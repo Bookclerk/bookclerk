@@ -1214,8 +1214,9 @@ library would otherwise compete with every request for the only one.
   background work. Scans, downloads, uploads and mail are not background
   work: someone asked for them.
 - Background work waits before each unit until no request is being answered.
-  A unit is one database request (at most 100 ms of waiting) or one batch of
-  texts for the embedding model (at most 1 second).
+  A unit is one database request (at most 100 ms of waiting), one batch of
+  texts for the embedding model (at most 1 second) or one stretch of speech
+  for the transcription model (at most 5 seconds).
 - Work that waited then runs for as long as it waited without waiting again,
   also when the server became quiet first. So a server that is never quiet, or
   only for moments, slows these jobs to about half speed and never stops them.
