@@ -29,13 +29,12 @@ import {
   parquetRead,
   parquetReadObjects,
   type AsyncBuffer,
-  type Compressors,
   type FileMetaData,
 } from "hyparquet";
 import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { compareBytes } from "./identifiers.ts";
-import { snappyDecode } from "./snappy.ts";
+import { BOUNDED } from "./snappy.ts";
 import type { ReadBudget } from "./name-files.ts";
 import { PREFIX_COUNT } from "./parquet-index.ts";
 import { MAX_PRINT_HASHES } from "./prints.ts";
@@ -91,26 +90,6 @@ export const MAX_ROW_SUBJECTS = 256;
  * neither indexed nor looked up.
  */
 export const SILENCE_HASH = 627_964_279;
-
-/**
- * Most bytes one page of a published file may unpack to. The writers'
- * pages hold one row group of a column, a few megabytes at the very most
- * (256 prints of 256 subjects each).
- */
-export const MAX_PAGE_BYTES = 16 * 1024 * 1024;
-
-/**
- * Unpacks pages for the readers here. A page whose header claims more
- * than MAX_PAGE_BYTES is refused, because the size is the file's own word;
- * and the bytes are decoded by snappyDecode, whose work is bounded by the
- * page's two sizes whatever the stream says (snappy.ts).
- */
-const BOUNDED: Compressors = {
-  SNAPPY: (input, outputLength) => {
-    if (outputLength > MAX_PAGE_BYTES) throw new Error("a page claims too many bytes");
-    return snappyDecode(input, outputLength);
-  },
-};
 
 /** Bytes in a digest. */
 export const DIGEST_BYTES = 32;
