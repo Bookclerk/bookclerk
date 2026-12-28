@@ -102,9 +102,9 @@ pub struct ListingPool {
     /// `(level, target id)` pairs whose first-billed credit was looked up,
     /// with whether one is stored.
     credited: BTreeMap<(String, String), bool>,
-    /// Work ids whose series entries were looked up, with whether any is
-    /// stored.
-    series: BTreeMap<String, bool>,
+    /// Work ids whose series entries were looked up, with the languages of
+    /// those stored.
+    series: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl ListingPool {
@@ -329,10 +329,11 @@ impl ListingPool {
                     .insert((level.as_str().to_string(), id.clone()), found.contains(id));
             }
         }
-        let with_series: BTreeSet<String> =
-            db.works_with_series(&work_ids).await?.into_iter().collect();
         for id in &work_ids {
-            pool.series.insert(id.clone(), with_series.contains(id));
+            pool.series.insert(id.clone(), BTreeSet::new());
+        }
+        for (id, language) in db.series_languages(&work_ids).await? {
+            pool.series.entry(id).or_default().insert(language);
         }
         Ok(pool)
     }
@@ -937,15 +938,24 @@ impl SnapshotReader<'_> {
         Ok(out)
     }
 
-    /// The works among `work_ids` that have a series entry.
-    pub(crate) async fn works_with_series(&self, work_ids: &[String]) -> Result<Vec<String>> {
+    /// Each language the works among `work_ids` have a series entry in, as
+    /// `(work id, language)`.
+    pub(crate) async fn series_languages(
+        &self,
+        work_ids: &[String],
+    ) -> Result<Vec<(String, String)>> {
         let (hit, miss) = split_covered(work_ids, |id| {
             self.pool.is_some_and(|p| p.series.contains_key(id))
         });
-        let mut out: Vec<String> = hit
+        let mut out: Vec<(String, String)> = hit
             .into_iter()
-            .filter(|id| self.pool.is_some_and(|p| p.series.get(*id) == Some(&true)))
-            .cloned()
+            .flat_map(|id| {
+                self.pool
+                    .and_then(|p| p.series.get(id))
+                    .into_iter()
+                    .flatten()
+                    .map(|language| (id.clone(), language.clone()))
+            })
             .collect();
         out.extend(
             find_chunked_paged(
@@ -954,6 +964,7 @@ impl SnapshotReader<'_> {
                 &[
                     series_entries::Column::WorkId,
                     series_entries::Column::SeriesId,
+                    series_entries::Column::Language,
                 ],
                 |part| {
                     series_entries::Entity::find()
@@ -962,7 +973,7 @@ impl SnapshotReader<'_> {
             )
             .await?
             .into_iter()
-            .map(|e| e.work_id),
+            .map(|e| (e.work_id, e.language)),
         );
         Ok(out)
     }

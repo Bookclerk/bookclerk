@@ -28,6 +28,8 @@ pub const SESSION_EXPIRY_LEASE: &str = "maintenance.sessions";
 /// Lease of the record retention duty (expired credentials and tokens,
 /// finished uploads, abandoned scan inventories, old audit rows).
 pub const RECORD_RETENTION_LEASE: &str = "maintenance.records";
+/// Lease of the entity duty (people, series and books held in several rows).
+pub const ENTITY_RECONCILE_LEASE: &str = "maintenance.entities";
 /// Lease a schema migration runs under (see
 /// [`crate::apply_host_schema_with_batch_opts`]).
 pub const MIGRATION_LEASE: &str = "schema.migrate";
