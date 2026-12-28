@@ -99,6 +99,15 @@ describe("pages of files read back", () => {
   it("refuses a page that claims more than a page may hold", () => {
     const unpack = BOUNDED.SNAPPY;
     assert.ok(unpack);
-    assert.throws(() => unpack(new Uint8Array(1), MAX_PAGE_BYTES + 1), SnappyError);
+    // The stream is refused for its claim alone, before it is looked at.
+    assert.throws(
+      () => unpack(new Uint8Array(1), MAX_PAGE_BYTES + 1),
+      (error: unknown) =>
+        error instanceof SnappyError && /claims too many bytes/.test(error.message),
+    );
+    assert.throws(
+      () => unpack(new Uint8Array(1), MAX_PAGE_BYTES),
+      (error: unknown) => error instanceof SnappyError && !/claims too many/.test(error.message),
+    );
   });
 });
