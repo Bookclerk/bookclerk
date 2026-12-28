@@ -28,27 +28,35 @@ const FRESH_ON_A_PAGE: Duration = Duration::hours(6);
 /// [`FRESH_ON_A_PAGE`] when one title is looked at by itself.
 const FRESH_ALONE: Duration = Duration::hours(1);
 
-/// How much older than the listing's own price a member price may be. A
-/// store states both at once, so an older one is a price it stopped giving.
-/// The minute is for a wish, whose two prices come from two lookups made
+/// How much older than a listing's other price a price may be. A store
+/// states both at once, so an older one is a price it stopped giving. The
+/// minute is for a wish, whose two prices come from two lookups made
 /// together.
-const MEMBER_PRICE_LAG: Duration = Duration::minutes(1);
+const SAME_QUOTE_LAG: Duration = Duration::minutes(1);
 
-/// The member price of `listing`, unless a newer quote left it out.
-fn member_offer(listing: &PricedListingRow) -> Option<&ListingOffer> {
-    let everyone = listing.offer(OfferAudience::NonMember);
-    listing.offer(OfferAudience::Member).filter(|member| {
-        everyone.is_none_or(|offer| member.observed_at + MEMBER_PRICE_LAG >= offer.observed_at)
-    })
+/// The price in a listing's `offers` for `audience`, unless the store left
+/// it out of a newer quote.
+pub(crate) fn named_offer(
+    offers: &[ListingOffer],
+    audience: OfferAudience,
+) -> Option<&ListingOffer> {
+    offers
+        .iter()
+        .find(|offer| offer.audience == audience)
+        .filter(|offer| {
+            offers
+                .iter()
+                .all(|other| offer.observed_at + SAME_QUOTE_LAG >= other.observed_at)
+        })
 }
 
 /// What someone pays for `listing` by its stored offers: with `as_member`
 /// the member price where there is one, else everyone's.
 pub(crate) fn price_paid(listing: &PricedListingRow, as_member: bool) -> Option<i64> {
-    member_offer(listing)
+    named_offer(&listing.offers, OfferAudience::Member)
         .filter(|_| as_member)
         .and_then(|member| member.price_cents)
-        .or_else(|| listing.offer(OfferAudience::NonMember)?.price_cents)
+        .or_else(|| named_offer(&listing.offers, OfferAudience::NonMember)?.price_cents)
 }
 
 /// How long a stored price answers for a store in a lookup of `cards` cards.
@@ -159,16 +167,14 @@ fn hint_of_listing(
     as_member: bool,
     now: DateTime<Utc>,
 ) -> Option<PurchaseHint> {
-    let member = member_offer(listing);
-    let stated = listing.offer(OfferAudience::NonMember);
-    let everyone = stated.filter(|offer| is_current(offer, OFFER_MAX_AGE, now));
-    let offer = everyone.or_else(|| {
-        member.filter(|member| {
-            as_member
-                && is_current(member, OFFER_MAX_AGE, now)
-                && stated.is_none_or(|old| old.observed_at + MEMBER_PRICE_LAG < member.observed_at)
-        })
-    })?;
+    let current = |offer: &&ListingOffer| is_current(offer, OFFER_MAX_AGE, now);
+    let member = named_offer(&listing.offers, OfferAudience::Member);
+    let stated = named_offer(&listing.offers, OfferAudience::NonMember);
+    let everyone = stated.filter(current);
+    let offer = match stated {
+        Some(_) => everyone?,
+        None => member.filter(|_| as_member).filter(current)?,
+    };
     let url = listing.url.clone().or_else(|| {
         seed_purchase_hint(source, &listing.product_id, None, &listing.marketplace)
             .and_then(|seed| seed.url)
@@ -534,6 +540,12 @@ mod tests {
         let mut newer = listing("1", 0, now);
         newer.offers[0].observed_at = now - Duration::hours(30);
         assert_eq!(hint(newer, true).unwrap().list_price_cents, None);
+        // A newer quote named no price for everyone.
+        let mut left_out = listing("1", 0, now);
+        left_out.offers[0].observed_at = now - Duration::minutes(30);
+        assert_eq!(hint(left_out.clone(), true).unwrap().price_cents, Some(400));
+        assert!(hint(left_out.clone(), false).is_none());
+        assert_eq!(price_paid(&left_out, false), None);
         // Both were named at once, and the sale they were for is over.
         let mut over = listing("1", 1, now);
         over.offers[0].terms.sale_ends_at = Some(now - Duration::minutes(1));

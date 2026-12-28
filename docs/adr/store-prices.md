@@ -54,8 +54,9 @@ Discover stored prices, and only the newest one. So:
 5. **Stored prices answer first.** A stored price younger than 6 hours
    answers for its store on a page of cards, and one younger than an hour
    when a single book is looked at. An older one, up to a day, is shown when
-   the store does not answer in time. A price whose sale has ended is not
-   shown at all.
+   the store does not answer in time. A price whose sale has ended, or
+   that the store left out of a newer quote, is not shown at all. A price
+   the store named only for members is shown only to them.
 
 6. **History is one row per unchanged stretch.** `listing_price_history`
    holds when a price was first and last seen. An unchanged price moves the

@@ -33,7 +33,7 @@ use crate::error::Result;
 use crate::precompute::{feed_standing, stored_subject_feed, FeedStanding, FeedWindow};
 use crate::recommend::Recommendation;
 use crate::stored_feed::CandidatePool;
-use crate::stored_prices::{is_current, OFFER_MAX_AGE};
+use crate::stored_prices::{is_current, named_offer, OFFER_MAX_AGE};
 
 /// Cards per shelf read when a feed is shared: enough that the best
 /// [`MAX_LINKED_CARDS`] across shelves are among them.
@@ -119,8 +119,7 @@ fn shared_edition(
         .clone()
         .filter(|u| is_linked_url(u))
         .or(hint_url.filter(|u| is_linked_url(u)));
-    let price = listing
-        .offer(OfferAudience::NonMember)
+    let price = named_offer(&listing.offers, OfferAudience::NonMember)
         .filter(|offer| is_current(offer, OFFER_MAX_AGE, now))
         .and_then(|offer| {
             let cents = offer

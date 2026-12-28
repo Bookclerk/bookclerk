@@ -14,7 +14,7 @@ use bookclerk_source::CatalogHit;
 use chrono::{DateTime, Utc};
 
 use crate::candidates::StorefrontCandidate;
-use crate::stored_prices::{is_current, member_terms, OFFER_MAX_AGE};
+use crate::stored_prices::{is_current, member_terms, named_offer, OFFER_MAX_AGE};
 
 /// A candidate together with the pool listing it was read from.
 #[derive(Debug, Clone)]
@@ -90,8 +90,7 @@ pub(crate) fn candidate_from_listing(
     now: DateTime<Utc>,
 ) -> StorefrontCandidate {
     let detail = &listing.detail;
-    let price = listing
-        .offer(OfferAudience::NonMember)
+    let price = named_offer(&listing.offers, OfferAudience::NonMember)
         .filter(|offer| is_current(offer, OFFER_MAX_AGE, now));
     StorefrontCandidate {
         source: source.to_string(),
@@ -189,7 +188,7 @@ mod tests {
                     price_label: None,
                     currency: Some("USD".into()),
                     terms: OfferTerms::default(),
-                    observed_at: now,
+                    observed_at: now - offer_age,
                 },
                 ListingOffer {
                     audience: OfferAudience::NonMember,
