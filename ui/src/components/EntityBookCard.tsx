@@ -52,7 +52,6 @@ export function EntityBookCard({
       >
         <CoverThumb
           path={coverPath}
-          size={360}
           className="min-h-24 w-24 self-stretch rounded-none bg-fold shadow-none @[26rem]:min-h-29 @[26rem]:w-29"
         />
         <span className="flex min-w-0 flex-1 flex-col gap-1 py-3 pr-4">

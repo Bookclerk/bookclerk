@@ -117,12 +117,7 @@ function ListeningNow({ stats, patron, work, viewer, onOpen }: PartProps) {
             key={user_id}
             className="flex min-w-0 items-center gap-3.5 rounded-xl bg-card p-3 shadow-sm ring-1 ring-ink/10"
           >
-            <CoverButton
-              work={book}
-              onOpen={onOpen}
-              size={360}
-              className="h-20 w-20 short:h-14 short:w-14"
-            />
+            <CoverButton work={book} onOpen={onOpen} className="h-20 w-20 short:h-14 short:w-14" />
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="flex items-center gap-2">
                 <PatronPicture patron={patron(user_id)} className="h-6 w-6 text-xs" />

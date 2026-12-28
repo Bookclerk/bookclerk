@@ -58,7 +58,7 @@ export function WorkTile({
           onClick={() => onOpen(work)}
           aria-label={`Open details for ${work.title}`}
         >
-          <WorkCover work={work} size={360} />
+          <WorkCover work={work} />
         </button>
         {status.tone === "quiet" ? (
           <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-ink px-2 py-0.5 text-xs font-semibold text-paper">

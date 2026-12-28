@@ -4232,7 +4232,10 @@ test("a wish on the taste radar shows its cover and opens its page", async ({ pa
   await page.goto(APP_ORIGIN + "/books/w-hound");
   const taste = page.getByRole("region", { name: "How it fits your taste" });
   const book = taste.getByRole("button", { name: "Middlemarch", exact: true });
-  await expect(book.locator("img").last()).toHaveAttribute("src", `${card.card.cover_path}/128`);
+  await expect(book.locator("img").last()).toHaveAttribute(
+    "src",
+    new RegExp(`${card.card.cover_path}/\\d+$`),
+  );
   await book.click();
   await expect(page).toHaveURL(/\/books\/w-s0$/);
   await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();
@@ -5221,27 +5224,63 @@ test("a sample's player opens from both sides and leads to the book", async ({
   await expect(page).toHaveURL(address);
 });
 
-test("the large covers of the Stats page are not the small picture", async ({ page }) => {
+test("covers load in the size they are drawn at", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "sets its own screen");
+  for (const density of [1, 2]) {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      deviceScaleFactor: density,
+    });
+    const page = await context.newPage();
+    await serveSamples(page, "owner");
+    // As the server lists a book with a picture; the samples' books have none.
+    const stats = JSON.stringify(answer("owner", "GET", "/api/stats/taste")!.json);
+    const pictured = stats.replace(
+      /"cover_edition_id":"([^"]+)"/g,
+      '$&,"cover_path":"/api/covers/$1"',
+    );
+    await page.route("**/api/stats/taste", (route) =>
+      route.fulfill({ contentType: "application/json", body: pictured }),
+    );
+    for (const path of ["/stats", "/discover", "/series/ser-sherlock-holmes?from=library"]) {
+      await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
+      const covers = await page.evaluate((dpr) => {
+        const sizes = [128, 240, 360, 540, 720, 1080];
+        return [...document.querySelectorAll<HTMLImageElement>("main img")].flatMap((img) => {
+          const asked = /^\/api\/covers\/.+\/(\w+)$/.exec(new URL(img.src).pathname)?.[1];
+          // A blurred backdrop looks the same from a small picture.
+          if (!asked || getComputedStyle(img).filter.includes("blur")) return [];
+          const frame = img.parentElement!;
+          const drawn = Math.max(frame.offsetWidth, frame.offsetHeight) * dpr;
+          return [{ asked, drawn, fits: String(sizes.find((s) => s >= drawn) ?? "full") }];
+        });
+      }, density);
+      expect(covers.length, path).toBeGreaterThan(0);
+      expect(
+        covers.filter((cover) => cover.asked !== cover.fits),
+        `${path} at ${density}x`,
+      ).toEqual([]);
+    }
+    await context.close();
+  }
+});
+
+test("a cover that grows loads a larger picture and keeps it", async ({ page }) => {
   await serveSamples(page, "owner");
-  // As the server lists a book with a picture; the samples' books have none.
-  const stats = JSON.stringify(answer("owner", "GET", "/api/stats/taste")!.json);
-  const pictured = stats.replace(
-    /"cover_edition_id":"([^"]+)"/g,
-    '$&,"cover_path":"/api/covers/$1"',
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  await cover.scrollIntoViewIfNeeded();
+  await expect(cover).toHaveAttribute("src", /\/240$/);
+  const frame = cover.locator("..");
+  await frame.evaluate((el) => (el.style.height = "300px"));
+  await expect(cover).toHaveAttribute("src", /\/360$/);
+  await expect(cover).toBeVisible();
+  await frame.evaluate((el) => (el.style.height = "60px"));
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
-  await page.route("**/api/stats/taste", (route) =>
-    route.fulfill({ contentType: "application/json", body: pictured }),
-  );
-  const asked = new Set<string>();
-  page.on("request", (request) => asked.add(new URL(request.url()).pathname));
-  await page.goto(APP_ORIGIN + "/stats", { waitUntil: "networkidle" });
-  const card = page.getByRole("region", { name: "Others finished these, and they fit you" });
-  const books = await card.getByRole("button", { name: /^Open details for / }).count();
-  expect(books).toBeGreaterThan(0);
-  // Covers load once they are near the screen.
-  await card.scrollIntoViewIfNeeded();
-  const large = () => [...asked].filter((path) => /^\/api\/covers\/.+\/360$/.test(path)).length;
-  await expect.poll(large).toBeGreaterThanOrEqual(books);
+  await expect(cover).toHaveAttribute("src", /\/360$/);
 });
 
 test("the cards of a row are as tall as each other", async ({ page }, testInfo) => {
@@ -5263,5 +5302,20 @@ test("the cards of a row are as tall as each other", async ({ page }, testInfo) 
     const row = await heights(list);
     expect(row.length, path).toBeGreaterThan(1);
     expect(new Set(row).size, `${path}: ${row.join(", ")}`).toBe(1);
+  }
+  for (const [path, name] of [
+    ["/series/ser-sherlock-holmes?from=library", "Similar series"],
+    ["/authors/ctb-arthur-conan-doyle?from=library", "Similar authors"],
+  ] as const) {
+    for (const width of [1600, 3440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.goto(APP_ORIGIN + path, { waitUntil: "networkidle" });
+      const cards = page.getByRole("region", { name }).getByRole("link");
+      const row = await cards.evaluateAll((all) =>
+        all.map((a) => Math.round(a.getBoundingClientRect().height)),
+      );
+      expect(row.length, path).toBeGreaterThan(1);
+      expect(new Set(row).size, `${path} at ${width}: ${row.join(", ")}`).toBe(1);
+    }
   }
 });

@@ -340,12 +340,7 @@ function YearDialog({
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-4">
           {books.map((book) => (
             <li key={book.id} className="min-w-0 space-y-1">
-              <CoverButton
-                work={book}
-                onOpen={onOpen}
-                size={360}
-                className="h-auto w-full rounded-lg"
-              />
+              <CoverButton work={book} onOpen={onOpen} className="h-auto w-full rounded-lg" />
               <span className="block truncate text-sm font-semibold">{book.title}</span>
             </li>
           ))}

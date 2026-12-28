@@ -1,7 +1,8 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { coverSrc, type CoverSize } from "@/lib/api";
+import { coverSrc } from "@/lib/api";
 import { coverRetryDelay } from "@/lib/coverRetry";
 import { trackCoverLoad } from "@/lib/coverLoads";
+import { useCoverSize } from "@/lib/coverSize";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { cn } from "@/lib/utils";
 
@@ -29,36 +30,41 @@ const COVER_BUFFER_SCREENS = 1;
  * loads the covers where the viewer stops and not every one passed. A cover
  * that did not load starts over when it comes near again.
  *
- * @param props - `path` is a `cover_path` from the API, loaded at `size`;
+ * A cover from the API loads in the size that fills the frame (see
+ * {@link useCoverSize}). When the frame grows, the picture stays until the
+ * larger one is in.
+ *
+ * @param props - `path` is a `cover_path` from the API;
  *   `sources` are other same-origin URLs (a library sidecar), tried before
  *   `path` unless `sourcesLast` is set, then after it; `className` sizes
  *   the frame.
  */
 export function CoverThumb({
   path,
-  size = 128,
   sources = [],
   sourcesLast = false,
   className = "h-12 w-12",
 }: {
   path?: string | null;
-  size?: CoverSize;
   sources?: string[];
   sourcesLast?: boolean;
   className?: string;
 }) {
-  const remote = coverSrc(path, size);
+  const frameRef = useRef<HTMLSpanElement>(null);
+  const size = useCoverSize(frameRef);
+  // The full address stands for the cover, whichever size of it is loaded.
+  const remote = coverSrc(path, "full");
   const candidates = remote ? (sourcesLast ? [remote, ...sources] : [...sources, remote]) : sources;
   const key = candidates.join("\n");
   const [state, setState] = useState<CoverState>(() => freshState(key));
   // A new set of candidates starts over from the first one.
   const current = state.key === key ? state : freshState(key);
-  const src = candidates[current.index] ?? null;
-  const exhausted = candidates.length > 0 && src === null;
-  const frameRef = useRef<HTMLSpanElement>(null);
+  const candidate = candidates[current.index] ?? null;
+  const exhausted = candidates.length > 0 && candidate === null;
+  const src = candidate === remote && size ? coverSrc(path, size) : candidate;
   const byDistance = useContext(CoversNearScreen);
   const [near, setNear] = useState(false);
-  const wanted = !byDistance || near || current.loaded;
+  const wanted = size !== null && (!byDistance || near || current.loaded);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -121,7 +127,7 @@ export function CoverThumb({
       {src && wanted ? (
         <CoverLayer
           // A new round remounts the image so the browser asks again.
-          key={`${current.round}\n${src}`}
+          key={`${current.round}\n${candidate}`}
           src={src}
           lazy={!byDistance}
           onLoad={() => setState({ ...current, loaded: true, retry: 0 })}

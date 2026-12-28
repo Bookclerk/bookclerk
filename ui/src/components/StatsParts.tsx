@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { UserAvatar } from "@/components/UserAvatar";
 import { WorkCover } from "@/components/WorkCover";
-import type { CoverSize, QueueWisher, WorkSummary } from "@/lib/api";
+import type { QueueWisher, WorkSummary } from "@/lib/api";
 import { userDisplayLabel } from "@/lib/userLabel";
 import { cn } from "@/lib/utils";
 
@@ -263,12 +263,10 @@ export function PatronPicture({
 export function CoverButton({
   work,
   onOpen,
-  size = 128,
   className,
 }: {
   work: WorkSummary;
   onOpen: OpenWork;
-  size?: CoverSize;
   className?: string;
 }) {
   return (
@@ -282,7 +280,7 @@ export function CoverButton({
         className,
       )}
     >
-      <WorkCover work={work} size={size} />
+      <WorkCover work={work} />
     </button>
   );
 }
@@ -295,7 +293,7 @@ export function CoverButton({
 export function PlainCover({ work }: { work: WorkSummary }) {
   return (
     <span className="block h-12 w-12 overflow-hidden rounded-md bg-fold shadow-sm">
-      <WorkCover work={work} size={128} />
+      <WorkCover work={work} />
     </span>
   );
 }

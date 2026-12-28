@@ -141,9 +141,15 @@ covers` process turns each download into the JPEGs Bookclerk serves:
 3. It computes the image's 64-bit perceptual hash, which Bookclerk
    stores to tell whether two covers show the same artwork (see
    [Cover fingerprints](../adr/cover-fingerprints.md)).
-4. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
-   and 360 px (quality 85) and the full image up to 2400 px (quality 90,
-   progressive).
+4. It resizes with a Lanczos filter and writes 4:4:4 JPEGs with a longest
+   side of 128, 240, 360, 540, 720 and 1080 px (quality 85), and the full
+   image up to 2400 px (quality 90, progressive). It never enlarges a cover,
+   and a size the cover already fits is not written twice: the full image
+   answers for it.
+
+The web app measures each cover on the page and asks for the smallest size
+that covers the pixels it is drawn on, so a cover is sharp on a
+high-density screen and small in a list.
 
 Unlike a media job, a cover needs no file, so this process is confined to
 no path and no network before it reads its first image, and then serves

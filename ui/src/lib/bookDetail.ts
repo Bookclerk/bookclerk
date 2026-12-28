@@ -8,6 +8,7 @@
 import {
   coverSrc,
   editionCoverUrl,
+  type CoverSize,
   workAcquireStatus,
   type GlobalQueueEntry,
   type PurchaseHint,
@@ -209,13 +210,14 @@ export const FALLBACK_COVER = "/bookclerk-mark.svg";
  * audio, the processed store cover, then the mark.
  *
  * @param detail - The book.
+ * @param size - The size of the store cover to load.
  * @returns Same-origin image addresses.
  */
-export function coversFor(detail: TitleDetail): string[] {
+export function coversFor(detail: TitleDetail, size: CoverSize): string[] {
   const out: string[] = [];
   if (detail.library_edition_id) out.push(editionCoverUrl(detail.library_edition_id));
   // The storefront's cover only through the daemon, never from its own site.
-  const remote = coverSrc(detail.cover_path, "full");
+  const remote = coverSrc(detail.cover_path, size);
   if (remote) out.push(remote);
   out.push(FALLBACK_COVER);
   return out;

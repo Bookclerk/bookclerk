@@ -11,9 +11,9 @@
 //!   downloads the image (public HTTPS hosts only, size-capped); the host
 //!   makes no request of its own.
 //! - **Processing.** The media pool's confined cover worker checks the file
-//!   signature, decodes under limits and re-encodes the 128 px, 360 px and
-//!   full-size JPEGs, so the bytes served are never the bytes downloaded.
-//! - **Cache.** The three JPEGs land in `cache/covers/<sha256(url)>/`, written
+//!   signature, decodes under limits and re-encodes it as one JPEG per
+//!   [`CoverSize`], so the bytes served are never the bytes downloaded.
+//! - **Cache.** The JPEGs land in `cache/covers/<sha256(url)>/`, written
 //!   to a temporary directory and renamed into place. The cache's journal
 //!   index (see `index`) records when each entry was fetched, until when
 //!   it is fresh, upstream's validators and when it was last served. One
@@ -838,7 +838,9 @@ impl CoverService {
         if let Some(bytes) = self.cached(backend, &dir, &key, &url, size, refresh).await {
             return Ok(bytes);
         }
-        self.recent_failure(&key)?;
+        if let Err(failure) = self.recent_failure(&key) {
+            return kept_full(&dir, &key).await.ok_or(failure);
+        }
 
         let started = std::time::Instant::now();
         let flight = self.flight(&key);
@@ -904,7 +906,10 @@ impl CoverService {
         }
         drop(guard);
         self.land(&key, &flight);
-        Ok(outcome?.get(size).to_vec())
+        match outcome {
+            Ok(set) => Ok(set.get(size).to_vec()),
+            Err(failure) => kept_full(&dir, &key).await.ok_or(failure),
+        }
     }
 
     /// One size of the cached entry for `key`, noting that it was served
@@ -1530,14 +1535,32 @@ fn file_name(size: CoverSize) -> String {
     format!("{}.jpg", size.as_str())
 }
 
-/// Reads one size of a cached entry.
+/// Reads one size of a cached entry: its own file, or the full image when
+/// that file is empty (see [`CoverSet::own`]).
+///
+/// # Returns
+///
+/// `None` when the entry, or this size of it, is not on disk.
 async fn read_cached(dir: &Path, key: &str, size: CoverSize) -> Option<Vec<u8>> {
-    tokio::fs::read(dir.join(key).join(file_name(size)))
-        .await
-        .ok()
+    let read = |size| tokio::fs::read(dir.join(key).join(file_name(size)));
+    let own = read(size).await.ok()?;
+    if own.is_empty() && size != CoverSize::Full {
+        return read(CoverSize::Full).await.ok();
+    }
+    Some(own)
 }
 
-/// Writes the three sizes of `set` as entry `key`, replacing any older
+/// The full image of an entry written before the size asked for existed,
+/// for when the cover can't be downloaded again to make that size.
+///
+/// # Returns
+///
+/// `None` when the entry is not on disk.
+async fn kept_full(dir: &Path, key: &str) -> Option<Vec<u8>> {
+    read_cached(dir, key, CoverSize::Full).await
+}
+
+/// Writes every size of `set` as entry `key`, replacing any older
 /// entry: the new one is assembled in the staging directory, the old one
 /// moved aside, the new one renamed into place and the old one deleted.
 ///
@@ -1563,7 +1586,7 @@ fn write_entry(dir: &Path, key: &str, set: &CoverSet) -> std::io::Result<u64> {
     let mut total = 0u64;
     let result = (|| {
         for size in CoverSize::ALL {
-            let bytes = set.get(size);
+            let bytes = set.own(size);
             std::fs::write(temp.join(file_name(size)), bytes)?;
             total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         }
@@ -1694,7 +1717,8 @@ pub(crate) fn load_or_create_key(path: &Path) -> std::io::Result<TokenKey> {
 /// Serves one size of a cover the API linked to.
 ///
 /// The path comes from a `cover_path` field in a Discover or catalog
-/// response; append `/128`, `/360` or `/full`. The first request fetches the
+/// response; append `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or
+/// `/full`, the smallest that covers the pixels it is drawn on. The first request fetches the
 /// image through the `media_download` plugin and re-encodes it in the confined media
 /// worker; later ones are served from the node's cover cache. Responses are
 /// immutable, since a path always names the same image, and carry an `ETag`
@@ -1704,7 +1728,7 @@ pub(crate) fn load_or_create_key(path: &Path) -> std::io::Result<TokenKey> {
     path = "/api/covers/{token}/{size}",
     params(
         ("token" = String, Path, description = "Signed cover token from a `cover_path` field."),
-        ("size" = String, Path, description = "`128` (thumbnail), `360` (card) or `full`."),
+        ("size" = String, Path, description = "Longest side in pixels: `128`, `240`, `360`, `540`, `720`, `1080` or `full`. A cover is never enlarged."),
     ),
     responses(
         (status = 200, description = "The cover as a JPEG.", content_type = "image/jpeg"),
@@ -2473,10 +2497,41 @@ mod tests {
             .path()
             .join("covers")
             .join(cache_key("https://img.example/ok.png"));
-        for name in ["128.jpg", "360.jpg", "full.jpg"] {
-            assert!(entry.join(name).is_file(), "{name}");
+        for size in CoverSize::ALL {
+            assert!(entry.join(file_name(size)).is_file(), "{size:?}");
         }
         assert!(lock(&service.flights).is_empty());
+    }
+
+    /// An entry without the size asked for, as an older version wrote it, is
+    /// downloaded again; when that fails, its full image is served.
+    #[tokio::test]
+    async fn an_entry_missing_a_size_is_made_again_or_served_full() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let service = service(temp.path());
+        let dir = service.dir.clone().expect("dir");
+        let set = bookclerk_cover::process(&wide_png()).expect("set");
+        for (url, downloads) in [
+            ("https://img.example/ok-old.png", true),
+            ("https://img.example/old.png", false),
+        ] {
+            let key = cache_key(url);
+            write_entry(&dir, &key, &set).expect("write");
+            let missing = dir.join(&key).join(file_name(CoverSize::Large));
+            std::fs::remove_file(&missing).expect("older entry");
+            let backend = Arc::new(Fake::default());
+            let token = token_for(&service, url);
+            // Twice: the second answer to a failure comes from memory.
+            for _ in 0..2 {
+                let bytes = service
+                    .image(&backend, &token, CoverSize::Large)
+                    .await
+                    .expect("image");
+                assert_eq!(bytes == set.get(CoverSize::Full), !downloads, "{url}");
+            }
+            assert_eq!(missing.is_file(), downloads, "{url}");
+            assert_eq!(backend.fetched.load(Ordering::SeqCst), 1, "{url}");
+        }
     }
 
     #[tokio::test]
@@ -2684,7 +2739,7 @@ mod tests {
             let set = bookclerk_cover::process(PNG).expect("set");
             CoverSize::ALL
                 .into_iter()
-                .map(|size| u64::try_from(set.get(size).len()).expect("size"))
+                .map(|size| u64::try_from(set.own(size).len()).expect("size"))
                 .sum::<u64>()
         };
         // Room for two entries and a half: a sweep after the fourth write
@@ -3612,7 +3667,7 @@ mod tests {
             written,
             CoverSize::ALL
                 .into_iter()
-                .map(|size| u64::try_from(second.get(size).len()).expect("size"))
+                .map(|size| u64::try_from(second.own(size).len()).expect("size"))
                 .sum::<u64>()
         );
         assert!(!dir

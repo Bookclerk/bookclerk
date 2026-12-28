@@ -78,12 +78,7 @@ export function StatsTaste({
                 );
                 return (
                   <li key={book.id} className="min-w-0 space-y-1.5">
-                    <CoverButton
-                      work={book}
-                      onOpen={onOpen}
-                      size={360}
-                      className="h-auto w-full rounded-lg"
-                    />
+                    <CoverButton work={book} onOpen={onOpen} className="h-auto w-full rounded-lg" />
                     <span className="block truncate font-semibold text-ink" title={book.title}>
                       {book.title}
                     </span>

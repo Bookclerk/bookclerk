@@ -204,7 +204,6 @@ function Heading({
     <>
       <CoverThumb
         path={coverPath}
-        size={360}
         className={cn("self-center rounded-xl shadow-2xl", COVER[layout])}
       />
       <div className="flex min-w-0 flex-col items-center gap-0.5 text-center">

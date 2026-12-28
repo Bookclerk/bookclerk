@@ -137,10 +137,10 @@ function probe(path: string): Promise<number> {
  */
 export function coverArtwork(coverPath: string | null): MediaDescription["artwork"] {
   const small = coverSrc(coverPath, 128);
-  const large = coverSrc(coverPath, 360);
+  const large = coverSrc(coverPath, 720);
   return [
     ...(small ? [{ src: small, sizes: "128x128" }] : []),
-    ...(large ? [{ src: large, sizes: "360x360" }] : []),
+    ...(large ? [{ src: large, sizes: "720x720" }] : []),
   ];
 }
 

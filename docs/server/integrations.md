@@ -595,8 +595,12 @@ cover request answers `503` and the page keeps its placeholder.
 Library titles, Discover, catalog search, title details, the wishlist and
 the request queue give each cover two fields: `cover_url`, the remote address the
 store or catalog named, and `cover_path`, a same-origin path such as
-`/api/covers/<token>`. Add `/128`, `/360` or `/full` to the path for a
-thumbnail, a card or the full image.
+`/api/covers/<token>`. Add the longest side you want in
+pixels to the path: `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or
+`/full`. A cover is never enlarged, so a size larger than the original
+answers with the original. The web app measures each cover on the page and
+asks for the smallest size that covers its pixels, high-density screens
+included.
 
 The first request for a cover:
 
@@ -606,7 +610,7 @@ The first request for a cover:
 2. downloads the image through the first deployed media downloader;
 3. re-encodes it in the confined media worker (see
    [Cover images](media.md#cover-images));
-4. stores the three JPEGs under `cache/covers/` in the files directory,
+4. stores a JPEG for each size under `cache/covers/` in the files directory,
    unless the image host sent `Cache-Control: no-store`. Then the cover is
    served but not kept, and the next request downloads it again.
 

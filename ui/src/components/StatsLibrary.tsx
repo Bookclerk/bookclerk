@@ -105,12 +105,7 @@ function PlayedAndWaiting({
           <ul className="grid grid-cols-4 gap-3">
             {waiting.map((book) => (
               <li key={book.id} className="max-w-44">
-                <CoverButton
-                  work={book}
-                  onOpen={onOpen}
-                  size={360}
-                  className="h-auto w-full rounded-lg"
-                />
+                <CoverButton work={book} onOpen={onOpen} className="h-auto w-full rounded-lg" />
               </li>
             ))}
           </ul>

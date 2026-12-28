@@ -90,7 +90,6 @@ export function StoreTasteShelf() {
             >
               <CoverThumb
                 path={title.cover_path}
-                size={360}
                 className="h-full w-full rounded-none bg-transparent shadow-none"
               />
             </button>

@@ -39836,7 +39836,7 @@
           "Discover"
         ],
         "summary": "Serves one size of a cover the API linked to.",
-        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/360` or `/full`. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
+        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or\n`/full`, the smallest that covers the pixels it is drawn on. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
         "operationId": "get_cover",
         "parameters": [
           {
@@ -39851,7 +39851,7 @@
           {
             "name": "size",
             "in": "path",
-            "description": "`128` (thumbnail), `360` (card) or `full`.",
+            "description": "Longest side in pixels: `128`, `240`, `360`, `540`, `720`, `1080` or `full`. A cover is never enlarged.",
             "required": true,
             "schema": {
               "type": "string"
