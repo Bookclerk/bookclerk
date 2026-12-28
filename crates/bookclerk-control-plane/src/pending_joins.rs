@@ -18,6 +18,8 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use zeroize::Zeroizing;
 
+use bookclerk_node_proto::LibraryKey;
+
 use super::batch;
 use super::library_links::{decode_spki_pin, LibraryLinkKeys};
 use crate::entities::pending_joins;
@@ -55,6 +57,8 @@ pub struct NewPendingJoin {
     pub owner_origin: String,
     /// SPKI pin the operator confirmed for a self-signed owner.
     pub spki_pin: Option<String>,
+    /// The library's identity key `GET /api/node/v1/info` reported.
+    pub library_key: LibraryKey,
     /// Library id `GET /api/node/v1/info` reported.
     pub parent_library_id: String,
     /// Library name the owner reported.
@@ -75,6 +79,8 @@ pub struct PendingJoin {
     pub owner_origin: String,
     /// Confirmed SPKI pin.
     pub spki_pin: Option<String>,
+    /// The library's identity key the redeem's answer must be signed with.
+    pub library_key: LibraryKey,
     /// Library id.
     pub parent_library_id: String,
     /// Library name.
@@ -89,18 +95,23 @@ pub struct PendingJoin {
     pub expires_at: String,
 }
 
-impl From<pending_joins::Model> for PendingJoin {
-    fn from(row: pending_joins::Model) -> Self {
-        Self {
+impl TryFrom<pending_joins::Model> for PendingJoin {
+    type Error = LibraryError;
+
+    fn try_from(row: pending_joins::Model) -> Result<Self> {
+        let library_key = LibraryKey::parse(&row.library_key)
+            .map_err(|_| LibraryError::Invalid("pending join library key is malformed".into()))?;
+        Ok(Self {
             owner_origin: row.owner_origin,
             spki_pin: row.spki_pin,
+            library_key,
             parent_library_id: row.parent_library_id,
             library_name: row.library_name,
             branch_name: row.branch_name,
             redirect_uri: row.redirect_uri,
             allow_shared_branch: row.allow_shared_branch != 0,
             expires_at: row.expires_at,
-        }
+        })
     }
 }
 
@@ -230,13 +241,15 @@ pub async fn create_pending_join(
                 ),
                 batch::exec(
                     "INSERT INTO pending_joins (\
-                        state_hash, owner_origin, spki_pin, parent_library_id, library_name, \
-                        branch_name, redirect_uri, allow_shared_branch, created_at, expires_at\
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        state_hash, owner_origin, spki_pin, library_key, parent_library_id, \
+                        library_name, branch_name, redirect_uri, allow_shared_branch, \
+                        created_at, expires_at\
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     vec![
                         batch::text(&state_hash),
                         batch::text(&origin),
                         batch::text_opt(join.spki_pin.as_deref()),
+                        batch::text(&join.library_key.to_string()),
                         batch::text(&join.parent_library_id),
                         batch::text(join.library_name.trim()),
                         batch::text(join.branch_name.trim()),
@@ -253,8 +266,8 @@ pub async fn create_pending_join(
         .one(store.db())
         .await
         .map_err(LibraryError::Orm)?
-        .map(PendingJoin::from)
         .ok_or_else(|| LibraryError::missing(EntityKind::PendingJoin))
+        .and_then(PendingJoin::try_from)
 }
 
 /// Reads the pending join for `state` without consuming it: its facts and
@@ -310,7 +323,7 @@ pub async fn open_pending_join(store: &LibraryStore, state: &str) -> Result<Opti
     let verifier = std::str::from_utf8(&plaintext[2 * KEY_LEN..])
         .map_err(|_| LibraryError::Invalid("pending join verifier is malformed".into()))?;
     Ok(Some(TakenJoin {
-        join: PendingJoin::from(row),
+        join: PendingJoin::try_from(row)?,
         verifier: Zeroizing::new(verifier.to_string()),
         keys,
     }))
@@ -426,6 +439,7 @@ mod tests {
         NewPendingJoin {
             owner_origin: "HTTPS://Owner.Example:443".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
             parent_library_id: "library-1".into(),
             library_name: "owner.example".into(),
             branch_name: "den".into(),

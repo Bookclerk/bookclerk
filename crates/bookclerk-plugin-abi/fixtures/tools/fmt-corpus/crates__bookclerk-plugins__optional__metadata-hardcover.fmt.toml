@@ -99,3 +99,7 @@ hosts = [
     "link.bookclerk.app",
 ]
 reason = "Hardcover asks API clients to describe themselves in the User-Agent, so the plugin sends its own name and version."
+
+[capabilities.media_hosts]
+hosts = ["assets.hardcover.app"]
+reason = "Hardcover serves its book covers and author pictures from this host."

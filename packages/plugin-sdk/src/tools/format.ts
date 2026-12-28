@@ -561,6 +561,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const network = tableAt(tableAt(m, "capabilities") ?? {}, "network") ?? {};
   const ownUserAgent = tableAt(network, "own_user_agent");
   const hostEnv = tableAt(tableAt(m, "capabilities") ?? {}, "host_env");
+  const mediaHosts = tableAt(tableAt(m, "capabilities") ?? {}, "media_hosts");
   const hostFiles = tableAt(tableAt(m, "capabilities") ?? {}, "host_files");
   const cli = tableAt(m, "cli");
   const oidc = tableAt(m, "oidc") ?? {};
@@ -832,6 +833,15 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ? table([
                 ["paths", strings(hostFiles, "paths")],
                 ["reason", str(hostFiles, "reason")],
+              ])
+            : undefined,
+        ],
+        [
+          "media_hosts",
+          mediaHosts
+            ? table([
+                ["hosts", strings(mediaHosts, "hosts")],
+                ["reason", str(mediaHosts, "reason")],
               ])
             : undefined,
         ],

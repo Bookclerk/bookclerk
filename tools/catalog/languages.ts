@@ -68,6 +68,9 @@ const CODES: ReadonlyMap<string, string> = new Map([
   ["British English", "eng"],
   ["Bokmål", "nor"],
   ["Nynorsk", "nor"],
+  ["Norwegian Bokmål", "nor"],
+  ["Norwegian Nynorsk", "nor"],
+  ["Slovenian", "slv"],
   ["Brazilian Portuguese", "por"],
   ["Modern Greek", "gre"],
   ["Slovak", "slo"],
@@ -141,6 +144,23 @@ const CODES: ReadonlyMap<string, string> = new Map([
  */
 export function languageCode(name: string): string | undefined {
   return CODES.get(name);
+}
+
+/** English names of languages by their tag. */
+const NAMES = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
+
+/**
+ * The code of a language given as a tag, such as `en` or `pt-br`.
+ *
+ * @param tag - A well-formed language tag; what narrows the language is
+ *   ignored.
+ * @returns The three-letter code records use, or undefined for a language
+ *   this module does not name.
+ */
+export function languageOfTag(tag: string): string | undefined {
+  const base = tag.split("-")[0] ?? "";
+  const name = NAMES.of(base);
+  return name === undefined ? undefined : CODES.get(name);
 }
 
 /** Codes that say no single language is known: undetermined, several, none, uncoded. */

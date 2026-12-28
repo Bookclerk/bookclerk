@@ -16,6 +16,7 @@ use bookclerk_plugin_sdk::{
     MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
 };
 
+use super::named_media::NamedMedia;
 use crate::discover::DiscoveredPlugin;
 use crate::rpc_session::{PluginSession, SessionServices, HOST_SHARED_ACCOUNT};
 use crate::Result;
@@ -170,6 +171,7 @@ impl ExternalIntegration {
             plugin: self.session.id(),
             media: &self.session.describe_snapshot().media,
             source_ids: self.session.source_ids(),
+            named: NamedMedia::of(&self.session),
         }
     }
 
@@ -1416,7 +1418,7 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataPersonParams,
     ) -> bookclerk_integrations::Result<Option<MetadataPerson>> {
-        Ok(self
+        let person = self
             .session
             .metadata(move |provider| async move {
                 match provider.person(params).await {
@@ -1427,7 +1429,8 @@ impl Integration for ExternalIntegration {
                     Err(err) => Err(err),
                 }
             })
-            .await?)
+            .await?;
+        Ok(person.map(|person| NamedMedia::of(&self.session).person(person)))
     }
 
     fn supports_credential_login(&self) -> bool {

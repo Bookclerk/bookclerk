@@ -260,7 +260,9 @@ Connect Audible from **Accounts**, which signs in with Amazon OAuth.
 Amazon's sign-in opens in a new tab at an address under the library's own
 (`/api/portal/sign-in/...`), so it works however you reach the library: a
 domain name, a local address, a branch, or the hosted demo. It needs no
-extra port and no `public_origin`. Finish within five minutes; after that,
+extra port and no `public_origin`. Only the browser you started it in can
+open it, so sending the address to someone else does nothing. Finish within
+ten minutes; after that,
 start again from **Accounts**. A clerk's **Accounts** page starts the same
 sign-in on its library (see [Connecting stores from a
 clerk](sign-in.md#connecting-stores-from-a-clerk)).
@@ -534,7 +536,9 @@ The plugin runs as a workerd guest that reaches only `www.graphicaudio.net`,
 `media.graphicaudio.net` and CloudFront. Downloads stream to the host,
 which resumes an interrupted file where it stopped. With `zip` access the
 title arrives as the store's ZIP; the host expands it in the confined
-media worker and keeps its audio files in order.
+media worker and keeps its audio files in order. It also asks to link
+`graphicaudiosamples.s3.amazonaws.com`, where the store keeps the samples on
+its product pages; without that approval its titles have no sample.
 
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The

@@ -25,6 +25,8 @@ import type {
   HoldingPage,
   HoldingQuery,
   LibraryBook,
+  ListingPage,
+  ListingQuery,
   NamePage,
   NameQuery,
   ShelfInfo,
@@ -91,6 +93,20 @@ export interface LibraryHoldings {
 }
 
 /**
+ * `env.LIBRARY.listings`: what the stores say about the editions the
+ * library's store accounts hold. It names no account and no patron.
+ */
+export interface LibraryListings {
+  /**
+   * Lists what each store says about each edition.
+   *
+   * @param query - Where to continue.
+   * @returns One page, in an order that says nothing about the editions.
+   */
+  list(query?: ListingQuery): Promise<ListingPage>;
+}
+
+/**
  * `env.LIBRARY.fingerprints`: what the stored audio sounds like. A
  * fingerprint identifies a recording and cannot be played.
  */
@@ -138,6 +154,8 @@ export interface LibraryBinding {
   holdings?: LibraryHoldings;
   /** What the stored audio sounds like. */
   fingerprints?: LibraryFingerprints;
+  /** What the stores say about the editions held. */
+  listings?: LibraryListings;
 }
 
 /** `env.DISCOVER.shelves`: what the library recommends to a patron. */
@@ -197,6 +215,7 @@ export const LIBRARY_METHODS = [
   "shelf",
   "fingerprints",
   "fingerprint",
+  "listings",
 ] as const;
 
 /** Runs one of {@link LIBRARY_METHODS} in the adapter. */
@@ -235,6 +254,7 @@ export function libraryTransport(
     shelves: (patronId) => post("/discover/shelves", { patronId }),
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
+    listings: (query) => post("/library/listings", query),
     fingerprint: async (read) => {
       const answer = (await post("/library/fingerprint", read)) as { bytes?: string; size: number };
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -278,6 +298,11 @@ export function libraryBinding(
       list: async (query = {}) => (await call("fingerprints", query)) as FingerprintPage,
       get: async (read) =>
         (await call("fingerprint", { ...read, offset: read.offset ?? 0 })) as FingerprintBytes,
+    });
+  }
+  if (scopes.includes("library.listings:read")) {
+    binding.listings = Object.freeze<LibraryListings>({
+      list: async (query = {}) => (await call("listings", query)) as ListingPage,
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : undefined;

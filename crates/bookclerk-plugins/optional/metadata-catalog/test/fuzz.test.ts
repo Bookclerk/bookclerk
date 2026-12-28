@@ -17,7 +17,7 @@ import { test } from "node:test";
 
 import { editions, person, passages, recordOf } from "../src/books.ts";
 import { CatalogClient } from "../src/client.ts";
-import { IntakeFailure, parseOfferAnswers } from "../src/intake.ts";
+import { IntakeFailure, parseClaimAnswers, parseOfferAnswers } from "../src/intake.ts";
 import {
   ProviderFailure,
   parseRecords,
@@ -284,6 +284,8 @@ function checkRecord(record: CatalogRecord, raw: readonly Record<string, unknown
     record.plot?.text,
     record.bio?.text,
     ...record.publishers,
+    ...record.authorNames,
+    ...record.narrators,
     ...record.genres,
     ...record.languages,
     ...record.otherNames,
@@ -313,6 +315,16 @@ function checkRecord(record: CatalogRecord, raw: readonly Record<string, unknown
   }
   for (const id of [...record.authors, ...(record.work === undefined ? [] : [record.work])])
     assert.match(id, /^[WP][0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+  const resolved = raw.map((r) => r["resolved"] as Record<string, { value?: unknown }> | undefined);
+  const { minutes, abridged } = record;
+  if (minutes !== undefined) {
+    assert.ok(Number.isInteger(minutes) && minutes >= 1 && minutes <= 100_000);
+    assert.ok(
+      resolved.some((r) => Math.abs(Number(r?.["seconds"]?.value) - 60 * minutes) <= 30),
+      "a length is the answer's, in minutes",
+    );
+  }
+  if (abridged !== undefined) assert.ok(resolved.some((r) => r?.["abridged"]?.value === abridged));
   if (record.original !== undefined) {
     assert.match(record.original, /^W[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
     assert.notEqual(record.original, record.id);
@@ -344,6 +356,21 @@ test("offer answers give one known word per offer, and never ask more than was s
     assert.equal(answers.length, count);
     for (const [i, answer] of answers.entries()) {
       const known = ["send", "counted", "full", "later"].includes(raw[i] as string);
+      assert.equal(answer, known ? raw[i] : "refused");
+    }
+  });
+  assert.ok(accepted > 0);
+});
+
+test("claim answers give one known word per claim", async () => {
+  const count = 4;
+  const accepted = await drive("claim_answer", (input) => {
+    const answers = parseClaimAnswers(input, count);
+    const raw = (input as { answers: unknown[] }).answers;
+    assert.ok(Array.isArray(raw) && raw.length === count);
+    assert.equal(answers.length, count);
+    for (const [i, answer] of answers.entries()) {
+      const known = ["accepted", "known", "later"].includes(raw[i] as string);
       assert.equal(answer, known ? raw[i] : "refused");
     }
   });

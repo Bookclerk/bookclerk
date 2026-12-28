@@ -30,6 +30,8 @@ export const MAX_ARTICLE_BYTES = 32 * 1024;
 export const MAX_ITEMS = 64;
 /** Most characters of a genre, publisher or other short label. */
 export const MAX_LABEL = 200;
+/** Longest recording read, in seconds: about 69 days, as the service's claims allow. */
+const MAX_SECONDS = 6_000_000;
 /** The one licence plots and biographies come under. */
 export const ARTICLE_LICENCE = "CC-BY-SA-4.0";
 /** A failure the host understands. */
@@ -641,6 +643,10 @@ export function parseRecord(value) {
     const name = label(letter === "P" ? data.name : data.title) ??
         (letter === "E" ? undefined : label(wikidata.label));
     const subtitle = label(data.subtitle);
+    const names = (value) => letter === "E" ? list(value, (name) => label(resolvedValue(name))) : [];
+    const seconds = letter === "E" ? resolvedValue(resolved.seconds) : undefined;
+    const minutes = typeof seconds === "number" && seconds <= MAX_SECONDS ? Math.round(seconds / 60) : 0;
+    const abridged = letter === "E" ? resolvedValue(resolved.abridged) : undefined;
     const published = label(resolvedValue(resolved.published) ?? data.published);
     const work = id("W")(data.work);
     const translated = letter === "W" ? id("W")(object(r.translationOf)?.id) : undefined;
@@ -659,6 +665,10 @@ export function parseRecord(value) {
         ...(work === undefined ? {} : { work }),
         ...(original === undefined ? {} : { original }),
         authors: list(data.authors, id("P")),
+        authorNames: names(resolved.authors),
+        narrators: names(resolved.narrators),
+        ...(minutes >= 1 ? { minutes } : {}),
+        ...(typeof abridged === "boolean" ? { abridged } : {}),
         series: series.length > 0
             ? series
             : list(data.inSeries, (s) => seriesOf(object(s)?.name, object(s)?.position)),

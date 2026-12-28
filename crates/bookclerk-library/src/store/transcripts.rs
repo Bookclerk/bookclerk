@@ -816,6 +816,66 @@ impl LibraryStore {
             .collect())
     }
 
+    /// The authors of the work `edition_id` is an edition of, by name in
+    /// the order they are credited: who an ebook made from the edition's
+    /// transcript is by.
+    ///
+    /// # Returns
+    ///
+    /// At most 32 names; empty for an unknown edition and for a work with
+    /// no author credited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn edition_authors(&self, edition_id: &str) -> Result<Vec<String>> {
+        let Some(edition) = editions::Entity::find_by_id(edition_id.to_owned())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(work_id) = expressions::Entity::find_by_id(edition.expression_id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|expression| expression.work_id)
+        else {
+            return Ok(Vec::new());
+        };
+        let credited: Vec<String> = credits::Entity::find()
+            .select_only()
+            .column(credits::Column::ContributorId)
+            .filter(credits::Column::TargetKind.eq("work"))
+            .filter(credits::Column::TargetId.eq(work_id.as_str()))
+            .filter(credits::Column::Role.eq("author"))
+            .order_by_asc(credits::Column::Position)
+            .order_by_asc(credits::Column::ContributorId)
+            .limit(MAX_NAMES_OF_A_KIND)
+            .into_column(credits::Column::ContributorId)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if credited.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = contributors::Entity::find()
+            .filter(contributors::Column::Id.is_in(credited.iter().cloned()))
+            .order_by_asc(contributors::Column::Id)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(credited
+            .iter()
+            .filter_map(|id| {
+                rows.iter()
+                    .find(|row| &row.id == id)
+                    .map(|row| row.name.clone())
+            })
+            .collect())
+    }
+
     /// The names a reading of `edition_id` is likely to say: its title,
     /// its work's title, the series the work is in, and the people
     /// credited on the edition, its recording and its work. A speech

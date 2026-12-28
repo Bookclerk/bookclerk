@@ -83,7 +83,10 @@ pub use endpoint::{
     SocketMessage, TlsProbe, UploadSource, CONNECT_PATH, ENROLL_OAUTH_PATH, ENROLL_PATH, INFO_PATH,
     MAX_UPLOAD_RESUMES,
 };
-pub use enroll::{check_join_ancestry, join_library, refuse_cycle, refuse_loop, JoinError};
+pub use enroll::{
+    check_join_ancestry, join_library, refuse_changed_library_key, refuse_cycle, refuse_loop,
+    JoinError,
+};
 pub use jobs::{
     AcquirePlan, GrantedCopy, HandedSecrets, HostJob, HostJobCtx, HostJobError, HostJobRunner,
     HostUpload, OfferCommit, OwnerCallError, WriteBackError, UNSUPPORTED,

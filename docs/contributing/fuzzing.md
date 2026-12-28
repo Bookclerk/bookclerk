@@ -35,6 +35,7 @@ boundary extends it.
 | `egress_bridge`              | The workerd egress gate (`bridge/egress.js`) every workerd guest's `fetch()` and `connect()` goes through, run in an embedded JavaScript engine against `EgressPolicy`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-workerd` bridge                                                                                                                                                                                                                                                                                                                                                                                  |
 | `plugin_manifest`            | `plugin.toml` parse, validation, derived egress and consent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-plugin-manifest`                                                                                                                                                                                                                                                                                                                                                                                 |
 | `setting_destination`        | Operator-entered values of network settings: the one destination each grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-manifest::derive_setting_destination`                                                                                                                                                                                                                                                                                                                                                     |
+| `media_address`              | The cover, picture and sample addresses a plugin's replies name, each held to the hosts that plugin was approved for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-manifest::MediaAddresses`                                                                                                                                                                                                                                                                                                                                                                 |
 | `cron_schedule`              | `[triggers] crons` parse and fire-time search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-manifest::CronSchedule`                                                                                                                                                                                                                                                                                                                                                                   |
 | `host_file_target`           | Where an operator points a requested host file instead (the consent form's "Read from" field), before the host judges the resolved path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-manifest::HostPath::parse_target`                                                                                                                                                                                                                                                                                                                                                         |
 | `genre_labels`               | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres`                                                                                                                                                                                                                                                                                                                                                    |
@@ -113,6 +114,7 @@ boundary extends it.
 | `socket_request`             | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, a timed heartbeat and its matchers (`Sockets.setHeartbeat`), and the `SocketMessage` the host delivers to a socket handler                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-abi::sockets`                                                                                                                                                                                                                                                                                                                                                                             |
 | `origin_request`             | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-plugin-abi::origin`                                                                                                                                                                                                                                                                                                                                                                              |
 | `sign_in_answer`             | The browser sign-in the host serves on the library's own origin: request targets and headers it forwards to a storefront, and the storefront's answer and the URLs it sends the browser to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-plugin-abi::sign_in`                                                                                                                                                                                                                                                                                                                                                                             |
+| `sign_in_visit`              | Who may open a page of a store sign-in the host serves: a browser request's method, target, cookies and the header fields that tell a page from its parts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-integrations::sign_in_visit`, `carries_page_cookie`, `opens_kept_answer`                                                                                                                                                                                                                                                                                                                         |
 | `socket_broker`              | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: automatic replies, timed heartbeats and their acknowledgements, deliveries, attachments, the per-instance limit and close reporting                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-workerd::socket_table`                                                                                                                                                                                                                                                                                                                                                                           |
 | `socket_route`               | A workerd plugin's `env.SOCKETS` calls on the granted reverse channel: the `POST /sockets/<op>` JSON body for `connect`, `send`, `close`, `attachment`, `heartbeat` and `list`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-workerd::granted_sockets`                                                                                                                                                                                                                                                                                                                                                                        |
 | `activity_route`             | A workerd plugin's `env.ACTIVITY` and `env.PATRONS` calls on the granted reverse channel: the `POST /activity/<op>` and `POST /patrons/<op>` JSON bodies, and the consent scope each one asks for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-workerd::granted_activity`                                                                                                                                                                                                                                                                                                                                                                       |
@@ -154,7 +156,8 @@ boundary extends it.
 | `clerk_authorization`        | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-node-proto::parse_clerk_authorization`                                                                                                                                                                                                                                                                                                                                                           |
 | `clerk_authorize`            | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem`                                                                                                                                                                                                                                                                                                                                          |
 | `clerk_token_request`        | A library card's token exchange, the body of `POST /api/clerk/v1/token` and its match against the code the library stored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-node-proto::parse_clerk_token_request`, `clerk_exchange_matches`                                                                                                                                                                                                                                                                                                                                 |
-| `branch_confirm_request`     | What a signed-in caller sends to let a branch in: the body of `POST /api/config/node-invites`, and the second factor that body and the one of `POST /api/auth/branch-consent` carry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-node-proto::parse_node_invite`, `parse_step_up`                                                                                                                                                                                                                                                                                                                                                  |
+| `node_enroll`                | What a library and a joining install send each other before either knows the other: the invite token, the bodies of `POST /api/node/v1/enroll` and `/enroll/oauth`, the library's `info`, and its signed answer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-node-proto::parse_invite_token`, `parse_invite_enroll`, `parse_branch_enroll`, `OwnerInfo`, `LibraryKey::verify_enroll_answer`                                                                                                                                                                                                                                                                                            |
+| `branch_confirm_request`     | What a signed-in caller sends to let a branch in: the bodies of `POST /api/config/node-invites` and `POST /api/config/branches/confirm`, and the second factor those and the one of `POST /api/auth/branch-consent` carry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-node-proto::parse_node_invite`, `parse_branch_confirm`, `parse_step_up`                                                                                                                                                                                                                                                                                                                                                  |
 | `patron_link_request`        | What a patron's browser sends a branch's patron link routes, the bodies of `POST /api/me/linked-libraries/start`, `/callback` (what the library put on the browser's address) and `/unlink`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-node-proto::parse_patron_link_library`, `parse_patron_link_callback`                                                                                                                                                                                                                                                                                                                             |
 | `clerk_token_answer`         | A library's answer to a clerk's token exchange, read on the clerk before it seals the library card and records the library                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-node-proto::parse_clerk_token_answer`                                                                                                                                                                                                                                                                                                                                                            |
 | `clerk_stores_answer`        | A library's answers to a clerk that connects store accounts: its stores, the person's accounts there, and the one-use path of a browser sign-in, which the clerk opens on the library's origin                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-node-proto::parse_clerk_stores`, `parse_clerk_sign_in_page`                                                                                                                                                                                                                                                                                                                                      |
@@ -327,6 +330,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   names exactly its port), and its scope agrees with an independent
   reading of the host. The shared oracle is
   `fuzz/oracles/setting_destination.rs`, replayed from
+  `bookclerk-plugin-manifest`.
+- **`media_address`**: leading `d:`, `t:` and `m:` lines are the naming
+  plugin's fetch, TCP and media hosts; the rest is the address. An accepted
+  address, read by hand rather than with a URL parser, is `https` with
+  nothing but a host name in its authority (no credentials, port, IP
+  literal or loopback name), an approved pattern covers that host label by
+  label, and checking it again gives it back unchanged. The shared oracle
+  is `fuzz/oracles/media_address.rs`, replayed from
   `bookclerk-plugin-manifest`.
 - **`egress_bridge`**: for a policy the host can emit (every pattern
   already normalized, every CIDR in its `network/prefix` form), each probe
@@ -1385,6 +1396,16 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   never a credential, the authority, forwarding or connection field. The
   shared oracle is `fuzz/oracles/sign_in_answer.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`sign_in_visit`**: the input is a request as lines: the method, the
+  target, then `name:value` header fields. Each request is settled as the
+  starter's and as somebody else's, against an independent restatement.
+  Without the sign-in's page cookie, somebody else's browser never gets an
+  answer that could be shown as a page: the request is refused, or, for a
+  form from an opaque origin, its answer is withheld. A withheld answer
+  opens for a `GET` of its own target with the cookie and for nothing
+  else. Only the starter's browser is given the cookie. The shared oracle
+  is `fuzz/oracles/sign_in_visit.rs`, replayed from
+  `bookclerk-integrations`.
 - **`socket_broker`**: the input is a script of operations on the broker's
   socket table (connect requests, handshake outcomes, frames and closes
   from the server, sends, attachments, heartbeats and closes from the
@@ -1621,12 +1642,26 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   against RFC 7636's example pair). The shared oracle is
   `fuzz/oracles/clerk_token_request.rs`, replayed from
   `bookclerk-node-proto`.
+- **`node_enroll`**: the first byte picks the input. An invite token (`t`)
+  is accepted exactly when it has the version tag, a link id, a secret, a
+  valid library key and at most one certificate pin, and it is written back
+  as the same text. The body that redeems an invite (`i`) or a sign-in
+  (`o`) parses exactly when it is one object with no key written twice at
+  any depth and only its own keys, each of its own type. A library's `info`
+  (`l`) is accepted only with a library key, spelled exactly as the text
+  spells it. A library's answer to a sign-in (anything else) verifies only
+  with the signature the library itself makes for that library, node,
+  connection type, sealed parts and node keys. No `Debug` text shows a
+  secret, a code or a verifier. The shared oracle is
+  `fuzz/oracles/node_enroll.rs`, replayed from `bookclerk-node-proto`.
 - **`branch_confirm_request`**: the first byte picks the body (`i` for an
-  invite, anything else for one second factor), checked against the body
+  invite, `c` for confirming a branch that already joined, anything else for
+  one second factor), checked against the body
   read as an untyped JSON value. Each must be one object in which no key is
   written twice at any depth. An invite has no keys besides `user_id` and
   `ttl_secs` (whole numbers or `null`), `label` (a string) and `step_up` (a
-  second factor or `null`). A second factor is `method` `totp` with exactly
+  second factor or `null`). A confirmation has `node_id`, a string, and at
+  most `step_up` besides. A second factor is `method` `totp` with exactly
   `code`, a string, or `method` `passkey` with exactly `challenge_id`, a
   string, and `credential`, an object WebAuthn's own type reads. The parsed
   values equal the ones written, and the second factor's `Debug` text shows
@@ -2115,7 +2150,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   it is embedded in are in order, apart and inside what was listened to,
   their pieces are never empty nor over 1,600 characters (the limit the
   oracle asks for), and together
-  they hold all of the text in order. The oracle is
+  they hold all of the text in order. The captions it is shown as are in
+  order, never overlap and are never of no length, each of one or two
+  lines, every word in exactly one of them, and the WebVTT file holds a
+  timing line and the text for each with no markup in it. The ebook it
+  is written as, with and without chapters, has every word in exactly
+  one paragraph and in order, no empty paragraph, no control character,
+  and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once
@@ -3189,6 +3230,24 @@ The tests and corpora live in `tools/catalog/` (see the
     seconds of what the hashes span; subjects in one spelling. A body
     yields one entry per offer it lists, a bad offer is refused in its
     place, and bodies built only from valid values are accepted whole.
+- **Edition claims** (`parseClaimRequest` in `edition-claim.ts`). It reads
+  what a plugin says its stores say, which is published to every library
+  once two agree.
+  - Test and corpus: `edition-claim.fuzz.test.ts`, `corpus/edition_claim/`.
+  - Oracle: an independent reading of the format's limits. Every accepted
+    claim has a source of a public form, one to eight identifiers that are
+    fixed points of normalization with the leading one first, and only known
+    facts within their bounds, and its stored text reads back the same. A
+    bad claim is refused in its place, and bodies built only from valid
+    values are accepted whole.
+- **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
+  reads `contributed/manifest.json`, which the claim fold writes and the
+  fold and every lookup read back from the bucket.
+  - Test and corpus: `claim-manifest.fuzz.test.ts`,
+    `corpus/claim_manifest/`.
+  - Oracle: an independent reading. Every file has a path of its set and
+    shard and a positive size, shards rise without repeats, and what is
+    accepted is written back to a manifest that reads the same.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
@@ -3233,10 +3292,11 @@ The tests and corpora live in `tools/catalog/` (see the
     with rising digests and 1 to 256 subjects, and postings whose hashes
     do not fall and stay inside the shard, of prints the layer has.
 - **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
-  of a published fingerprint file. The Parquet library's own decoder
-  trusts the lengths in a stream, and a damaged one keeps it looping for
-  seconds, so the fingerprint readers use this one, whose work is bounded
-  by the page's two sizes.
+  of a published Parquet file (fingerprints, the identifier index, names,
+  records and vectors). The Parquet library's own decoder trusts the
+  lengths in a stream, and a damaged one keeps it looping for seconds, so
+  every reader uses this one, whose work is bounded by the page's two
+  sizes (`parquet-pages.test.ts` holds each reader to it).
   - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
     the test compresses with the Parquet writer's compressor).
   - Oracle: the seeds decode to their plain bytes. A damaged stream is
@@ -3701,16 +3761,14 @@ The tests and corpora live in `tools/link/` (see the
   - Corpus: `corpus/registration/`.
   - Oracle: an independent reading of the JSON. A body is accepted exactly
     when it has only the known keys, a known provider, a 43-character
-    challenge, distinct scopes from the provider's list, and either a
-    return URL the URL oracle accepts (redirect mode) or a 97-byte
-    uncompressed P-384 point (pickup mode).
-- **Return URL** (`parseReturnUrl` in `requests.ts`). It decides where a
-  browser is sent with a code.
-  - Corpus: `corpus/return_url/`.
-  - Oracle: a character-level reading of the URL, independent of `URL`.
-    It is accepted exactly when it is already canonical, has no query,
-    fragment or credentials, its path holds the sign-in route, and it is
-    `https`, or `http` to a host the private-address oracle accepts.
+    challenge, distinct scopes from the provider's list and a 97-byte
+    uncompressed P-384 point.
+- **Finish code** (`parsePickupRequest` in `requests.ts`). It reads the
+  code a library presents to `POST /v1/sessions/<id>/pickup`.
+  - Corpus: `corpus/pickup/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it is short enough and its only key is a code of eight letters of
+    the code alphabet.
 - **Callback** (`parseCallback` in `requests.ts`). It reads the query the
   provider sends to `/v1/hardcover`.
   - Corpus: `corpus/callback/`.
@@ -4329,17 +4387,18 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   per role, lists stay within their caps, and every string is non-empty,
   trimmed, well-formed UTF-16 and within its cap. Groups pass the host's
   own `editions` checks and name no work identifier.
-- **Hardcover sign-in** (`parseRelaySession`, `parseCallbackTarget`,
-  `parsePickupMessage`, `parseTokenReply`, `decodeCredentials` and
-  `parseMe` in
+- **Hardcover sign-in** (`parseRelaySession`, `parseFinishForm`,
+  `parsePickupReply`, `parsePickupMessage`, `parseTokenReply`,
+  `decodeCredentials` and `parseMe` in
   `crates/bookclerk-plugins/optional/metadata-hardcover/src/signin.ts`).
-  Corpora `fuzz/relay_session/`, `fuzz/callback_target/`,
-  `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
+  Corpora `fuzz/relay_session/`, `fuzz/finish_form/`,
+  `fuzz/pickup_reply/`, `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
   `fuzz/me_response/`. Oracle: an accepted relay session repeats the body,
   its `state` is its session id, and its start and pickup URLs are on
-  `link.bookclerk.app`; an accepted callback is this session's callback
-  path with its `state`, and a code names `https://api.hardcover.app` as
-  issuer (in the query or the opened pickup); an accepted token reply is a
+  `link.bookclerk.app`; an accepted finish form holds one code of the
+  relay's alphabet, however it was spaced or cased; a pickup reply is read
+  by its status, and its sealed message or tries left repeat the body; an
+  opened pickup names `https://api.hardcover.app` as issuer; an accepted token reply is a
   `Bearer` token with a positive lifetime of at most a year and keeps the
   old refresh token only when none was sent; an accepted credential blob
   is version 1, repeats its fields and survives a round trip; and an
@@ -4419,6 +4478,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
   catalog sent when it is a known one and `refused` when it is not, so a
   malformed answer never asks for an upload.
+- **Claim answers** (`parseClaimAnswers` in `src/intake.ts`). Corpus
+  `fuzz/claim_answer/`. Oracle: one answer per claim, each the word the
+  catalog sent when it is a known one and `refused` when it is not.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4436,7 +4498,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
 `corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
-guest's contributions against the Worker's intake.
+guest's contributions against the Worker's intake, and makes claims of
+altered store listings: whatever a store wrote, the Worker's parser must
+accept the claim and read the same facts.
 
 ### Audiobookshelf guest
 

@@ -761,6 +761,24 @@ async fn the_names_a_reading_says_are_read_in_order() {
 }
 
 #[tokio::test]
+async fn an_edition_is_by_the_authors_of_its_work() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let emma = edition(&store, "Emma").await;
+        assert_eq!(
+            store.edition_authors(&emma).await.unwrap(),
+            vec!["Jane Austen".to_owned()],
+            "{profile:?}: the narrator is not an author"
+        );
+        assert!(store
+            .edition_authors("no-such-edition")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[tokio::test]
 async fn malformed_transcripts_are_refused() {
     let store = memory(Profile::FirstParty).await.into_store();
     let emma = edition(&store, "Emma").await;

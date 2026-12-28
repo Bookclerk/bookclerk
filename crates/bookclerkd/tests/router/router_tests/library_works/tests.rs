@@ -11,6 +11,16 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, author: &str) -> 
     book.authors = Some(author.into());
     let saved = library.upsert_book(&book).await.expect("book");
     library
+        .mark_holdings_seen(
+            "audible",
+            "acct",
+            "scan",
+            &[asin.to_owned()],
+            bookclerk_library::ScanReporter::Library,
+        )
+        .await
+        .expect("seen by the library's scan");
+    library
         .work_of_holding(&saved.holding_id)
         .await
         .expect("work read")

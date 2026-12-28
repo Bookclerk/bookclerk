@@ -296,6 +296,7 @@ export const NAV: NavSpec[] = [
       "adr/storefront-feeds",
       "adr/global-catalog",
       "adr/person-state",
+      "adr/sign-ins-finish-where-they-started",
       "adr/sign-in-relay",
       "adr/discord-bot",
     ],

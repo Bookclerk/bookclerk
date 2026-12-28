@@ -7985,6 +7985,7 @@ test_visible_mod! {
     mod patron_activity_lists;
     mod plugin_fingerprints;
     mod plugin_library;
+    mod plugin_listings;
     mod patron_links;
     mod patron_places;
     mod patron_reviews;
@@ -8010,6 +8011,7 @@ test_visible_mod! {
     mod scan_state;
     mod series_books;
     mod series_siblings;
+    mod sign_in_throttle;
     mod storage_scan;
     mod store_entities;
     mod stats_request;
@@ -8091,7 +8093,7 @@ pub use follow_request::{
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
-pub use holdings::{HoldingSelection, NodeHoldingSelection};
+pub use holdings::{HoldingSelection, NodeHoldingSelection, ScanReporter};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
