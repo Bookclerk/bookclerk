@@ -30,7 +30,26 @@ const FRESH_ALONE: Duration = Duration::hours(1);
 
 /// How much older than the listing's own price a member price may be. A
 /// store states both at once, so an older one is a price it stopped giving.
-const MEMBER_PRICE_LAG: Duration = Duration::hours(1);
+/// The minute is for a wish, whose two prices come from two lookups made
+/// together.
+const MEMBER_PRICE_LAG: Duration = Duration::minutes(1);
+
+/// The member price of `listing`, unless a newer quote left it out.
+fn member_offer(listing: &PricedListingRow) -> Option<&ListingOffer> {
+    let everyone = listing.offer(OfferAudience::NonMember);
+    listing.offer(OfferAudience::Member).filter(|member| {
+        everyone.is_none_or(|offer| member.observed_at + MEMBER_PRICE_LAG >= offer.observed_at)
+    })
+}
+
+/// What someone pays for `listing` by its stored offers: with `as_member`
+/// the member price where there is one, else everyone's.
+pub(crate) fn price_paid(listing: &PricedListingRow, as_member: bool) -> Option<i64> {
+    member_offer(listing)
+        .filter(|_| as_member)
+        .and_then(|member| member.price_cents)
+        .or_else(|| listing.offer(OfferAudience::NonMember)?.price_cents)
+}
 
 /// How long a stored price answers for a store in a lookup of `cards` cards.
 pub(crate) fn fresh_for(cards: usize) -> Duration {
@@ -128,9 +147,7 @@ fn hint_of_listing(
     let offer = listing
         .offer(OfferAudience::NonMember)
         .filter(|offer| is_current(offer, OFFER_MAX_AGE, now))?;
-    let member = listing
-        .offer(OfferAudience::Member)
-        .filter(|member| member.observed_at + MEMBER_PRICE_LAG >= offer.observed_at);
+    let member = member_offer(listing);
     let url = listing.url.clone().or_else(|| {
         seed_purchase_hint(source, &listing.product_id, None, &listing.marketplace)
             .and_then(|seed| seed.url)
@@ -261,20 +278,24 @@ impl StoredPrices {
     ///
     /// The product the card itself names at that store is the only one that
     /// counts, as it is the one the store would be asked about. For a card
-    /// that names none there, it is the store's cheapest listing of the same
-    /// recording.
+    /// that names none there, it is the listing of the same recording that is
+    /// cheapest for the caller, who pays member prices with `as_member`.
     pub(crate) fn price_of(
         &self,
         index: usize,
         source: &str,
         plugin_key: &str,
+        as_member: bool,
         fresh_for: Duration,
         now: DateTime<Utc>,
     ) -> Option<StoredPrice> {
-        let hint = self
+        let (_, hint) = self
             .listings_at(index, plugin_key)
-            .filter_map(|row| hint_of_listing(source, row, now))
-            .min_by_key(|hint| (hint.price_cents.is_none(), hint.price_cents))?;
+            .filter_map(|row| Some((row, hint_of_listing(source, row, now)?)))
+            .min_by_key(|(row, _)| {
+                let price = price_paid(row, as_member);
+                (price.is_none(), price)
+            })?;
         let fresh = hint.priced_at.is_some_and(|at| at + fresh_for > now);
         Some(StoredPrice { hint, fresh })
     }
@@ -344,7 +365,7 @@ mod tests {
         let now = Utc::now();
         let at = |hours: i64, fresh_for: Duration| {
             stored(vec![listing("1", hours, now)], &["1"])
-                .price_of(0, "libro", "libro-key", fresh_for, now)
+                .price_of(0, "libro", "libro-key", true, fresh_for, now)
                 .map(|price| price.fresh)
         };
         assert_eq!(at(0, fresh_for(1)), Some(true));
@@ -358,7 +379,7 @@ mod tests {
     fn a_stored_hint_carries_both_prices_and_the_terms() {
         let now = Utc::now();
         let price = stored(vec![listing("9780441172719", 0, now)], &[])
-            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
             .unwrap();
         let hint = price.hint;
         assert_eq!(hint.list_price_cents, Some(500));
@@ -394,12 +415,12 @@ mod tests {
         let mut ended = listing("1", 1, now);
         ended.offers[0].terms.sale_ends_at = Some(now - Duration::minutes(1));
         assert!(stored(vec![ended], &[])
-            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
             .is_none());
         let mut left = listing("1", 0, now);
-        left.offers[1].observed_at = now - Duration::hours(3);
+        left.offers[1].observed_at = now - Duration::minutes(30);
         let hint = stored(vec![left], &[])
-            .price_of(0, "libro", "libro-key", fresh_for(1), now)
+            .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
             .unwrap()
             .hint;
         assert_eq!(hint.member_price_cents, None);
@@ -415,15 +436,35 @@ mod tests {
         let rows = vec![listing("1", 0, now), cheap];
         let product = |own: &[&str]| {
             stored(rows.clone(), own)
-                .price_of(0, "libro", "libro-key", fresh_for(1), now)
+                .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
                 .map(|price| price.hint.product_id)
         };
         assert_eq!(product(&["1"]).as_deref(), Some("1"));
         assert_eq!(product(&[]).as_deref(), Some("2"), "the cheapest");
         assert_eq!(product(&["3"]), None);
         assert!(stored(rows.clone(), &[])
-            .price_of(0, "chirp", "chirp-key", fresh_for(1), now)
+            .price_of(0, "chirp", "chirp-key", true, fresh_for(1), now)
             .is_none());
+    }
+
+    /// A price only members pay doesn't make a listing the cheapest for
+    /// someone without an account.
+    #[test]
+    fn the_cheapest_listing_is_the_callers() {
+        let now = Utc::now();
+        let priced = |product: &str, everyone: i64, member: i64| {
+            let mut row = listing(product, 0, now);
+            row.offers[0].price_cents = Some(everyone);
+            row.offers[1].price_cents = Some(member);
+            row
+        };
+        let stored = stored(vec![priced("a", 2_000, 500), priced("b", 1_000, 800)], &[]);
+        let product = |as_member| {
+            let price = stored.price_of(0, "libro", "libro-key", as_member, fresh_for(1), now);
+            price.map(|price| price.hint.product_id)
+        };
+        assert_eq!(product(true).as_deref(), Some("a"));
+        assert_eq!(product(false).as_deref(), Some("b"));
     }
 
     #[test]

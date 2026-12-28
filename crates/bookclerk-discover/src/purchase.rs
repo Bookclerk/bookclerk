@@ -941,6 +941,11 @@ pub async fn resolve_purchase_hints_batch(
         deadline,
         additions: std::sync::atomic::AtomicUsize::new(0),
     });
+    // The stores each card's caller has an account at.
+    let members: Vec<_> = queries
+        .iter()
+        .map(|query| preferred_source_set(&query.preferred_sources))
+        .collect();
     let mut set: tokio::task::JoinSet<Vec<CardAnswer>> = tokio::task::JoinSet::new();
     for source in registry.all() {
         let id = source.id().to_string();
@@ -956,7 +961,9 @@ pub async fn resolve_purchase_hints_batch(
                     }
                 }
                 None => {
-                    let price = stored.price_of(i, &id, source.plugin_key(), fresh_for, now);
+                    let as_member = source_is_preferred(&id, &members[i]);
+                    let key_of_store = source.plugin_key();
+                    let price = stored.price_of(i, &id, key_of_store, as_member, fresh_for, now);
                     has_answer |= price.is_some();
                     match price {
                         Some(price) if price.fresh => {

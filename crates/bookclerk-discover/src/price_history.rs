@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::purchase::{
     preferred_source_set, query_region, source_is_preferred, stored_card, PurchaseHintsQuery,
 };
-use crate::stored_prices::StoredPrices;
+use crate::stored_prices::{price_paid, StoredPrices};
 
 /// What a title cost at the stores since the library first saw a price.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -144,7 +144,7 @@ fn periods(stretches: &[PriceStretch]) -> Option<(String, Vec<PricePeriod>)> {
 /// No store is asked.
 ///
 /// Per store it is the listing the card names there, else the one of the
-/// same recording that is cheapest now. The prices are the ones the caller
+/// same recording that is cheapest for the caller. The prices are the ones the caller
 /// pays: with an account at the store a member's while it had one, else
 /// everyone's. Prices a lookup is still writing are waited for.
 ///
@@ -166,10 +166,7 @@ pub async fn price_history(
     let region = query_region(query);
     let card = stored_card(registry, query, &region);
     let stored = StoredPrices::read(library, vec![(0, card)]).await?;
-    let price = |row: &PricedListingRow| {
-        let offer = row.offer(OfferAudience::NonMember)?;
-        offer.price_cents
-    };
+    let preferred = preferred_source_set(&query.preferred_sources);
     let sources = registry.all();
     let mut seen = std::collections::BTreeSet::new();
     let listings: Vec<(&str, &PricedListingRow)> = sources
@@ -177,9 +174,13 @@ pub async fn price_history(
         // Two instances of one store share its listings.
         .filter(|source| seen.insert(source.plugin_key().to_string()))
         .filter_map(|source| {
+            let as_member = source_is_preferred(source.id(), &preferred);
             let row = stored
                 .listings_at(0, source.plugin_key())
-                .min_by_key(|row| (price(row).is_none(), price(row)))?;
+                .min_by_key(|row| {
+                    let price = price_paid(row, as_member);
+                    (price.is_none(), price)
+                })?;
             Some((source.id(), row))
         })
         .collect();
@@ -188,7 +189,6 @@ pub async fn price_history(
         .map(|(_, row)| row.listing_id.clone())
         .collect();
     let history = library.price_history(&ids).await?;
-    let preferred = preferred_source_set(&query.preferred_sources);
     let stores = listings
         .into_iter()
         .filter_map(|(source, row)| {
