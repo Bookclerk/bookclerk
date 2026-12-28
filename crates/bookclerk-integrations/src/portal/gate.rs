@@ -37,13 +37,16 @@ pub enum AttemptOutcome {
     NotChecked,
 }
 
-/// Why [`SignInGate::is_library_login`] could not tell.
+/// Why a [`SignInGate`] did not let an attempt through, or did not check a
+/// password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginCheckRefused {
-    /// This person sent too many passwords; how long to wait.
+pub enum GateRefusal {
+    /// There were too many refusals, or too many passwords to check; how long
+    /// to wait.
     TooMany(Duration),
-    /// A fault kept the password from being checked.
-    Failed,
+    /// The attempt could not be counted, or a fault kept the password from
+    /// being checked.
+    Unavailable,
 }
 
 /// Holds back repeated attempts to sign in; the daemon's sign-in throttle.
@@ -63,13 +66,12 @@ pub trait SignInGate: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns how long to wait when there were too many refusals; the
-    /// attempt must not be checked then.
+    /// Returns why the attempt must not be checked.
     async fn begin(
         &self,
         request: &Parts,
         attempt: PortalAttempt<'_>,
-    ) -> Result<Box<dyn CountedAttempt>, Duration>;
+    ) -> Result<Box<dyn CountedAttempt>, GateRefusal>;
 
     /// Whether a password typed into a store's sign-in form is one of the
     /// library's own: a browser may have filled in the login it saved for
@@ -86,14 +88,14 @@ pub trait SignInGate: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LoginCheckRefused`] when it was not checked; the password must not
+    /// [`GateRefusal`] when it was not checked; the password must not
     /// be handed on then.
     async fn is_library_login(
         &self,
         identity_id: i64,
         username: Option<&str>,
         password: &str,
-    ) -> Result<bool, LoginCheckRefused>;
+    ) -> Result<bool, GateRefusal>;
 }
 
 /// An attempt [`SignInGate::begin`] let through. Dropped unsettled, it stays

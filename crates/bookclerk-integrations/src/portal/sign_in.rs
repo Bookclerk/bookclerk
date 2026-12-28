@@ -61,7 +61,7 @@ use bookclerk_plugin_abi::{
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
-use super::gate::LoginCheckRefused;
+use super::gate::GateRefusal;
 use super::routes::{require_identity, PortalState};
 use super::sign_in_visit::{
     carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission, SignInVisit,
@@ -731,7 +731,7 @@ async fn refuse_library_login(
                  and enter your store account, or use the button below the form if both have \
                  the same password.",
             ),
-            Err(LoginCheckRefused::TooMany(wait)) => {
+            Err(GateRefusal::TooMany(wait)) => {
                 let mut response = page(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many tries",
@@ -743,7 +743,7 @@ async fn refuse_library_login(
                 );
                 response
             }
-            Err(LoginCheckRefused::Failed) => page(
+            Err(GateRefusal::Unavailable) => page(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Bookclerk is busy",
                 "Go back and try again in a moment.",

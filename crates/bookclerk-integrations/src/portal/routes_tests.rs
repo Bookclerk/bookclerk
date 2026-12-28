@@ -2162,7 +2162,8 @@ impl crate::portal::SignInGate for OpenGate {
         &self,
         _request: &axum::http::request::Parts,
         _attempt: crate::portal::PortalAttempt<'_>,
-    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, std::time::Duration> {
+    ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, crate::portal::GateRefusal>
+    {
         Ok(Box::new(Self))
     }
 
@@ -2171,14 +2172,12 @@ impl crate::portal::SignInGate for OpenGate {
         _identity_id: i64,
         username: Option<&str>,
         password: &str,
-    ) -> std::result::Result<bool, crate::portal::LoginCheckRefused> {
-        use crate::portal::LoginCheckRefused;
+    ) -> std::result::Result<bool, crate::portal::GateRefusal> {
+        use crate::portal::GateRefusal;
         match password {
             "ours" => Ok(username == Some("me")),
-            "often" => Err(LoginCheckRefused::TooMany(std::time::Duration::from_secs(
-                9,
-            ))),
-            "fault" => Err(LoginCheckRefused::Failed),
+            "often" => Err(GateRefusal::TooMany(std::time::Duration::from_secs(9))),
+            "fault" => Err(GateRefusal::Unavailable),
             _ => Ok(false),
         }
     }

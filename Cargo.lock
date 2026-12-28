@@ -3047,6 +3047,7 @@ dependencies = [
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-cover",
+ "bookclerk-db-testkit-store",
  "bookclerk-discover",
  "bookclerk-integrations",
  "bookclerk-library",
