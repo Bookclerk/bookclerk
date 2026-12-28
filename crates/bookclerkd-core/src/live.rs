@@ -329,6 +329,10 @@ fn marks_of(revisions: Option<&LiveRevisions>, topics: &BTreeSet<LiveTopic>) -> 
         .collect()
 }
 
+/// Longest an answer waits for its [`MARKS_HEADER`]: they save a page some
+/// reads and are not worth holding up the session check for.
+const MARKS_BUDGET: Duration = Duration::from_secs(1);
+
 /// The [`MARKS_HEADER`] value for the caller behind `headers`: the marks of
 /// the topics its live socket would report.
 ///
@@ -340,8 +344,17 @@ fn marks_of(revisions: Option<&LiveRevisions>, topics: &BTreeSet<LiveTopic>) -> 
 /// # Returns
 ///
 /// `None` when the caller is not signed in or the revisions could not be
-/// read; the page then refreshes everything at `hello`.
+/// read within a second; the page then refreshes everything at
+/// `hello`.
 pub async fn marks_header(state: &AppState, headers: &HeaderMap) -> Option<header::HeaderValue> {
+    tokio::time::timeout(MARKS_BUDGET, read_marks_header(state, headers))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// [`marks_header`] without its time limit.
+async fn read_marks_header(state: &AppState, headers: &HeaderMap) -> Option<header::HeaderValue> {
     let caller = resolve_user_caller(state, headers, LIVE_PATH).await.ok()?;
     let topics = topics_for(state, caller).await?;
     let revisions = read_revisions(state).await?;

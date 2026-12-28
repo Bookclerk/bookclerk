@@ -166,6 +166,8 @@ export class LiveClient {
   private current: LiveState = "idle";
   /** What the page knew before its panels read; spent on the first hello. */
   private known: LiveMarks | null = null;
+  /** Topics the first hello left alone because the panels had read them. */
+  private spared: LiveTopic[] = [];
   /** Whether a panel has ever listened here. */
   private listened = false;
 
@@ -196,6 +198,20 @@ export class LiveClient {
    */
   knownBefore(marks: LiveMarks) {
     if (!this.listened) this.known = marks;
+  }
+
+  /**
+   * Notes that a read of the library failed. The first hello leaves alone
+   * what did not change, on the ground that the panels have just read it; the
+   * panel behind this read did not. Panels are then refreshed as if the
+   * daemon had sent no marks: at the first hello, or now when it has passed.
+   * That happens once, so a server that keeps failing is not asked in a loop.
+   */
+  readFailed() {
+    this.known = null;
+    const spared = this.spared;
+    this.spared = [];
+    if (spared.length > 0) this.dispatch(spared);
   }
 
   /**
@@ -266,12 +282,12 @@ export class LiveClient {
         // tell what did not change since before the panels read.
         const known = this.known;
         this.known = null;
-        this.dispatch(
-          frame.topics.filter((topic) => {
-            const before = known?.get(topic);
-            return before === undefined || before !== frame.marks.get(topic);
-          }),
-        );
+        const same = (topic: LiveTopic) => {
+          const before = known?.get(topic);
+          return before !== undefined && before === frame.marks.get(topic);
+        };
+        this.spared = frame.topics.filter(same);
+        this.dispatch(frame.topics.filter((topic) => !same(topic)));
         return;
       }
       this.dispatch(frame.topics);
@@ -338,6 +354,14 @@ export function liveClient(): LiveClient {
     random: Math.random,
   });
   return shared;
+}
+
+/**
+ * Tells the page's client that a read failed ({@link LiveClient.readFailed});
+ * nothing when no panel has asked for one yet.
+ */
+export function noteReadFailed() {
+  shared?.readFailed();
 }
 
 /** How {@link watchLive} refreshes. */

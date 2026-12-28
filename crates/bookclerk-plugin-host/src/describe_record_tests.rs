@@ -7,6 +7,7 @@ fn record(dir: &Path, stamp: &str) -> DescribeRecord {
     DescribeRecord {
         path: dir.join(RECORD_DIR).join("one.json"),
         stamp: stamp.to_string(),
+        settled: true,
     }
 }
 
@@ -60,6 +61,38 @@ async fn a_damaged_record_is_a_miss_and_is_replaced() {
     assert_eq!(kept.read().await, None);
     kept.keep(&describe("Shop")).await;
     assert_eq!(kept.read().await, Some(describe("Shop")));
+}
+
+#[tokio::test]
+async fn an_install_changed_this_second_is_not_recorded() {
+    let now = UNIX_EPOCH + std::time::Duration::from_millis(90_500);
+    assert!(settled(89, now));
+    assert!(!settled(90, now), "a rebuild could still look the same");
+    assert!(!settled(91, now));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut fresh = record(dir.path(), "a");
+    fresh.settled = false;
+    fresh.keep(&describe("Shop")).await;
+    assert_eq!(fresh.read().await, None);
+}
+
+#[test]
+fn the_stamp_tells_two_folders_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp_of = |digest: &str| {
+        let root = dir.path().join(digest);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("plugin.toml"), "id = \"shop\"").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("plugin.toml"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        install(&root)
+    };
+    assert_ne!(stamp_of("aa"), stamp_of("bb"));
 }
 
 #[test]

@@ -312,10 +312,13 @@ async fn a_batch_whose_lease_reply_is_lost_is_still_answered() {
         publish(store, "holding_added", "", &format!("r{n}")).await;
     }
     dispatch(store).await;
-    library.aim_faults_at(Some("live."));
     library.lose_next_replies(1);
     let batch = lease(store, "lossy", None, 64).await;
-    library.aim_faults_at(None);
+    assert_eq!(
+        library.replies_left_to_lose(),
+        0,
+        "the lease lost its reply"
+    );
     assert_eq!(batch.len(), 3);
     assert!(batch.iter().all(|d| d.lease_generation == 1));
 }

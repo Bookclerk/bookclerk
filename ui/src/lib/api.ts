@@ -5,7 +5,8 @@ import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lo
 import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
-import { LIVE_MARKS_HEADER, liveClient, parseLiveMarks } from "@/lib/live";
+import { LIVE_MARKS_HEADER, liveClient, noteReadFailed, parseLiveMarks } from "@/lib/live";
+import { liveFetch as fetch } from "@/lib/liveFetch";
 import { languageName } from "@/lib/recording";
 
 /**
@@ -1036,6 +1037,7 @@ export async function fetchWithTimeout(
     return await fetch(input, { ...init, signal: controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
+      if ((init?.method ?? "GET") === "GET") noteReadFailed();
       throw new ApiError(504, `${label} timed out`);
     }
     throw err;

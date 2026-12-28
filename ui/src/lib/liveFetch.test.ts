@@ -1,0 +1,51 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { noteReadFailed } from "@/lib/live";
+import { liveFetch } from "@/lib/liveFetch";
+
+vi.mock("@/lib/live", () => ({ noteReadFailed: vi.fn() }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+// Answers the next requests with `answer` and watches for reports.
+function stub(answer: () => Promise<Response>) {
+  vi.stubGlobal("fetch", vi.fn(answer));
+  return vi.mocked(noteReadFailed).mockClear();
+}
+
+describe("liveFetch", () => {
+  it("reports a read the server could not answer", async () => {
+    const failed = stub(async () => new Response("", { status: 503 }));
+    expect((await liveFetch("/api/library/works")).status).toBe(503);
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a read that got no answer", async () => {
+    const failed = stub(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(liveFetch("/api/library/works")).rejects.toThrow("Failed to fetch");
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports no answered, refused, written or given-up request", async () => {
+    const ok = stub(async () => new Response("{}"));
+    await liveFetch("/api/library/works");
+    expect(ok).not.toHaveBeenCalled();
+
+    const refused = stub(async () => new Response("", { status: 404 }));
+    await liveFetch("/api/library/works/none");
+    expect(refused).not.toHaveBeenCalled();
+
+    const written = stub(async () => new Response("", { status: 500 }));
+    await liveFetch("/api/jobs", { method: "POST" });
+    expect(written).not.toHaveBeenCalled();
+
+    const gaveUp = stub(async () => {
+      throw new DOMException("aborted", "AbortError");
+    });
+    await expect(liveFetch("/api/library/works")).rejects.toThrow("aborted");
+    expect(gaveUp).not.toHaveBeenCalled();
+  });
+});

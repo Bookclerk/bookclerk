@@ -164,6 +164,34 @@ describe("LiveClient", () => {
     expect(heard).toHaveBeenCalledTimes(1);
   });
 
+  it("reads again what the first hello spared when a panel's read failed", () => {
+    const { client, last } = harness();
+    client.knownBefore(parseLiveMarks("jobs=4.a,nodes=2.a"));
+    const heard = vi.fn();
+    client.subscribe(["jobs", "nodes"], heard);
+    const marks = { jobs: "4.a", nodes: "3.a" };
+    last().send({ v: 1, type: "hello", topics: ["jobs", "nodes"], marks });
+    expect(heard).toHaveBeenLastCalledWith(["nodes"]);
+
+    client.readFailed();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(heard).toHaveBeenLastCalledWith(["jobs"]);
+    // The read again may fail too: that asks for nothing more.
+    client.readFailed();
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("spares nothing at the first hello after a panel's read failed", () => {
+    const { client, last } = harness();
+    client.knownBefore(parseLiveMarks("jobs=4.a"));
+    const heard = vi.fn();
+    client.subscribe(["jobs"], heard);
+    client.readFailed();
+    expect(heard).not.toHaveBeenCalled();
+    last().send({ v: 1, type: "hello", topics: ["jobs"], marks: { jobs: "4.a" } });
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
   it("reads no marks from an answer without them", () => {
     expect(parseLiveMarks(null).size).toBe(0);
   });

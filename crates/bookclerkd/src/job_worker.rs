@@ -729,6 +729,15 @@ async fn run_fenced_job(
     }
 }
 
+/// Whether a job of `kind` that `trigger` queued steps aside while a page
+/// loads: upkeep does, but not a transcript someone asked for, which gives
+/// way to nothing else either.
+fn gives_way(kind: bookclerk_library::JobKind, trigger: bookclerk_library::JobTrigger) -> bool {
+    let asked = kind == bookclerk_library::JobKind::Transcribe
+        && trigger == bookclerk_library::JobTrigger::Api;
+    kind.is_background() && !asked
+}
+
 /// Decodes the versioned command and runs it on the in-process transport.
 async fn execute_claimed(
     state: Arc<AppState>,
@@ -743,7 +752,7 @@ async fn execute_claimed(
     let run = transport.execute(cmd, ctx);
     // Upkeep steps aside for page loads on a small server. The lease
     // heartbeat runs outside this, so a job that waits keeps its claim.
-    if job.kind.is_background() {
+    if gives_way(job.kind, job.payload.trigger) {
         bookclerk_config::foreground::background(run).await
     } else {
         run.await
@@ -801,6 +810,16 @@ mod tests {
             let fresh = traceparent_of(&job_span(&job(None))).expect("traced");
             assert_ne!(fresh.trace_id_hex(), queued.trace_id_hex());
         });
+    }
+
+    #[test]
+    fn only_a_transcript_someone_asked_for_does_not_give_way() {
+        use bookclerk_library::{JobKind, JobTrigger};
+
+        assert!(gives_way(JobKind::Transcribe, JobTrigger::Scheduler));
+        assert!(!gives_way(JobKind::Transcribe, JobTrigger::Api));
+        assert!(gives_way(JobKind::DiscoverFeed, JobTrigger::Api));
+        assert!(!gives_way(JobKind::Scan, JobTrigger::Scheduler));
     }
 
     #[test]

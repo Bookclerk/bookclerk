@@ -1223,7 +1223,8 @@ library would otherwise compete with every request for the only one.
   ready. A streamed body and an open socket are not counted.
 - The worker runs a job whose `JobKind::is_background()` is true as
   background work. Scans, downloads, uploads and mail are not background
-  work: someone asked for them.
+  work: someone asked for them. Neither is a `transcribe` job someone asked
+  for; only a scheduled walk gives way.
 - Background work waits before each unit until no request is being answered.
   A unit is one database request (at most 100 ms of waiting), one batch of
   texts for the embedding model (at most 1 second) or one stretch of speech

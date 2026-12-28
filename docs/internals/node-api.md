@@ -119,8 +119,11 @@ one after every change. `GET /api/auth/me`, which the web UI waits for
 before it shows a page, carries the same marks in its
 `bookclerk-live-marks` header. All of the page's panels read after that
 answer, so when the socket opens they read again only for topics whose mark
-moved in between. Without marks, and when a lost socket comes back, every
-panel reads again: a change in the gap is not announced otherwise.
+moved in between. Without marks (the header is left out when the library
+takes more than a second to say where the topics stand), and when a lost
+socket comes back, every panel reads again: a change in the gap is not
+announced otherwise. When one of the page's first reads fails, the topics
+the socket's opening left alone are read again once.
 
 A panel reads again after a change at the pace the server answers
 (`paced` in `ui/src/lib/live.ts`): one read at a time, then a rest of four

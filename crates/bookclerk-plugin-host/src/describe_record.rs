@@ -19,7 +19,7 @@
 //! cache root. Losing it costs one plugin start.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bookclerk_config::Config;
 use bookclerk_plugin_abi::PluginDescribe;
@@ -58,6 +58,8 @@ pub(crate) struct DescribeRecord {
     path: PathBuf,
     /// Digest of the install, host build, configuration and grant.
     stamp: String,
+    /// Whether an answer given now may be kept ([`settled`]).
+    settled: bool,
 }
 
 impl DescribeRecord {
@@ -95,12 +97,13 @@ impl DescribeRecord {
             hash_text(&mut hasher, &format!("{:?}", plugin.state_scope));
             hasher.update(config_revision.to_le_bytes());
             hash_text(&mut hasher, &crate::grant_revision(&grant));
-            hash_install(&mut hasher, &plugin.root).ok()??;
+            let newest = hash_install(&mut hasher, &plugin.root).ok()??;
             let name = hex::encode(&Sha256::digest(instance.as_bytes())[..16]);
             Some((
                 Self {
                     path: paths.cache_dir.join(RECORD_DIR).join(name + ".json"),
                     stamp: hex::encode(hasher.finalize()),
+                    settled: settled(newest, SystemTime::now()),
                 },
                 grant,
             ))
@@ -124,8 +127,12 @@ impl DescribeRecord {
     }
 
     /// Stores what a healthy guest answered; an unchanged answer writes
-    /// nothing. A failed write is logged: the next launch starts the plugin.
+    /// nothing, and neither does one of an install that is not [`settled`].
+    /// A failed write is logged: the next launch starts the plugin.
     pub(crate) async fn keep(&self, describe: &PluginDescribe) {
+        if !self.settled {
+            return;
+        }
         let record = self.clone();
         let describe = describe.clone();
         let _ = bookclerk_config::task::spawn_blocking(move || {
@@ -195,14 +202,30 @@ fn hash_text(hasher: &mut Sha256, text: &str) {
 
 /// Hashes a file's size and its modification time in whole seconds, which is
 /// all an unpacked archive or container layer keeps.
-fn hash_facts(hasher: &mut Sha256, meta: &std::fs::Metadata) {
+///
+/// # Returns
+///
+/// That modification time, in seconds since the Unix epoch; 0 when the file
+/// system does not say.
+fn hash_facts(hasher: &mut Sha256, meta: &std::fs::Metadata) -> u64 {
     hasher.update(meta.len().to_le_bytes());
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_secs());
+    let modified = meta.modified().map_or(0, unix_seconds);
     hasher.update(modified.to_le_bytes());
+    modified
+}
+
+/// `at` in whole seconds since the Unix epoch; 0 for an earlier time.
+fn unix_seconds(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Whether an install whose newest file changed in second `newest` can no
+/// longer change unseen at `now`: another write in that same second could
+/// leave size and time as they were, so its answer is not kept until a later
+/// launch.
+fn settled(newest: u64, now: SystemTime) -> bool {
+    newest < unix_seconds(now)
 }
 
 /// Hashes the running host binary's facts, so a rebuilt or upgraded host
@@ -216,19 +239,23 @@ fn hash_host(hasher: &mut Sha256) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Hashes the manifest's text and, for every file of the install, its
-/// relative path, size and modification time. Contents are not read: the
-/// record decides only what a sleeping plugin says about itself, and the
-/// checks that guard running it are made at every start.
+/// Hashes where the install is, the manifest's text and, for every file of
+/// the install, its relative path, size and modification time. A version
+/// from the library lies in a folder named after its digest, so the folder
+/// tells two builds apart whose archives give every file one time. Contents
+/// are not read: the record decides only what a sleeping plugin says about
+/// itself, and the checks that guard running it are made at every start.
 ///
 /// # Returns
 ///
-/// `None` when the install holds more than [`MAX_STAMPED_FILES`] entries.
+/// The second in which its newest file changed; `None` when the install
+/// holds more than [`MAX_STAMPED_FILES`] entries.
 ///
 /// # Errors
 ///
 /// Returns the I/O error when the install cannot be walked.
-fn hash_install(hasher: &mut Sha256, root: &Path) -> std::io::Result<Option<()>> {
+fn hash_install(hasher: &mut Sha256, root: &Path) -> std::io::Result<Option<u64>> {
+    hash_text(hasher, &root.to_string_lossy());
     hash_text(hasher, &std::fs::read_to_string(root.join("plugin.toml"))?);
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -247,12 +274,13 @@ fn hash_install(hasher: &mut Sha256, root: &Path) -> std::io::Result<Option<()>>
         }
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut newest = 0;
     for (path, meta) in &files {
         let relative = path.strip_prefix(root).unwrap_or(path);
         hash_text(hasher, &relative.to_string_lossy());
-        hash_facts(hasher, meta);
+        newest = newest.max(hash_facts(hasher, meta));
     }
-    Ok(Some(()))
+    Ok(Some(newest))
 }
 
 #[cfg(test)]

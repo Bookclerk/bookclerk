@@ -214,7 +214,7 @@ callers await a promise, and long work is a durable job.
     just started, so every launch started every plugin once, one after
     another, before the server listened. The host now keeps the guest's
     `describe` answer under `cache/plugin-describe/`, stamped with a digest
-    of the installed files' names, sizes and times, the manifest's text,
+    of the install's folder, its files' names, sizes and times, the manifest's text,
     the host build, the configuration revision and the approved grant. A
     launch that finds a record with the current stamp registers the
     integration or storefront asleep, with the answers a running guest

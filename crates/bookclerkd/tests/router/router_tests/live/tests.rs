@@ -274,6 +274,27 @@ async fn hello_marks_what_moved_since_the_session_answer() {
     assert!(!nobody.headers().contains_key(crate::live::MARKS_HEADER));
 }
 
+/// A library that does not answer costs the session check a moment, not its
+/// whole time limit: the answer goes out without marks.
+#[tokio::test]
+async fn marks_do_not_wait_for_a_library_that_stalls() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, _store, _addr) = served(&files).await;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let stalled = state.library.write().await;
+    let marks = tokio::time::timeout(
+        Duration::from_secs(4),
+        crate::live::marks_header(&state, &headers),
+    )
+    .await
+    .expect("answered well inside the session check's limit");
+    assert_eq!(marks, None);
+    drop(stalled);
+    assert!(crate::live::marks_header(&state, &headers).await.is_some());
+}
+
 /// A write made right after `hello` arrives is reported: the baseline is
 /// read before `hello` is sent, so it cannot absorb the write.
 #[tokio::test]
