@@ -368,7 +368,10 @@ kept in a checkpoint file under the cache folder (`cache/transcribe/`,
 dropped after 30 days), and the next walk continues from it. A walk
 reads three lists in turn: the books a full transcript was asked of, the
 books with none, and the transcripts with no vectors; when it reaches
-the end it removes the vectors of transcripts that are gone. After a
+the end it removes the vectors of transcripts that are gone. The
+node's heartbeat removes them too, once an hour and whatever
+`media.transcripts` says, since a book that left a library with nothing
+else to do would queue no walk. After a
 walk that got nothing done, the node waits a day. A job for one
 edition, queued by `POST /api/library/editions/{id}/transcript` or
 `bookclerk library transcribe`, has `payload.title` set to the edition

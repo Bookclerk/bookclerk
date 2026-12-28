@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use async_trait::async_trait;
 use bookclerk_integrations::{Integration, IntegrationContext, IntegrationHealth};
 use bookclerk_library::{
-    section_target, NewCopyTranscript, NewFileTranscript, VectorSpace, VECTOR_KIND_SECTION,
-    VECTOR_KIND_TRANSCRIPT,
+    section_target, NewCopyTranscript, NewFileTranscript, NewVector, VectorSpace,
+    VECTOR_KIND_SECTION, VECTOR_KIND_TRANSCRIPT,
 };
 use bookclerk_media::{Confinement, MediaPoolConfig};
 use bookclerk_plugin_abi::ai::pack_embedding_vectors;
@@ -307,9 +307,48 @@ async fn the_walk_embeds_stored_transcripts() {
 
     let model = FakeEmbed::new();
     let space = model.space();
-    // With no model of either kind nothing is queued.
+    // With no model of either kind nothing is queued. The beat still
+    // removes the vectors of a transcript that is gone, once an hour.
+    let leave = |target: &'static str| {
+        let library = library.clone();
+        let space = space.clone();
+        async move {
+            library
+                .put_vectors(
+                    VECTOR_KIND_TRANSCRIPT,
+                    &space,
+                    2,
+                    &[NewVector {
+                        target_id: target,
+                        vector: &[0; 8],
+                        text_hash: "a write that is gone",
+                    }],
+                )
+                .await
+                .expect("store");
+        }
+    };
+    leave("gone").await;
+    set_pruned_at(None);
     queue_transcribe_settled(&state, "node-a", false, Duration::ZERO).await;
     assert!(!admitted().await);
+    assert!(vector(&library, VECTOR_KIND_TRANSCRIPT, &space, "gone")
+        .await
+        .is_none());
+    leave("gone-later").await;
+    queue_transcribe_settled(&state, "node-a", false, Duration::ZERO).await;
+    assert!(
+        vector(&library, VECTOR_KIND_TRANSCRIPT, &space, "gone-later")
+            .await
+            .is_some()
+    );
+    set_pruned_at(None);
+    queue_transcribe_settled(&state, "node-a", false, Duration::ZERO).await;
+    assert!(
+        vector(&library, VECTOR_KIND_TRANSCRIPT, &space, "gone-later")
+            .await
+            .is_none()
+    );
     state
         .integrations
         .write()

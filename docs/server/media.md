@@ -563,6 +563,8 @@ for the catalog, which later releases build.
   when the library changes its embedding model. The text is read from
   the transcript files; no audio is heard again.
 - `media.transcripts = "off"` stops this with the rest of the walk.
+- When a book's audio is removed, the vectors of its transcript are
+  removed within the hour, with any setting.
 
 Making them is quick next to listening: a sampled book is about twenty
 short texts for the model.

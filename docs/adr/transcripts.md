@@ -189,7 +189,9 @@ transcript files.
 
 Both are rows of `embeddings` stamped with the transcript's write, so a
 transcript made again (a full one after a sample) is embedded again and
-the earlier vectors are removed. A window's row is also keyed by the
+the earlier vectors are removed: at the end of a walk, and once an hour
+by every node's heartbeat, so the vectors of a book that left go even
+when no walk is due. A window's row is also keyed by the
 write, so two nodes at work on two writes of one edition never mix
 their windows. Windows are stored a run of the model at a time, and the
 job gives way between runs as it does between stretches of audio; when

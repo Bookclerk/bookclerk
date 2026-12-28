@@ -135,6 +135,13 @@ const CHECKPOINT_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// done; `None` when the last walk made progress or none ran.
 static IDLE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// How often a node removes the vectors of transcripts that are gone.
+const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// When this process last removed the vectors of transcripts that are
+/// gone; `None` before the first time.
+static PRUNED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// Which list of editions a pass is reading.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -226,6 +233,50 @@ fn set_idle_until(until: Option<Instant>) {
     *IDLE_UNTIL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = until;
+}
+
+/// Sets or clears when the vectors of transcripts that are gone were
+/// last removed.
+fn set_pruned_at(at: Option<Instant>) {
+    *PRUNED_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+}
+
+/// Removes the vectors of transcripts that are gone, once every
+/// [`PRUNE_EVERY`].
+///
+/// A walk removes them when it ends, but a walk is queued only for work
+/// that is due: a book whose audio left takes its transcript rows with
+/// it, and in a library with nothing else to hear or embed no walk
+/// would come by. So the heartbeat does it too, whatever else is due.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+async fn prune_vectors_if_due(state: &AppState) {
+    let due = PRUNED_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_none_or(|at| at.elapsed() >= PRUNE_EVERY);
+    if !due {
+        return;
+    }
+    // Marked before the delete, so a library that cannot be written is
+    // asked again in an hour and not on every beat.
+    set_pruned_at(Some(Instant::now()));
+    match state
+        .library_snapshot()
+        .await
+        .prune_orphan_transcript_vectors()
+        .await
+    {
+        Ok(0) => {}
+        Ok(removed) => debug!(removed, "removed the vectors of transcripts that are gone"),
+        Err(err) => {
+            warn!(error = %err, "could not remove the vectors of transcripts that are gone");
+        }
+    }
 }
 
 /// Whether the wait after a walk that got nothing done is still running.
@@ -354,6 +405,7 @@ pub async fn queue_transcribe_if_due(
 /// [`queue_transcribe_if_due`] for audio that has stood for `settle`, on
 /// a node that is `busy` or not.
 async fn queue_transcribe_settled(state: &AppState, node_id: &str, busy: bool, settle: Duration) {
+    prune_vectors_if_due(state).await;
     match state.config.read().await.media.transcripts {
         Transcripts::Off => return,
         Transcripts::Idle if busy => return,
