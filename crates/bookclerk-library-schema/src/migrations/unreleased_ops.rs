@@ -3162,9 +3162,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
-    // the instance's own settings point at (`user_id` NULL, `address_json`
-    // empty) or one patron's personal address (the fields the notifier's
-    // `[[notifier.address_fields]]` declare). Consecutive permanent failures
+    // the instance's own settings point at (`user_id` NULL, no
+    // address) or one patron's personal address (the fields the notifier's
+    // `[[notifier.address_fields]]` declare). An address can hold a secret
+    // (a webhook link), so it is sealed with the library key. Consecutive permanent failures
     // are counted, and the destination is paused after too many.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_destinations (
@@ -3173,10 +3174,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         kind TEXT NOT NULL CHECK (kind IN ('channel', 'personal')),
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         label TEXT NOT NULL,
-        address_json TEXT NOT NULL DEFAULT '',
+        address_sealed TEXT NOT NULL DEFAULT '',
+        address_nonce TEXT NOT NULL DEFAULT '',
         failure_count INTEGER NOT NULL DEFAULT 0,
         paused_at TEXT,
         paused_reason TEXT,
+        last_place TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )",
@@ -3220,11 +3223,13 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Which notifier instances patrons may use for each patron type, and
     // whether a patron who has not chosen gets it there by default.
+    // `min_role` is the lowest role the offer is open to.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_patron_offers (
         notification_type TEXT NOT NULL,
         plugin_instance_id TEXT NOT NULL,
         default_on INTEGER NOT NULL DEFAULT 0,
+        min_role TEXT NOT NULL DEFAULT 'member' CHECK (min_role IN ('member', 'administrator', 'owner')),
         created_at TEXT NOT NULL,
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
@@ -3274,6 +3279,19 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at)",
     ),
+    // The works a notice of new books announces, so none is announced twice
+    // and another plugin that posts to the same channel can be told. `work_id` is no foreign key: the
+    // record of what was said outlives a work that is removed.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notification_works (
+        notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        PRIMARY KEY (notification_id, work_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notification_works_work ON notification_works(work_id)",
+    ),
     // The delivery log: one row per notification and destination, written
     // by the router and finished by that row's `notify_send` job.
     MigrationOp::Schema(
@@ -3285,6 +3303,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'dropped')),
         attempts INTEGER NOT NULL DEFAULT 0,
         provider_id TEXT,
+        place TEXT,
         reason TEXT,
         job_id TEXT,
         created_at TEXT NOT NULL,

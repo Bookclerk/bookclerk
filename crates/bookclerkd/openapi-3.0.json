@@ -23081,7 +23081,7 @@
             "description": "The offers are replaced."
           },
           "400": {
-            "description": "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, or more than 32. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, more than 32, or a role that is unknown or below the lowest the type allows. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23266,6 +23266,15 @@
             }
           },
           {
+            "name": "kind",
+            "in": "query",
+            "description": "Only deliveries to library channels (`channel`), or only those to\npatrons' own addresses (`personal`). Any other value is refused with a\nplain-text 400.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DestinationKind"
+            }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "description": "`next_cursor` of the previous page.",
@@ -23298,7 +23307,7 @@
             }
           },
           "400": {
-            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
+            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `kind` is not a known kind, or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
             "content": {
               "application/json": {
                 "schema": {
@@ -81411,6 +81420,12 @@
             "example": "1700000000.000200",
             "nullable": true
           },
+          "place": {
+            "type": "string",
+            "description": "Where the message landed in the service, when its notifier says.",
+            "example": "discord:channel:112233445566778899",
+            "nullable": true
+          },
           "reason": {
             "type": "string",
             "description": "The last failure or retry reason.",
@@ -90533,6 +90548,12 @@
             "type": "string",
             "description": "The plugin that raises it; empty for a host type.",
             "example": "ntfy_relay"
+          },
+          "lowest_role": {
+            "type": "string",
+            "description": "The lowest role a patron type's offers may be open to: `member`,\n`administrator` or `owner`. `null` for an operational type, which\ngoes to channels and is not offered.",
+            "example": "member",
+            "nullable": true
           }
         }
       },
@@ -90921,6 +90942,12 @@
             "type": "boolean",
             "description": "Whether a patron who chose nothing gets the type there.",
             "example": true
+          },
+          "min_role": {
+            "type": "string",
+            "description": "The lowest role it is open to: `member` (everyone), `administrator`\n(Administrators and Owners) or `owner`. Left out of a request, it is\nthe lowest the type allows: `administrator` for `staff_alerts`, else\n`member`. Always present in an answer.",
+            "example": "member",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -90945,6 +90972,7 @@
               "discover:new_book": [
                 {
                   "default_on": true,
+                  "min_role": "member",
                   "plugin_instance_id": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
                 }
               ]

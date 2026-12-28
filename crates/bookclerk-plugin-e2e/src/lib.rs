@@ -54,6 +54,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "cloudflare_tunnel",
     "cloudflare_dns",
     "webhook",
+    "discord_webhook",
     "email",
     "otlp",
     "cloudwatch",

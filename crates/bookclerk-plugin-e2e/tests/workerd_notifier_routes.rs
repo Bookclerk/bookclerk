@@ -146,6 +146,12 @@ fn webhook_source() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bookclerk-plugins/optional/notifier-webhook")
 }
 
+/// The shipped Discord webhook notifier's source directory.
+fn discord_source() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../bookclerk-plugins/optional/notifier-discord-webhook")
+}
+
 /// The stalling fixture's source directory.
 fn stall_source() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/notifier-stall")
@@ -189,6 +195,69 @@ async fn a_personal_address_is_stored_as_the_running_notifier_normalised_it() {
         .await
         .expect_err("an address without a secret is refused");
     assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+}
+
+/// An instance with no channel link serves patrons' own webhooks: it is
+/// ready, takes their address, and refuses a channel send for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_discord_notifier_takes_a_patrons_webhook_without_a_channel_of_its_own() {
+    let install = Install::new(&discord_source(), "discord_webhook");
+    let notifier = install.spawn().await;
+    assert!(notifier.supports_notifier());
+    let health = tokio::time::timeout(ng_harness::RPC_TIMEOUT, notifier.health())
+        .await
+        .unwrap_or_else(|_| ng_harness::fail_deadline("health timed out"))
+        .expect("health");
+    assert!(health.ok, "{:?}", health.detail);
+
+    let validated = tokio::time::timeout(
+        ng_harness::RPC_TIMEOUT,
+        notifier.notify_validate_destination(NotifyValidateParams {
+            address_json: json!({
+                "webhook_url":
+                    " https://discord.com/api/webhooks/100000000000000001/not-a-real-webhook-token ",
+            })
+            .to_string(),
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| ng_harness::fail_deadline("validateDestination timed out"))
+    .expect("the notifier answers")
+    .expect("a webhook link is accepted");
+    let stored = parse_address_document(&validated.address_json).expect("an address document");
+    check_address_against_fields(&stored, &install.address_rules())
+        .expect("the answer fits the declared fields");
+    let label = validated.label.expect("a label");
+    assert!(
+        label.contains("0001") && !label.contains("token"),
+        "{label}"
+    );
+
+    let reply = tokio::time::timeout(
+        ng_harness::RPC_TIMEOUT,
+        notifier.notify_send(NotifySendParams {
+            message: NotificationMessage {
+                notification_id: "n-1".into(),
+                notification_type: "test".into(),
+                title: "Test message".into(),
+                text: "Hello from the library.".into(),
+                ..Default::default()
+            },
+            destination: NotifyDestination {
+                kind: NotifyDestinationKind::Channel,
+                destination_id: "c1".into(),
+                address_json: String::new(),
+            },
+            theme: Default::default(),
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| ng_harness::fail_deadline("send timed out"))
+    .expect("the session answers");
+    assert!(
+        matches!(classify_send_reply(&reply), SendOutcome::Failed { .. }),
+        "a channel without a link is not retried: {reply:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

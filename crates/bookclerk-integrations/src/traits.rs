@@ -498,6 +498,14 @@ pub trait Integration: Send + Sync {
         false
     }
 
+    /// Keys of a patron's address on this notifier that are not secrets.
+    /// The value of any other key is scrubbed from logs and reasons.
+    ///
+    /// Default: none, so every field counts as a secret.
+    fn plain_address_fields(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The `[observability]` table of an observability destination, cut to
     /// the signals its grant allows; `None` for any other integration.
     ///

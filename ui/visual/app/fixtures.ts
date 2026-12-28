@@ -27,6 +27,9 @@ function ago(minutes: number): string {
   return new Date(NOW_MS - minutes * 60_000).toISOString().replace(".000Z", "Z");
 }
 
+/** Minutes in an hour. */
+const HOUR = 60;
+
 /** Minutes in a day. */
 const DAY = 1440;
 
@@ -3644,6 +3647,102 @@ export function answer(
   return routes[`${method} ${pathname}`]?.(body);
 }
 
+/** The Discord webhook notifier, as the notifications catalog lists it. */
+const DISCORD_NOTIFIER = {
+  plugin_instance_id: "discord-1",
+  plugin_key: "platform:bookclerk/discord-webhook",
+  name: "Discord webhook",
+  channel: true,
+  personal: true,
+  address_fields: [{ key: "webhook_url", label: "Webhook link", required: true, secret: true }],
+  account_mail: false,
+};
+
+/** The email notifier, as the notifications catalog lists it. */
+const EMAIL_NOTIFIER = {
+  plugin_instance_id: "email-1",
+  plugin_key: "platform:bookclerk/email",
+  name: "Email",
+  channel: true,
+  personal: true,
+  address_fields: [{ key: "email", label: "Email address", required: true, secret: false }],
+  account_mail: true,
+};
+
+/**
+ * One kind of notification for channels.
+ *
+ * @param id - Type id.
+ * @param title - Its name.
+ * @param severity - Its default severity.
+ * @returns The catalog's entry.
+ */
+function channelType(id: string, title: string, severity: string) {
+  return { id, audience: "operational", severity, title, source: "", lowest_role: null };
+}
+
+/**
+ * One kind of notification offered to patrons.
+ *
+ * @param id - Type id.
+ * @param title - Its name.
+ * @param lowestRole - The lowest role it may be offered to.
+ * @returns The catalog's entry.
+ */
+function patronType(id: string, title: string, lowestRole: string) {
+  return { id, audience: "patron", severity: "info", title, source: "", lowest_role: lowestRole };
+}
+
+/**
+ * A channel, or a patron's own address, that works.
+ *
+ * @param id - Destination id.
+ * @param kind - `channel` or `personal`.
+ * @param instance - The notifier instance that carries it.
+ * @param label - Its name.
+ * @returns The destination.
+ */
+function destination(id: string, kind: "channel" | "personal", instance: string, label: string) {
+  return {
+    id,
+    kind,
+    plugin_instance_id: instance,
+    label,
+    failure_count: 0,
+    paused_at: null as string | null,
+    paused_reason: null as string | null,
+    created_at: ago(20 * DAY),
+  };
+}
+
+/**
+ * One row of the delivery log.
+ *
+ * @param id - Delivery id.
+ * @param title - What was sent.
+ * @param to - The destination's id.
+ * @param state - How it ended.
+ * @param reason - Why it failed, or `null`.
+ * @returns The row.
+ */
+function delivery(id: string, title: string, to: string, state: string, reason: string | null) {
+  return {
+    id,
+    notification_id: `${id}-notification`,
+    notification_type: "library_new_books",
+    title,
+    destination_id: to,
+    plugin_instance_id: "discord-1",
+    state,
+    attempts: 1,
+    provider_id: null,
+    place: null,
+    reason,
+    created_at: ago(HOUR),
+    updated_at: ago(HOUR),
+  };
+}
+
 /**
  * Variations of the sample library, for pages that only appear in some
  * states (a fresh install, plugins to configure, a book playing). Each
@@ -4049,6 +4148,117 @@ export const SCENARIOS = {
         user: { id: 1, display_name: "Robin Reader" },
         scope: "person_sync",
       },
+    }),
+  },
+  /** Notifications go to Discord: two channels (one paused), and patrons' own webhooks. */
+  notifications: {
+    "GET /api/notifications/catalog": () => ({
+      json: {
+        types: [
+          channelType("test", "Test notification", "info"),
+          patronType("follow_new_title", "New title from something you follow", "member"),
+          channelType("job_failed", "A job failed for good", "warning"),
+          channelType("store_sign_in_expired", "A store account needs signing in again", "warning"),
+          channelType(
+            "library_new_books",
+            "New books in the library, for a shared channel",
+            "info",
+          ),
+          patronType("new_books", "New books in the library", "member"),
+          patronType("staff_alerts", "Failed jobs and expired store sign-ins", "administrator"),
+        ],
+        notifiers: [DISCORD_NOTIFIER, EMAIL_NOTIFIER],
+      },
+    }),
+    "GET /api/notifications/channels": () => ({
+      json: {
+        channels: [
+          destination("channel-books", "channel", "discord-1", "Book club"),
+          {
+            ...destination("channel-staff", "channel", "email-1", "Staff mail"),
+            failure_count: 5,
+            paused_at: ago(HOUR),
+            paused_reason: "the mail server turned the sign-in down",
+          },
+        ],
+      },
+    }),
+    "GET /api/notifications/routes": () => ({
+      json: {
+        routes: {
+          job_failed: [
+            { destination_id: "in-app", min_severity: "warning" },
+            { destination_id: "channel-staff", min_severity: "critical" },
+          ],
+          library_new_books: [{ destination_id: "channel-books", min_severity: "info" }],
+        },
+      },
+    }),
+    "GET /api/notifications/offers": () => ({
+      json: {
+        offers: {
+          new_books: [
+            { plugin_instance_id: "discord-1", default_on: true, min_role: "member" },
+            { plugin_instance_id: "email-1", default_on: false, min_role: "administrator" },
+          ],
+        },
+      },
+    }),
+    "GET /api/notifications/deliveries": () => ({
+      json: {
+        deliveries: [
+          delivery("send-1", "Treasure Island was added", "channel-books", "delivered", null),
+          delivery(
+            "send-3",
+            "A scan failed",
+            "channel-staff",
+            "failed",
+            "the mail server turned the sign-in down",
+          ),
+        ],
+        next_cursor: null,
+      },
+    }),
+    "GET /api/me/notifications": () => ({
+      json: {
+        types: [
+          {
+            id: "new_books",
+            title: "New books in the library",
+            offers: [
+              { plugin_instance_id: "discord-1", name: "Discord webhook", default_on: true },
+              { plugin_instance_id: "email-1", name: "Email", default_on: false },
+            ],
+            chosen: true,
+            enabled: true,
+            destination_ids: ["own-discord"],
+          },
+          {
+            id: "staff_alerts",
+            title: "Failed jobs and expired store sign-ins",
+            offers: [{ plugin_instance_id: "email-1", name: "Email", default_on: false }],
+            chosen: false,
+            enabled: true,
+            destination_ids: [],
+          },
+        ],
+        destinations: [
+          destination("own-discord", "personal", "discord-1", "Discord webhook …5512"),
+          {
+            ...destination("own-email", "personal", "email-1", "robin@example.com"),
+            failure_count: 5,
+            paused_at: ago(HOUR),
+            paused_reason: "the mail server turned the sign-in down",
+          },
+        ],
+        notifiers: [DISCORD_NOTIFIER, EMAIL_NOTIFIER],
+      },
+    }),
+  },
+  /** No plugin that sends notifications is installed. */
+  "notifications-none": {
+    "GET /api/me/notifications": () => ({
+      json: { types: [], destinations: [], notifiers: [] },
     }),
   },
 } satisfies Record<string, Routes>;

@@ -166,7 +166,22 @@ pub async fn run_notify_send(
             work.plugin_instance_id
         ));
     };
-    let params = send_params(state, &work).await;
+    let address_json = match destination.open_address() {
+        Ok(address) => address,
+        Err(err) => {
+            // The library key is missing or is not the one that sealed the
+            // address. That is the host's fault, so the delivery is dropped
+            // and never counts toward a pause.
+            warn!(destination = %destination.id, error = %err, "could not open a notification address");
+            let reason = "the stored address could not be opened";
+            library
+                .record_notify_dropped(delivery_id, reason, fence)
+                .await?;
+            return Err(JobFailedForGood(reason.into()).into());
+        }
+    };
+    register_address_secrets(notifier.as_ref(), &address_json);
+    let params = send_params(state, &work, &address_json).await;
     if let Err(err) = check_send_params(&params) {
         // A stored message or address the checks refuse cannot improve on
         // a retry. It is the host's fault, not the destination's, so it is
@@ -194,7 +209,12 @@ pub async fn run_notify_send(
     if job_cancelled(ctx, &library).await {
         anyhow::bail!("cancelled");
     }
-    let reply = notifier.notify_send(params).await;
+    // Scrubbed before its message is cut to a reason's length: a secret cut
+    // short no longer matches what is registered.
+    let reply = notifier
+        .notify_send(params)
+        .await
+        .map(|answer| answer.map_err(redact_error));
     let outcome = match &reply {
         Ok(answer) => classify_send_reply(answer),
         Err(err) => SendOutcome::Retry {
@@ -207,9 +227,14 @@ pub async fn run_notify_send(
     // delivery log, the job's progress or its failure.
     let outcome = redact_outcome(outcome);
     match outcome {
-        SendOutcome::Delivered { provider_id } => {
+        SendOutcome::Delivered { provider_id, place } => {
             library
-                .record_notify_delivered(delivery_id, provider_id.as_deref(), fence)
+                .record_notify_delivered(
+                    delivery_id,
+                    provider_id.as_deref(),
+                    place.as_deref(),
+                    fence,
+                )
                 .await?;
             Ok(format!("delivered to {}", destination.label))
         }
@@ -279,8 +304,9 @@ async fn fail(
 
 /// The params of one send: the stored message with its link, home page and
 /// (for a patron's own address) one-click unsubscribe link built from the
-/// public origin, and the destination.
-async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
+/// public origin, and the destination with its opened address (empty for a
+/// channel).
+async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> NotifySendParams {
     let origin = state.config.read().await.integrations.public_origin.clone();
     let stored = &work.notification;
     let link = link_for(origin.as_deref(), stored.notification.link_path.as_deref());
@@ -290,7 +316,7 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
         .map_or_else(NotifyDestination::default, |d| NotifyDestination {
             kind: d.kind.wire(),
             destination_id: d.id.clone(),
-            address_json: d.address_json.clone(),
+            address_json: address_json.to_owned(),
         });
     let mut message =
         stored
@@ -477,11 +503,59 @@ async fn fail_stalled_sends(
     }
 }
 
+/// Shortest part of a secret address that is scrubbed on its own: a token in
+/// a link, not a word such as `webhooks`.
+const MIN_ADDRESS_TOKEN_CHARS: usize = 16;
+
+/// Registers the secrets of a patron's address with redaction, so neither a
+/// log line nor a notifier that quotes them in an error can show them. A
+/// secret that is a link also registers each long part of its path and
+/// query, since an error may quote the token alone.
+///
+/// # Arguments
+///
+/// * `notifier` - The notifier the address is for; it says which fields are
+///   secrets.
+/// * `address_json` - The address document; empty for a channel.
+pub(crate) fn register_address_secrets(
+    notifier: &dyn bookclerk_integrations::Integration,
+    address_json: &str,
+) {
+    let Ok(address) = bookclerk_plugin_abi::notifications::parse_address_document(address_json)
+    else {
+        return;
+    };
+    let plain = notifier.plain_address_fields();
+    for key in address.keys().filter(|k| !plain.iter().any(|p| p == k)) {
+        let Some(value) = address.get(key) else {
+            continue;
+        };
+        bookclerk_config::register_secret(value);
+        let Ok(link) = url::Url::parse(value) else {
+            continue;
+        };
+        let path = link.path_segments().into_iter().flatten().map(String::from);
+        let query = link.query_pairs().map(|(_, value)| value.into_owned());
+        bookclerk_config::register_secrets(
+            path.chain(query)
+                .filter(|part| part.chars().count() >= MIN_ADDRESS_TOKEN_CHARS),
+        );
+    }
+}
+
+/// `err` with secrets scrubbed from its message.
+fn redact_error(err: bookclerk_plugin_abi::PluginError) -> bookclerk_plugin_abi::PluginError {
+    bookclerk_plugin_abi::PluginError {
+        message: bookclerk_config::redact_str(&err.message),
+        ..err
+    }
+}
+
 /// `outcome` with secrets (registered values and known token shapes, such
 /// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
 fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
     match outcome {
-        SendOutcome::Delivered { provider_id } => SendOutcome::Delivered { provider_id },
+        delivered @ SendOutcome::Delivered { .. } => delivered,
         SendOutcome::Failed { reason } => SendOutcome::Failed {
             reason: bookclerk_config::redact_str(&reason),
         },
@@ -670,6 +744,85 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_echoed_address_secret_never_reaches_the_delivery_log() {
+        bookclerk_library::master_key::ensure_shared_test_dek();
+        let link = "https://hooks.example/in/1234/not-a-real-webhook-token";
+        // The link, its token alone, and the token cut by the reason's limit.
+        let replies = [
+            format!("rejected {link}"),
+            "no hook not-a-real-webhook-token".to_owned(),
+            format!("{} not-a-real-webhook-token", "p".repeat(480)),
+        ];
+        let (state, _, _) = daemon(
+            replies
+                .into_iter()
+                .map(|message| Err(PluginError::invalid_params(message)))
+                .collect(),
+        )
+        .await;
+        let library = state.library_snapshot().await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Reader"), None)
+            .await
+            .unwrap()
+            .id;
+        let address = library
+            .create_notify_destination(&NewDestination {
+                plugin_instance_id: "fake-1".into(),
+                kind: DestinationKind::Personal,
+                user_id: Some(user),
+                label: "Mine".into(),
+                address_json: format!(r#"{{"webhook_url":"{link}"}}"#),
+            })
+            .await
+            .unwrap()
+            .id;
+        for _ in 0..3 {
+            let delivery = library
+                .route_notification_to(
+                    &NewNotification {
+                        notification_type: "test".into(),
+                        audience: NotificationAudience::Operational,
+                        severity: NotificationSeverity::Info,
+                        title: "Test".into(),
+                        text: "Test.".into(),
+                        link_path: None,
+                        fields: Vec::new(),
+                        group_key: None,
+                        alert_action: NotificationAlertAction::None,
+                        alert_key: None,
+                        source: String::new(),
+                        patron: None,
+                    },
+                    &address,
+                    NotifyQueueLimits {
+                        max_pending: 1_000,
+                        max_attempts: 3,
+                    },
+                )
+                .await
+                .unwrap()
+                .deliveries
+                .remove(0);
+            let payload = JobPayload {
+                notify_delivery: Some(delivery.id),
+                ..JobPayload::default()
+            };
+            let err = run_notify_send(&state, &payload, None).await.unwrap_err();
+            assert!(!err.to_string().contains("not-a-"), "{err}");
+        }
+        let log = library
+            .notify_deliveries(None, None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(log.items.len(), 3);
+        for delivery in log.items {
+            let reason = delivery.reason.expect("a reason");
+            assert!(!reason.contains("not-a-"), "{reason}");
+        }
+    }
+
     #[test]
     fn an_echoed_unsubscribe_link_is_scrubbed_from_the_reason() {
         let link =
@@ -689,8 +842,8 @@ mod tests {
         });
         assert!(!retry.contains("AQAAAABn"), "{retry}");
         assert!(matches!(
-            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()) }),
-            SendOutcome::Delivered { provider_id: Some(id) } if id == "m1"
+            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()), place: None }),
+            SendOutcome::Delivered { provider_id: Some(id), .. } if id == "m1"
         ));
     }
 
@@ -698,6 +851,7 @@ mod tests {
     async fn a_delivered_send_is_recorded_with_its_link() {
         let (state, fake, _) = daemon(vec![Ok(NotifySent {
             provider_id: Some("msg-1".into()),
+            place: Some("discord:channel:7".into()),
         })])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -708,6 +862,12 @@ mod tests {
         run_notify_send(&state, &payload, None).await.expect("sent");
         let work = library.notify_send_work(&id).await.unwrap().unwrap();
         assert_eq!(work.state, DeliveryState::Delivered);
+        let log = library
+            .notify_deliveries(None, None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(log.items[0].provider_id.as_deref(), Some("msg-1"));
+        assert_eq!(log.items[0].place.as_deref(), Some("discord:channel:7"));
         let link = fake.sent.lock().unwrap()[0].message.link.clone();
         assert_eq!(link.as_deref(), Some("https://library.example/jobs"));
         // A second run of the same job sends nothing more.
@@ -1095,8 +1255,7 @@ mod tests {
     #[tokio::test]
     async fn an_invite_names_the_administrator_who_asked_for_it() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1160,7 +1319,7 @@ mod tests {
         use bookclerk_library::notifications::AccountMailKind;
         let (state, fake, instance, _files) = mail_daemon(vec![
             Err(PluginError::rate_limited("slow down", None)),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1245,11 +1404,8 @@ mod tests {
     #[tokio::test]
     async fn a_reset_link_is_minted_at_send_only_for_a_verified_address() {
         use bookclerk_library::notifications::{parse_password_reset_link, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1333,9 +1489,9 @@ mod tests {
             parse_password_reset_link, parse_recovery_cancel, AccountMailKind,
         };
         let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
+            Ok(NotifySent::default()),
         ])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -1446,11 +1602,8 @@ mod tests {
     #[tokio::test]
     async fn a_verification_link_works_once_for_the_address_it_was_sent_to() {
         use bookclerk_library::notifications::{parse_verify_email_request, AccountMailKind};
-        let (state, fake, instance, _files) = mail_daemon(vec![
-            Ok(NotifySent { provider_id: None }),
-            Ok(NotifySent { provider_id: None }),
-        ])
-        .await;
+        let (state, fake, instance, _files) =
+            mail_daemon(vec![Ok(NotifySent::default()), Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example/".into());
         let library = state.library_snapshot().await;
@@ -1527,7 +1680,7 @@ mod tests {
     async fn mail_through_a_notifier_that_no_longer_opts_in_is_dropped() {
         use bookclerk_library::notifications::AccountMailKind;
         // `fake-1` runs, but no installed package opts it into account mail.
-        let (state, fake, _) = daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, _) = daemon(vec![Ok(NotifySent::default())]).await;
         state.config.write().await.integrations.public_origin =
             Some("https://library.example".into());
         let library = state.library_snapshot().await;
@@ -1548,8 +1701,7 @@ mod tests {
     #[tokio::test]
     async fn a_test_needs_no_public_origin_but_an_invite_does() {
         use bookclerk_library::notifications::AccountMailKind;
-        let (state, fake, instance, _files) =
-            mail_daemon(vec![Ok(NotifySent { provider_id: None })]).await;
+        let (state, fake, instance, _files) = mail_daemon(vec![Ok(NotifySent::default())]).await;
         let library = state.library_snapshot().await;
         library
             .set_account_mail_instance(Some(&instance))

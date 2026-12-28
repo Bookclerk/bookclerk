@@ -5871,6 +5871,14 @@ export interface NotifySent {
    * Omitted when absent (wire zero value).
    */
   providerId?: string;
+  /**
+   * Where the message landed, as `service:kind:id`
+   * (`discord:channel:1234`), when the service says. The library keeps it so
+   * another plugin that posts there can tell what is already there. Never a
+   * secret, and never the address the message was sent through.
+   * Omitted when absent (wire zero value).
+   */
+  place?: string;
 }
 
 /** Result union of `Notifier.send`. */

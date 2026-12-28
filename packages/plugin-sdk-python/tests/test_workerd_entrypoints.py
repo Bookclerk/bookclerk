@@ -1300,14 +1300,17 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
 
         class Chat(NotifierEntrypoint):
             async def send(self, params: dict) -> dict:
-                return {"providerId": params["destination"]["destinationId"]}
+                return {
+                    "providerId": params["destination"]["destinationId"],
+                    "place": "chat:room:1",
+                }
 
         sent = await Chat().bookclerkInvoke(
             {},
             "send",
             {"message": {"title": "Hi"}, "destination": {"kind": "channel", "destinationId": "d1"}},
         )
-        self.assertEqual(sent, {"providerId": "d1"})
+        self.assertEqual(sent, {"providerId": "d1", "place": "chat:room:1"})
 
     async def test_events_binding_returns_the_abi_reply_unions(self) -> None:
         """``env.EVENTS`` sends the ABI request dicts and maps settled replies onto the unions."""

@@ -6,6 +6,7 @@ import { showStatusNav } from "@/lib/nav";
 export type SettingsPageId =
   | "account"
   | "devices"
+  | "notifications"
   | "linked"
   | "patrons"
   | "rules"
@@ -13,6 +14,7 @@ export type SettingsPageId =
   | "signin"
   | "getting"
   | "files"
+  | "channels"
   | "branches"
   | "plugins"
   | "server"
@@ -53,6 +55,7 @@ export const SETTINGS_GROUPS: readonly SettingsPageGroup[] = [
     pages: [
       { id: "account", label: "Your account", summary: "Name, picture, password, passkeys" },
       { id: "devices", label: "Devices and apps", summary: "Where you are signed in, player apps" },
+      { id: "notifications", label: "Your notifications", summary: "Have them sent to you" },
       { id: "linked", label: "Other libraries", summary: "Linked accounts and library cards" },
     ],
   },
@@ -70,6 +73,11 @@ export const SETTINGS_GROUPS: readonly SettingsPageGroup[] = [
       { id: "getting", label: "Getting books", summary: "Acquiring and better files" },
       { id: "files", label: "Files and names", summary: "Format, folders, covers" },
       { id: "look", label: "Look", summary: "Colors, fonts and logo, for pages and email" },
+      {
+        id: "channels",
+        label: "Library notifications",
+        summary: "Channels, and what patrons may have sent",
+      },
       { id: "branches", label: "Branches", summary: "The places this library runs" },
     ],
   },
@@ -194,11 +202,14 @@ export function canSeeSettingsPage(page: SettingsPageId, access: SettingsAccess)
     case "account":
     case "devices":
       return true;
+    case "notifications":
+      return access.ownAccount;
     case "linked":
       return access.ownAccount || access.sharesBranch;
     case "patrons":
     case "rules":
     case "look":
+    case "channels":
     // An Administrator reaches Signing in for the mail to patrons alone.
     case "signin":
       return access.managesPatrons;
@@ -313,6 +324,17 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     needs: "ownAccount",
   },
   {
+    label: "Add a place for your notifications",
+    page: "notifications",
+    row: "add-address",
+    words: "discord webhook email address send own",
+  },
+  {
+    label: "What is sent to you",
+    page: "notifications",
+    words: "new books alerts choose discord email",
+  },
+  {
     label: "Linked to your account",
     page: "linked",
     words: "sync progress library",
@@ -394,6 +416,22 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     label: "The library's look",
     page: "look",
     words: "theme appearance colours colors fonts logo brand email",
+  },
+  {
+    label: "Add a channel",
+    page: "channels",
+    row: "add-channel",
+    words: "discord webhook slack email notifications post",
+  },
+  {
+    label: "What goes where",
+    page: "channels",
+    words: "route notifications new books failed job alerts discord",
+  },
+  {
+    label: "What patrons may have sent",
+    page: "channels",
+    words: "offer notifications role webhook discord email",
   },
   {
     label: "Joined libraries",

@@ -1015,8 +1015,10 @@ checks each request again.
 | Address | Page | Who sees it |
 | --- | --- | --- |
 | `account`, `devices` | Your account, Devices and apps | Everyone |
+| `notifications` | Your notifications | Every patron, for their own account |
 | `linked` | Other libraries | Every patron |
 | `patrons`, `rules` | All patrons, What patrons can do | Administrators, Owners, the operator |
+| `channels` | Library notifications | Administrators, Owners, the operator |
 | `signin` | Signing in | Owners and the operator; Administrators for mail to patrons only |
 | `branches` | Branches | Owners, the operator, and patrons who own a branch |
 | `getting`, `files`, `plugins`, `server`, `reports` | Getting books, Files and names, Plugins, Address and safety, Problem reports | The operator, or an elevated Owner |
@@ -1063,6 +1065,12 @@ own address, so the browser never contacts Gravatar or the provider (see
   plugins changed for you in the last 90 days (see
   [Plugins that act for patrons](plugins.md#plugins-that-act-for-patrons)).
 - **Notifications on this device**: system alerts from this browser.
+
+### Settings → Your notifications (patrons)
+
+Where the library sends your notifications, such as your own Discord
+webhook, and what goes to each place. See
+[Notifications](notifications.md#in-the-web-app).
 
 ### Settings → Other libraries (patrons)
 
@@ -1117,6 +1125,12 @@ controls](../guide/sharing.md#limit-what-a-patron-may-do), [Administrator
 switches](../guide/sharing.md#limit-what-an-administrator-may-do) (Owners
 only), what patrons see of each other (**Between patrons**), what members
 see, and collections.
+
+### Settings → Library notifications
+
+Channels, what goes to each, what patrons may have sent to addresses of
+their own, and the newest sends. See
+[Notifications](notifications.md#in-the-web-app).
 
 ### Settings → Signing in
 

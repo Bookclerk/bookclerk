@@ -2985,13 +2985,29 @@ fn notifier_reply_seeds_are_current() {
             "delivered.bin",
             Ok(NotifySent {
                 provider_id: Some("msg-1234".into()),
+                place: None,
             }),
         ),
-        ("delivered_no_id.bin", Ok(NotifySent { provider_id: None })),
+        ("delivered_no_id.bin", Ok(NotifySent::default())),
+        (
+            "delivered_place.bin",
+            Ok(NotifySent {
+                provider_id: Some("1234".into()),
+                place: Some("discord:channel:5678".into()),
+            }),
+        ),
+        (
+            "delivered_bad_place.bin",
+            Ok(NotifySent {
+                provider_id: None,
+                place: Some("discord:channel:\u{202e}5678".into()),
+            }),
+        ),
         (
             "delivered_bad_id.bin",
             Ok(NotifySent {
                 provider_id: Some("line\nbreak".into()),
+                place: None,
             }),
         ),
         ("rate_limited.bin", Err(limited(5_000))),

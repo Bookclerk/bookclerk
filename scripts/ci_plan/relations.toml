@@ -301,6 +301,8 @@ package = "bookclerk-plugin-e2e"
 paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/modules/**",
 ]
 
 # The otlp destination test spawns the shipped bundle.

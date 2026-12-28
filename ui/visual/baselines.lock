@@ -336,7 +336,7 @@ desktop/app--settings-account--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
 desktop/app--settings-account--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
-desktop/app--settings-account--sideways--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+desktop/app--settings-account--sideways--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
 desktop/app--settings-account--wide--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
@@ -375,6 +375,10 @@ desktop/app--settings-getting--light.png 3a0b13529611d39c69f9183ea0e839612e59daf
 desktop/app--settings-library-card--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
 desktop/app--settings-library-card--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+
+desktop/app--settings-library-notifications--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+desktop/app--settings-library-notifications--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
 desktop/app--settings-linked--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
@@ -447,6 +451,14 @@ desktop/app--settings-sign-in--light.png 3a0b13529611d39c69f9183ea0e839612e59daf
 desktop/app--settings-sign-in-provider--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
 
 desktop/app--settings-sign-in-provider--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+
+desktop/app--settings-your-notifications--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+desktop/app--settings-your-notifications--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+desktop/app--settings-your-notifications-none--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+desktop/app--settings-your-notifications-none--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
 desktop/app--sign-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
@@ -1576,6 +1588,14 @@ phone/app--settings-library-card--full--light.png 3ee2962b004f2ce59d390a55666b1d
 
 phone/app--settings-library-card--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
+phone/app--settings-library-notifications--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-library-notifications--full--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-library-notifications--full--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-library-notifications--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
 phone/app--settings-linked--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--settings-linked--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
@@ -1711,6 +1731,18 @@ phone/app--settings-sign-in-provider--full--dark.png 3ee2962b004f2ce59d390a55666
 phone/app--settings-sign-in-provider--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--settings-sign-in-provider--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+
+phone/app--settings-your-notifications--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-your-notifications--full--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-your-notifications--full--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-your-notifications--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-your-notifications-none--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+
+phone/app--settings-your-notifications-none--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
 phone/app--sign-in--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 

@@ -48,6 +48,7 @@ crates/bookclerk-plugins/platform/metadata-files/modules/
 crates/bookclerk-plugins/optional/metadata-hardcover/modules/
 crates/bookclerk-plugins/optional/metadata-openlibrary/modules/
 crates/bookclerk-plugins/optional/metadata-wikipedia/modules/
+crates/bookclerk-plugins/optional/notifier-discord-webhook/modules/
 crates/bookclerk-plugins/optional/notifier-email/modules/
 crates/bookclerk-plugins/optional/notifier-webhook/modules/
 crates/bookclerk-plugins/optional/observability-azure-monitor/modules/

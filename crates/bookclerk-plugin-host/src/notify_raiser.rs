@@ -366,7 +366,7 @@ title = "New episode"
             .raise(raise("sync_failed", None))
             .await
             .expect("raised");
-        let page = store.notify_deliveries(None, None, 10).await.unwrap();
+        let page = store.notify_deliveries(None, None, None, 10).await.unwrap();
         // Nothing routes the type yet, so it is stored without deliveries.
         assert!(page.items.is_empty());
         let built = raiser
