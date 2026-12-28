@@ -367,6 +367,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["PUT", "/api/playback/queue", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
+  // What the library has of a book's transcript is read-only. Making one
+  // needs a speech model and a media worker, which the demo image has
+  // not, and hours of a processor a visitor's container is not given.
+  ["GET", "/api/library/editions/{id}/transcript", "allow"],
+  ["POST", "/api/library/editions/{id}/transcript", "deny"],
+  ["POST", "/api/library/editions/{id}/transcript/full", "deny"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
   ["POST", "/api/library/editions/{id}/bookmarks", "allow"],
   ["PUT", "/api/playback/bookmarks/{id}", "allow"],

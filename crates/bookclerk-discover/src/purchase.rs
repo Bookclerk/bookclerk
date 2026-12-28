@@ -4,7 +4,7 @@ use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use bookclerk_enrich::normalize_region;
+use bookclerk_enrich::{normalize_region, region_tld};
 use bookclerk_library::ListedProduct;
 use bookclerk_source::{
     PriceLookup, PricedAnswer, PurchaseHintOpts, SourcePurchaseHint, SourceRegistry,
@@ -1811,7 +1811,7 @@ fn audible_hint(asin: &str, title: Option<String>, region: &str) -> PurchaseHint
         title,
         Some(format!(
             "https://www.audible{}/pd/{}",
-            region_host_suffix(region),
+            region_tld(region),
             asin
         )),
     )
@@ -1825,22 +1825,6 @@ fn libro_hint(isbn_or_slug: &str, title: Option<String>) -> PurchaseHint {
         title,
         Some(format!("https://libro.fm/audiobooks/{isbn_or_slug}")),
     )
-}
-
-/// Audible hostname suffix for a marketplace code (`us` → `.com`, `uk` → `.co.uk`).
-fn region_host_suffix(region: &str) -> &'static str {
-    match region {
-        "uk" => ".co.uk",
-        "ca" => ".ca",
-        "au" => ".com.au",
-        "fr" => ".fr",
-        "de" => ".de",
-        "jp" => ".co.jp",
-        "it" => ".it",
-        "in" => ".in",
-        "es" => ".es",
-        _ => ".com",
-    }
 }
 
 /// Parse `$12.34` / `12.34` / `FREE` into cents.
@@ -2768,6 +2752,7 @@ mod tests {
             ("it", "audible.it"),
             ("in", "audible.in"),
             ("es", "audible.es"),
+            ("br", "audible.com.br"),
         ] {
             assert_eq!(
                 audible_hint("b0abc", None, region).url.as_deref(),

@@ -363,6 +363,12 @@ pub const MAX_STORE_BOOK_PAGE: u32 = crate::plugin_capnp::MAX_STORE_BOOK_PAGE;
 /// UTF-8 bytes.
 pub const MAX_SEARCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SEARCH_TEXT_BYTES;
 
+/// Most audio files in one [`crate::FingerprintedCopy`].
+pub const MAX_FINGERPRINT_FILES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_FILES;
+
+/// Most bytes one read of a fingerprint on the `LIBRARY` binding answers.
+pub const MAX_FINGERPRINT_READ_BYTES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_READ_BYTES;
+
 /// Most calls to the `PATRONS` binding in one minute, for one plugin.
 pub const PATRON_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::PATRON_CALLS_PER_MINUTE;
 

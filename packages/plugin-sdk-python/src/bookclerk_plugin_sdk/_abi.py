@@ -315,6 +315,14 @@ MAX_STORE_BOOK_PAGE: int = 48
 MAX_SEARCH_TEXT_BYTES: int = 256
 """Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
 
+MAX_FINGERPRINT_FILES: int = 2000
+"""Most audio files in one `FingerprintedCopy`. A copy in more files is left
+out of the listing.
+"""
+
+MAX_FINGERPRINT_READ_BYTES: int = 131072
+"""Most bytes one `Library.fingerprint` call answers."""
+
 MAX_DATA_POINTS_PER_INVOCATION: int = 250
 """Most data points one invocation may write across all its
 `MetricsDataset` bindings; later writes answer `limit_exceeded`.
@@ -1176,6 +1184,8 @@ __all__ = [
     "DISCOVER_CALLS_PER_MINUTE",
     "MAX_STORE_BOOK_PAGE",
     "MAX_SEARCH_TEXT_BYTES",
+    "MAX_FINGERPRINT_FILES",
+    "MAX_FINGERPRINT_READ_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",
     "MAX_DATASET_SERIES",

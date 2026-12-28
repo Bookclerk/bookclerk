@@ -50,6 +50,7 @@ bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
 bookclerk-theme = { path = "../crates/bookclerk-theme" }
+bookclerk-transcript = { path = "../crates/bookclerk-transcript" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -266,6 +267,13 @@ bench = false
 [[bin]]
 name = "scan_page"
 path = "fuzz_targets/scan_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
 test = false
 doc = false
 bench = false
@@ -922,6 +930,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "passkey_claim"
 path = "fuzz_targets/passkey_claim.rs"
 test = false
@@ -1371,6 +1393,13 @@ bench = false
 [[bin]]
 name = "theme_package"
 path = "fuzz_targets/theme_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_file"
+path = "fuzz_targets/transcript_file.rs"
 test = false
 doc = false
 bench = false

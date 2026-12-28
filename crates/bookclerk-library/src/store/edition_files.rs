@@ -666,6 +666,13 @@ pub fn sort_audio_files(files: &mut [&ProbedAudioFile]) {
 type StreamsByProbe =
     std::collections::HashMap<(String, String, String), Vec<edition_file_streams::Model>>;
 
+impl ProbedAudioFile {
+    /// The file of a row whose stream rows were not read.
+    pub(super) fn without_streams(row: edition_files::Model) -> Self {
+        probed_audio_file(row, &mut StreamsByProbe::new())
+    }
+}
+
 /// The row of an audio file read back into a [`ProbedAudioFile`], with the
 /// stream rows its current probe wrote. Stored values this build cannot
 /// read (an unknown codec name, a negative count) read as unknown.
@@ -2017,7 +2024,9 @@ impl LibraryStore {
     /// The one storefront that holds `edition_id`: the plain store id
     /// (the plugin's alias, `audible`) of its held listings when every
     /// holding is through the same plugin, else `None` (two plugins, none,
-    /// or no plain id for the one plugin). A probe of a file stored before
+    /// or no plain id for the one plugin). An edition with an audio file of
+    /// no library copy has none either: that file may be an upload, and the
+    /// others may be converted from it. A probe of a file stored before
     /// probes were recorded takes its source store from here, since the
     /// file does not say.
     ///
@@ -2028,6 +2037,10 @@ impl LibraryStore {
     ///
     /// Returns an error when a read fails.
     pub async fn sole_store_of_edition(&self, edition_id: &str) -> Result<Option<String>> {
+        let files = self.edition_audio_files(edition_id).await?;
+        if files.iter().any(|file| file.copy.is_none()) {
+            return Ok(None);
+        }
         let held = store_listings::Entity::find()
             .filter(store_listings::Column::EditionId.eq(edition_id))
             .filter(

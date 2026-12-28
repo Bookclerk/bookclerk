@@ -1406,17 +1406,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         code_challenge TEXT NOT NULL,
         code_challenge_method TEXT NOT NULL,
         scope TEXT NOT NULL,
+        session_id INTEGER,
         expires_at TEXT NOT NULL,
         consumed_at TEXT,
         created_at TEXT NOT NULL
     )",
     ),
+    // One row per grant: `grant_hash` stays and `token_hash` is the one
+    // token valid now, so a used token is recognized by its grant.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS oidc_refresh_tokens (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        token_hash TEXT NOT NULL UNIQUE,
+        grant_hash TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL,
         client_id TEXT NOT NULL,
         user_id INTEGER NOT NULL,
+        session_id INTEGER,
         scope TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         revoked_at TEXT,
@@ -3970,6 +3975,60 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         png BLOB NOT NULL,
         PRIMARY KEY (revision, slot),
         FOREIGN KEY(revision) REFERENCES theme_revisions(revision) ON DELETE CASCADE
+    )",
+    ),
+    // What the `transcribe` job made of one stored audio file
+    // (`docs/adr/transcripts.md`). A transcript is made of one copy of an
+    // edition at a time: every audio file of the copy gets a row here, and
+    // the files that held speech get a transcript file beside them, whose
+    // key on the same destination is `transcript_key` (empty for a file
+    // with no speech in what was listened to, and for an unreadable one).
+    // `edition_id` is the edition the audio belongs to, repeated here so a
+    // reader finds an edition's rows without a join. `mode` is `sample`
+    // (windows spread over the copy) or `full`; `status` is `ok`, or
+    // `unreadable` for audio the media worker could not decode, kept so the
+    // walk does not read the copy again. `model` is the full name of the
+    // speech model (`@<plugin>/<model>`) and `revision` its revision when
+    // it wrote the text. `offset_ms` is where the file starts in the
+    // copy's running time, `duration_ms` the file's length, `covered_ms`
+    // how much of it was listened to and `words` the words written.
+    // `written_at` is the audio file row's when it was read. The rows of
+    // one copy are written under one `write_id` with `complete` 0 and set
+    // to 1 together by the last statement, so an edition counts as
+    // transcribed only when every file of the copy has its row.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_transcripts (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        edition_id TEXT NOT NULL,
+        written_at TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('sample', 'full')),
+        status TEXT NOT NULL CHECK (status IN ('ok', 'unreadable')),
+        model TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        transcript_key TEXT NOT NULL,
+        offset_ms INTEGER NOT NULL CHECK (offset_ms >= 0),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        covered_ms INTEGER NOT NULL CHECK (covered_ms >= 0),
+        words INTEGER NOT NULL CHECK (words >= 0),
+        write_id TEXT NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1)),
+        computed_at TEXT NOT NULL,
+        PRIMARY KEY (destination, storage_key),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_file_transcripts_edition
+        ON edition_file_transcripts(edition_id, complete)",
+    ),
+    // An edition someone asked a full transcript of: the walk listens to
+    // the whole of one copy of it instead of a sample. The row stays, so
+    // a copy acquired later is transcribed in full too.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_transcript_requests (
+        edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        requested_at TEXT NOT NULL
     )",
     ),
 ];

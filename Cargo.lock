@@ -1769,7 +1769,7 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-registry",
- "zbus 6.7.0",
+ "zbus 6.8.0",
 ]
 
 [[package]]
@@ -1940,7 +1940,7 @@ dependencies = [
  "tokio",
  "uuid",
  "windows-native-keyring-store",
- "zbus 6.7.0",
+ "zbus 6.8.0",
  "zeroize",
 ]
 
@@ -1979,6 +1979,7 @@ dependencies = [
  "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "capnp",
  "chrono",
  "chrono-tz",
@@ -2466,6 +2467,7 @@ dependencies = [
  "bookclerk-control-plane",
  "bookclerk-db-exec",
  "bookclerk-db-testkit-store",
+ "bookclerk-fingerprint",
  "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-media",
@@ -2823,6 +2825,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-transcript"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-plugin-abi",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bookclerk-tray"
 version = "0.1.0"
 dependencies = [
@@ -2840,7 +2852,7 @@ dependencies = [
  "tracing",
  "tray-icon 0.28.0",
  "winit",
- "zbus 6.7.0",
+ "zbus 6.8.0",
 ]
 
 [[package]]
@@ -2932,6 +2944,7 @@ dependencies = [
  "bookclerk-tags",
  "bookclerk-theme",
  "bookclerk-tls",
+ "bookclerk-transcript",
  "bookclerk-tray",
  "bookclerk-window-policy",
  "bookclerkd",
@@ -3159,6 +3172,7 @@ dependencies = [
  "bookclerk-source",
  "bookclerk-storage",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "bookclerkd-auth",
  "bookclerkd-core",
  "bookclerkd-works",
@@ -7652,9 +7666,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libloading"
@@ -8082,7 +8096,7 @@ dependencies = [
  "futures-channel",
  "serde",
  "trait-variant",
- "zbus 6.7.0",
+ "zbus 6.8.0",
 ]
 
 [[package]]
@@ -8234,7 +8248,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.7.0",
+ "zbus 6.8.0",
 ]
 
 [[package]]
@@ -14930,9 +14944,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.7.0"
+version = "6.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e"
+checksum = "9aefdaeb64fd23280fd64bb0a13426ee68489806517c05b2702156b0c7199882"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -14947,12 +14961,13 @@ dependencies = [
  "tracing",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow",
  "zbus_macros 6.8.0",
  "zbus_utils",
  "zcheapstr",
  "zocket",
+ "zoter",
  "zruntime",
 ]
 
@@ -15164,6 +15179,17 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zoter"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f443372a23cd604c033c0ada0ac496fab76f72d77bc994ab6a25b71a293bb71b"
+dependencies = [
+ "libc",
+ "tracing",
+ "zocket",
 ]
 
 [[package]]

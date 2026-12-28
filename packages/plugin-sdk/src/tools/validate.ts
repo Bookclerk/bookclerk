@@ -413,6 +413,8 @@ export type BindingsToml = {
     downloads?: BindingRowToml;
     /** Which accounts, branches and patrons have a book; `read` only. */
     holdings?: IdentityBindingRowToml;
+    /** What the stored audio sounds like; `read` only. */
+    fingerprints?: BindingRowToml;
   };
   /** What patrons do with books, through `env.ACTIVITY`. */
   activity?: {
@@ -456,6 +458,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "library.books", writable: false, identity: false },
   { area: "library.downloads", writable: true, identity: false },
   { area: "library.holdings", writable: false, identity: true },
+  { area: "library.fingerprints", writable: false, identity: false },
   { area: "activity.wishlist", writable: true, identity: true },
   { area: "activity.follows", writable: true, identity: true },
   { area: "activity.progress", writable: true, identity: true },
@@ -784,6 +787,11 @@ export type SettingToml = {
   network?: (typeof SETTING_NETWORKS)[number];
   /** Port a value without one uses (1-65535); needs `network`. */
   default_port?: number;
+  /**
+   * When true, the library makes this secret itself (32 random bytes in
+   * base64url) and nobody can set or read it.
+   */
+  generated?: boolean;
 };
 
 /** Most `values` one enum entry may declare. */
@@ -813,6 +821,8 @@ type SettingEntry = {
   network?: unknown;
   /** Port the network grant uses when the value names none. */
   default_port?: unknown;
+  /** Whether the library makes the value. */
+  generated?: unknown;
 };
 
 /**
@@ -989,6 +999,7 @@ function settingColumnsError(entry: SettingEntry): string | null {
     if (column.network !== undefined || column.default_port !== undefined) {
       return `${where} may not declare \`network\` or \`default_port\``;
     }
+    if (column.generated === true) return `${where} may not be \`generated\``;
     const valuesErr = settingValuesError(column);
     if (valuesErr) return `table setting \`${key}\`: ${valuesErr}`;
     if (column.default !== undefined) {
@@ -1026,6 +1037,23 @@ function settingNetworkError(entry: SettingEntry): string | null {
   return null;
 }
 
+/**
+ * Checks `generated` the way the host's `validate_generated` does.
+ *
+ * @param entry - Setting.
+ * @returns The first failed rule, or `null`.
+ */
+function settingGeneratedError(entry: SettingEntry): string | null {
+  const key = String(entry.key ?? "");
+  if (entry.generated !== true) return null;
+  if (entry.type !== "secret") {
+    return `setting \`${key}\` declares \`generated\` but is not a secret`;
+  }
+  return entry.required === true
+    ? `setting \`${key}\` is \`generated\`, so it may not be \`required\``
+    : null;
+}
+
 /** Setting key and column key grammar (host `is_valid_setting_key`). */
 const SETTING_KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -1055,7 +1083,10 @@ function validateSettings(m: Manifest): void {
       fail(`setting \`${key}\` type must be one of ${SETTING_TYPES.join(", ")}`);
     }
     const shapeErr =
-      settingValuesError(spec) ?? settingColumnsError(spec) ?? settingNetworkError(spec);
+      settingValuesError(spec) ??
+      settingColumnsError(spec) ??
+      settingNetworkError(spec) ??
+      settingGeneratedError(spec);
     if (shapeErr) fail(shapeErr);
     if (spec.type === "account") {
       if (accountSetting !== null) {

@@ -54,6 +54,7 @@ import {
 } from "@/lib/settingsPages";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
+import type { StepUpProblem } from "@/lib/stepUp";
 
 /** Why a read failed, or `fallback` when nobody says. */
 function failureMessage(reason: unknown, fallback: string): string {
@@ -66,8 +67,8 @@ function failureMessage(reason: unknown, fallback: string): string {
  * time under it; a wider screen shows both side by side.
  *
  * @param props - `route` is the page from the address and `onOpen` opens
- *   another; `ssoMismatch` is set when an operator sign-in through another
- *   account came back for someone else.
+ *   another; `stepUpProblem` says why an operator sign-in through an
+ *   identity provider was refused, if one just was.
  */
 export function SettingsPage({
   onLogout,
@@ -77,7 +78,7 @@ export function SettingsPage({
   role,
   session,
   route,
-  ssoMismatch,
+  stepUpProblem,
   onOpen,
 }: {
   onLogout: () => void;
@@ -87,7 +88,7 @@ export function SettingsPage({
   role?: AuthRole;
   session?: AuthSession | null;
   route: SettingsRoute;
-  ssoMismatch: boolean;
+  stepUpProblem: StepUpProblem | null;
   onOpen: (route: SettingsRoute) => void;
 }) {
   const [users, setUsers] = useState<ListedUser[]>([]);
@@ -266,7 +267,7 @@ export function SettingsPage({
             key={session?.user?.id ?? "operator"}
             session={session ?? null}
             elevatedUntil={elevation?.until ?? null}
-            ssoMismatch={ssoMismatch}
+            stepUpProblem={stepUpProblem}
             onSessionChange={onSessionChange}
             onDeleted={async () => {
               // The account and its sessions are gone, so a sign-out that

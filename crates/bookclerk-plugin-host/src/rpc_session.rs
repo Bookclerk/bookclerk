@@ -2403,7 +2403,8 @@ impl PluginSession {
     }
 
     /// Runs one cron fire through the guest's `scheduled(controller)`
-    /// trigger, aborted when `cancel` is set.
+    /// trigger, aborted when `cancel` is set. It runs beside the session's
+    /// queue, so other calls do not wait for it.
     ///
     /// # Errors
     ///
@@ -3996,6 +3997,37 @@ fn spawn_webhook_answer(
         let _ = reply.send(out);
     };
     bookclerk_config::task::spawn_local(tracing::Instrument::instrument(call, span));
+}
+
+/// Runs one cron fire to its end, or until its own or the session's fence
+/// is lost. Dropping the guest's call tells it to stop.
+///
+/// # Arguments
+///
+/// * `handler` - The guest's handler.
+/// * `controller` - The fire.
+/// * `cancel` - The fire's own fence.
+/// * `session_cancel` - The session's fence.
+///
+/// # Errors
+///
+/// Returns the handler's error, or a cancelled or fenced error.
+async fn run_scheduled_fire(
+    handler: &impl bookclerk_plugin_abi::ScheduledHandler,
+    controller: bookclerk_plugin_abi::ScheduledController,
+    cancel: Arc<AtomicBool>,
+    session_cancel: Arc<AtomicBool>,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+        () = wait_flag(Arc::clone(&cancel)) => {
+            Err(PluginError::from_abi(Some("cancelled"), "fence lost"))
+        }
+        out = handler.scheduled(controller, Box::new(FlagCancel(Arc::clone(&cancel)))) => {
+            out.map_err(map_abi)
+        }
+    }
 }
 
 /// Primary entrypoints opened for the session plus the values they were
@@ -6280,48 +6312,43 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                result = async {
-                                    let handler = primary_entrypoints(
-                                        &client,
-                                        &account_id,
-                                        &mut primary,
-                                        None,
-                                    )
-                                    .await
-                                    .and_then(|eps| {
-                                        eps.scheduled_handler
-                                            .clone()
-                                            .ok_or_else(|| missing_entrypoint("scheduledHandler"))
-                                    });
-                                    match handler {
+                            // A fire may work for minutes, so it runs on the
+                            // vat beside the queue, as `StorefrontDetached`
+                            // does: only its open waits in turn.
+                            let handler = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| {
+                                eps.scheduled_handler
+                                    .clone()
+                                    .ok_or_else(|| missing_entrypoint("scheduledHandler"))
+                            });
+                            let held = (admission.take(), in_flight.clone());
+                            let session_cancel = Arc::clone(&session_cancel);
+                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+                                async move {
+                                    let _held = held;
+                                    let out = match handler {
                                         Err(err) => Err(err),
-                                        Ok(handler) => tokio::select! {
-                                            biased;
-                                            () = wait_flag(Arc::clone(&cancel)) => {
-                                                Err(PluginError::from_abi(
-                                                    Some("cancelled"),
-                                                    "fence lost",
-                                                ))
-                                            }
-                                            out = bookclerk_plugin_abi::ScheduledHandler::scheduled(
+                                        Ok(handler) => {
+                                            run_scheduled_fire(
                                                 &handler,
                                                 controller,
-                                                Box::new(FlagCancel(Arc::clone(&cancel))),
-                                            ) => out.map_err(map_abi),
-                                        },
-                                    }
-                                } => result,
-                            };
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
+                                                cancel,
+                                                session_cancel,
+                                            )
+                                            .await
+                                        }
+                                    };
+                                    record_outcome(&tracing::Span::current(), &out);
+                                    let _ = reply.send(out);
+                                },
+                                call_span.clone(),
+                            ));
                         }
                         Work::CliDescribe { reply } => {
                             let out = with_session(
