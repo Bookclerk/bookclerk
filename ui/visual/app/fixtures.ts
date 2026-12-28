@@ -2954,6 +2954,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "GET /api/me/notifications/inbox": () => ({ json: { entries: [], unread: 0 } }),
     "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
     "POST /api/me/connected-services/pending": () => ({
       json: {
