@@ -400,8 +400,8 @@ pub(super) async fn desired_requirements(
 /// # Arguments
 ///
 /// * `store` - The library store.
-/// * `requires` - What [`resolve_job_requirements`] recorded for the
-///   acquire.
+/// * `kind` - The job's kind, which decides the nodes that may claim it.
+/// * `requires` - What [`resolve_job_requirements`] recorded for the job.
 /// * `provider_keys` - Plugin keys of the metadata providers.
 ///
 /// # Returns
@@ -413,6 +413,7 @@ pub(super) async fn desired_requirements(
 /// Returns an error when a read fails.
 pub async fn prefer_metadata_providers(
     store: &LibraryStore,
+    kind: JobKind,
     requires: Vec<String>,
     provider_keys: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
@@ -431,21 +432,30 @@ pub async fn prefer_metadata_providers(
         let mut with: Vec<String> = requires.iter().cloned().collect();
         with.push(instance.id.as_str().to_string());
         with.sort();
-        if runs_together_somewhere(store, &with).await? {
+        if runs_together_somewhere(store, kind, &with).await? {
             requires.insert(instance.id.as_str().to_string());
         }
     }
     Ok(requires.into_iter().collect())
 }
 
-/// True when some node is deployed to run every instance in `requires` and
-/// its last observations say every one of those guests is up.
+/// True when some node that may claim a job of `kind` is deployed to run
+/// every instance in `requires` and its last observations say every one of
+/// those guests is up. An edition match runs only on a node that holds the
+/// library database.
 ///
 /// # Errors
 ///
 /// Returns an error when a read fails.
-async fn runs_together_somewhere(store: &LibraryStore, requires: &[String]) -> Result<bool> {
+async fn runs_together_somewhere(
+    store: &LibraryStore,
+    kind: JobKind,
+    requires: &[String],
+) -> Result<bool> {
     for node in common_deployment_nodes(store, requires).await? {
+        if kind == JobKind::EditionMatch && !holds_database(store, &node).await? {
+            continue;
+        }
         if node_can_run_job(store, &node, requires).await? {
             return Ok(true);
         }
@@ -506,18 +516,21 @@ pub async fn common_deployment_nodes(
 }
 
 /// True when an instance of one of the plugins `plugin_keys` is deployed to
-/// run on some node.
+/// run on some node that holds the library database.
 ///
 /// # Errors
 ///
 /// Returns an error when a read fails.
-pub async fn any_deployed(store: &LibraryStore, plugin_keys: &BTreeSet<String>) -> Result<bool> {
+pub async fn any_deployed_on_database_node(
+    store: &LibraryStore,
+    plugin_keys: &BTreeSet<String>,
+) -> Result<bool> {
     if plugin_keys.is_empty() {
         return Ok(false);
     }
     for instance in list_all_plugin_instances(store).await? {
         if plugin_keys.contains(&instance.plugin_key)
-            && deployed_somewhere(store, &instance.id).await?
+            && deployed_on_database_node(store, instance.id.as_str()).await?
         {
             return Ok(true);
         }

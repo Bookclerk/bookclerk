@@ -860,12 +860,18 @@ async fn books_in_parts_have_the_whole_running_time() {
 const KNOWN_ASIN: &str = "B00TEST001";
 
 /// A metadata provider that knows one audiobook by its ASIN.
-struct AsinProvider;
+struct AsinProvider {
+    /// Its plugin key. A pause is kept per key for the whole process, so the
+    /// test that asks for one uses a key of its own.
+    id: &'static str,
+    /// Whether it asks to be called less often instead of answering.
+    throttled: bool,
+}
 
 #[async_trait::async_trait]
 impl bookclerk_integrations::Integration for AsinProvider {
     fn id(&self) -> &str {
-        "catalog"
+        self.id
     }
 
     fn supports_metadata(&self) -> bool {
@@ -876,6 +882,12 @@ impl bookclerk_integrations::Integration for AsinProvider {
         &self,
         params: bookclerk_plugin_abi::MetadataLookupParams,
     ) -> bookclerk_integrations::Result<Vec<bookclerk_plugin_abi::MetadataRecord>> {
+        if self.throttled {
+            return Err(bookclerk_integrations::IntegrationError::RateLimited {
+                message: "slow down".into(),
+                retry_after: Some(std::time::Duration::from_secs(600)),
+            });
+        }
         let known = params.identifiers.iter().any(|id| id.value == KNOWN_ASIN);
         Ok(known
             .then(|| bookclerk_plugin_abi::MetadataRecord {
@@ -967,6 +979,25 @@ async fn upload_books(
     id
 }
 
+/// The claim of `job` by the node `test`.
+fn claimed(job: &bookclerk_library::JobRecord) -> crate::job_handler::JobExecCtx {
+    crate::job_handler::JobExecCtx {
+        fence: bookclerk_library::JobFence {
+            job_id: job.id.clone(),
+            owner: "test".into(),
+            generation: job.lease_generation,
+        },
+        cancel: Default::default(),
+        attempt_count: 1,
+        dedup_key: job.dedup_key.clone(),
+        lease_expires_at: None,
+        checkpoint: job.payload.checkpoint.clone(),
+        invocation_sequence: 0,
+        host: None,
+        host_bindings: None,
+    }
+}
+
 /// The library's jobs of `kind`, newest first.
 async fn jobs_of(
     library: &bookclerk_library::LibraryStore,
@@ -1010,7 +1041,10 @@ async fn an_upload_is_matched_with_no_store_account() {
         .integrations
         .write()
         .await
-        .register(std::sync::Arc::new(AsinProvider));
+        .register(std::sync::Arc::new(AsinProvider {
+            id: "catalog",
+            throttled: false,
+        }));
     let id = upload_books(&state, &app, &[KNOWN_ASIN.to_string()], 75).await;
     let queued = jobs_of(&library, JobKind::EditionMatch).await;
     assert_eq!(queued.len(), 1);
@@ -1066,11 +1100,15 @@ async fn the_library_is_matched_a_turn_at_a_time_without_a_scan() {
         .integrations
         .write()
         .await
-        .register(std::sync::Arc::new(AsinProvider));
+        .register(std::sync::Arc::new(AsinProvider {
+            id: "catalog",
+            throttled: false,
+        }));
     assert!(sweep.pass(&state, start).await.unwrap());
     assert!(!sweep.pass(&state, start).await.unwrap(), "not again");
     let day = Duration::from_secs(24 * 60 * 60);
-    assert!(sweep.pass(&state, start + day).await.unwrap());
+    let again = sweep.pass(&state, start + day).await.unwrap();
+    assert!(!again, "the first one still waits");
     assert_eq!(jobs_of(&library, JobKind::EditionMatch).await.len(), 1);
 
     let mut asked = Vec::new();
@@ -1083,21 +1121,7 @@ async fn the_library_is_matched_a_turn_at_a_time_without_a_scan() {
         if job.kind != JobKind::EditionMatch {
             continue;
         }
-        let ctx = crate::job_handler::JobExecCtx {
-            fence: bookclerk_library::JobFence {
-                job_id: job.id.clone(),
-                owner: "test".into(),
-                generation: job.lease_generation,
-            },
-            cancel: Default::default(),
-            attempt_count: 1,
-            dedup_key: job.dedup_key.clone(),
-            lease_expires_at: None,
-            checkpoint: job.payload.checkpoint.clone(),
-            invocation_sequence: 0,
-            host: None,
-            host_bindings: None,
-        };
+        let ctx = claimed(&job);
         let summary = crate::edition_match::run_edition_match(&state, &job.payload, Some(&ctx))
             .await
             .unwrap();
@@ -1119,4 +1143,64 @@ async fn the_library_is_matched_a_turn_at_a_time_without_a_scan() {
             .unwrap();
     }
     assert_eq!(asked, [true, false]);
+}
+
+/// When a provider asks to be called less often, a batch's match leaves the
+/// wait to the match of the library, which parks for as long as it asked.
+#[tokio::test]
+async fn a_throttled_provider_parks_one_match() {
+    use bookclerk_library::{JobKind, JobResourceClass};
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
+    let (state, app, library) = phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        cfg.uploads.free_disk_floor_percent = 0;
+    }
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    state
+        .integrations
+        .write()
+        .await
+        .register(std::sync::Arc::new(AsinProvider {
+            id: "throttled-catalog",
+            throttled: true,
+        }));
+    upload_books(&state, &app, &[KNOWN_ASIN.to_string()], 75).await;
+
+    let mut summaries = Vec::new();
+    while summaries.len() < 2 {
+        let job = library
+            .claim_next_job(JobResourceClass::Network, "test", 600)
+            .await
+            .unwrap()
+            .expect("a match is claimable");
+        if job.kind != JobKind::EditionMatch {
+            continue;
+        }
+        let ctx = claimed(&job);
+        let summary = crate::edition_match::run_edition_match(&state, &job.payload, Some(&ctx))
+            .await
+            .unwrap();
+        if job.payload.ingest_batch.is_some() {
+            assert!(library
+                .complete_job(&ctx.fence, Some(&summary))
+                .await
+                .unwrap());
+        } else {
+            let parked = library.get_job(&job.id).await.unwrap().unwrap();
+            let wait = parked.run_after - chrono::Utc::now();
+            assert!(wait > chrono::Duration::minutes(9), "{wait}");
+        }
+        summaries.push(summary);
+    }
+    assert!(
+        summaries[0].ends_with("so the match of the whole library goes on"),
+        "{summaries:?}"
+    );
+    assert!(summaries[1].starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
+    let book = library.enrich_candidates_page(None, 10).await.unwrap();
+    assert_eq!(book.candidates[0].asin, None);
 }

@@ -192,6 +192,7 @@ async fn admit_into(
             let providers = metadata_provider_keys(state).await;
             spec.payload.requires = bookclerk_control_plane::prefer_metadata_providers(
                 library,
+                spec.kind,
                 std::mem::take(&mut spec.payload.requires),
                 &providers,
             )

@@ -355,6 +355,40 @@ async fn a_pause_ends_the_turn_and_keeps_the_place() {
     assert_eq!((done.asked, done.pause), (1, None));
 }
 
+/// A provider that answers while another asks for a pause fills what it
+/// knows; the turn still ends there, since the other may know the rest.
+#[tokio::test]
+async fn a_pause_beside_a_fill_keeps_the_place_too() {
+    let (store, editions) = uploads(&[ASIN]).await;
+    let mut providers = Known::new(&["audnexus", "catalog"]);
+    providers.down = 1;
+    providers.pause = Some(Duration::from_secs(90));
+    let opts = EditionMatchOptions {
+        audible_min_confidence: None,
+        ..opts(9)
+    };
+    let scope = EditionMatchScope::Library;
+    let done = match_editions(&store, &providers, &opts, scope, None, &|| false).await;
+    assert_eq!((done.filled, done.pause), (1, providers.pause));
+    assert_eq!(done.next.as_deref(), Some(""));
+    let book = store.enrich_candidates_of(&editions).await.unwrap();
+    assert_eq!(book[0].language.as_deref(), Some("eng"));
+}
+
+/// A match one provider finds while another asks for a pause is kept, and
+/// the turn still ends with the pause.
+#[tokio::test]
+async fn a_pause_beside_a_match_keeps_both() {
+    let (store, _) = uploads(&[ASIN]).await;
+    let mut providers = Known::new(&["audnexus", "catalog"]);
+    providers.down = 1;
+    providers.pause = Some(Duration::from_secs(90));
+    let scope = EditionMatchScope::Library;
+    let done = match_editions(&store, &providers, &opts(9), scope, None, &|| false).await;
+    assert_eq!((done.matched.len(), done.pause), (1, providers.pause));
+    assert_eq!(done.next.as_deref(), Some(""));
+}
+
 /// A lower bar asks again about the books a higher one left unmatched.
 #[tokio::test]
 async fn another_confidence_asks_again() {

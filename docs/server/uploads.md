@@ -93,7 +93,7 @@ about its books:
   The running time is most of that match's score. A book that gets its ASIN
   this way gets its chapters lined up too, as in step 9.
 - A description, subjects, cover or language the book still lacks is filled
-  in. The book is looked up by its ISBN, or by its title and author, so one
+  in when a provider has it. The book is looked up by its ISBN, or by its title and author, so one
   whose files name neither stays as it is.
 
 This needs no store account and no scan. With no metadata provider

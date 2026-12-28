@@ -13,7 +13,9 @@
 
 use std::time::{Duration, Instant};
 
-use bookclerk_control_plane::{any_deployed, batch_members, IngestBatchId, MemberOutcome};
+use bookclerk_control_plane::{
+    any_deployed_on_database_node, batch_members, IngestBatchId, MemberOutcome,
+};
 use bookclerk_discover::{match_editions, EditionMatchOptions, EditionMatchScope, MatchedEdition};
 use bookclerk_enrich::MetadataProviders as _;
 use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
@@ -72,6 +74,10 @@ struct MatchPlace {
     /// Times in a row a provider asked for a pause before it answered about
     /// any edition.
     pauses: usize,
+    /// Turns of this pass over the scope that ended before its end.
+    turns: usize,
+    /// Editions of this pass some provider answered about.
+    answered: usize,
 }
 
 impl MatchPlace {
@@ -104,14 +110,15 @@ impl MatchPlace {
     }
 }
 
-/// Whether a metadata provider runs here or is deployed on another node.
+/// Whether a metadata provider runs here or is deployed on another node that
+/// can take the job.
 /// One that is only installed answers nobody.
 async fn has_provider(state: &AppState, library: &LibraryStore) -> bool {
     if !state.integrations.read().await.provider_keys().is_empty() {
         return true;
     }
     let installed = metadata_provider_keys(state).await;
-    any_deployed(library, &installed)
+    any_deployed_on_database_node(library, &installed)
         .await
         .unwrap_or_else(|err| {
             warn!(error = %err, "could not read where the metadata providers are deployed");
@@ -237,7 +244,7 @@ impl MatchSweep {
     ///
     /// # Returns
     ///
-    /// Whether a match was admitted (or one was already waiting).
+    /// Whether a match was admitted.
     ///
     /// # Errors
     ///
@@ -257,11 +264,13 @@ impl MatchSweep {
             return Ok(false);
         }
         match enqueue_edition_match(state, None).await? {
-            AdmitJob::Created(_) | AdmitJob::Duplicate(_) => {
+            AdmitJob::Created(_) => {
                 self.last = Some((providers, now));
                 Ok(true)
             }
-            AdmitJob::QueueFull => Ok(false),
+            // The one there may be in its last turn, so the next pass looks
+            // again.
+            AdmitJob::Duplicate(_) | AdmitJob::QueueFull => Ok(false),
         }
     }
 }
@@ -356,6 +365,7 @@ pub async fn run_edition_match(
         place.asked += turn.asked;
         place.matched += turn.matched.len();
         place.filled += turn.filled;
+        place.answered += turn.asked.saturating_sub(turn.unanswered);
         align_matched(state, &turn.matched).await;
         if let Some(err) = turn.failure {
             return Err(err.into());
@@ -364,16 +374,27 @@ pub async fn run_edition_match(
             anyhow::bail!("cancelled");
         }
         let Some(next) = turn.next else {
-            return Ok(place.summary());
+            if place.turns == 0 || place.answered == 0 {
+                return Ok(place.summary());
+            }
+            // Books may have come in behind the place meanwhile, and a
+            // batch's paused job counts on this one for its own. Another
+            // pass only reads what was answered about already, so a pass
+            // without a new answer is the last one.
+            place.turns = 0;
+            place.answered = 0;
+            place.after = None;
+            continue;
         };
         if turn.silent {
             return Ok(format!("{}; no provider answers now", place.summary()));
         }
         place.after = Some(next);
+        place.turns += 1;
         let mut wait = TURN_PAUSE;
         match turn.pause {
             Some(pause) => {
-                let moved = turn.asked > 0 || !turn.matched.is_empty();
+                let moved = turn.asked > 0 || turn.filled > 0 || !turn.matched.is_empty();
                 place.pauses = if moved { 1 } else { place.pauses + 1 };
                 if place.pauses > MAX_PAUSES || ctx.is_none() {
                     return Ok(format!(
@@ -381,15 +402,20 @@ pub async fn run_edition_match(
                         place.summary()
                     ));
                 }
+                // One job waits for the library, rather than one per batch,
+                // each holding a place in the queue. One that is past these
+                // books makes another pass at its end. A batch whose hand-over
+                // found no place waits for itself.
                 if payload.ingest_batch.is_some() {
-                    // One job waits for the library, rather than one per
-                    // batch, each holding a place in the queue.
-                    log_unqueued(enqueue_edition_match(state, None).await);
-                    return Ok(format!(
-                        "{}; a metadata provider asked for a pause, so the match of the whole \
-                         library goes on",
-                        place.summary()
-                    ));
+                    let queued = enqueue_edition_match(state, None).await;
+                    if matches!(queued, Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_))) {
+                        return Ok(format!(
+                            "{}; a metadata provider asked for a pause, so the match of the \
+                             whole library goes on",
+                            place.summary()
+                        ));
+                    }
+                    log_unqueued(queued);
                 }
                 wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
             }

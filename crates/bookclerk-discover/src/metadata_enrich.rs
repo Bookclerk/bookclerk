@@ -206,7 +206,12 @@ pub async fn enrich_books_from_metadata(
             sleep(opts.min_interval).await;
             requests += 1;
             match fill_edition(library, providers, &book, &attempts).await? {
-                GapFill::Filled => enriched += 1,
+                GapFill::Filled { pause } => {
+                    enriched += 1;
+                    if pause.is_some() {
+                        break 'pages;
+                    }
+                }
                 GapFill::Unfilled | GapFill::Unanswered => {}
                 // The next run goes on with this edition.
                 GapFill::Paused(_) => break 'pages,
@@ -259,7 +264,11 @@ pub(crate) fn wants_fill(book: &EnrichCandidate) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GapFill {
     /// A record filled at least one gap.
-    Filled,
+    Filled {
+        /// Set when gaps stay open and a provider that might fill them asked
+        /// to be left alone for this long.
+        pause: Option<Duration>,
+    },
     /// A provider answered, and no record filled a gap.
     Unfilled,
     /// Every provider failed.
@@ -359,6 +368,7 @@ pub(crate) async fn fill_edition(
     };
     let answered = answer.failures.len() < providers.provider_keys().len();
     let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
+    let open = outcome.is_some();
     if let Some(outcome) = outcome.filter(|_| answered && pause.is_none()) {
         let settled = answer.failures.is_empty();
         attempts
@@ -366,7 +376,9 @@ pub(crate) async fn fill_edition(
             .await?;
     }
     Ok(if filled.is_some() {
-        GapFill::Filled
+        GapFill::Filled {
+            pause: pause.filter(|_| open),
+        }
     } else if let Some(pause) = pause {
         GapFill::Paused(pause)
     } else if answered {

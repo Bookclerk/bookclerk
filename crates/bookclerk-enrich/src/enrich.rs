@@ -474,7 +474,10 @@ const AUDIBLE_SOURCE: &str = "audible";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudibleMatch {
     /// A confident match was recorded on the edition.
-    Matched,
+    Matched {
+        /// Set when a provider asked to be left alone for this long.
+        pause: Option<Duration>,
+    },
     /// No candidate was sure enough, and every provider answered.
     Unmatched,
     /// No candidate was sure enough, but some provider failed, which might
@@ -568,7 +571,7 @@ pub async fn match_edition_to_audible(
             confidence = matched.confidence,
             "enriched edition from Audible metadata"
         );
-        return Ok(AudibleMatch::Matched);
+        return Ok(AudibleMatch::Matched { pause: found.pause });
     }
     tracing::debug!(
         edition_id = %edition.edition_id,
@@ -1184,12 +1187,11 @@ mod tests {
         let http = public_http_client()?;
         let mut matched = 0;
         for edition in store.enrich_candidates_page(None, 100).await?.candidates {
-            if wants_audible_match(&edition)
-                && match_edition_to_audible(store, &http, providers, &edition, min_confidence)
-                    .await?
-                    == AudibleMatch::Matched
-            {
-                matched += 1;
+            if wants_audible_match(&edition) {
+                let found =
+                    match_edition_to_audible(store, &http, providers, &edition, min_confidence)
+                        .await?;
+                matched += usize::from(matches!(found, AudibleMatch::Matched { .. }));
             }
         }
         Ok(matched)

@@ -228,8 +228,8 @@ account, and no store account at all, but it does need a
 that knows ASINs, such as `audnexus`.
 
 The match runs after each scan, after each upload or drop folder import
-(for its books), and once a day. It also runs within ten minutes of
-Bookclerk starting or a metadata provider being deployed. A book that
+(for its books), and once a day. It also runs about ten minutes after
+Bookclerk starts or a metadata provider is deployed. A book that
 found no match is searched again after a week, or once another provider is
 deployed or the confidence is changed.
 

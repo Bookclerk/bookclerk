@@ -387,25 +387,33 @@ Reserved classes (no worker in this release): `media`, `transcription`,
 
 `edition_match` asks the metadata providers about held editions, whoever
 holds them, so a library with no store account is matched too. Three things
-queue it, each only when a metadata provider is deployed on some node:
+queue it, each only when a metadata provider is deployed on a node that holds
+the library database:
 
 - the end of an `ingest_batch` that stored a book, for that batch's
   editions (`payload.ingest_batch`);
 - the end of a `scan`, for the whole library. The scan has already searched
-  for the ASINs by then, so a download queued behind it knows them;
-- a sweep on each node with a provider, for the whole library: within ten
-  minutes of starting, when the providers deployed there change, and once a
+  for the ASINs by then when `library.enrich_from_audible` is on, so a download
+  queued behind it knows those it found;
+- a sweep on each node with a provider, for the whole library: about ten
+  minutes after starting, when the providers deployed there change, and once a
   day.
 
 A turn asks about 25 editions, 400 ms apart. Then the job is suspended for a
 minute with its place as its checkpoint, so other jobs run and the providers
 see a low, steady rate. The checkpoint names the providers asked, and the
-match starts over when they change. When three editions in a row get no
-answer the turn stops asking, and the job ends; the daily sweep asks again.
-A provider that asks to be called less often ends the turn, and the job waits
-as long as it asked, then goes on with the same edition; a batch's job leaves
-that wait to the match of the whole library. A node that runs no provider
-passes the job on up to ten times.
+match starts over when they change. A step (the Audible match, or the missing
+details) that gets no answer for three editions in a row is given up for the
+turn. With every step given up the job ends, and the daily sweep asks again.
+
+A provider that asks to be called less often ends the turn, even when another
+one answered. The job waits as long as it asked, then goes on with the same
+edition; the sixth such pause in a row that brought nothing ends the job. A
+batch's job queues a match of the whole library instead of waiting, and waits
+itself only when the queue has no room. A match that took several turns makes
+another pass at its end, for the books that came in behind it.
+
+A node that runs no provider passes the job on up to ten times.
 
 An edition whose ask left it unmatched is recorded in
 `edition_enrich_attempts` under the enricher and the providers asked (such

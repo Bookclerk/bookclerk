@@ -332,6 +332,11 @@ impl Asker<'_> {
     ) -> Result<()> {
         let id = book.edition_id.clone();
         if let Some(min_confidence) = steps.min_confidence {
+            let imported = book.imported;
+            let matched = || MatchedEdition {
+                edition_id: id.clone(),
+                imported,
+            };
             let found = match_edition_to_audible(
                 self.library,
                 &self.http,
@@ -339,7 +344,20 @@ impl Asker<'_> {
                 &book,
                 min_confidence,
             )
-            .await?;
+            .await;
+            let found = match found {
+                Ok(found) => found,
+                Err(err) => {
+                    // The ASIN is written first: an edition that has it now
+                    // is not matched again, so it counts here.
+                    let ids = std::slice::from_ref(&id);
+                    let now = self.library.enrich_candidates_of(ids).await?.pop();
+                    if now.is_some_and(|now| now.asin.is_some()) {
+                        turn.matched.push(matched());
+                    }
+                    return Err(err.into());
+                }
+            };
             if let AudibleMatch::Paused(pause) = found {
                 asked.pause = Some(pause);
                 return Ok(());
@@ -348,11 +366,9 @@ impl Asker<'_> {
             // How the ask is recorded: whether everybody answered, and what
             // came of it.
             let record = match found {
-                AudibleMatch::Matched => {
-                    turn.matched.push(MatchedEdition {
-                        edition_id: id.clone(),
-                        imported: book.imported,
-                    });
+                AudibleMatch::Matched { pause } => {
+                    turn.matched.push(matched());
+                    asked.pause = pause;
                     // The match filled some of the gaps.
                     let ids = std::slice::from_ref(&id);
                     if let Some(now) = self.library.enrich_candidates_of(ids).await?.pop() {
@@ -373,10 +389,13 @@ impl Asker<'_> {
                     .await?;
             }
         }
-        if steps.fill && wants_fill(&book) {
+        if asked.pause.is_none() && steps.fill && wants_fill(&book) {
             let found = fill_edition(self.library, self.providers, &book, &self.metadata).await?;
             match found {
-                GapFill::Filled => turn.filled += 1,
+                GapFill::Filled { pause } => {
+                    turn.filled += 1;
+                    asked.pause = pause;
+                }
                 GapFill::Paused(pause) => asked.pause = Some(pause),
                 GapFill::Unfilled | GapFill::Unanswered => {}
             }
