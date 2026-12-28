@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use sea_orm::FromQueryResult;
 
 use super::*;
+use crate::store::write_batches::fits_one_request;
 
 /// Binds the lease `UPDATE` uses besides its delivery ids: the new state,
 /// owner, expiry, stamp and the filter on the old state, with room for a
@@ -196,6 +197,119 @@ pub(super) async fn delivery_matches_catalog<C: ConnectionTrait>(
         .await
 }
 
+/// The statements that dispatch `group` in one atomic batch: one `INSERT`
+/// for each entry of `inserts` in order, then the statistics, the events'
+/// new state and the live counter.
+///
+/// # Arguments
+///
+/// * `group` - The events, oldest first.
+/// * `inserts` - Per subscriber and retry limit, the indexes in `group` of
+///   the events it gets.
+fn dispatch_statements(
+    group: &[&DomainEventRecord],
+    inserts: &BTreeMap<(&str, i64), Vec<usize>>,
+) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    let now = Utc::now();
+    let now_s = now.to_rfc3339();
+    let mut statements = Vec::with_capacity(inserts.len() + 4);
+    for ((plugin_id, max_attempts), members) in inserts {
+        // Claims order a lane by creation stamp, so two events of one
+        // ordering key must not share one.
+        let stamps = vec!["WHEN ? THEN ?"; members.len()].join(" ");
+        let ids = vec!["?"; members.len()].join(", ");
+        let mut binds = vec![
+            batch::text(plugin_id),
+            batch::text(plugin_id),
+            batch::text(plugin_id),
+            batch::int(*max_attempts),
+            batch::text(&now_s),
+        ];
+        for index in members {
+            let offset = i64::try_from(*index).unwrap_or(i64::MAX);
+            binds.push(batch::text(&group[*index].id));
+            binds.push(batch::text(
+                &(now + Duration::microseconds(offset)).to_rfc3339(),
+            ));
+        }
+        binds.push(batch::text(&now_s));
+        binds.push(batch::text(&now_s));
+        binds.extend(members.iter().map(|index| batch::text(&group[*index].id)));
+        statements.push(batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO event_deliveries (\
+                    id, event_id, plugin_id, idempotency_key, state, attempt_count, \
+                    max_attempts, lease_owner, lease_expires_at, lease_generation, \
+                    run_after, invocation_sequence, resume_pending, checkpoint_json, \
+                    checkpoint_schema_version, ordering_key, outcome, error_message, \
+                    created_at, updated_at, cancel_requested, resource_class, \
+                    wake_event_type, wake_filter_json, wake_grants_json, queue_name, \
+                    trace_parent\
+                 ) SELECT e.id || ':' || ?, e.id, ?, e.id || ':' || ?, 'pending', 0, \
+                    ?, NULL, NULL, 0, \
+                    MAX(?, e.deliver_after), 0, 0, NULL, \
+                    0, e.ordering_key, NULL, NULL, \
+                    CASE e.id {stamps} ELSE ? END, ?, 0, 'network', \
+                    '', '', '', e.queue_name, \
+                    e.trace_parent \
+                 FROM domain_events e \
+                 WHERE e.id IN ({ids}) AND e.dispatch_state = 'pending' \
+                    AND e.dispatch_snapshot_json = ''"
+            ),
+            binds,
+        ));
+    }
+    let latency_ms: i64 = group
+        .iter()
+        .map(|event| (now - event.created_at).num_milliseconds().max(0))
+        .fold(0, i64::saturating_add);
+    statements.push(batch::exec(
+        "INSERT OR IGNORE INTO event_outbox_stats (\
+            id, retries_total, suspensions_total, dead_letters_total, \
+            dispatch_latency_ms_sum, dispatch_count, handler_latency_ms_sum, handler_count\
+         ) SELECT 1, 0, 0, 0, 0, 0, 0, 0 WHERE TRUE",
+        vec![],
+    ));
+    // Another dispatcher may have taken some of these events since they
+    // were read, so only the ones still pending count, each with its
+    // share of the group's latency. One whose subscriber list it froze
+    // but did not finish stays pending: the rest of that list is still
+    // owed, and the next pass resumes it.
+    let ids = vec!["?"; group.len()].join(", ");
+    let still_pending = format!(
+        "(SELECT COUNT(*) FROM domain_events \
+          WHERE id IN ({ids}) AND dispatch_state = 'pending' \
+            AND dispatch_snapshot_json = '')"
+    );
+    let event_ids = || group.iter().map(|event| batch::text(&event.id));
+    let mut counted: Vec<_> = event_ids().collect();
+    counted.extend(event_ids());
+    counted.push(batch::int(latency_ms));
+    counted.push(batch::int(i64::try_from(group.len()).unwrap_or(i64::MAX)));
+    statements.push(batch::exec(
+        &format!(
+            "UPDATE event_outbox_stats SET \
+                dispatch_count = dispatch_count + {still_pending}, \
+                dispatch_latency_ms_sum = dispatch_latency_ms_sum + {still_pending} * ? / ? \
+             WHERE id = 1"
+        ),
+        counted,
+    ));
+    statements.push(batch::exec(
+        &format!(
+            "UPDATE domain_events SET dispatch_state = 'dispatched' \
+             WHERE id IN ({ids}) AND dispatch_state = 'pending' \
+                AND dispatch_snapshot_json = ''"
+        ),
+        event_ids().collect(),
+    ));
+    // The counter row last, as every batch locks it.
+    if !inserts.is_empty() {
+        statements.push(crate::store_support::bump(LiveTopic::Deliveries));
+    }
+    statements
+}
+
 impl LibraryStore {
     /// Undispatched outbox events, oldest first.
     ///
@@ -319,7 +433,9 @@ impl LibraryStore {
         Ok(created)
     }
 
-    /// Writes one group of [`Self::dispatch_events`] as one atomic batch.
+    /// Writes one group of [`Self::dispatch_events`] as one atomic batch, or
+    /// as several where one request cannot hold it: many events that each go
+    /// to many subscribers repeat every event id per subscriber.
     ///
     /// # Arguments
     ///
@@ -333,120 +449,60 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns the batch's error; nothing is written then.
+    /// Returns the first failed batch's error; that batch and the ones after
+    /// it write nothing.
     async fn dispatch_group(
         &self,
         group: &[&DomainEventRecord],
         inserts: &BTreeMap<(&str, i64), Vec<usize>>,
     ) -> Result<u64> {
-        if group.is_empty() {
-            return Ok(0);
-        }
-        let now = Utc::now();
-        let now_s = now.to_rfc3339();
-        let mut statements = Vec::with_capacity(inserts.len() + 4);
-        for ((plugin_id, max_attempts), members) in inserts {
-            // Claims order a lane by creation stamp, so two events of one
-            // ordering key must not share one.
-            let stamps = vec!["WHEN ? THEN ?"; members.len()].join(" ");
-            let ids = vec!["?"; members.len()].join(", ");
-            let mut binds = vec![
-                batch::text(plugin_id),
-                batch::text(plugin_id),
-                batch::text(plugin_id),
-                batch::int(*max_attempts),
-                batch::text(&now_s),
-            ];
-            for index in members {
-                let offset = i64::try_from(*index).unwrap_or(i64::MAX);
-                binds.push(batch::text(&group[*index].id));
-                binds.push(batch::text(
-                    &(now + Duration::microseconds(offset)).to_rfc3339(),
-                ));
+        let mut created = 0u64;
+        // Parts still to write, the oldest events last.
+        let mut parts = vec![(0, group.len())];
+        while let Some((start, end)) = parts.pop() {
+            let part = &group[start..end];
+            let inserts: BTreeMap<(&str, i64), Vec<usize>> = inserts
+                .iter()
+                .map(|(key, members)| {
+                    let members = members.iter().filter(|index| (start..end).contains(*index));
+                    (*key, members.map(|index| index - start).collect())
+                })
+                .filter(|(_, members): &(_, Vec<usize>)| !members.is_empty())
+                .collect();
+            let statements = match part {
+                [] => continue,
+                _ => dispatch_statements(part, &inserts),
+            };
+            if fits_one_request(self, &statements)? {
+                let reply = Box::pin(self.execute_host_batch(batch::request(
+                    &format!("events.dispatch:{}", Uuid::new_v4()),
+                    statements,
+                )))
+                .await?;
+                created += (0..inserts.len())
+                    .map(|index| batch::rows_affected(&reply, index))
+                    .sum::<u64>();
+            } else if let [event] = part {
+                // Its subscribers alone fill a request, so they are paged.
+                let subscribers: Vec<EventSubscriber> = inserts
+                    .keys()
+                    .map(|(plugin_id, max_attempts)| EventSubscriber {
+                        max_attempts: u32::try_from(*max_attempts).ok(),
+                        ..EventSubscriber::plugin(*plugin_id)
+                    })
+                    .collect();
+                let operation = format!("dispatch-{}", event.id);
+                created += u64::from(
+                    self.dispatch_event_deliveries(&event.id, &subscribers, &operation)
+                        .await?,
+                );
+            } else {
+                let middle = start + part.len() / 2;
+                parts.push((middle, end));
+                parts.push((start, middle));
             }
-            binds.push(batch::text(&now_s));
-            binds.push(batch::text(&now_s));
-            binds.extend(members.iter().map(|index| batch::text(&group[*index].id)));
-            statements.push(batch::exec(
-                &format!(
-                    "INSERT OR IGNORE INTO event_deliveries (\
-                        id, event_id, plugin_id, idempotency_key, state, attempt_count, \
-                        max_attempts, lease_owner, lease_expires_at, lease_generation, \
-                        run_after, invocation_sequence, resume_pending, checkpoint_json, \
-                        checkpoint_schema_version, ordering_key, outcome, error_message, \
-                        created_at, updated_at, cancel_requested, resource_class, \
-                        wake_event_type, wake_filter_json, wake_grants_json, queue_name, \
-                        trace_parent\
-                     ) SELECT e.id || ':' || ?, e.id, ?, e.id || ':' || ?, 'pending', 0, \
-                        ?, NULL, NULL, 0, \
-                        MAX(?, e.deliver_after), 0, 0, NULL, \
-                        0, e.ordering_key, NULL, NULL, \
-                        CASE e.id {stamps} ELSE ? END, ?, 0, 'network', \
-                        '', '', '', e.queue_name, \
-                        e.trace_parent \
-                     FROM domain_events e \
-                     WHERE e.id IN ({ids}) AND e.dispatch_state = 'pending' \
-                        AND e.dispatch_snapshot_json = ''"
-                ),
-                binds,
-            ));
         }
-        let latency_ms: i64 = group
-            .iter()
-            .map(|event| (now - event.created_at).num_milliseconds().max(0))
-            .fold(0, i64::saturating_add);
-        statements.push(batch::exec(
-            "INSERT OR IGNORE INTO event_outbox_stats (\
-                id, retries_total, suspensions_total, dead_letters_total, \
-                dispatch_latency_ms_sum, dispatch_count, handler_latency_ms_sum, handler_count\
-             ) SELECT 1, 0, 0, 0, 0, 0, 0, 0 WHERE TRUE",
-            vec![],
-        ));
-        // Another dispatcher may have taken some of these events since they
-        // were read, so only the ones still pending count, each with its
-        // share of the group's latency. One whose subscriber list it froze
-        // but did not finish stays pending: the rest of that list is still
-        // owed, and the next pass resumes it.
-        let ids = vec!["?"; group.len()].join(", ");
-        let still_pending = format!(
-            "(SELECT COUNT(*) FROM domain_events \
-              WHERE id IN ({ids}) AND dispatch_state = 'pending' \
-                AND dispatch_snapshot_json = '')"
-        );
-        let event_ids = || group.iter().map(|event| batch::text(&event.id));
-        let mut counted: Vec<_> = event_ids().collect();
-        counted.extend(event_ids());
-        counted.push(batch::int(latency_ms));
-        counted.push(batch::int(i64::try_from(group.len()).unwrap_or(i64::MAX)));
-        statements.push(batch::exec(
-            &format!(
-                "UPDATE event_outbox_stats SET \
-                    dispatch_count = dispatch_count + {still_pending}, \
-                    dispatch_latency_ms_sum = dispatch_latency_ms_sum + {still_pending} * ? / ? \
-                 WHERE id = 1"
-            ),
-            counted,
-        ));
-        statements.push(batch::exec(
-            &format!(
-                "UPDATE domain_events SET dispatch_state = 'dispatched' \
-                 WHERE id IN ({ids}) AND dispatch_state = 'pending' \
-                    AND dispatch_snapshot_json = ''"
-            ),
-            event_ids().collect(),
-        ));
-        // The counter row last, as every batch locks it.
-        if !inserts.is_empty() {
-            statements.push(crate::store_support::bump(LiveTopic::Deliveries));
-        }
-        let reply = Box::pin(self.execute_host_batch(batch::request(
-            &format!("events.dispatch:{}", Uuid::new_v4()),
-            statements,
-        )))
-        .await?;
-        Ok((0..inserts.len())
-            .map(|index| batch::rows_affected(&reply, index))
-            .sum())
+        Ok(created)
     }
 
     /// Leases the ready deliveries of one host consumer together, with their

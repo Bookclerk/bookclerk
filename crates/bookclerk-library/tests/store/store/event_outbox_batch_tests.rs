@@ -197,6 +197,39 @@ async fn a_dispatched_batch_keeps_subscribers_and_order() {
     }
 }
 
+/// A backlog whose events all go to many subscribers is split into requests
+/// the database takes, with every lane still in order.
+#[tokio::test]
+async fn a_wide_backlog_is_dispatched_in_requests_that_fit() {
+    const EVENTS: usize = 32;
+    let subscribers: Vec<EventSubscriber> = (0..64)
+        .map(|n| EventSubscriber::plugin(format!("host:wide-{n}")))
+        .collect();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = library(profile).await;
+        let store = library.store();
+        let mut published = Vec::new();
+        for n in 0..EVENTS {
+            published.push(publish(store, "edition_updated", "lane", &format!("w{n}")).await);
+        }
+        let (events, _) = store.undispatched_events(64).await.unwrap();
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|pending| (pending, subscribers.clone()))
+            .collect();
+        let created = store.dispatch_events(&events).await.unwrap();
+        assert_eq!(created, (EVENTS * subscribers.len()) as u64, "{name}");
+        assert!(store.next_undispatched_event().await.unwrap().is_none());
+        let leased = store
+            .lease_ready_event_deliveries("wide", 60, "host:wide-7", "", None, 64)
+            .await
+            .unwrap();
+        let order: Vec<_> = leased.into_iter().map(|(event, _)| event.id).collect();
+        assert_eq!(order, published, "{name}");
+    }
+}
+
 /// A batch leaves an event alone whose subscriber list another dispatcher
 /// froze after the batch read it, so the rest of that list is still served.
 #[tokio::test]
