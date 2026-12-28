@@ -1,0 +1,135 @@
+// LibriVox manifests: seed corpus replay and seeded mutation fuzzing.
+//
+// librivox/manifest.json is written by a script outside the Worker, so the
+// Worker treats it as untrusted metadata (fuzzing ADR decision 6).
+// parseLibrivoxManifest must accept exactly the documents an independent
+// validator accepts and return the same generation and files.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { parseLibrivoxManifest } from "./librivox-records.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+
+/** Fragments the mutator splices in. */
+const FRAGMENTS = [
+  '"',
+  ",",
+  "[",
+  "]",
+  "{",
+  "}",
+  ":",
+  "0",
+  "-1",
+  "1.5",
+  "null",
+  "../",
+  "librivox/",
+  "wikidata/",
+  "000-000.parquet",
+  '"size": 0',
+  '"first": "~"',
+  '"version": 2',
+  "x".repeat(65),
+];
+
+/** What the oracle expects of an accepted manifest. */
+interface Expected {
+  /** The generation. */
+  readonly generation: string;
+  /** The files, in document order. */
+  readonly records: { path: string; first: string; size: number }[];
+}
+
+/**
+ * Whether every character of a string is in an allowed set.
+ *
+ * @param text - The string.
+ * @param allowed - The allowed characters.
+ * @returns True when all are allowed.
+ */
+function only(text: string, allowed: string): boolean {
+  for (const c of text) if (!allowed.includes(c)) return false;
+  return true;
+}
+
+/**
+ * Whether a value is a plain JSON object.
+ *
+ * @param v - The value.
+ * @returns True for an object that is not an array or null.
+ */
+function isObject(v: unknown): v is Record<string, unknown> {
+  return Object.prototype.toString.call(v) === "[object Object]";
+}
+
+/**
+ * The independent check, written without the parser's patterns.
+ *
+ * @param value - The parsed JSON.
+ * @returns What an accepted manifest yields, or undefined when it is invalid.
+ */
+function oracle(value: unknown): Expected | undefined {
+  if (!isObject(value) || value["version"] !== 1) return undefined;
+  const generation = value["generation"];
+  if (typeof generation !== "string" || generation.length < 1 || generation.length > 40)
+    return undefined;
+  if (!only(generation, "abcdefghijklmnopqrstuvwxyz0123456789-")) return undefined;
+  const list = value["records"];
+  if (!Array.isArray(list) || list.length > 100_000) return undefined;
+  const folder = `librivox/${generation}/`;
+  const records: Expected["records"] = [];
+  let previous: Buffer | undefined;
+  for (const item of list as unknown[]) {
+    if (!isObject(item)) return undefined;
+    const { path, first, size } = item;
+    if (typeof path !== "string" || path.slice(0, folder.length) !== folder) return undefined;
+    const rest = path.slice(folder.length);
+    if (rest.length !== 15 || rest[3] !== "-" || rest.slice(7) !== ".parquet") return undefined;
+    if (!only(rest.slice(0, 3) + rest.slice(4, 7), "0123456789")) return undefined;
+    if (typeof first !== "string" || first.length > 64) return undefined;
+    // UTF-8 byte order, as the files are sorted.
+    const bytes = Buffer.from(first, "utf8");
+    if (previous !== undefined && Buffer.compare(previous, bytes) > 0) return undefined;
+    if (typeof size !== "number" || size % 1 !== 0 || size < 1 || size > Number.MAX_SAFE_INTEGER)
+      return undefined;
+    previous = bytes;
+    records.push({ path, first, size });
+  }
+  return { generation, records };
+}
+
+/**
+ * Checks one document against the oracle.
+ *
+ * @param text - The document.
+ * @param label - Name for failures.
+ */
+function check(text: string, label: string): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return;
+  }
+  assert.deepEqual(parseLibrivoxManifest(value), oracle(value), label);
+}
+
+describe("parseLibrivoxManifest fuzz", () => {
+  it("replays the seed corpus", () => {
+    for (const [name, text] of seeds("librivox_manifest")) {
+      assert.ok(parseLibrivoxManifest(JSON.parse(text)) !== undefined, `${name} is accepted`);
+      check(text, name);
+    }
+  });
+
+  it("survives seeded mutations", () => {
+    const corpus = seeds("librivox_manifest");
+    for (let s = 1; s <= 5000; s++) {
+      const rand = rng(s);
+      const [name, text] = choose(rand, corpus);
+      check(mutate(rand, text, FRAGMENTS), `${name} seed ${s}`);
+    }
+  });
+});

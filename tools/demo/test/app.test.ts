@@ -438,6 +438,15 @@ describe("launch and admission", () => {
     assert.equal((await startSession(env, deps, "198.51.100.1")).res.status, 303);
   });
 
+  it("counts every address of an IPv6 /64 as one visitor", async () => {
+    const env = makeEnv();
+    const deps = makeDeps();
+    for (const host of ["1", "2", "a:b:c"])
+      assert.equal((await startSession(env, deps, `2001:db8:1:2::${host}`)).res.status, 303);
+    assert.equal((await startSession(env, deps, "2001:db8:1:2::3")).res.status, 429);
+    assert.equal((await startSession(env, deps, "2001:db8:1:3::1")).res.status, 303);
+  });
+
   it("says the demo is busy at the live-session cap", async () => {
     const env = makeEnv({ MAX_LIVE_SESSIONS: "2" });
     const deps = makeDeps();

@@ -14,9 +14,11 @@ pub use bookclerk_library::store::*;
 mod account_mail_tests;
 mod entity_identity_tests;
 mod notifications_tests;
+mod oidc_grants_tests;
 mod paging_tests;
 mod patron_activity_tests;
 mod personal_events_tests;
+mod plugin_fingerprints_tests;
 mod plugin_library_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
@@ -75,6 +77,8 @@ pub mod store_personal;
 pub mod taste_choices;
 /// The library's `taste_rows` module, re-exported with its tests beside it.
 pub mod taste_rows;
+/// The library's `transcripts` module, re-exported with its tests beside it.
+pub mod transcripts;
 /// The library's `work_search` module, re-exported with its tests beside it.
 pub mod work_search;
 /// The library's `work_tags` module, re-exported with its tests beside it.

@@ -227,6 +227,7 @@ fn work_name(kind: JobKind) -> Option<&'static str> {
         JobKind::ChapterAlign => "Matching chapters to a book",
         JobKind::FileProbe => "Inspecting stored files",
         JobKind::FileFingerprint => "Fingerprinting stored audio",
+        JobKind::Transcribe => "Transcribing stored audio",
         JobKind::EditionLookup => "Matching editions to books",
         JobKind::PassageLookup => "Reading plot summaries",
         JobKind::PersonLookup => "Reading about authors and narrators",

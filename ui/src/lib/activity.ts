@@ -132,6 +132,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Fingerprinted stored audio",
     "Fingerprinting stored audio",
   ),
+  transcribe: words(
+    "Transcribe stored audio",
+    "Transcribing stored audio",
+    "Transcribed stored audio",
+    "Transcribing stored audio",
+  ),
   edition_lookup: words(
     "Match editions to books",
     "Matching editions to books",

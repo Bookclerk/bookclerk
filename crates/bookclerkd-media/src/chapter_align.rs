@@ -256,7 +256,7 @@ async fn read_to(
 /// its parts in playing order; its chapter files only when it has nothing
 /// else, since they repeat the primary audio otherwise. A file that is
 /// another language's recording of the copy is left out.
-fn copy_here<'a>(
+pub(crate) fn copy_here<'a>(
     destinations: &'a [OwnerDestination],
     files: &'a [ProbedAudioFile],
 ) -> Option<(&'a OwnerDestination, Vec<&'a ProbedAudioFile>)> {

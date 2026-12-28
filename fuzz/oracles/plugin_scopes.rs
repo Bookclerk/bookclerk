@@ -49,6 +49,7 @@ fn binding_scopes(manifest: &PluginManifest) -> BTreeMap<String, bool> {
     for (area, binding) in [
         ("library.books", &library.books),
         ("library.downloads", &library.downloads),
+        ("library.fingerprints", &library.fingerprints),
         ("discover.search", &bindings.discover.search),
         ("discover.shelves", &bindings.discover.shelves),
         ("patrons", &bindings.patrons),
