@@ -1,7 +1,7 @@
 //! Dispatching, leasing and acking deliveries in batches: what each batch
 //! holds, and that its cost does not grow with the backlog.
 
-use sea_orm::EntityTrait as _;
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::{UndispatchedEvent, CORE_EVENTS_QUEUE};
 use crate::models::{
@@ -194,6 +194,53 @@ async fn a_dispatched_batch_keeps_subscribers_and_order() {
         }
         let metrics = store.event_delivery_metrics().await.unwrap();
         assert_eq!(metrics.pending, 30, "{name}: the other subscriber's");
+    }
+}
+
+/// A batch leaves an event alone whose subscriber list another dispatcher
+/// froze after the batch read it, so the rest of that list is still served.
+#[tokio::test]
+async fn a_batch_leaves_a_list_frozen_meanwhile_to_be_resumed() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = library(profile).await;
+        let store = library.store();
+        let frozen = publish(store, "edition_updated", "a", "frozen").await;
+        publish(store, "edition_updated", "b", "free").await;
+        let (read, _) = store.undispatched_events(8).await.unwrap();
+        assert!(read.iter().all(|pending| !pending.resuming), "{name}");
+
+        // The other dispatcher froze its list and stopped before the end.
+        let list = serde_json::to_string(&[EventSubscriber::plugin(OTHER)]).unwrap();
+        crate::entities::domain_events::Entity::update_many()
+            .col_expr(
+                crate::entities::domain_events::Column::DispatchSnapshotJson,
+                sea_orm::sea_query::Expr::value(list),
+            )
+            .filter(crate::entities::domain_events::Column::Id.eq(&frozen))
+            .exec(store.db())
+            .await
+            .unwrap();
+
+        let ours: Vec<_> = read
+            .into_iter()
+            .map(|pending| (pending, vec![EventSubscriber::plugin(CONSUMER)]))
+            .collect();
+        assert_eq!(store.dispatch_events(&ours).await.unwrap(), 1, "{name}");
+        let (left, _) = store.undispatched_events(8).await.unwrap();
+        assert_eq!(left.len(), 1, "{name}");
+        assert_eq!(left[0].event.id, frozen, "{name}");
+        assert!(left[0].resuming, "{name}");
+
+        // The next pass serves the frozen list, not its own.
+        assert_eq!(dispatch(store).await, 1, "{name}");
+        let served = store
+            .lease_ready_event_deliveries("other", 60, OTHER, NODE, None, 8)
+            .await
+            .unwrap();
+        assert_eq!(served.len(), 1, "{name}");
+        assert_eq!(served[0].0.id, frozen, "{name}");
+        assert!(store.next_undispatched_event().await.unwrap().is_none());
     }
 }
 

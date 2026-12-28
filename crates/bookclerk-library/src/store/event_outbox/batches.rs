@@ -385,7 +385,8 @@ impl LibraryStore {
                         '', '', '', e.queue_name, \
                         e.trace_parent \
                      FROM domain_events e \
-                     WHERE e.id IN ({ids}) AND e.dispatch_state = 'pending'"
+                     WHERE e.id IN ({ids}) AND e.dispatch_state = 'pending' \
+                        AND e.dispatch_snapshot_json = ''"
                 ),
                 binds,
             ));
@@ -403,11 +404,14 @@ impl LibraryStore {
         ));
         // Another dispatcher may have taken some of these events since they
         // were read, so only the ones still pending count, each with its
-        // share of the group's latency.
+        // share of the group's latency. One whose subscriber list it froze
+        // but did not finish stays pending: the rest of that list is still
+        // owed, and the next pass resumes it.
         let ids = vec!["?"; group.len()].join(", ");
         let still_pending = format!(
             "(SELECT COUNT(*) FROM domain_events \
-              WHERE id IN ({ids}) AND dispatch_state = 'pending')"
+              WHERE id IN ({ids}) AND dispatch_state = 'pending' \
+                AND dispatch_snapshot_json = '')"
         );
         let event_ids = || group.iter().map(|event| batch::text(&event.id));
         let mut counted: Vec<_> = event_ids().collect();
@@ -426,7 +430,8 @@ impl LibraryStore {
         statements.push(batch::exec(
             &format!(
                 "UPDATE domain_events SET dispatch_state = 'dispatched' \
-                 WHERE id IN ({ids}) AND dispatch_state = 'pending'"
+                 WHERE id IN ({ids}) AND dispatch_state = 'pending' \
+                    AND dispatch_snapshot_json = ''"
             ),
             event_ids().collect(),
         ));
