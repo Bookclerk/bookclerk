@@ -430,7 +430,9 @@ pub struct SeriesWrite {
 /// The library's word for a stored work that only outside word had made.
 ///
 /// Everything outside word wrote about the work is replaced: its title,
-/// texts, credits and series, and the listing's edition and expression. The
+/// texts, credits and series, and the listing's edition and expression.
+/// Another edition keeps its credits when only the library's own listings and
+/// identifiers describe it. The
 /// identifiers on it become vouched ones; the plan is only made when the
 /// listing carries every one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]

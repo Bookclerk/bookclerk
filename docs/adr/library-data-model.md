@@ -257,7 +257,8 @@ a `vouched` column, 1 when the library's word made the row.
   vouched listings.
 - An unvouched work is confirmed by one library listing with the same title
   and authors that carries every identifier outside word gave. Its text,
-  credits and series then replace the stored ones, once: a scan that comes
+  credits and series then replace the stored ones, once (an edition only the
+  library's own listings describe keeps its credits): a scan that comes
   second replaces nothing and is planned again. This is what stops a
   listing prepared in advance from tying two books together.
 - Outside word loses its store ids for people and series, which would

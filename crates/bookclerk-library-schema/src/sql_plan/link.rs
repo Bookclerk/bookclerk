@@ -190,7 +190,9 @@ fn confirmed_here(c: &LinkWorkConfirmation, now: &str) -> (&'static str, Vec<DbV
 /// plan saw; the rest follow from that mark, so they do nothing when it did
 /// not take. They drop every credit, series and text outside word wrote
 /// (the listing's own follow in the credit and text batches) and vouch for
-/// the identifiers the listing accounts for.
+/// the identifiers the listing accounts for. Another edition that only the
+/// library's own listings and identifiers describe keeps its credits: they
+/// are the library's word already.
 fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> Vec<SqlStmt> {
     let (is_linked, linked_binds) = linked(p);
     let mut binds = vec![
@@ -237,7 +239,6 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
         binds.extend(confirmed_binds.clone());
         binds
     };
-    let expressions = "(SELECT id FROM expressions WHERE work_id = ?)";
     let editions = "(SELECT e.id FROM editions e JOIN expressions x ON x.id = e.expression_id \
                     WHERE x.work_id = ?)";
     out.push(sql(
@@ -248,15 +249,29 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
         &format!("DELETE FROM series_entries WHERE work_id = ? AND {confirmed}"),
         gated(vec![work()]),
     ));
+    // The listing's own edition is among them: it gets the listing's credits.
+    let retold = |column: &str| {
+        format!(
+            "(SELECT e.{column} FROM editions e JOIN expressions x ON x.id = e.expression_id \
+              WHERE x.work_id = ? AND (e.id = ? \
+                OR NOT EXISTS (SELECT 1 FROM store_listings l WHERE l.edition_id = e.id) \
+                OR EXISTS (SELECT 1 FROM store_listings l \
+                    WHERE l.edition_id = e.id AND l.vouched = 0) \
+                OR EXISTS (SELECT 1 FROM edition_identifiers i \
+                    WHERE i.edition_id = e.id AND i.vouched = 0)))"
+        )
+    };
+    let (retold_expressions, retold_editions) = (retold("expression_id"), retold("id"));
+    let own_edition = || j_str(&c.edition.id);
     out.push(sql(
         &format!(
             "DELETE FROM credits WHERE (\
                 (target_kind = 'work' AND target_id = ?) \
-                OR (target_kind = 'expression' AND target_id IN {expressions}) \
-                OR (target_kind = 'edition' AND target_id IN {editions})) \
+                OR (target_kind = 'expression' AND target_id IN {retold_expressions}) \
+                OR (target_kind = 'edition' AND target_id IN {retold_editions})) \
              AND {confirmed}"
         ),
-        gated(vec![work(), work(), work()]),
+        gated(vec![work(), work(), own_edition(), work(), own_edition()]),
     ));
     out.push(sql(
         &format!(

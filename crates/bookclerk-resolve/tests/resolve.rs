@@ -546,6 +546,41 @@ fn a_confirmed_works_stored_expression_keeps_its_credits() {
         && target == expression));
 }
 
+/// A listing that carries none of outside word's identifiers joins the work
+/// without confirming it. When another listing confirms the work, the first
+/// one's recording keeps the credits it gave.
+#[test]
+fn a_confirmation_keeps_the_credits_the_librarys_other_recordings_have() {
+    let read_by = |mut d: ListingDraft, narrator: &str, publisher: &str| {
+        d.credits[1].0 = narrator.into();
+        d.credits
+            .push((publisher.into(), CreditRole::Publisher, None));
+        d
+    };
+    let mut c = MemoryCatalog::default();
+    let claim = read_by(titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "Made Up", "Nobody");
+    let told = record(&mut c, &outside(claim), "a2");
+    let other = read_by(titled("other", HIDDEN.1, CHEAP.2), "Kate Reading", "Tor");
+    let kept = record(&mut c, &other, "a1");
+    assert!(kept.work_confirmed.is_none());
+    let own = read_by(titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "Scott Brick", "Ace");
+    let p = record(&mut c, &own, "a1");
+    assert!(p.work_confirmed.is_some());
+    let work = work_of(&c, &p.listing.edition_id);
+    assert_eq!(work_of(&c, &kept.listing.edition_id), work);
+    assert_eq!(told.listing.edition_id, p.listing.edition_id);
+    let mut names: Vec<&str> = c
+        .credits
+        .iter()
+        .map(|(_, _, credit, _)| credit.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Ace", "Frank Herbert", "Kate Reading", "Scott Brick", "Tor"]
+    );
+}
+
 #[test]
 fn an_episode_never_follows_a_show_only_outside_word_placed() {
     let show = |product: &str, title: &str| {

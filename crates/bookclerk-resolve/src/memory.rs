@@ -147,10 +147,34 @@ impl MemoryCatalog {
             .filter(|e| expressions.contains(&e.expression_id))
             .map(|e| e.id.clone())
             .collect();
+        // An edition only the library's own listings and identifiers describe
+        // keeps its credits. The listing's own gets the listing's.
+        let retold: BTreeSet<&String> = editions
+            .iter()
+            .filter(|edition| {
+                let on_it = || {
+                    let listings = self.listings.values();
+                    listings.filter(|row| row.edition_id == **edition)
+                };
+                **edition == confirmed.edition.id
+                    || on_it().next().is_none()
+                    || on_it().any(|row| !row.vouched)
+                    || self
+                        .doubtful_edition_identifiers
+                        .iter()
+                        .any(|row| row.edition_id == **edition)
+            })
+            .collect();
+        let retold_expressions: BTreeSet<&String> = self
+            .editions
+            .values()
+            .filter(|e| retold.contains(&e.id))
+            .map(|e| &e.expression_id)
+            .collect();
         self.credits.retain(|(level, target, _, _)| match level {
             Level::Work => target != id,
-            Level::Expression => !expressions.contains(target),
-            Level::Edition => !editions.contains(target),
+            Level::Expression => !retold_expressions.contains(target),
+            Level::Edition => !retold.contains(target),
         });
         self.series.retain(|write| write.work_id != *id);
         self.doubtful_edition_identifiers

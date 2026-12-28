@@ -375,6 +375,71 @@ async fn a_scan_that_confirms_a_title_second_clears_nothing() {
     }
 }
 
+/// The library's other recording of a title it only now confirms keeps the
+/// narrator and publisher its own scan gave; those outside word gave go.
+#[tokio::test]
+async fn a_confirmation_keeps_the_credits_of_the_librarys_other_recording() {
+    let read_by = |mut title: ScannedTitle, narrator: &str, publisher: &str| {
+        title.book.narrators = Some(narrator.into());
+        title.book.publisher = Some(publisher.into());
+        title
+    };
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = read_by(hidden(), "Made Up", "Nobody");
+        told.book.account_id = "patron".into();
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let other = scanned("library", "H2", "Hidden Book", "Ann Dark", "9780306406157");
+        let vouched = async || {
+            let works = works::Entity::find().all(store.db()).await.unwrap();
+            works.iter().map(|work| work.vouched).collect::<Vec<_>>()
+        };
+        store
+            .upsert_scanned_title(&read_by(other, "Kate Reading", "Tor"))
+            .await
+            .unwrap();
+        assert_eq!(vouched().await, [0], "{profile:?}");
+        store
+            .upsert_scanned_title(&read_by(hidden(), "Scott Brick", "Ace"))
+            .await
+            .unwrap();
+        assert_eq!(vouched().await, [1], "{profile:?}");
+        let names: BTreeMap<String, String> = crate::entities::contributors::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.name))
+            .collect();
+        let mut credited: Vec<(String, &str)> = credits::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.role, names[&row.contributor_id].as_str()))
+            .collect();
+        credited.sort();
+        let credited: Vec<(&str, &str)> = credited
+            .iter()
+            .map(|(role, name)| (role.as_str(), *name))
+            .collect();
+        assert_eq!(
+            credited,
+            [
+                ("author", "Ann Dark"),
+                ("narrator", "Kate Reading"),
+                ("narrator", "Scott Brick"),
+                ("publisher", "Ace"),
+                ("publisher", "Tor"),
+            ],
+            "{profile:?}"
+        );
+    }
+}
+
 /// A confirmation is for the identifiers the scan accounted for: one that
 /// outside word swapped since, on the edition or on the work, is not vouched
 /// for, though their number is the same.
