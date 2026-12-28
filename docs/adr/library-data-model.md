@@ -253,9 +253,12 @@ a `vouched` column, 1 when the library's word made the row.
   identifiers, and takes back any store id or work id that outside word had
   put on another title. An open wish that named the title by that id moves
   with it, so buying the wished book still meets the wish.
+- The covers and store genres shown for a vouched work come only from its
+  vouched listings.
 - An unvouched work is confirmed by one library listing with the same title
   and authors that carries every identifier outside word gave. Its text,
-  credits and series then replace the stored ones. This is what stops a
+  credits and series then replace the stored ones, once: a scan that comes
+  second replaces nothing and is planned again. This is what stops a
   listing prepared in advance from tying two books together.
 - Outside word loses its store ids for people and series, which would
   otherwise merge two contributors. An episode the library scans joins only

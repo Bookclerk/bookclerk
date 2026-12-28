@@ -975,7 +975,7 @@ pub fn build_work_row(
         .unwrap_or(AcquireStatus::NotAcquired);
     let cover_edition_id = cover_edition(
         &inputs.editions,
-        &inputs.listings,
+        counted_listings(work, &inputs.listings),
         &held_editions,
         &statuses,
     );
@@ -1275,8 +1275,8 @@ pub fn genre_labels(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The listings of `listings` that say what `work` is about. A reading limit
-/// reads that, so outside word adds nothing to a work the library vouches
-/// for.
+/// reads that and everyone sees its cover, so outside word adds nothing to a
+/// work the library vouches for.
 pub(super) fn counted_listings<'a>(
     work: &works::Model,
     listings: &'a [store_listings::Model],

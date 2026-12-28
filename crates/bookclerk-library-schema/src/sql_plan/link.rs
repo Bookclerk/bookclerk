@@ -23,7 +23,8 @@
 //!   while the listing is unchanged and only if still doubtful, so the
 //!   guards above see them unowned;
 //! - a doubtful work is confirmed only while outside word has added nothing
-//!   the plan did not account for; otherwise the batch answers `retry`.
+//!   the plan did not account for; otherwise the batch answers `retry`, as
+//!   it does, clearing nothing, when another scan confirmed the work first.
 
 use bookclerk_plugin_abi::{DbType, DbValue};
 
@@ -170,6 +171,19 @@ fn doubtful(p: &ListingLinkParams) -> (&'static str, Vec<DbValue>) {
     )
 }
 
+/// The predicate "this batch confirmed the work", with its binds.
+///
+/// Another scan may have confirmed the work since the plan was made. Its
+/// credits, series and text are the library's by now, so a batch that lost
+/// that race must neither clear them nor report success. The mark carries
+/// the batch's own time, which tells the two apart.
+fn confirmed_here(c: &LinkWorkConfirmation, now: &str) -> (&'static str, Vec<DbValue>) {
+    (
+        "EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1 AND updated_at = ?)",
+        vec![j_str(&c.work_id), j_str(now)],
+    )
+}
+
 /// The statements that confirm a doubtful work with the library's word.
 ///
 /// The first marks the work vouched, only while it is still the one the
@@ -208,40 +222,45 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
         binds,
     )];
     let work = || j_str(&c.work_id);
-    let confirmed = "EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1)";
+    let (confirmed, confirmed_binds) = confirmed_here(c, now);
+    let gated = |mut binds: Vec<DbValue>| {
+        binds.extend(confirmed_binds.clone());
+        binds
+    };
     let expressions = "(SELECT id FROM expressions WHERE work_id = ?)";
     let editions = "(SELECT e.id FROM editions e JOIN expressions x ON x.id = e.expression_id \
                     WHERE x.work_id = ?)";
     out.push(sql(
         &format!("DELETE FROM work_text_parts WHERE work_id = ? AND {confirmed}"),
-        vec![work(), work()],
+        gated(vec![work()]),
     ));
     out.push(sql(
         &format!("DELETE FROM series_entries WHERE work_id = ? AND {confirmed}"),
-        vec![work(), work()],
+        gated(vec![work()]),
     ));
     out.push(sql(
         &format!(
-            "DELETE FROM credits WHERE {confirmed} AND (\
+            "DELETE FROM credits WHERE (\
                 (target_kind = 'work' AND target_id = ?) \
                 OR (target_kind = 'expression' AND target_id IN {expressions}) \
-                OR (target_kind = 'edition' AND target_id IN {editions}))"
+                OR (target_kind = 'edition' AND target_id IN {editions})) \
+             AND {confirmed}"
         ),
-        vec![work(), work(), work(), work()],
+        gated(vec![work(), work(), work()]),
     ));
     out.push(sql(
         &format!(
             "UPDATE edition_identifiers SET vouched = 1 \
              WHERE vouched = 0 AND edition_id IN {editions} AND {confirmed}"
         ),
-        vec![work(), work()],
+        gated(vec![work()]),
     ));
     out.push(sql(
         &format!(
             "UPDATE work_identifiers SET vouched = 1 \
              WHERE vouched = 0 AND work_id = ? AND {confirmed}"
         ),
-        vec![work(), work()],
+        gated(vec![work()]),
     ));
     // What an enricher found followed outside word's title, so every edition
     // is looked up again.
@@ -251,7 +270,7 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
              enrich_updated_at = NULL, cover_url = NULL, updated_at = ? \
              WHERE id IN {editions} AND {confirmed}"
         ),
-        vec![j_str(now), work(), work()],
+        gated(vec![j_str(now), work()]),
     ));
     let e = &c.edition;
     out.push(sql(
@@ -259,15 +278,14 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
             "UPDATE editions SET media_kind = ?, title = ?, subtitle = ?, published_at = ?, \
              duration_minutes = ? WHERE id = ? AND {confirmed}"
         ),
-        vec![
+        gated(vec![
             j_str(&e.media_kind),
             j_str(&e.title),
             j_opt_str(e.subtitle.as_deref()),
             j_opt_str(e.published_at.as_deref()),
             j_opt_i64(e.duration_minutes),
             j_str(&e.id),
-            work(),
-        ],
+        ]),
     ));
     if let Some(x) = &c.expression {
         out.push(sql(
@@ -275,22 +293,21 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
                 "UPDATE expressions SET language = ?, abridgement = ?, credit_key = ?, \
                  updated_at = ? WHERE id = ? AND kind = ? AND {confirmed}"
             ),
-            vec![
+            gated(vec![
                 j_opt_str(x.language.as_deref()),
                 j_str(&x.abridgement),
                 j_str(&x.credit_key),
                 j_str(now),
                 j_str(&x.id),
                 j_str(&x.kind),
-                work(),
-            ],
+            ]),
         ));
     }
     out.push(sql(
         &format!(
             "UPDATE store_listings SET vouched = 1 WHERE id = ? AND edition_id = ? AND {confirmed}"
         ),
-        vec![j_str(&p.listing_id), j_str(&p.edition_id), work()],
+        gated(vec![j_str(&p.listing_id), j_str(&p.edition_id)]),
     ));
     out
 }
@@ -354,6 +371,14 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
     // A listing whose work this batch confirms is vouched for by the
     // confirmation, so one that does not take leaves both doubtful.
     let listing_vouched = i64::from(!p.outside && p.work_confirmed.is_none());
+
+    // A work another scan confirmed first is left alone before the
+    // confirmation too, so its time never reads as this batch's mark.
+    let still_doubtful = if p.work_confirmed.is_some() {
+        " AND vouched = 0"
+    } else {
+        ""
+    };
 
     if !p.strong_keys_taken.is_empty() {
         let mut binds: Vec<DbValue> = p.strong_keys_taken.iter().map(|k| j_str(k)).collect();
@@ -511,7 +536,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                    AND EXISTS (SELECT 1 FROM works p WHERE p.id = ? AND p.kind = 'podcast' \
                    AND p.parent_work_id IS NULL) \
                    AND NOT EXISTS (SELECT 1 FROM works c WHERE c.parent_work_id = ?) \
-                   AND {unchanged}"
+                   AND {unchanged}{still_doubtful}"
             ),
             binds,
         ));
@@ -540,7 +565,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 "UPDATE works SET match_key = ?, updated_at = ? \
                  WHERE id = ? AND match_key = '' \
                    AND NOT EXISTS (SELECT 1 FROM works o WHERE o.match_key = ? \
-                   AND o.kind = ? AND o.id <> ?{same_show}) AND {unchanged}"
+                   AND o.kind = ? AND o.id <> ?{same_show}) AND {unchanged}{still_doubtful}"
             ),
             binds,
         ));
@@ -905,10 +930,11 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
     }
     let mut outcome_binds = linked_binds;
     let confirmed = if let Some(confirmed) = &p.work_confirmed {
-        outcome_binds.push(j_str(&confirmed.work_id));
-        " AND EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1)"
+        let (here, binds) = confirmed_here(confirmed, now);
+        outcome_binds.extend(binds);
+        format!(" AND {here}")
     } else {
-        ""
+        String::new()
     };
     out.push(sql(
         &format!(

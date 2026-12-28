@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_resolve::fuzzing::reported_listings;
 use bookclerk_resolve::memory::MemoryCatalog;
+use sea_orm::PaginatorTrait;
 
 use super::*;
 use crate::store::library_index::{facet_key, WorkFacet, WorkPageQuery, WorkScope};
@@ -283,6 +284,97 @@ async fn described(store: &LibraryStore) -> String {
     out
 }
 
+/// The cover of the only edition, as a list of books and as the book's page
+/// give it, and the page's store genres.
+async fn shown(store: &LibraryStore) -> ([Option<String>; 2], String) {
+    let work = works::Entity::find()
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    let detail = store.library_work_detail(&work.id).await.unwrap().unwrap();
+    let [edition] = detail.editions.as_slice() else {
+        panic!("one edition: {:?}", detail.editions);
+    };
+    let listed = store
+        .edition_cover_urls(std::slice::from_ref(&edition.id))
+        .await
+        .unwrap()
+        .remove(&edition.id);
+    let genres = format!("{:?} {:?}", detail.genres, detail.store_genres);
+    ([listed, edition.cover_url.clone()], genres)
+}
+
+/// A title only a branch knows shows the cover the branch gave.
+#[tokio::test]
+async fn a_title_only_a_branch_knows_shows_its_cover() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        let cover = "https://img.example/told.jpg".to_string();
+        told.cover_url = Some(cover.clone());
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        // Only its listing names the cover.
+        editions::Entity::update_many()
+            .col_expr(
+                editions::Column::CoverUrl,
+                sea_orm::sea_query::Expr::value(None::<String>),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(&store).await.0,
+            [Some(cover.clone()), Some(cover)],
+            "{profile:?}"
+        );
+    }
+}
+
+/// Of two scans that confirm one title at once, the second clears nothing
+/// the first wrote and is planned again.
+#[tokio::test]
+async fn a_scan_that_confirms_a_title_second_clears_nothing() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let mut book = hidden().book;
+        book.plugin_key = "audible".into();
+        let listing = crate::store::listing_from_book(&book).unwrap();
+        let holder = resolve::Holder::Account("library".into());
+        let snapshot = store.listing_snapshot(&listing, &holder).await.unwrap();
+        let holding = resolve::HoldingDraft {
+            holder,
+            entitlement: resolve::Entitlement::Purchase,
+            access: None,
+            purchased_at: None,
+        };
+        let plan = resolve::resolve(&listing, &holding, &snapshot, &mut UuidIds::default());
+        assert!(plan.work_confirmed.is_some(), "{profile:?}");
+        let late = link_params(&listing, &plan, &snapshot);
+
+        store.upsert_scanned_title(&hidden()).await.unwrap();
+        let first = described(&store).await;
+        assert!(first.contains("For adults."), "{profile:?}");
+        assert!(credits::Entity::find().count(store.db()).await.unwrap() > 0);
+        assert_eq!(
+            store.run_link_listing(late).await.unwrap(),
+            atomic_status::RETRY,
+            "{profile:?}"
+        );
+        assert_eq!(described(&store).await, first, "{profile:?}");
+    }
+}
+
 /// A branch's scan of a title the library already has files the patron's
 /// listing and holding, and leaves everything the library stored as it was,
 /// its own listing included.
@@ -316,6 +408,10 @@ async fn a_members_branch_changes_nothing_the_library_stored() {
                 .unwrap();
         }
         assert_eq!(described(&store).await, before, "{profile:?}");
+        let (covers, genres) = shown(&store).await;
+        assert_eq!(covers, [None, None], "{profile:?}");
+        assert!(genres.contains("Horror"), "{profile:?}: {genres}");
+        assert!(!genres.contains("Children"), "{profile:?}: {genres}");
         let after: Vec<_> = store_listings::Entity::find()
             .all(store.db())
             .await
