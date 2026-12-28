@@ -36,6 +36,8 @@ store sign-ins, the operator token and plugin secrets.
 - A shared branch's PostgreSQL URL, handed over when it joins, is sealed
   with the same key and kept in the same store (see
   [Branches → What is handed over](branches.md#what-is-handed-over)).
+- Each address a patron adds for their notifications, such as a webhook
+  link, is sealed with the same key.
 
 > [!WARNING]
 > Back up the key together with the database: a copy of `master.key`, or
@@ -91,6 +93,23 @@ password, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` for the database, and leave
 - Enter store passwords in **Accounts**.
 - Set plugin secrets with `bookclerk plugins config set --secret`, which
   reads the value from stdin.
+- `bookclerk config set` refuses `auth.password`, and a
+  `database.postgres.url` that holds a password. Edit `config.toml`, or use
+  `BOOKCLERK_AUTH_PASSWORD_FILE` for the first.
+
+### Keep the files folder to yourself
+
+On Linux and macOS, Bookclerk creates its files folder, `config.toml`,
+recovery points and native backups so that only the user it runs as can open
+them.
+It leaves the permissions of folders that exist as they are. When other
+users can open the files folder or read `config.toml`, `bookclerkd` logs a
+warning as it starts, with the command that closes it:
+
+```sh
+chmod 700 /path/to/BookclerkFiles
+chmod 600 /path/to/BookclerkFiles/config.toml
+```
 
 Logs and diagnostics reports redact every registered secret. An upload is
 abandoned if a secret would remain in it. Details:
@@ -185,8 +204,14 @@ exception to the embedder policy: they load the store's own scripts and
 images, so they go without `Cross-Origin-Embedder-Policy`. They run in a
 sandbox with an opaque origin instead, so they can't reach your library's
 cookies, storage or API. The first page of each sign-in is Bookclerk's own:
-it names the plugin that runs the sign-in and leads on to it. Never enter
-your Bookclerk password on the pages after it. They are never cached, and logs name them as
+it names the plugin that runs the sign-in and whose account it connects, and
+leads on to it. Never enter your Bookclerk password on the pages after it.
+
+The pages open only for the person who started the sign-in: in the browser
+where they are signed in, or in the one that opened the address their clerk or
+desktop app handed over. Anyone else who gets the address sees a page that says
+so, so nobody can be led into connecting their store account to somebody else.
+They are never cached, and logs name them as
 `/api/portal/sign-in/{token}` without the token.
 
 These headers bind browsers only. The CLI, other hosts of your library and
@@ -248,6 +273,11 @@ Install only the plugins you use, and undeploy the rest.
 
 Keep recovery points, and a copy of `master.key` (or a recovery copy of a
 key in the keychain), somewhere other than the server. See [Backups, updates, import and export](backups.md).
+
+A native backup holds `config.toml` with any password in it, and the whole
+library when that is a SQLite file in the files folder. For a library in
+PostgreSQL or in another folder, use `bookclerk db backup create --path`. Only
+you can read the file Bookclerk writes; keep it that way where you copy it.
 
 ## Next steps
 

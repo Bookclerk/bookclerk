@@ -583,8 +583,8 @@ the same six-field rows (`work`, `candidate` and `query`).
 
 ### The Library's blended search
 
-The Library's search adds a score for the words to one for the meaning
-([Library search](library-search.md#the-blend)). The same fixture
+The Library's search adds up what the names, the text and the meaning of a
+book say ([Library search](library-search.md#the-blend)). The same fixture
 measures the blend with the code the daemon runs
 (`the_librarys_blended_search_is_measured`): the books are put in a real
 search index, and each query is answered from both sides.
@@ -592,27 +592,74 @@ search index, and each query is answered from both sides.
 | Measure | Result |
 | --- | --- |
 | Judged queries, NDCG@10 by meaning alone | 0.828 |
-| Judged queries, NDCG@10 blended | 0.806 |
+| Judged queries, NDCG@10 blended | 0.799 |
 | Titles typed in full, the book first (528) | 0.998 |
 
-The judged queries are descriptions, so they show what the words cost.
+The fixture holds no descriptions, so a book's text is its names here: the
+worst case for a library, and what one without descriptions gets. The judged
+queries are descriptions, so they show what the words cost.
 The titles are asked with the vector of an unrelated query, the worst a
 model can do, so they show what the words are for.
 
 What it shows:
 
-- **Words cost a description little.** Two of 37 queries lose places:
-  "war stories" lifts titles that hold *war* or *stories*, and one book
-  drops from first to second behind another by the same kind of author.
-- **A partial match has to count for less.** With a book's word score
-  added in full when it holds only some of the words, the blend measured
-  0.776. Counting it for the share of the query it holds gives 0.806.
+- **Words cost a description little.** Nearly all of the loss is one query
+  of 37: "war stories" lifts titles that hold *war* or *stories*. The one
+  book wanted by another drops from first to second.
+- **A partial match of the names has to count for less.** Adding 0.2 times
+  its square instead of 0.1 gives 0.793.
 - **A title that is the query has to count as meant.** Without that rule
   0.991 of the titles came first: a one-word title such as *James* lost
   to a book that has the word in its title and stood out for the stray
   vector.
 - The one title that is not first is led by the same dramatization
   under a name that differs only in its brackets.
+
+### Finding a book by its description
+
+Whether a description finds its own book was measured in December 2026 on
+2,919 Open Library works with the default model (bekko-a8m) and a real
+search index. The queries are not the stored text: 331 are the description
+of another edition that shares few words with it, 300 are one sentence of
+such a description, and 1,012 are the second half of a description when only
+the first half is stored. Names were asked as 250 titles, alone and with one
+word of the description or the author, and 428 titles with one letter wrong.
+
+Each cell is the share of queries whose book came first, and in the first
+ten.
+
+| Query | Before: names and meaning | Names, text and meaning | Names and text, no model |
+| --- | --- | --- | --- |
+| Another edition's description | 48% / 61% | 87% / 95% | 74% / 92% |
+| One sentence of it | 26% / 44% | 31% / 50% | 29% / 47% |
+| An author and two words of the description | 17% / 47% | 34% / 66% | 50% / 86% |
+| A title | 100% / 100% | 100% / 100% | 100% / 100% |
+| A title and its author | 100% / 100% | 100% / 100% | 100% / 100% |
+| A title and a word of the description | 98% / 100% | 97% / 100% | 96% / 100% |
+| A title with one letter wrong | 98% / 100% | not measured | 97% / 100% |
+
+What it shows:
+
+- **Text and meaning find different books.** The meaning alone puts 85% of
+  the other editions' descriptions first and the text alone 72%; together
+  they put 87% first, and a description finds its book without a model too.
+- **Each half needs a fixed scale.** Giving both scores the same spread and
+  adding them put 78% of those descriptions first, and 70% of the second
+  halves against 74% for the blend. For queries in another language it
+  found less than half of what the meaning finds alone.
+- **A standing has to count up to 8.** A book's own description stands 5 to
+  8 deviations above the mean. Counting no more than 4 made it tie with
+  books that are merely alike, and cost 2 of 100 descriptions their first
+  place.
+- **The start of a long text is enough.** Embedding the first 1,600
+  characters of a description found the book as often as the average of all
+  its pieces. Before, a text over 1,024 bytes was not embedded at all.
+- **Quotes in a pasted text have to be words.** Read as conditions, they hid
+  the right book from more than a fifth of the descriptions.
+
+On one processor with 11,676 works a search of the index takes a median of
+1.3 ms for a short query and 6 ms for a pasted description (0.8 ms and 5 ms
+before), and the index takes 0.3 KB a work instead of 0.1 KB.
 
 ## Whole descriptions
 
@@ -790,6 +837,50 @@ neighbouring sub-genres harrier-270m-q4 reads as close (0.19 of other
 kinds against 0.12). A taste of eight books of one kind gains most: 0.79
 / 0.96 of its kind read as similar, against 0.28 / 0.29. The scale's own
 band alone reads too much of other kinds as similar on harrier-270m-q4.
+
+## With bookclerk-a8m-1
+
+The tables above were measured with bekko-a8m, the model the embedder
+ran until [Bookclerk's own model](../adr/own-embedding-model.md) replaced
+it. The committed fixtures still hold bekko-a8m's vectors: they test the
+grouping and ranking code, which does not depend on the model, and they
+hold no descriptions to embed again.
+
+To compare the models, the fixtures were rebuilt outside the repository
+for both, from the same books (a description was found for 405 of the 969
+rows), and the Open Library sets were embedded again. Every text went
+through the plugin's code from each model's 8-bit pack, and no setting
+was changed:
+
+| | bekko-a8m | bookclerk-a8m-1 |
+| --- | --- | --- |
+| Rebuilt fixture, 71 tastes: NDCG@10 | 0.972 | 0.987 |
+| Its own kinds / other kinds read as similar | 0.51 / 0.03 | 0.46 / 0.01 |
+| Open Library, 129 tastes: NDCG@10 | 0.992 | 0.999 |
+| Other kinds with any fit | 0.15 | 0.03 |
+| A new interest found, 7 kinds / close kinds | 0.90 / 0.98 | 0.95 / 0.95 |
+| Within one kind, 15 tastes: NDCG@10 | 0.904 | 0.854 |
+| One author's kind and not their others, 9 tastes | 0.947 | 0.902 |
+| 40 judged queries: NDCG@10 by meaning | 0.796 | 0.861 |
+| The same, blended with words as the Library does | 0.792 | 0.845 |
+| A described book in the first ten, 9 queries | 0.67 | 0.89 |
+| Queries in another language, 7: NDCG@10 | 0.761 | 0.807 |
+
+- The new model separates kinds more sharply: books of one kind stand as
+  close as before (median cosine 0.47 against 0.46), books of other kinds
+  further apart (0.15 against 0.29). Ranking across kinds and search gain
+  from that; ranking inside one narrow kind loses a little.
+- The fit floor, the grouping, the variety share and the standings search
+  uses behave as before. Grouping makes fewer, steadier groups (12.9
+  against 20.6 after 140 works).
+- "Similar authors and series" (`LEAST_ALIKE`, 0.2) is looser: 6.4% of
+  pairs of authors of different kinds pass, against 4.2%, and 82% of the
+  same kind, against 64%. About 0.27 would give the old share of unrelated
+  pairs; that value has not been tested and the setting is unchanged.
+- On the rebuilt fixture one guard rail misses for the new model (own
+  kinds read as similar, 0.46 where 0.53 is asked) and three for
+  bekko-a8m, so the rebuilt fixture is not a drop-in replacement for the
+  committed one.
 
 ## Cost
 

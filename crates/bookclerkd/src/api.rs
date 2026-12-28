@@ -5627,7 +5627,7 @@ impl PreviousConfigFile {
             }
         }
         let outcome = match &self.0 {
-            Some(bytes) => write_config_bytes(path, bytes),
+            Some(bytes) => bookclerk_config::replace_private_file(path, bytes),
             None => std::fs::remove_file(path),
         };
         match outcome {
@@ -5638,39 +5638,6 @@ impl PreviousConfigFile {
             }
         }
     }
-}
-
-/// Atomically replaces `path` with `bytes` through a sibling staging file.
-///
-/// # Errors
-///
-/// Returns when staging, syncing, or the final rename fails.
-fn write_config_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config.toml".to_string());
-    let tmp = dir.join(format!(".{name}.restore-{}", uuid::Uuid::new_v4().simple()));
-    let staged = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-    if let Err(err) = staged {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = bookclerk_config::replace_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// Reloads `config.toml` and republishes daemon runtime without a process restart.

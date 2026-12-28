@@ -42,6 +42,15 @@ in the browser. Amazon accounts with **2FA/MFA enabled require completing OTP**
 (or SMS / mobile verification) during that browser step, so headless agents
 need an interactive Desktop session or a TOTP seed.
 
+## Authors
+
+A library scan and a catalog answer both name an author by Audible's author
+ASIN (`storeContributorId`), so the host knows one author on many books.
+Audible gives narrators no id. Some authors are listed under two ASINs, one
+of them with an empty record; `listContributor` then answers the biography
+and photo of the other, when both are credited in one series under the same
+name.
+
 ## Catalog detail and samples
 
 The plugin declares `detailByProductId`: `catalogDetail` answers an ASIN

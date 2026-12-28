@@ -2,11 +2,12 @@
 //
 // A session moves through four phases: `registered` (the library asked for
 // it), `started` (a browser pressed Continue and holds the session cookie),
-// `claimed` (Hardcover's callback reached the relay from that browser), and
-// for pickup sessions `ready` (the sealed code waits for the library). A
-// redirect session ends at `claimed`; a pickup session ends when the library
-// fetches the code. Every session is deleted 10 minutes after it was
-// registered, by the object's alarm, whatever phase it reached.
+// `claimed` (Hardcover's callback reached the relay from that browser) and
+// `ready` (the sealed code waits for the library, and the browser shows the
+// finish code). It ends when the library presents that finish code, or
+// after MAX_WRONG_CODES wrong ones, or when Hardcover did not link. Every
+// session is deleted 10 minutes after it was registered, by the object's
+// alarm, whatever phase it reached.
 //
 // The rules live in SessionBook, over a small storage interface, so the
 // tests drive them without a Durable Object; LinkSession is the object
@@ -19,8 +20,8 @@ import type { Registration } from "./requests.ts";
 /** How long a session lives after registration, in milliseconds. */
 export const SESSION_TTL_MS = 10 * 60 * 1000;
 
-/** The least time between two pickup polls of one session, in milliseconds. */
-export const POLL_INTERVAL_MS = 2000;
+/** Wrong finish codes that end a session. */
+export const MAX_WRONG_CODES = 5;
 
 /** A stored session. */
 export interface SessionRecord {
@@ -28,7 +29,7 @@ export interface SessionRecord {
   readonly id: string;
   /** What the library registered. Pickup keys are stored as plain arrays. */
   readonly registration: StoredRegistration;
-  /** SHA-256 of the pickup secret, base64url; empty for redirect sessions. */
+  /** SHA-256 of the pickup secret, base64url. */
   readonly pickupSecretHash: string;
   /** When the session ends, in Unix milliseconds. */
   readonly expiresAt: number;
@@ -38,26 +39,16 @@ export interface SessionRecord {
   readonly browserHash?: string;
   /** The sealed pickup message, in `ready`. */
   readonly sealed?: string;
-  /** When the library last polled, in Unix milliseconds. */
-  readonly lastPoll?: number;
+  /** SHA-256 of the session id and finish code, base64url, in `ready`. */
+  readonly finishHash?: string;
+  /** Wrong finish codes presented so far. */
+  readonly wrongCodes: number;
 }
 
 /** A registration in the form structured clone keeps. */
-export type StoredRegistration = Omit<Registration, "mode"> & {
-  /** Delivery mode, with the pickup key as a plain number array. */
-  readonly mode:
-    | {
-        /** Redirect mode. */
-        readonly kind: "redirect";
-        /** Where the browser goes. */
-        readonly returnUrl: string;
-      }
-    | {
-        /** Pickup mode. */
-        readonly kind: "pickup";
-        /** The library's public key bytes. */
-        readonly pickupKey: readonly number[];
-      };
+export type StoredRegistration = Omit<Registration, "pickupKey"> & {
+  /** The library's public key bytes, as a plain number array. */
+  readonly pickupKey: readonly number[];
 };
 
 /** The part of Durable Object storage a session uses. */
@@ -105,21 +96,23 @@ export type ClaimResult =
       readonly reason: "gone" | "browser";
     };
 
-/** Result of a library's pickup poll. */
-export type PollResult =
+/** Result of a library presenting a finish code. */
+export type RedeemResult =
   | {
-      /** The sealed message; the session is deleted. */
+      /** The code was right: the sealed message; the session is deleted. */
       readonly kind: "ready";
       /** Sealed message, base64url. */
       readonly sealed: string;
     }
   | {
-      /** Not yet; poll again after the interval. */
+      /** The person has not finished at the provider yet; nothing counted. */
       readonly kind: "pending";
     }
   | {
-      /** Polled again too soon. */
-      readonly kind: "too_soon";
+      /** The code was wrong. */
+      readonly kind: "wrong";
+      /** Tries left. At 0 the session is deleted. */
+      readonly left: number;
     }
   | {
       /** No such live session, or the secret is wrong. */
@@ -160,7 +153,7 @@ export class SessionBook {
    *
    * @param id - Session id.
    * @param registration - What the library registered.
-   * @param pickupSecretHash - SHA-256 of the pickup secret, or "".
+   * @param pickupSecretHash - SHA-256 of the pickup secret.
    * @returns The record.
    */
   async create(
@@ -168,16 +161,13 @@ export class SessionBook {
     registration: Registration,
     pickupSecretHash: string,
   ): Promise<SessionRecord> {
-    const mode: StoredRegistration["mode"] =
-      registration.mode.kind === "redirect"
-        ? registration.mode
-        : { kind: "pickup", pickupKey: [...registration.mode.pickupKey] };
     const record: SessionRecord = {
       id,
-      registration: { ...registration, mode },
+      registration: { ...registration, pickupKey: [...registration.pickupKey] },
       pickupSecretHash,
       expiresAt: this.now() + SESSION_TTL_MS,
       phase: "registered",
+      wrongCodes: 0,
     };
     await this.storage.put(KEY, record);
     await this.storage.setAlarm(record.expiresAt);
@@ -221,49 +211,51 @@ export class SessionBook {
     if (record === undefined) return { ok: false, reason: "gone" };
     if (record.phase !== "started" || record.browserHash !== browserHash)
       return { ok: false, reason: "browser" };
-    if (record.registration.mode.kind === "redirect") {
-      await this.storage.deleteAll();
-    } else {
-      await this.storage.put(KEY, { ...record, phase: "claimed" });
-    }
+    await this.storage.put(KEY, { ...record, phase: "claimed" });
     return { ok: true, session: record };
   }
 
   /**
-   * Stores the sealed message of a claimed pickup session.
+   * Stores the sealed message of a claimed session, to be released for its
+   * finish code.
    *
    * @param sealed - Sealed message, base64url.
-   * @returns False when the session is gone or not a claimed pickup.
+   * @param finishHash - SHA-256 of the session id and finish code.
+   * @returns False when the session is gone or not claimed.
    */
-  async deliver(sealed: string): Promise<boolean> {
+  async deliver(sealed: string, finishHash: string): Promise<boolean> {
     const record = await this.live();
     if (record === undefined || record.phase !== "claimed") return false;
-    await this.storage.put(KEY, { ...record, phase: "ready", sealed });
+    await this.storage.put(KEY, { ...record, phase: "ready", sealed, finishHash });
     return true;
   }
 
   /**
-   * Answers a library's pickup poll.
+   * Answers a library that presents a finish code. The storage reads and
+   * writes here are the method's only awaits, and a Durable Object takes no
+   * other request while one is pending, so parallel guesses count one by
+   * one.
    *
-   * @param secretHash - SHA-256 of the secret the library presented.
-   * @returns The sealed message once ready, or the state.
+   * @param secretHash - SHA-256 of the pickup secret the library presented.
+   * @param finishHash - SHA-256 of the session id and the code presented.
+   * @returns The sealed message for the right code, or the state.
    */
-  async poll(secretHash: string): Promise<PollResult> {
+  async redeem(secretHash: string, finishHash: string): Promise<RedeemResult> {
     const record = await this.live();
-    if (record === undefined || record.registration.mode.kind !== "pickup") return { kind: "gone" };
+    if (record === undefined) return { kind: "gone" };
     if (record.pickupSecretHash !== secretHash) return { kind: "forbidden" };
-    const now = this.now();
-    if (record.lastPoll !== undefined && now - record.lastPoll < POLL_INTERVAL_MS)
-      return { kind: "too_soon" };
-    if (record.phase === "ready" && record.sealed !== undefined) {
+    if (record.phase !== "ready" || record.sealed === undefined) return { kind: "pending" };
+    if (record.finishHash === finishHash) {
       await this.storage.deleteAll();
       return { kind: "ready", sealed: record.sealed };
     }
-    await this.storage.put(KEY, { ...record, lastPoll: now });
-    return { kind: "pending" };
+    const wrongCodes = record.wrongCodes + 1;
+    if (wrongCodes >= MAX_WRONG_CODES) await this.storage.deleteAll();
+    else await this.storage.put(KEY, { ...record, wrongCodes });
+    return { kind: "wrong", left: Math.max(0, MAX_WRONG_CODES - wrongCodes) };
   }
 
-  /** Deletes the session: the alarm's job. */
+  /** Deletes the session: the alarm's job, and what a refusal at the provider does. */
   async expire(): Promise<void> {
     await this.storage.deleteAll();
   }
@@ -285,7 +277,7 @@ export class LinkSession extends DurableObject {
    *
    * @param id - Session id.
    * @param registration - What the library registered.
-   * @param pickupSecretHash - SHA-256 of the pickup secret, or "".
+   * @param pickupSecretHash - SHA-256 of the pickup secret.
    * @returns The record.
    */
   async create(
@@ -329,20 +321,27 @@ export class LinkSession extends DurableObject {
    * See {@link SessionBook.deliver}.
    *
    * @param sealed - Sealed message.
+   * @param finishHash - SHA-256 of the session id and finish code.
    * @returns Whether it was stored.
    */
-  async deliver(sealed: string): Promise<boolean> {
-    return this.book().deliver(sealed);
+  async deliver(sealed: string, finishHash: string): Promise<boolean> {
+    return this.book().deliver(sealed, finishHash);
   }
 
   /**
-   * See {@link SessionBook.poll}.
+   * See {@link SessionBook.redeem}.
    *
    * @param secretHash - SHA-256 of the presented secret.
-   * @returns The poll result.
+   * @param finishHash - SHA-256 of the session id and the presented code.
+   * @returns The result.
    */
-  async poll(secretHash: string): Promise<PollResult> {
-    return this.book().poll(secretHash);
+  async redeem(secretHash: string, finishHash: string): Promise<RedeemResult> {
+    return this.book().redeem(secretHash, finishHash);
+  }
+
+  /** See {@link SessionBook.expire}. */
+  async expire(): Promise<void> {
+    await this.book().expire();
   }
 
   /** The alarm: the session's ten minutes are up. */

@@ -1,5 +1,5 @@
 // The few pages a person sees on the relay: the confirm screen before
-// Hardcover, the "linked" page of a pickup sign-in, and the error page.
+// Hardcover, the page with the finish code after it, and the error page.
 // Branded for Bookclerk and the sign-in target with one inline style sheet
 // (allowed by its hash in the CSP) and data-URL logos; no script, and
 // nothing loaded from elsewhere.
@@ -25,6 +25,7 @@ h1{margin:0 0 12px;text-align:center;font:600 26px/1.25 Literata,Georgia,"Times 
 p{margin:0 0 12px;color:var(--soft)}
 strong{color:var(--ink);word-break:break-all}
 .warn{border-left:3px solid var(--brick);padding-left:10px}
+.code{margin:20px 0;padding:14px 8px;border:1px dashed var(--teal);border-radius:10px;text-align:center;color:var(--ink);font:600 30px/1.2 ui-monospace,Consolas,Menlo,monospace;letter-spacing:.12em;user-select:all}
 form{margin:20px 0 0}
 button{width:100%;border:0;border-radius:10px;padding:12px 16px;font-family:inherit;font-size:17px;font-weight:600;line-height:1.2;cursor:pointer}
 .hardcover button{background:#6366f1;color:#fff}
@@ -35,7 +36,7 @@ footer{margin-top:20px;text-align:center;font-size:14px;color:var(--soft)}`;
 /**
  * The CSP source that allows {@link STYLE}: its SHA-256 in base64.
  */
-export const STYLE_HASH = "'sha256-dr/5LBJ+a+RaO/S53Zwc/R45mlZB6bHs/ZmUg1dZc+Y='";
+export const STYLE_HASH = "'sha256-nuguY9X0IoFhstF4kaEZMWuq90ReSjkRR8Bn1hP2EUI='";
 
 /** The sign-in targets the relay serves, by the class their pages carry. */
 const TARGETS: Readonly<Record<string, TargetBrand>> = { hardcover: HARDCOVER };
@@ -87,23 +88,18 @@ ${body}
 }
 
 /**
- * The confirm screen: names the library the sign-in will link, so a link
- * someone else sent does not complete unnoticed.
+ * The confirm screen: says what the sign-in links and what comes after, so
+ * a link someone else sent does not complete unnoticed.
  *
- * @param target - What the sign-in links: the library's host, or undefined
- *   for a pickup sign-in (the library fetches the code itself).
  * @param action - The path the Continue form posts to.
  * @returns The page.
  */
-export function confirmPage(target: string | undefined, action: string): string {
-  const where =
-    target === undefined
-      ? "the Bookclerk library or app that sent you here"
-      : `the Bookclerk library at <strong>${escapeHtml(target)}</strong>`;
+export function confirmPage(action: string): string {
   return page(
     "Link Hardcover to Bookclerk",
     `<h1>Link Hardcover to Bookclerk</h1>
-<p>You are about to link your Hardcover account to ${where}.</p>
+<p>You are about to link your Hardcover account to the Bookclerk library that sent you here.</p>
+<p>After Hardcover you get a short code to type into that library.</p>
 <p class="warn">Continue only if you started this from your own library just now.</p>
 <form method="post" action="${escapeHtml(action)}">
 <button type="submit">Continue to Hardcover</button>
@@ -112,16 +108,31 @@ export function confirmPage(target: string | undefined, action: string): string 
 }
 
 /**
- * The page a pickup sign-in ends on.
+ * The page a sign-in ends on in the browser: the finish code, which the
+ * library needs before it gets anything.
  *
+ * @param code - The finish code, as {@link groupFinishCode} spells it.
  * @returns The page.
  */
-export function linkedPage(): string {
+export function finishPage(code: string): string {
   return page(
-    "Hardcover linked",
-    `<h1>Hardcover linked</h1>
-<p>Your library is finishing the link. You can close this tab.</p>`,
+    "Your code for Bookclerk",
+    `<h1>One step left</h1>
+<p>Go back to your library's page and type this code there:</p>
+<p class="code">${escapeHtml(code)}</p>
+<p class="warn">Never give this code to anyone. If someone sent you here or asks you for it, close this page: with the code they could link your Hardcover account to their own library.</p>`,
   );
+}
+
+/**
+ * A finish code as people read it: two groups of letters with a hyphen.
+ *
+ * @param code - The letters.
+ * @returns Such as `BCDF-GHJK`.
+ */
+export function groupFinishCode(code: string): string {
+  const half = Math.ceil(code.length / 2);
+  return `${code.slice(0, half)}-${code.slice(half)}`;
 }
 
 /**

@@ -21,8 +21,9 @@ import {
   encodeCredentials,
   fromBase64Url,
   openPickup,
-  parseCallbackTarget,
+  parseFinishForm,
   parseMe,
+  parsePickupReply,
   parseRelaySession,
   parseTokenReply,
   pickupKey,
@@ -45,14 +46,15 @@ interface Seen {
  * Link options whose `fetch` answers from `replies`, in order.
  *
  * @param replies - Builds each answer from the request.
- * @returns The options and the requests seen.
+ * @returns The options, the requests seen, and the timers running.
  */
 function scripted(replies: Array<(seen: Seen) => Response | Promise<Response>>): {
   options: LinkOptions;
   seen: Seen[];
+  timers: Set<() => void>;
 } {
   const seen: Seen[] = [];
-  let clock = 1_000_000;
+  const timers = new Set<() => void>();
   const options: LinkOptions = {
     fetch: (url, init) => {
       const entry = {
@@ -67,13 +69,13 @@ function scripted(replies: Array<(seen: Seen) => Response | Promise<Response>>):
       return Promise.resolve(next(entry));
     },
     version: "0.1.0",
-    sleep: (ms) => {
-      clock += ms;
-      return Promise.resolve();
+    timer: (_ms, fire) => {
+      timers.add(fire);
+      return () => timers.delete(fire);
     },
-    now: () => clock,
+    now: () => 1_000_000,
   };
-  return { options, seen };
+  return { options, seen, timers };
 }
 
 /**
@@ -90,10 +92,9 @@ function json(body: unknown, status = 200): Response {
 /**
  * The relay's registration answer.
  *
- * @param pickup - Whether to include the pickup fields.
  * @returns The answer body.
  */
-function relayAnswer(pickup: boolean): Record<string, unknown> {
+function relayAnswer(): Record<string, unknown> {
   const session = "AbCdEfGhIjKlMnOpQrStUv";
   return {
     session,
@@ -103,12 +104,8 @@ function relayAnswer(pickup: boolean): Record<string, unknown> {
     redirectUri: `${RELAY_ORIGIN}/v1/hardcover`,
     issuer: ISSUER,
     expiresAt: 0,
-    ...(pickup
-      ? {
-          pickupUrl: `${RELAY_ORIGIN}/v1/sessions/${session}/pickup`,
-          pickupSecret: "s3cret-pickup",
-        }
-      : {}),
+    pickupUrl: `${RELAY_ORIGIN}/v1/sessions/${session}/pickup`,
+    pickupSecret: "s3cret-pickup",
   };
 }
 
@@ -201,9 +198,7 @@ test("credentials round-trip and refuse anything else", () => {
 });
 
 test("relay answers are checked field by field", () => {
-  assert.ok(parseRelaySession(relayAnswer(false), false));
-  assert.ok(parseRelaySession(relayAnswer(true), true)?.pickup);
-  assert.equal(parseRelaySession(relayAnswer(false), true), undefined);
+  assert.ok(parseRelaySession(relayAnswer()));
   for (const [field, value] of [
     ["state", "other-state-value-x"],
     ["startUrl", "https://evil.example/v1/start/x"],
@@ -211,28 +206,38 @@ test("relay answers are checked field by field", () => {
     ["issuer", "https://evil.example"],
     ["session", "short"],
     ["clientId", ""],
+    ["pickupUrl", "https://evil.example/pickup"],
+    ["pickupSecret", undefined],
   ] as const) {
-    assert.equal(
-      parseRelaySession({ ...relayAnswer(false), [field]: value }, false),
-      undefined,
-      field,
-    );
+    assert.equal(parseRelaySession({ ...relayAnswer(), [field]: value }), undefined, field);
   }
-  assert.equal(parseRelaySession(null, false), undefined);
+  assert.equal(parseRelaySession(null), undefined);
 });
 
-test("callbacks must be this session's, from Hardcover", () => {
-  const path = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
-  const ok = `${path}/callback?code=c1&state=S&iss=${encodeURIComponent(ISSUER)}`;
-  assert.deepEqual(parseCallbackTarget(ok, path, "S"), { kind: "code", code: "c1" });
-  assert.deepEqual(parseCallbackTarget(`${path}/callback?error=access_denied&state=S`, path, "S"), {
-    kind: "error",
-    error: "access_denied",
-  });
-  assert.equal(parseCallbackTarget(ok, path, "T"), undefined);
-  assert.equal(parseCallbackTarget(ok.replace("iss=", "iss=x"), path, "S"), undefined);
-  assert.equal(parseCallbackTarget(`${path}/other?code=c&state=S`, path, "S"), undefined);
-  assert.equal(parseCallbackTarget(`${path}/callback`, path, "S"), undefined);
+test("a finish code is read however people type it", () => {
+  const form = (text: string): string | undefined =>
+    parseFinishForm(new TextEncoder().encode(text));
+  for (const typed of ["BCDF-GHJK", "bcdfghjk", "+bcdf+ghjk+", "code=x&"])
+    assert.equal(form(`code=${typed}`), typed.startsWith("code") ? undefined : "BCDFGHJK", typed);
+  for (const bad of ["", "code=", "code=BCDF", "code=ABCDFGHJ", "code=BCDFGHJK&code=BCDFGHJK"])
+    assert.equal(form(bad), undefined, bad);
+  assert.equal(form(`code=BCDFGHJK&x=${"y".repeat(2000)}`), undefined);
+});
+
+test("relay answers to a finish code say what they mean", () => {
+  assert.deepEqual(parsePickupReply(200, { sealed: "AAAA" }), { kind: "sealed", sealed: "AAAA" });
+  assert.deepEqual(parsePickupReply(422, { left: 3 }), { kind: "wrong", left: 3 });
+  assert.deepEqual(parsePickupReply(409, undefined), { kind: "pending" });
+  assert.deepEqual(parsePickupReply(404, undefined), { kind: "gone" });
+  for (const [status, body] of [
+    [200, {}],
+    [200, "x"],
+    [422, { left: 99 }],
+    [422, { left: 0.5 }],
+    [429, {}],
+    [0, undefined],
+  ] as const)
+    assert.deepEqual(parsePickupReply(status, body), { kind: "busy" }, `${status}`);
 });
 
 test("token answers need a bearer token with a lifetime", () => {
@@ -262,11 +267,11 @@ test("a sealed pickup opens only with its own key", async () => {
   const key = await pickupKey();
   assert.equal(key.publicKey.length, PICKUP_KEY_BYTES);
   const sealed = await seal(key.publicKey, { code: "c9", iss: ISSUER });
-  assert.deepEqual(await openPickup(key, sealed), { kind: "code", code: "c9" });
-  assert.deepEqual(await openPickup(key, await seal(key.publicKey, { error: "access_denied" })), {
-    kind: "error",
-    error: "access_denied",
-  });
+  assert.equal(await openPickup(key, sealed), "c9");
+  assert.equal(
+    await openPickup(key, await seal(key.publicKey, { error: "access_denied" })),
+    undefined,
+  );
   assert.equal(
     await openPickup(key, await seal(key.publicKey, { code: "c", iss: "x" })),
     undefined,
@@ -277,19 +282,82 @@ test("a sealed pickup opens only with its own key", async () => {
   assert.equal(await openPickup(key, "not base64!"), undefined);
 });
 
-test("redirect mode: the browser brings the code back to the host's route", async () => {
-  resetPending();
-  const path = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
-  const { options, seen } = scripted([
-    () => json(relayAnswer(false), 201),
-    () => json(TOKEN),
-    () => json(ME),
+/** The host's sign-in path in the tests. */
+const PATH = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
+
+/**
+ * Sends a browser request to the plugin's page.
+ *
+ * @param options - Link options.
+ * @param sessionId - The sign-in.
+ * @param code - The finish code to post, or `undefined` for a page load.
+ * @returns The status, the page's text and whether the browser is done.
+ */
+async function visit(
+  options: LinkOptions,
+  sessionId: string,
+  code?: string,
+): Promise<{ status: number; text: string; finished: boolean }> {
+  const answer = await request(options, sessionId, {
+    method: code === undefined ? "GET" : "POST",
+    target: PATH,
+    body: new TextEncoder().encode(code === undefined ? "" : `code=${code}`),
+  });
+  return {
+    status: answer.status,
+    text: new TextDecoder().decode(answer.body),
+    finished: answer.finished,
+  };
+}
+
+/**
+ * Options for a sign-in whose relay answers the first finish code with
+ * `message`, sealed, then answers the later requests with `rest`.
+ *
+ * @param message - The sealed message.
+ * @param rest - Answers after the pickup.
+ * @param before - Answers to finish codes before the right one.
+ * @returns The scripted options.
+ */
+function relayWith(
+  message: unknown,
+  rest: Array<(seen: Seen) => Response | Promise<Response>>,
+  before: Array<() => Response> = [],
+): ReturnType<typeof scripted> {
+  let publicKey: Uint8Array = new Uint8Array();
+  return scripted([
+    (req) => {
+      const body = JSON.parse(req.body) as Record<string, unknown>;
+      publicKey = fromBase64Url(String(body["pickupKey"])) ?? new Uint8Array();
+      return json(relayAnswer(), 201);
+    },
+    ...before,
+    async () => json({ sealed: await seal(publicKey, message) }),
+    ...rest,
   ]);
-  const started = await start(options, { path, origin: "https://books.example.com/" });
-  assert.equal(started.url, `${RELAY_ORIGIN}/v1/start/${started.sessionId}`);
+}
+
+test("an account is linked for the finish code typed into the library", async () => {
+  resetPending();
+  const { options, seen, timers } = relayWith(
+    { code: "c1", iss: ISSUER },
+    [() => json(TOKEN), () => json(ME)],
+    [
+      () => json({ error: "pending" }, 409),
+      () => json({ error: "wrong_code", left: 4 }, 422),
+      () => json({ error: "wrong_code", left: 1 }, 422),
+      () => json({}, 429),
+    ],
+  );
+  const started = await start(options, PATH);
+  assert.equal(started.url, PATH);
   const registration = JSON.parse(seen[0]?.body ?? "") as Record<string, unknown>;
-  assert.equal(registration["mode"], "redirect");
-  assert.equal(registration["returnUrl"], `https://books.example.com${path}/callback`);
+  assert.deepEqual(Object.keys(registration).sort(), [
+    "challenge",
+    "pickupKey",
+    "provider",
+    "scopes",
+  ]);
   assert.deepEqual(registration["scopes"], [
     "read:catalog",
     "read:me",
@@ -299,16 +367,28 @@ test("redirect mode: the browser brings the code back to the host's route", asyn
     "offline_access",
   ]);
 
-  const finished = complete(options, started.sessionId);
-  const page = request(
-    started.sessionId,
-    `${path}/callback?code=c1&state=${started.sessionId}&iss=${encodeURIComponent(ISSUER)}`,
-  );
-  assert.equal(page.status, 200);
-  const { me, credentials } = await finished;
+  const linked = complete(options, started.sessionId);
+  const steps = await visit(options, started.sessionId);
+  assert.equal(steps.status, 200);
+  assert.ok(steps.text.includes(`href="${RELAY_ORIGIN}/v1/start/${started.sessionId}"`));
+  assert.match(steps.text, /<form method="post">/);
+  assert.match((await visit(options, started.sessionId, "nope")).text, /not a code/);
+  assert.equal(seen.length, 1, "a code that cannot be right is not sent");
+  assert.match((await visit(options, started.sessionId, "BCDFGHJK")).text, /Finish step 1 first/);
+  assert.match((await visit(options, started.sessionId, "BCDFGHJK")).text, /4 tries left/);
+  assert.match((await visit(options, started.sessionId, "BCDFGHJK")).text, /1 try left/);
+  assert.match((await visit(options, started.sessionId, "BCDFGHJK")).text, /Try again/);
+  const done = await visit(options, started.sessionId, "zzzz-zzzz");
+  assert.ok(done.finished);
+
+  const { me, credentials } = await linked;
   assert.deepEqual(me, { id: "42", username: "reader" });
   assert.equal(credentials.accessToken, "access-1");
-  const form = new URLSearchParams(seen[1]?.body ?? "");
+  assert.equal(seen[5]?.url, `${RELAY_ORIGIN}/v1/sessions/${started.sessionId}/pickup`);
+  assert.equal(seen[5]?.method, "POST");
+  assert.equal(seen[5]?.headers.get("authorization"), "Bearer s3cret-pickup");
+  assert.deepEqual(JSON.parse(seen[5]?.body ?? ""), { code: "ZZZZZZZZ" });
+  const form = new URLSearchParams(seen[6]?.body ?? "");
   assert.equal(form.get("grant_type"), "authorization_code");
   assert.equal(form.get("code"), "c1");
   assert.equal(form.get("client_id"), "client-1");
@@ -322,45 +402,61 @@ test("redirect mode: the browser brings the code back to the host's route", asyn
     ),
   );
   assert.equal(challenge, registration["challenge"]);
-  assert.equal(seen[2]?.headers.get("authorization"), "Bearer access-1");
-  // The session is spent.
-  assert.equal(request(started.sessionId, "/x").status, 404);
+  assert.equal(seen[7]?.headers.get("authorization"), "Bearer access-1");
+  // The sign-in is spent, and its timer stopped.
+  assert.equal((await visit(options, started.sessionId)).status, 404);
+  assert.equal(timers.size, 0);
 });
 
-test("pickup mode: the plugin polls the relay and opens the sealed code", async () => {
+test("a form sent twice at once is checked once", async () => {
   resetPending();
-  let publicKey: Uint8Array = new Uint8Array();
-  const { options, seen } = scripted([
-    (req) => {
-      const body = JSON.parse(req.body) as Record<string, unknown>;
-      publicKey = fromBase64Url(String(body["pickupKey"])) ?? new Uint8Array();
-      return json(relayAnswer(true), 201);
-    },
-    () => json({ status: "pending" }, 202),
-    async () => json({ sealed: await seal(publicKey, { code: "c2", iss: ISSUER }) }),
+  const { options, seen } = relayWith({ code: "c1", iss: ISSUER }, [
     () => json(TOKEN),
     () => json(ME),
   ]);
-  const started = await start(options, { path: "/api/portal/sign-in/x" });
-  assert.equal((JSON.parse(seen[0]?.body ?? "") as Record<string, unknown>)["mode"], "pickup");
-  const { me } = await complete(options, started.sessionId);
-  assert.equal(me.id, "42");
-  assert.equal(seen[1]?.headers.get("authorization"), "Bearer s3cret-pickup");
-  assert.equal(new URLSearchParams(seen[3]?.body ?? "").get("code"), "c2");
+  const { sessionId } = await start(options, PATH);
+  const linked = complete(options, sessionId);
+  const both = await Promise.all([
+    visit(options, sessionId, "BCDFGHJK"),
+    visit(options, sessionId, "BCDFGHJK"),
+  ]);
+  assert.ok(both.every((page) => page.finished));
+  await linked;
+  assert.equal(seen.filter((req) => req.url.endsWith("/pickup")).length, 1);
 });
 
-test("a refused registration, a declined sign-in and a lost pickup fail", async () => {
+test("a sign-in without a page, a refused one and another address fail", async () => {
   resetPending();
+  await assert.rejects(start(scripted([]).options, ""), /from Accounts in the web app/);
   const refused = scripted([() => json({ error: "scopes" }, 400)]);
-  await assert.rejects(start(refused.options, { path: "/p" }), ProviderFailure);
+  await assert.rejects(start(refused.options, PATH), ProviderFailure);
+  const { options } = scripted([() => json(relayAnswer(), 201)]);
+  const { sessionId } = await start(options, PATH);
+  const elsewhere = await request(options, sessionId, {
+    method: "GET",
+    target: `${PATH}/callback?code=c`,
+    body: new Uint8Array(),
+  });
+  assert.equal(elsewhere.status, 404);
+  await assert.rejects(complete(options, "other"), /unknown sign-in/);
+});
 
-  const declined = scripted([
-    () => json(relayAnswer(true), 201),
-    async () => json({ sealed: "AAAA" }),
-  ]);
-  const started = await start(declined.options, { path: "/p" });
-  await assert.rejects(complete(declined.options, started.sessionId), ProviderFailure);
-  await assert.rejects(complete(declined.options, started.sessionId), /unknown sign-in/);
+test("a sign-in the relay ended fails with the reason", async () => {
+  const cases: Array<[() => Response, RegExp]> = [
+    [() => json({ error: "wrong_code", left: 0 }, 422), /too many wrong finish codes/],
+    [() => json({ error: "gone" }, 404), /declined, or took too long/],
+    [() => json({ sealed: "AAAA" }), /could not be opened/],
+  ];
+  for (const [reply, reason] of cases) {
+    resetPending();
+    const { options } = scripted([() => json(relayAnswer(), 201), reply]);
+    const { sessionId } = await start(options, PATH);
+    const ended = await visit(options, sessionId, "BCDFGHJK");
+    assert.equal(ended.status, 410);
+    assert.match(ended.text, /Start again/);
+    assert.ok(!ended.finished);
+    await assert.rejects(complete(options, sessionId), reason);
+  }
 });
 
 test("refresh renews only near expiry and keeps a rotated token", async () => {
@@ -384,69 +480,38 @@ test("refresh renews only near expiry and keeps a rotated token", async () => {
   await assert.rejects(refresh(busy.options, stored, 7_200_000), /fewer requests/);
 });
 
-/**
- * Options for a pickup sign-in whose relay hands back `message`, then
- * answers the later requests with `rest`.
- *
- * @param message - The sealed callback.
- * @param rest - Answers after the pickup.
- * @returns The scripted options.
- */
-function pickupWith(
-  message: unknown,
-  rest: Array<(seen: Seen) => Response | Promise<Response>>,
-): ReturnType<typeof scripted> {
-  let publicKey: Uint8Array = new Uint8Array();
-  return scripted([
-    (req) => {
-      const body = JSON.parse(req.body) as Record<string, unknown>;
-      publicKey = fromBase64Url(String(body["pickupKey"])) ?? new Uint8Array();
-      return json(relayAnswer(true), 201);
-    },
-    async () => json({ sealed: await seal(publicKey, message) }),
-    ...rest,
-  ]);
-}
-
-test("a declined, unusable or nameless sign-in fails with the reason", async () => {
-  resetPending();
+test("an unusable or nameless sign-in fails with the reason", async () => {
+  const code = { code: "c", iss: ISSUER };
   const cases: Array<[ReturnType<typeof scripted>, RegExp]> = [
-    [pickupWith({ error: "access_denied" }, []), /did not link the account \(access_denied\)/],
+    [relayWith(code, [() => json({ error: "invalid_grant" }, 400)]), /refused the sign-in/],
     [
-      pickupWith({ code: "c", iss: ISSUER }, [() => json({ error: "invalid_grant" }, 400)]),
-      /refused the sign-in/,
-    ],
-    [
-      pickupWith({ code: "c", iss: ISSUER }, [() => json({ access_token: "a" })]),
+      relayWith(code, [() => json({ access_token: "a" })]),
       /token answer was not usable \(HTTP 200\)/,
     ],
     [
-      pickupWith({ code: "c", iss: ISSUER }, [() => json(TOKEN), () => json({}, 401)]),
+      relayWith(code, [() => json(TOKEN), () => json({}, 401)]),
       /did not say who signed in \(HTTP 401\)/,
     ],
     [
-      pickupWith({ code: "c", iss: ISSUER }, [
-        () => json(TOKEN),
-        () => new Response("not json", { status: 200 }),
-      ]),
+      relayWith(code, [() => json(TOKEN), () => new Response("not json", { status: 200 })]),
       /did not say who signed in/,
     ],
   ];
   for (const [{ options }, reason] of cases) {
-    const started = await start(options, { path: "/p" });
-    await assert.rejects(complete(options, started.sessionId), reason);
+    resetPending();
+    const { sessionId } = await start(options, PATH);
+    assert.ok((await visit(options, sessionId, "BCDFGHJK")).finished);
+    await assert.rejects(complete(options, sessionId), reason);
   }
 });
 
-test("a pickup nobody finishes gives up after ten minutes", async () => {
+test("a sign-in nobody finishes gives up after ten minutes", async () => {
   resetPending();
-  const pending = (): Response => json({ status: "pending" }, 202);
-  const { options } = scripted([
-    () => json(relayAnswer(true), 201),
-    ...Array.from({ length: 400 }, () => pending),
-  ]);
-  const started = await start(options, { path: "/p" });
-  await assert.rejects(complete(options, started.sessionId), /within ten minutes/);
+  const { options, timers } = scripted([() => json(relayAnswer(), 201)]);
+  const { sessionId } = await start(options, PATH);
+  const linked = complete(options, sessionId);
+  for (const fire of timers) fire();
+  await assert.rejects(linked, /within ten minutes/);
 });
 
 test("a relay that cannot be reached fails as unavailable", async () => {
@@ -456,5 +521,5 @@ test("a relay that cannot be reached fails as unavailable", async () => {
       throw new Error("connection reset");
     },
   ]);
-  await assert.rejects(start(options, { path: "/p" }), /failed: connection reset/);
+  await assert.rejects(start(options, PATH), /failed: connection reset/);
 });

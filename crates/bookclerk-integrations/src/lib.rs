@@ -19,6 +19,11 @@ mod tickets;
 mod traits;
 mod types;
 
+// The browser a sign-in started in: who may open its pages and finish it.
+pub use portal::{
+    carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission, SignInVisit,
+};
+
 pub use ai::{AiRouter, RoutedModel, AI_LIST_TIMEOUT, AI_RUN_TIMEOUT};
 pub use bookclerk_plugin_abi::{
     DomainEvent, EventResult, QueueBatch, QueueMessage, QueueResult, QueueRetry,

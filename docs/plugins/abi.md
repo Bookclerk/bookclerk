@@ -1488,6 +1488,9 @@ Recording a store listing publishes these in the same batch as its rows:
   listing of any edition of that edition's work is held (a catalog answer
   that fills credits on a held work announces them too, even through an
   edition nobody holds);
+- `edition_updated` (`editionId`, `fields: ["description"]`) when a work
+  gets a new description, from a catalog or a metadata provider, while some
+  listing of it is held; it names one held edition of the work;
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
@@ -1676,7 +1679,9 @@ demo).
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
-   back to `origin` + `path` + something. The host refuses any other URL.
+   back to `origin` + `path` + something. The provider must return with a
+   redirect: the host refuses a form another site posts. The host refuses
+   any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
    the answer `{ status, headers, body, finished }`, in the manner of a
@@ -1689,7 +1694,10 @@ demo).
    `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
    opaque origin, no referrer, no caching and no
    `Cross-Origin-Embedder-Policy` (so the store's own scripts and images
-   load); it sets no cookies, and logs show the path without its token.
+   load); it passes on no cookies, and logs show the path without its token.
+   Only the person who started the sign-in is shown its pages. A form's
+   answer page may reach the browser through a second request the guest
+   does not see, so each `loginRequest` still arrives once.
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
@@ -1928,7 +1936,13 @@ go back to that library under the job's lease instead, and are never
 stored on the member's computer.
 
 The host registers the renewed values for log redaction as it receives
-them. A plugin should still never log them.
+them. A plugin should still never log them. In credentials that are a JSON
+object, every string under a name that says it is a secret, such as `token`,
+`password` or `api_key`, is registered. Under any other name a string is
+registered unless it is plainly words, an e-mail address or a link, and never
+under a name that describes the account or the store, such as `email`,
+`username`, `region`, `url` or `expires_at`. Name a secret as one. A setting
+the manifest declares secret is registered whole, whatever it holds.
 
 Implement **`refreshCredentials`** when the store's sign-in expires, and
 above all when each renewal replaces the refresh token: two calls that
@@ -2949,7 +2963,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination })` → `{ providerId? }`. Deliver one message; `providerId` is the service's id for it, when it gives one |
+| `send` | `({ message, destination })` → `{ providerId?, place? }`. Deliver one message; `providerId` is the service's id for it, when it gives one, and `place` is where it landed, as `service:kind:id` (`discord:channel:1234`). The library keeps the place so another plugin that posts there can tell what is already there; never put a secret or the address in it |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 
@@ -4523,10 +4537,10 @@ again when it wakes.
   use.
 - A `stream_copy` job's statements also stop at the job's cancel and
   deadline. In every other call they stop when the guest does.
-- Two starts have no database of their own, because the library that owns it
-  is not at hand or no work is done: a branch running a scan or acquire for
-  another library, and the check of a plugin's settings before they are
-  saved.
+- Three starts carry no database, and one that can't be opened doesn't stop
+  them: a branch running a scan or acquire for another library, the check of
+  a plugin's settings before they are saved, and guided setup
+  (`setup.provision` and `setup.deprovision`).
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.

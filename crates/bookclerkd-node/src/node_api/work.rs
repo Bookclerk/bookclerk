@@ -43,9 +43,9 @@ use bookclerk_control_plane::{
     claim_remote_job, finish_remote_job, record_node_heartbeat, record_remote_observation,
     release_remote_job, remote_deployments_for_node, remote_instance_for_node, renew_remote_job,
     resolve_instance_bindings, write_back_job_secret, BudgetShare, DeploymentStatus,
-    JobClaimFilter, JobSecretRef, NodeHeartbeat, NodeTrust, PluginVersion, RemoteClaimSettings,
-    RemoteFinish, RemoteJobClaim, RemoteObservation, RemoteOutcome, RemoteRenew, WriteBack,
-    SECRETS_UNAVAILABLE,
+    JobClaimFilter, JobSecretRef, NodeHeartbeat, NodeTrust, PluginVersion, RemoteClaim,
+    RemoteClaimSettings, RemoteFinish, RemoteJobClaim, RemoteObservation, RemoteOutcome,
+    RemoteRenew, WriteBack, SECRETS_UNAVAILABLE,
 };
 use bookclerk_library::{JobResourceClass, LibraryStore};
 use bookclerk_node_proto::{
@@ -53,7 +53,9 @@ use bookclerk_node_proto::{
     ClaimFilter, Frame, HeldFence, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport,
     ScanToken, SecretEntry, SecretRef, SecretValue, WorkJob, CDM_SERVICE_NOT_ALLOWED, ITEM_JOB,
     MAX_FRAME_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, REFRESH_KEPT_ELSEWHERE,
+    STORE_SIGN_IN_REFUSED,
 };
+use bookclerkd_core::job_alerts::{alert_failed_job, JobFailure};
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// Seconds a host waits before claiming again after `none`.
@@ -320,6 +322,12 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             } else {
                 Vec::new()
             };
+            let failure = if error_kind == STORE_SIGN_IN_REFUSED {
+                JobFailure::SignInRefused
+            } else {
+                JobFailure::Other
+            };
+            let failed_job = job_id.clone();
             let outcome = RemoteOutcome::Fail {
                 kind: bounded(&error_kind),
                 message: bounded(&message),
@@ -330,6 +338,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 ..
             }) = &reply
             {
+                alert_failed_job(&host.state, library, &failed_job, failure).await;
                 if cdm_refused {
                     ask_cdm_consents(library, &host.state, &handed).await;
                 } else {
@@ -826,16 +835,20 @@ async fn claim(
             },
         )
     };
-    let Some(RemoteJobClaim {
+    let RemoteJobClaim {
         job,
         secrets,
         plugin_keys,
         source_plugin_key,
         resumed,
         for_node_owner,
-    }) = claim_remote_job(library, &host.node_id, class, host.settings, filter).await?
-    else {
-        return Ok(none());
+    } = match claim_remote_job(library, &host.node_id, class, host.settings, filter).await? {
+        RemoteClaim::Claimed(claim) => *claim,
+        RemoteClaim::Nothing => return Ok(none()),
+        RemoteClaim::Failed { job_id } => {
+            alert_failed_job(&host.state, library, &job_id, JobFailure::Other).await;
+            return Ok(none());
+        }
     };
     let fence = job.lease_generation;
     let sealed = if secrets.is_empty() {
@@ -948,6 +961,7 @@ async fn claim(
                 },
             )
             .await?;
+            alert_failed_job(&host.state, library, &job.id, JobFailure::Other).await;
             Ok(none())
         }
     }

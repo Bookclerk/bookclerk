@@ -14,14 +14,19 @@ use bookclerk_plugin_abi::{
 use super::*;
 
 /// The storefront's provenance-qualified key, as listings record it.
-const PLUGIN: &str = "platform:bookclerk/audible";
+pub(super) const PLUGIN: &str = "platform:bookclerk/audible";
 
 /// A cutoff after every row a test writes.
 const LATER: &str = "9999-01-01T00:00:00Z";
 
+/// Held by a test while it runs walks: the scheduled walk's place and
+/// its wait are the process's, so two tests walking at once would read
+/// each other's.
+pub(super) static WALKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Ninety seconds of 8 kHz mono WAV: four seconds of a tone, then a
 /// second of silence, over and over, as a reading with pauses.
-fn wav() -> Vec<u8> {
+pub(super) fn wav() -> Vec<u8> {
     let frames = 720_000_u32;
     let mut out = Vec::new();
     out.extend_from_slice(b"RIFF");
@@ -48,7 +53,7 @@ fn wav() -> Vec<u8> {
 
 /// A model plugin serving one speech-to-text model that writes a new
 /// word for every half second it is given.
-struct FakeSpeech {
+pub(super) struct FakeSpeech {
     /// Words written so far.
     words: AtomicUsize,
     /// Runs so far.
@@ -67,7 +72,7 @@ struct FakeSpeech {
 
 impl FakeSpeech {
     /// A model at revision `r1`.
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             words: AtomicUsize::new(0),
             runs: AtomicUsize::new(0),
@@ -179,7 +184,7 @@ impl Integration for FakeSpeech {
 
 /// Adds a book called `title` whose one audio file is `bytes` at
 /// `<title>/<title>.<ext>` on `local`, probed as ninety seconds long.
-async fn add_book(
+pub(super) async fn add_book(
     library: &LibraryStore,
     storage: &Path,
     title: &str,
@@ -236,7 +241,7 @@ async fn add_book(
 }
 
 /// A probe that says the node is busy from its `from`th call on (from 1).
-fn busy_from(from: usize) -> LoadProbe {
+pub(super) fn busy_from(from: usize) -> LoadProbe {
     let calls = AtomicUsize::new(0);
     Arc::new(move || calls.fetch_add(1, Ordering::SeqCst) + 1 >= from)
 }
@@ -253,6 +258,7 @@ fn stored(storage: &Path, key: &str) -> Transcript {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn the_walk_transcribes_stored_books() {
+    let _walks = WALKS.lock().await;
     let files = tempfile::tempdir().expect("tempdir");
     let storage = tempfile::tempdir().expect("tempdir");
     let scratch = tempfile::tempdir().expect("tempdir");

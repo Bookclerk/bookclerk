@@ -361,7 +361,7 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?;
         if let Some(expression) = &expression {
-            // No library event announces a fill, so the work's taste row is
+            // Only a new description publishes an event, so the work's taste row is
             // refreshed after the writes below. The mark, written first,
             // has the heartbeat refresh it when that refresh fails: a fill
             // that closed every gap is not tried again. The writes below
@@ -477,7 +477,7 @@ impl LibraryStore {
                 edition_id,
             ));
         }
-        // No library event announces a fill, so the work's stored taste
+        // Only a new description publishes an event, so the work's stored taste
         // title is refreshed here; it moves the held counter only when
         // the fill changed something a taste reads.
         if let Some(expression) = &expression {

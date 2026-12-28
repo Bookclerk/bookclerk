@@ -12042,17 +12042,20 @@ export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
 };
 
 /**
- * Wire codec for `NotifySent` (0 data words, 1 pointers).
+ * Wire codec for `NotifySent` (0 data words, 2 pointers).
  *
  * @internal
  */
 export const NotifySentCodec: StructCodec<T.NotifySent> = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
     if (v.providerId !== undefined) {
       s.setText(0, v.providerId ?? "");
+    }
+    if (v.place !== undefined) {
+      s.setText(1, v.place ?? "");
     }
   },
   read(s, caps) {
@@ -12062,6 +12065,10 @@ export const NotifySentCodec: StructCodec<T.NotifySent> = {
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
       out.providerId = providerIdValue;
+    }
+    const placeValue = s.getText(1);
+    if (!(placeValue === "")) {
+      out.place = placeValue;
     }
     return out;
   },
@@ -12080,7 +12087,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 0, 2), v.value, caps);
         }
         break;
       case "err":
@@ -12097,7 +12104,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 1), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 2), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

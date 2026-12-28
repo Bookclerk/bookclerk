@@ -245,6 +245,7 @@ async fn split_past_grace_fails_the_job(store_a: LibraryStore, store_b: LibraryS
     let expired = start + chrono::Duration::from_std(GRACE).unwrap() + chrono::Duration::seconds(1);
     let report = sweep(&store_b, expired).await;
     assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(report.failed_jobs.len(), 1, "{report:?}");
     let failed = store_a.get_job(&job).await.unwrap().unwrap();
     assert_eq!(failed.state, JobState::Failed);
     assert_eq!(failed.error_kind.as_deref(), Some(UNROUTABLE_ERROR_KIND));
@@ -574,6 +575,7 @@ async fn add_branch_node(store: &LibraryStore, node_id: &str, role: UserRole) {
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())

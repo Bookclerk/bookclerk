@@ -1,6 +1,8 @@
 # ADR: Sign-in relay
 
-- **Status:** Accepted
+- **Status:** Accepted; the delivery modes and how a sign-in ends (points
+  2 to 5, and the return URLs of point 7) are superseded by
+  [Sign-ins finish where they started](sign-ins-finish-where-they-started.md)
 - **Date:** 2026-12-15
 - **Related:** [Browser sign-in](../plugins/abi.md#browser-sign-in),
   [Global catalog](global-catalog.md),

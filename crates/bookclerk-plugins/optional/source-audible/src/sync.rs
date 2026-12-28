@@ -4,12 +4,13 @@ use audible_rs::api::client::Client;
 use audible_rs::api::paginator;
 use audible_rs::library_sync::DEFAULT_RESPONSE_GROUPS;
 use audible_rs::models::library as lib_model;
+use bookclerk_audible_catalog::is_valid_asin;
 use bookclerk_plugin_sdk::http::Method;
 use bookclerk_plugin_sdk::{
     Abridgement, Explicitness, HoldingAccess, ScanBook, ScanEntitlement, SeriesEntry,
 };
 use bookclerk_storefront::abi::rfc3339;
-use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
+use bookclerk_storefront::records::{self, Credit, CreditRole, IdentifierScheme};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::error::{AudibleError, Result};
@@ -157,8 +158,23 @@ pub async fn collect_account_books(
     Ok((books, pages))
 }
 
-/// Maps one library item to a scan row; `None` without an ASIN or a title.
-fn item_to_scan_book(
+/// Reads one library item, as Audible sends it, into the row a scan answers
+/// with.
+///
+/// Public so the `audible_library_item` fuzz target and its replay test
+/// drive the code a scan runs.
+///
+/// # Arguments
+///
+/// * `item` - One entry of the library answer's `items` (untrusted).
+/// * `account_id` - The account whose library it is.
+/// * `marketplace` - The account's marketplace, which its ASIN belongs to.
+///
+/// # Returns
+///
+/// `None` without an ASIN or a title.
+#[must_use]
+pub fn item_to_scan_book(
     item: &serde_json::Value,
     account_id: &str,
     marketplace: &str,
@@ -236,12 +252,8 @@ fn item_to_scan_book(
             .and_then(|v| v.as_str())
             .and_then(|isbn| records::identifier(IdentifierScheme::Isbn, isbn, None)),
     );
-    let mut credits =
-        records::credits_from_names(named_people(item, "authors"), CreditRole::Author);
-    credits.extend(records::credits_from_names(
-        named_people(item, "narrators"),
-        CreditRole::Narrator,
-    ));
+    let mut credits = named_people(item, "authors", CreditRole::Author);
+    credits.extend(named_people(item, "narrators", CreditRole::Narrator));
     let book = ScanBook {
         account_id: account_id.to_string(),
         product_id: asin.to_string(),
@@ -310,17 +322,27 @@ fn summary(item: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Non-empty `name` fields from a library-item authors/narrators array, in order.
-fn named_people<'a>(item: &'a serde_json::Value, field: &str) -> Vec<&'a str> {
+/// The people a library item lists under `field` (`authors` or `narrators`),
+/// in order, without the nameless ones.
+///
+/// Audible gives most authors an ASIN and narrators none. The ASIN goes to
+/// the host, which knows one author on many books by it; without it every
+/// book would start an author of its own.
+fn named_people(item: &serde_json::Value, field: &str, role: CreditRole) -> Vec<Credit> {
     item.get(field)
         .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|entry| entry.get("name").and_then(|v| v.as_str()))
-                .filter(|n| !n.trim().is_empty())
-                .collect()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let mut credit = records::credit(entry.get("name")?.as_str()?, role)?;
+            credit.store_contributor_id = entry
+                .get("asin")
+                .and_then(|v| v.as_str())
+                .map(|asin| asin.trim().to_ascii_uppercase())
+                .filter(|asin| is_valid_asin(asin));
+            Some(credit)
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// ASIN of the podcast show (or season) a podcast episode belongs to, from
@@ -345,4 +367,44 @@ fn parse_release_date(value: &str) -> Option<DateTime<Utc>> {
         return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A scanned book names its authors by Audible's own ids, so the host
+    /// knows one author on every book of theirs.
+    #[test]
+    fn a_scanned_book_keeps_the_ids_of_its_authors() {
+        let item = json!({
+            "asin": "B0D2JTDRF6",
+            "title": "Into the Gray Zone",
+            "authors": [
+                { "asin": " b003uqzj2u ", "name": "Brad Taylor" },
+                { "name": "No Id" },
+                { "asin": "not an asin", "name": "Bad Id" },
+                { "asin": "B000000009", "name": "  " },
+                { "asin": "B000000008" }
+            ],
+            "narrators": [{ "name": "Rich Orlow" }]
+        });
+        let book = item_to_scan_book(&item, "acct", "us").expect("a book");
+        let people: Vec<(&str, CreditRole, Option<&str>)> = book
+            .credits
+            .iter()
+            .map(|c| (c.name.as_str(), c.role, c.store_contributor_id.as_deref()))
+            .collect();
+        assert_eq!(
+            people,
+            [
+                ("Brad Taylor", CreditRole::Author, Some("B003UQZJ2U")),
+                ("No Id", CreditRole::Author, None),
+                ("Bad Id", CreditRole::Author, None),
+                ("Rich Orlow", CreditRole::Narrator, None),
+            ]
+        );
+    }
 }
