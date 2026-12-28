@@ -206,7 +206,7 @@ async fn the_library_lists_orders_and_filters_by_the_match() {
     let cursor = first_cursor.unwrap();
     for refused in [
         format!("sort=for_you&{}&cursor={cursor}", at_least("60")),
-        format!("sort=for_you&kind=podcast&cursor={cursor}"),
+        format!("sort=for_you&format=podcast&cursor={cursor}"),
         "sort=for_you&cursor=nonsense".to_string(),
         format!(
             "sort=for_you&cursor={}",
