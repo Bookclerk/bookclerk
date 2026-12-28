@@ -53,7 +53,7 @@ pub(crate) enum Embedded {
 ///
 /// Each file's transcript with where the file starts in the copy; `None`
 /// when one could not be fetched or is no transcript file.
-async fn read_files(
+pub(crate) async fn read_files(
     destination: &OwnerDestination,
     edition_id: &str,
     rows: &[bookclerk_library::FileTranscript],

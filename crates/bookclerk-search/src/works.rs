@@ -25,14 +25,13 @@ use crate::index_dir::{
     REPLACE_LOCK,
 };
 use crate::matching::{Fields, Matcher, Strictness};
-use crate::text::{Folder, NameTokenizer, TextTokenizer};
+use crate::text::{spoken_value, Folder, NameTokenizer, SpokenTokenizer, TextTokenizer};
 use crate::{blend, Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
 /// version does not count. Bump it too when what a work's document says
-/// changes: 6 adds the words of the book's text and reads work ids from a
-/// column.
-const WORKS_SCHEMA_VERSION: u32 = 6;
+/// changes: 7 adds the words said in the recordings.
+const WORKS_SCHEMA_VERSION: u32 = 7;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.
@@ -43,6 +42,9 @@ const NAME_TOKENIZER: &str = "names";
 
 /// Tokenizer of the book text field ([`TextTokenizer`]).
 const TEXT_TOKENIZER: &str = "book_text";
+
+/// Tokenizer of the spoken words field ([`SpokenTokenizer`]).
+const SPOKEN_TOKENIZER: &str = "spoken_words";
 
 /// Most books a query's words find in the books' texts. Past the best
 /// thousand a book holds too little of the query to be worth a page.
@@ -79,7 +81,7 @@ pub struct WorkHit {
 }
 
 /// The works schema and its fields, in [`WorkSearchIndex`] field order.
-fn works_schema() -> (Schema, [Field; 9]) {
+fn works_schema() -> (Schema, [Field; 10]) {
     let mut builder = Schema::builder();
     let names = || {
         TextOptions::default().set_indexing_options(
@@ -105,14 +107,15 @@ fn works_schema() -> (Schema, [Field; 9]) {
     let whole_titles = builder.add_text_field("whole_titles", whole());
     // Counts but no positions: a text is never searched for a phrase, and
     // positions would take most of the field's space.
-    let text = builder.add_text_field(
-        "text",
+    let counted = |tokenizer| {
         TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
-                .set_tokenizer(TEXT_TOKENIZER)
+                .set_tokenizer(tokenizer)
                 .set_index_option(IndexRecordOption::WithFreqs),
-        ),
-    );
+        )
+    };
+    let text = builder.add_text_field("text", counted(TEXT_TOKENIZER));
+    let spoken = builder.add_text_field("spoken", counted(SPOKEN_TOKENIZER));
     (
         builder.build(),
         [
@@ -125,6 +128,7 @@ fn works_schema() -> (Schema, [Field; 9]) {
             identifiers,
             whole_titles,
             text,
+            spoken,
         ],
     )
 }
@@ -222,9 +226,12 @@ impl WorkSearchIndex {
         );
         index.tokenizers().register(NAME_TOKENIZER, NameTokenizer);
         index.tokenizers().register(TEXT_TOKENIZER, TextTokenizer);
+        index
+            .tokenizers()
+            .register(SPOKEN_TOKENIZER, SpokenTokenizer);
         let (
             _,
-            [work_id, title, other_titles, authors, narrators, series, identifiers, whole_titles, text],
+            [work_id, title, other_titles, authors, narrators, series, identifiers, whole_titles, text, spoken],
         ) = works_schema();
         Self {
             dir: dir.to_path_buf(),
@@ -239,6 +246,7 @@ impl WorkSearchIndex {
                 identifiers,
                 whole_titles,
                 text,
+                spoken,
             },
         }
     }
@@ -428,6 +436,9 @@ impl WorkSearchIndex {
             .chain(&work.series);
         for text in names.chain(&work.description) {
             document.add_text(fields.text, text);
+        }
+        if !work.spoken.is_empty() {
+            document.add_text(fields.spoken, spoken_value(work.spoken.iter()));
         }
         writer.add_document(document).map_err(index_error)?;
         Ok(())
@@ -1035,5 +1046,84 @@ mod tests {
         let found = index.ranking(&SearchText::parse("morlocks eloi")).unwrap();
         assert_eq!(found.in_text.len(), 1);
         assert!((0.3..1.0).contains(&found.in_text[0].score), "{found:?}");
+    }
+
+    /// `work` with a recording that says `spoken`.
+    fn heard(mut work: WorkSearchDoc, spoken: &str) -> WorkSearchDoc {
+        work.spoken.add_text(spoken);
+        work
+    }
+
+    #[test]
+    fn a_book_is_found_by_what_is_said_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let story = "The harpooner and his captain hunt a whale across the ocean.";
+        let undescribed = WorkSearchDoc {
+            description: None,
+            ..described("Told Aloud", "A. Reader", "")
+        };
+        let mut works = vec![
+            heard(
+                undescribed,
+                "the harpooner threw at the whale and the harpooner fell",
+            ),
+            described("Printed", "B. Writer", story),
+            heard(
+                described("Both", "B. Writer", story),
+                "the captain and the harpooner",
+            ),
+        ];
+        // Books that say none of it, so its words are rare.
+        for n in 0..20 {
+            works.push(heard(
+                described(&format!("Other {n}"), "C. Other", "A garden in the spring."),
+                "the roses and the garden wall",
+            ));
+        }
+        index.replace_with(&works).unwrap();
+        let read = |q: &str| {
+            let found = index.ranking(&SearchText::parse(q)).unwrap().in_text;
+            let share = |id: &str| {
+                found
+                    .iter()
+                    .find(|found| found.work_id == id)
+                    .map_or(0.0, |found| found.score)
+            };
+            assert!(found.iter().all(|found| found.score < 1.0), "{found:?}");
+            [share("told aloud"), share("printed"), share("both")]
+        };
+        let [told, printed, both] = read("harpooner hunting whales");
+        // What is only said counts, and less than what a description says.
+        assert!(told > 0.05, "{told}");
+        assert!(printed > told, "{printed} {told}");
+        // A word in both places counts once.
+        assert!((both - printed).abs() < 1e-6, "{both} {printed}");
+        let [told, printed, both] = read("harpooner fell");
+        assert!(told > 0.0 && (both - printed).abs() < 1e-6);
+    }
+
+    #[test]
+    fn initials_and_numbers_said_in_a_book_are_found_as_they_are_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let said = "He read J. R. R. Tolkien to the U.S. Navy for 2,000 days, or 3.5 years.";
+        index
+            .replace_with(&[
+                heard(described("Told", "A. Reader", ""), said),
+                described("Printed", "B. Writer", said),
+            ])
+            .unwrap();
+        for asked in [
+            "J.R.R. Tolkien",
+            "jrr",
+            "U.S. Navy",
+            "2,000 days",
+            "2000 days",
+            "3.5 years",
+        ] {
+            let found = index.ranking(&SearchText::parse(asked)).unwrap().in_text;
+            assert_eq!(found.len(), 2, "{asked}");
+        }
     }
 }

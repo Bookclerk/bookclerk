@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use async_trait::async_trait;
 use bookclerk_integrations::{Integration, IntegrationContext, IntegrationHealth};
 use bookclerk_library::{
-    section_target, NewCopyTranscript, NewFileTranscript, NewVector, VectorSpace,
+    section_target, NewCopyTranscript, NewFileTranscript, NewVector, SpokenWords, VectorSpace,
     VECTOR_KIND_SECTION, VECTOR_KIND_TRANSCRIPT,
 };
 use bookclerk_media::{Confinement, MediaPoolConfig};
@@ -160,9 +160,28 @@ fn said(duration_ms: u64, stretches: &[(u64, &str)]) -> Transcript {
     }
 }
 
+/// Stores `transcript` as [`store_uncounted`] does, with its words, so a
+/// walk has only its vectors to make.
+async fn store_transcript(
+    library: &LibraryStore,
+    storage: &Path,
+    edition: &str,
+    title: &str,
+    transcript: &Transcript,
+) {
+    store_uncounted(library, storage, edition, title, transcript).await;
+    let write_id = library.edition_transcript(edition).await.expect("read")[0]
+        .write_id
+        .clone();
+    assert!(library
+        .store_transcript_words(edition, &write_id, &SpokenWords::of([transcript]))
+        .await
+        .expect("store"));
+}
+
 /// Stores `transcript` as the transcript of the one audio file of
 /// `edition` (a book of [`add_book`] called `title`).
-async fn store_transcript(
+async fn store_uncounted(
     library: &LibraryStore,
     storage: &Path,
     edition: &str,
@@ -668,6 +687,116 @@ async fn the_walk_embeds_stored_transcripts() {
     keep_pass(Pass::default());
 }
 
+/// The book vector of `edition`'s transcript in `space`.
+async fn said_vector(library: &LibraryStore, space: &VectorSpace, edition: &str) -> Vec<f32> {
+    vector(library, VECTOR_KIND_TRANSCRIPT, space, edition)
+        .await
+        .expect("the book")
+        .0
+}
+
+/// The stored words of `edition`.
+async fn words_of(library: &LibraryStore, edition: &str) -> Option<SpokenWords> {
+    library
+        .transcript_words(&[edition.to_owned()])
+        .await
+        .expect("read")
+        .remove(edition)
+}
+
+/// A node with no model at all still counts the words of the transcripts
+/// it holds, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_walk_counts_the_words_of_stored_transcripts() {
+    let _walks = WALKS.lock().await;
+    set_idle_until(None);
+    keep_pass(Pass::default());
+    let files = tempfile::tempdir().expect("tempdir");
+    let storage = tempfile::tempdir().expect("tempdir");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    library
+        .upsert_account(PLUGIN, "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let audio = wav();
+    let sea = add_book(&library, storage.path(), "Sea", "wav", &audio).await;
+    let land = add_book(&library, storage.path(), "Land", "wav", &audio).await;
+    let heard = said(10_000, &[(0, "The sea, the sea!"), (5_000, "and the land")]);
+    store_uncounted(&library, storage.path(), &sea, "Sea", &heard).await;
+    let pool = bookclerk_codecs::in_process_pool();
+    let walk_with = |slice, load: Option<LoadProbe>| Walk {
+        pool: &pool,
+        checkpoints: scratch.path(),
+        settle: Duration::ZERO,
+        slice,
+        load,
+        load_every: Duration::ZERO,
+        fresh: false,
+    };
+
+    // The heartbeat queues the walk for the words alone.
+    queue_transcribe_settled(&state, "node-a", false, Duration::ZERO).await;
+    let key = JobKind::Transcribe.dedup_key(&job_payload("node-a", None, JobTrigger::Scheduler));
+    assert!(library
+        .job_admitted_since(&key, Utc::now() - chrono::Duration::minutes(1))
+        .await
+        .expect("read"));
+
+    // A slice that is over and a busy node leave them for later.
+    for (walk, ending) in [
+        (walk_with(Some(Duration::ZERO), None), "; more remain"),
+        (
+            walk_with(None, Some(busy_from(1))),
+            "the node is busy; more remain",
+        ),
+    ] {
+        let summary = walk_transcripts(&state, None, &walk).await.expect("walk");
+        assert!(summary.ends_with(ending), "{summary}");
+        assert_eq!(words_of(&library, &sea).await, None);
+    }
+    let summary = walk_transcripts(&state, None, &walk_with(None, None))
+        .await
+        .expect("walk");
+    assert_eq!(
+        summary,
+        "0 book(s) transcribed, 0 could not be decoded, 0 left for later, 0 changed, \
+         1 indexed; no speech-to-text model"
+    );
+    // A model deployed next is asked at the next beat.
+    assert!(!idle());
+    let mut words = SpokenWords::default();
+    words.add_text("the sea the sea and the land");
+    assert_eq!(words_of(&library, &sea).await, Some(words));
+
+    // A transcript whose file is gone is left, and holds off the next
+    // walk.
+    store_uncounted(&library, storage.path(), &land, "Land", &heard).await;
+    let file = storage
+        .path()
+        .join(format!("Land/Land.wav{TRANSCRIPT_SUFFIX}"));
+    std::fs::remove_file(file).expect("remove");
+    let summary = walk_transcripts(&state, None, &walk_with(None, None))
+        .await
+        .expect("walk");
+    assert!(summary.contains("1 left for later"), "{summary}");
+    assert!(idle());
+    assert_eq!(words_of(&library, &land).await, None);
+    assert_eq!(
+        count_words(&library, &[], &land).await.expect("read"),
+        Counted::Skipped
+    );
+    assert_eq!(
+        count_words(&library, &[], "no such edition")
+            .await
+            .expect("read"),
+        Counted::Gone
+    );
+    set_idle_until(None);
+    keep_pass(Pass::default());
+}
+
 /// With both models on the node a book's transcript is embedded as soon
 /// as it is stored, by the walk and by a job for one edition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -736,7 +865,54 @@ async fn a_new_transcript_is_embedded_at_once() {
     .await
     .is_some());
 
-    // A job for the edition replaces the transcript and its vectors.
+    let words = words_of(&library, &book).await.expect("the words");
+    assert!(!words.is_empty());
+
+    // The node's index of works reads the transcript's vector beside the
+    // work's own once there is one, and drops it with the transcript.
+    let work = library
+        .work_of_edition(&book)
+        .await
+        .expect("read")
+        .expect("the work");
+    let mut own = said_vector(&library, &space, &book).await;
+    own.reverse();
+    library
+        .put_vectors(
+            bookclerk_library::VECTOR_KIND_WORK,
+            &space,
+            2,
+            &[NewVector {
+                target_id: &work,
+                vector: &bookclerk_discover::vector_to_bytes(&own),
+                text_hash: "h",
+            }],
+        )
+        .await
+        .expect("store");
+    let index = &state.work_vectors;
+    let heard = index.current(&library, &space).await.expect("read");
+    assert_eq!(heard.heard_works(), 1);
+    library
+        .put_vectors(
+            VECTOR_KIND_TRANSCRIPT,
+            &space,
+            2,
+            &[NewVector {
+                target_id: &book,
+                vector: &bookclerk_discover::vector_to_bytes(&own),
+                text_hash: "a write that is gone",
+            }],
+        )
+        .await
+        .expect("store");
+    index.changed().await;
+    let unheard = index.current(&library, &space).await.expect("read");
+    assert_eq!(unheard.heard_works(), 0);
+    assert_eq!(unheard.generation(), heard.generation());
+
+    // A job for the edition replaces the transcript, its words and its
+    // vectors.
     let summary = transcribe_edition(&state, None, &walk, &book)
         .await
         .expect("run");
@@ -746,6 +922,7 @@ async fn a_new_transcript_is_embedded_at_once() {
         .expect("the book");
     assert_ne!(stamp, write_id);
     assert!(unembedded(&library, &space).await.is_empty());
+    assert_eq!(words_of(&library, &book).await, Some(words));
 
     // A model that fails leaves the new transcript for the walk.
     model.fails.store(true, Ordering::SeqCst);

@@ -745,8 +745,9 @@ A row is one of five kinds:
   keyed by the edition's id, and `section`: the vector of one two-minute
   window of it, keyed by `<edition id>:<write id>:<start in milliseconds>`. The
   `transcribe` job writes both (see
-  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript));
-  no ranking reads them yet.
+  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript)).
+  The Library's search reads the first
+  ([Library search](library-search.md#meaning)); no ranking reads either.
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -1766,6 +1767,10 @@ durable copy:
   newest write with what the matrix was built from, and rebuilds it when
   they differ. The node that ran `discover_embed` looks at once.
 - A library of 10,000 works at 384 numbers takes about 15 MB.
+- Beside the matrix lie the vectors of the works' transcripts, 1.5 KB for
+  each work that has one, which only a search reads. When one comes or
+  goes, the matrix of the works' own vectors stays as it is and only the
+  cached rankings go.
 
 **Which space is read.** Both read the space that
 [serves](#which-space-serves). A scan adds works without vectors, which

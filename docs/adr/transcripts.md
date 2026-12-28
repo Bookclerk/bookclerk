@@ -4,7 +4,8 @@
   plugin with its Parakeet pack
   ([Speech model packs](../internals/speech-model-packs.md)) and the
   `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
-  also makes the transcript's vectors, are built; the Whisper pack, the
+  also makes the transcript's vectors and counts its words for the
+  Library's search, are built; the Whisper pack, the
   GPU path, captions, ebooks and sending vectors to the catalog are not
   yet
 - **Date:** 2026-12-25
@@ -201,6 +202,33 @@ job gives way between runs as it does between stretches of audio; when
 it continues, it makes only the windows that are missing. How they are made has a version number
 (`VECTOR_FORMAT` in `bookclerk-transcript`), which the catalog
 contribution will send with them.
+
+### Words
+
+A search by word needs the words of a transcript on every node, since each
+keeps a search index of its own, and the transcript files are only where the
+audio is. Three ways were weighed:
+
+- Each node reads the transcript files. A node that cannot reach the
+  destination finds nothing, and one that can reads every file again
+  whenever it builds its index.
+- The text goes into the library's database. That keeps a second copy of
+  the whole text, several hundred kilobytes for a book heard whole, and
+  the text would no longer stay beside its audio.
+- **The words go into the database, each once with how often it is said.**
+  That is what a search index is made of, it takes a tenth of the space,
+  and the text cannot be made from it. This is what is built
+  (`edition_transcript_words`).
+
+The words carry the transcript's write, as its vectors do, and leave with
+it. They are stored as written, not as the index looks them up, so an index
+that reads words another way is built from the same rows. They stay in the
+library: no plugin is given them, and the `edition_updated` event that tells
+the indexes about them says only that the transcript changed.
+
+What a search by phrase, the passage a word was said in or a link to its
+place would need is the text itself with its times, which is not decided
+here.
 
 ## Consequences
 

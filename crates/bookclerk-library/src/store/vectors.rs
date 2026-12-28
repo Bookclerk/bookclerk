@@ -335,6 +335,99 @@ impl LibraryStore {
             .collect())
     }
 
+    /// What is said in each top-level work's recordings, as the vectors of
+    /// its editions' standing transcripts in one space.
+    ///
+    /// # Returns
+    ///
+    /// `(work id, little-endian f32 bytes)` for each transcript with a
+    /// vector there, in edition id order: a work with several transcribed
+    /// editions, or a show with several episodes, is named for each.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn transcript_vectors_in(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let rows = super::keyset::read_keyset(
+            self,
+            embeddings::Entity::find()
+                .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+                .filter(in_space(space))
+                .filter(
+                    embeddings::Column::TextHash
+                        .in_subquery(super::transcripts::standing_writes()),
+                ),
+            &[embeddings::Column::TargetId],
+        )
+        .await?;
+        let work_of = self
+            .works_of_editions(rows.iter().map(|row| row.target_id.clone()).collect())
+            .await?;
+        let mut work_ids: Vec<String> = work_of.values().cloned().collect();
+        work_ids.sort();
+        work_ids.dedup();
+        // An episode's words are its show's.
+        let show_of: HashMap<String, String> = find_chunked(self, &work_ids, |part| {
+            works::Entity::find()
+                .filter(works::Column::Id.is_in(part.iter().cloned()))
+                .filter(works::Column::ParentWorkId.is_not_null())
+        })
+        .await?
+        .into_iter()
+        .filter_map(|work| Some((work.id, work.parent_work_id?)))
+        .collect();
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let work = work_of.get(&row.target_id)?;
+                let work = show_of.get(work).unwrap_or(work);
+                Some((work.clone(), row.vector))
+            })
+            .collect())
+    }
+
+    /// How many transcript vectors one space holds and when the newest of
+    /// them was written, which tells a reader of
+    /// [`Self::transcript_vectors_in`] when to read again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn transcript_vector_coverage(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<(u64, Option<DateTime<Utc>>)> {
+        /// The count and the newest write, decoded by column name.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Coverage {
+            /// Transcript vectors in the space.
+            n: i64,
+            /// The newest `embeddings.updated_at` of them.
+            newest: Option<String>,
+        }
+        let coverage = embeddings::Entity::find()
+            .select_only()
+            .column_as(embeddings::Column::Id.count(), "n")
+            .column_as(embeddings::Column::UpdatedAt.max(), "newest")
+            .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+            .filter(in_space(space))
+            .into_model::<Coverage>()
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(coverage.map_or((0, None), |coverage| {
+            let newest = coverage
+                .newest
+                .as_deref()
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&Utc));
+            (u64::try_from(coverage.n).unwrap_or(0), newest)
+        }))
+    }
+
     /// The spaces that hold work vectors, with how many each holds.
     ///
     /// # Errors

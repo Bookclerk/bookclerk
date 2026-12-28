@@ -17,7 +17,9 @@
 //!   again;
 //! - [`mod@file`] is the transcript as it is stored beside the audio;
 //! - [`passages`] says which windows of a stored transcript a
-//!   text-embedding model reads, and makes one vector of several.
+//!   text-embedding model reads, and makes one vector of several;
+//! - [`words`] counts the words of a stored transcript for the search
+//!   index.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.
@@ -29,6 +31,7 @@ pub mod file;
 pub mod hints;
 pub mod passages;
 pub mod plan;
+pub mod words;
 
 /// Samples a second of the audio a speech model takes, one channel.
 pub const SPEECH_RATE: u32 = bookclerk_plugin_abi::AI_SPEECH_SAMPLE_RATE_HZ;
