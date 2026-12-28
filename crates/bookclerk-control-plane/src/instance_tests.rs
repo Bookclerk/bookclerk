@@ -289,6 +289,114 @@ async fn a_secret_may_hold_a_small_key_file_and_no_more() {
 }
 
 #[tokio::test]
+async fn a_refused_instance_write_keeps_the_secret_it_would_have_replaced() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    assert_refused_writes_keep_the_secret(store, dir.path()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_refused_instance_write_keeps_the_secret() {
+    use super::tests::{postgres_stores, postgres_tests_enabled};
+    if !postgres_tests_enabled() {
+        return;
+    }
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _peer) = postgres_stores().await;
+    assert_refused_writes_keep_the_secret(store, dir.path()).await;
+}
+
+/// Seals a value with its document, then checks that refused writes keep it
+/// and that the next applied one replaces it.
+async fn assert_refused_writes_keep_the_secret(store: LibraryStore, files: &std::path::Path) {
+    let _session = bootstrap(&store, files).await;
+    let instance = create_plugin_instance(&store, &operator(), "platform:bookclerk/fixture", "")
+        .await
+        .expect("instance");
+    let (actor, schema) = (operator(), fixture_schema());
+    let mut body = PluginInstanceConfigV1::empty();
+    set_secret_ref(&mut body, "token");
+    let imported = import_instance_config_if_absent(
+        &store,
+        &ConfigActor::Bootstrap,
+        &instance.id,
+        &schema,
+        &body,
+        "import-refused-write",
+    )
+    .await
+    .expect("import");
+    let write = |expected_revision, operation_id, name, plaintext| {
+        let (store, actor, instance, schema, body) = (&store, &actor, &instance, &schema, &body);
+        async move {
+            replace_instance_config_and_secrets(
+                store,
+                actor,
+                &instance.plugin_key,
+                InstanceConfigWrite {
+                    instance_id: &instance.id,
+                    schema,
+                    expected_revision,
+                    body,
+                    operation_id,
+                },
+                &[InstanceSecretValue { name, plaintext }],
+            )
+            .await
+        }
+    };
+    let stored = || async {
+        let record = crate::secrets::get_secret(
+            store.db(),
+            crate::secrets::secret_kind::PLUGIN_INSTANCE,
+            Some(&instance.plugin_key),
+            crate::secrets::secret_account_type::PLUGIN_INSTANCE,
+            Some(instance.id.as_str()),
+            "token",
+        )
+        .await
+        .unwrap()
+        .expect("sealed");
+        String::from_utf8(crate::secrets::unseal_secret(&record).unwrap()).unwrap()
+    };
+    let first = write(imported.revision, "op-1", "token", "first").await;
+    let InstanceConfigReplace::Applied(doc) = first.unwrap() else {
+        panic!("the first value is applied");
+    };
+    assert_eq!(stored().await, "first");
+
+    let stale = write(imported.revision, "op-2", "token", "stale").await;
+    assert_eq!(
+        stale.unwrap(),
+        InstanceConfigReplace::Conflict {
+            current_revision: doc.revision
+        }
+    );
+    // An empty value, and a row no ref of the document names.
+    assert!(write(doc.revision, "op-3", "token", "").await.is_err());
+    assert!(write(doc.revision, "op-4", "other", "x").await.is_err());
+    assert_eq!(stored().await, "first");
+    let current = load_instance_config(&store, &instance.id).await.unwrap();
+    assert_eq!(current.revision, doc.revision);
+
+    // The unsealed value kept in memory goes with the row it came from.
+    let second = write(doc.revision, "op-5", "token", "second").await;
+    assert!(matches!(second, Ok(InstanceConfigReplace::Applied(_))));
+    assert_eq!(stored().await, "second");
+    let shown = format!(
+        "{:?}",
+        InstanceSecretValue {
+            name: "token",
+            plaintext: "second"
+        }
+    );
+    assert!(!shown.contains("second"), "{shown}");
+}
+
+#[tokio::test]
 async fn instance_config_cas_keeps_secret_values_out_of_the_document() {
     let _guard = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();

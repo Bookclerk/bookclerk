@@ -29,6 +29,7 @@ implementations. Each SDK must accept the `valid-*` trees and reject
 | `invalid-kv-oauth/` | `check` fails (`[[kv_namespaces]]` binding `OAUTH` collides with the host binding) |
 | `invalid-kv-secret/` | `check` fails (KV binding collides with a custom `[secrets]` name) |
 | `invalid-kv-work-fs/` | `check` fails (KV binding collides with a custom `[work_fs]` name) |
+| `invalid-workerd-work-fs/` | `check` fails (`[work_fs]` in a workerd plugin) |
 | `invalid-kv-oauth-name/` | `check` fails (KV binding collides with a custom `[oauth]` name) |
 | `invalid-producer-database/` | `check` fails (event producer binding collides with `[[databases]]`) |
 | `valid-producer-shares-oauth-name/` | `check` ok (an event producer may reuse a custom `[oauth]` binding name) |

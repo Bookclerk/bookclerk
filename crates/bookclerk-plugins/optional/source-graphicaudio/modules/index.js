@@ -10,9 +10,11 @@
  * settings and hands each call to its module.
  */
 import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
-import { Catalog, ID } from "./catalog.js";
+import { Catalog, ID, SearchCache } from "./catalog.js";
 import { fetchTitle, login, scan, storeBaseUrl } from "./library.js";
 import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.js";
+/** Search pages kept while the guest runs, for the later pages of a search. */
+const SEARCHES = new SearchCache();
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint {
     /**
@@ -21,7 +23,7 @@ export class Storefront extends StorefrontEntrypoint {
      * @returns The catalog client.
      */
     get #catalog() {
-        return new Catalog(storeBaseUrl(this.env.CONFIG));
+        return new Catalog(storeBaseUrl(this.env.CONFIG), SEARCHES);
     }
     /** @inheritDoc */
     health() {

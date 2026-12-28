@@ -40,6 +40,8 @@ export type StoreResults = {
   answered: boolean;
   /** Why the search failed; null when it did not. */
   failure: string | null;
+  /** The stores that did not answer, so the results may lack their books. */
+  unanswered: readonly string[];
   /** Whether the stores have more. */
   more: boolean;
   /** Where reading the next page is. */
@@ -50,8 +52,16 @@ export type StoreResults = {
   retry: () => void;
 };
 
-/** The rows of a search and where the next ones start. */
-type Rows = { hits: CatalogSearchHit[]; cursor: string | null };
+/** The rows of a search, where the next ones start, and what they lack. */
+type Rows = {
+  hits: CatalogSearchHit[];
+  cursor: string | null;
+  /** The stores that did not answer for one of the pages. */
+  unanswered: readonly string[];
+};
+
+/** The rows before any answer. */
+const NO_ROWS: Rows = { hits: [], cursor: null, unanswered: [] };
 
 /**
  * Searches the stores and follows the search as it changes. The last
@@ -74,7 +84,7 @@ export function useStoreResults(
     ? JSON.stringify([search.q, search.field, resolvedChoices(search, defaults).language])
     : null;
   const [attempt, setAttempt] = useState(0);
-  const [rows, setRows] = useState<Rows>({ hits: [], cursor: null });
+  const [rows, setRows] = useState<Rows>(NO_ROWS);
   const [seen, setSeen] = useState<CatalogSearchHit[]>([]);
   const [metas, setMetas] = useState<Record<string, TitleMeta>>({});
   const [matches, setMatches] = useState<Record<string, number>>({});
@@ -143,7 +153,11 @@ export function useStoreResults(
         const sameScope = seenFor.current === scope;
         seenFor.current = scope;
         setSeen((prev) => (sameScope ? joinHits(prev, hits) : hits));
-        setRows({ hits, cursor: page.has_more ? (page.next_cursor ?? null) : null });
+        setRows({
+          hits,
+          cursor: page.has_more ? (page.next_cursor ?? null) : null,
+          unanswered: page.unanswered ?? [],
+        });
         setAnswered(true);
         setSearching(false);
         void takeIn(hits);
@@ -151,7 +165,7 @@ export function useStoreResults(
       })
       .catch((err: unknown) => {
         if (at !== generation.current) return;
-        setRows({ hits: [], cursor: null });
+        setRows(NO_ROWS);
         setFailure(
           userFacingApiError(err, "Couldn't search the stores. Try again, or narrow the filters."),
         );
@@ -174,6 +188,7 @@ export function useStoreResults(
         setRows((prev) => ({
           hits: joinHits(prev.hits, page.items),
           cursor: page.has_more ? (page.next_cursor ?? null) : null,
+          unanswered: [...new Set([...prev.unanswered, ...(page.unanswered ?? [])])],
         }));
         setNext("idle");
         void takeIn(page.items);
@@ -200,6 +215,7 @@ export function useStoreResults(
     searching,
     answered,
     failure,
+    unanswered: rows.unanswered,
     more: rows.cursor !== null,
     next,
     loadMore,
