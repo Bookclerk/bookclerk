@@ -2899,6 +2899,12 @@ mod tests {
             ),
             bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED
         );
+        let signed_out = anyhow::Error::from(bookclerk_source::SourceError::Auth("no".into()))
+            .context("scan failed");
+        assert_eq!(
+            super::super::job_error_kind(false, &signed_out),
+            bookclerk_node_proto::STORE_SIGN_IN_REFUSED
+        );
         assert_eq!(super::super::job_error_kind(true, &marked), "cancelled");
         assert_eq!(super::super::job_error_kind(false, &plain), "handler");
     }

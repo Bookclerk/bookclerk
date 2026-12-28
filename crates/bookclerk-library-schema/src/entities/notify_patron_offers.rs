@@ -16,6 +16,8 @@ pub struct Model {
     /// 1 when a patron who has not chosen gets the type on their personal
     /// destinations of this instance.
     pub default_on: i64,
+    /// The lowest role the offer is open to (`UserRole::as_str`).
+    pub min_role: String,
     /// RFC 3339 creation time.
     pub created_at: String,
 }

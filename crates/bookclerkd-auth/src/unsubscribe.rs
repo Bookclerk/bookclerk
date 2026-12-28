@@ -251,7 +251,8 @@ pub fn neutral_page() -> Response {
 /// caches, like the other mailed-link pages).
 #[doc(hidden)]
 pub fn page(content: &BrandedPage<'_>) -> Response {
-    let settings = r#"<a class="secondary" href="/settings">Notification settings</a>"#;
+    let settings =
+        r#"<a class="secondary" href="/settings/notifications">Notification settings</a>"#;
     let actions = if content.actions.is_empty() {
         settings.to_string()
     } else {

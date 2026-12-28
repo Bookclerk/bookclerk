@@ -1107,6 +1107,11 @@ pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
 /// ([`WorkJob::cdm_services`]).
 pub const CDM_SERVICE_NOT_ALLOWED: &str = "cdm_service_not_allowed";
 
+/// [`Body::Fail`] error kind of a handed job whose store turned down the
+/// account's saved sign-in, so the owner's library says that somebody has to
+/// sign in again rather than only that the job failed.
+pub const STORE_SIGN_IN_REFUSED: &str = "store_sign_in_refused";
+
 /// The Widevine device service one handed account's owner allowed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CdmServiceGrant {

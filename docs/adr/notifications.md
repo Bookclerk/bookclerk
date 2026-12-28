@@ -1,6 +1,6 @@
 # ADR: Notifications are routed by the host and sent by plugins
 
-- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11); amended again 2026-11-29: it is a TypeScript workerd guest once more, now that the host runs TLS for workerd sockets (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5).
+- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the Discord webhook provider, the job, sign-in and new-book notifications, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11); amended again 2026-11-29: it is a TypeScript workerd guest once more, now that the host runs TLS for workerd sockets (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5). Amended 2026-12-26: offers name the lowest role they are open to, and the host raises new-book notices for channels and patrons (see [Amendment](#amendment-2026-12-26-new-books-roles-and-patrons-own-webhooks)).
 - **Date:** 2026-11-20
 - **Related:** [Event delivery model](event-delivery-model.md),
   [First-party identity](first-party-identity.md),
@@ -213,3 +213,40 @@ third-party binary.
   recovery); the web app settings and inbox; the other providers; then
   the producers of operational and patron events, with digests. Each
   updates the pages under `docs/` it changes.
+
+## Amendment 2026-12-26: new books, roles and patrons' own webhooks
+
+Discord is reached by two separate plugins. The `discord_webhook` notifier
+posts through a link someone pastes. A Discord bot, when one is installed, is
+an integration that answers people. Either may post new books, and each
+patron may have a webhook of their own.
+
+- **New books are host notifications.** `library_new_books` (operational)
+  goes to shared channels and `new_books` (patron) to patrons' own
+  addresses, so every notifier can carry them. Both are off until an
+  administrator routes or offers them. A patron's notice is limited to what
+  their scope lets them see.
+- **An integration that posts books reads `book_acquired` itself.** New
+  books are a separate switch in each plugin, off at first.
+- **The library records where a message landed.** A notifier may answer
+  `send` with a `place` (`discord:channel:1234`), which is never a secret or
+  the address. The delivery log and the destination keep it, and
+  `notification_works` keeps which works a notice of new books announced, so
+  no book is announced twice and the host can tell when two plugins serve
+  one channel.
+- **Offers carry a role.** Each offer names the lowest role it is open to
+  (`min_role`), checked against the patron's role when a notification is
+  routed. A type may have a floor of its own that an offer cannot go below:
+  `staff_alerts`, which carries failed jobs and expired store sign-ins to
+  a person's own address, is never offered below Administrator.
+- **Every address of a patron's own is sealed.** A webhook link lets
+  whoever holds it post, so the host does not ask which parts of an address
+  are secret: it seals the whole document for its row
+  ([sealed values](sealed-values.md)) and opens it only for a send.
+- **Library news does not fill inboxes.** `new_books` and `staff_alerts` are
+  raised only for patrons who have an address they go to. This narrows
+  decision 9, which would put every arrival in every inbox.
+
+Alerts about failed jobs may reach a channel many people read. They name the
+kind of work and the plugin, never an account, a title or an error message,
+and one alert keeps the rest of its group quiet for 24 hours.
