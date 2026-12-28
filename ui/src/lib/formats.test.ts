@@ -10,8 +10,10 @@ import {
   marksInWords,
   parseFormat,
   titlesNoun,
+  traitsOf,
   underwayLabel,
 } from "@/lib/formats";
+import type { WorkFormat } from "@/lib/api";
 
 describe("the format tabs", () => {
   it("shows the formats held, in one order, and none when there is no choice", () => {
@@ -55,28 +57,56 @@ describe("what a format is called", () => {
       "Comic",
       "Print",
     ]);
-    expect(titlesNoun(null, 1)).toBe("book");
-    expect(titlesNoun(null, 2)).toBe("books");
-    expect(titlesNoun("print", 1)).toBe("print book");
-    expect(titlesNoun("ebook", 0)).toBe("eBooks");
+    expect(titlesNoun("print", ["audiobook", "print"], 1)).toBe("print book");
+    expect(titlesNoun("ebook", [], 0)).toBe("eBooks");
   });
 
-  it("offers narrators only for what is read aloud", () => {
-    const lists = (format: Parameters<typeof browseChoices>[0]) =>
-      browseChoices(format).map((choice) => choice.label);
-    expect(lists(null)).toEqual(["Titles", "Series", "Authors", "Narrators"]);
-    expect(lists("audiobook")).toEqual(lists(null));
+  it("calls the titles of a whole library what they all are", () => {
+    const noun = (...held: WorkFormat[]) => titlesNoun(null, held, 2);
+    expect(noun()).toBe("books");
+    expect(noun("audiobook")).toBe("books");
+    expect(noun("ebook")).toBe("books");
+    expect(noun("audiobook", "ebook", "comic", "print")).toBe("books");
+    expect(noun("podcast")).toBe("podcasts");
+    expect(noun("comic")).toBe("comics");
+    expect(noun("audiobook", "podcast")).toBe("titles");
+    expect(titlesNoun(null, ["ebook"], 1)).toBe("book");
+  });
+
+  it("offers the lists any of the formats has", () => {
+    const lists = (...shown: WorkFormat[]) => browseChoices(shown).map((choice) => choice.label);
+    expect(lists()).toEqual(["Titles", "Series", "Authors", "Narrators"]);
+    expect(lists("audiobook")).toEqual(lists());
     expect(lists("ebook")).toEqual(["Titles", "Series", "Authors"]);
     expect(lists("print")).toEqual(lists("ebook"));
+    expect(lists("ebook", "print")).toEqual(lists("ebook"));
     expect(lists("comic")).toEqual(["Titles", "Series", "Creators"]);
     expect(lists("podcast")).toEqual(["Shows", "Hosts"]);
+    expect(lists("podcast", "ebook")).toEqual(["Titles", "Series", "Authors"]);
+    expect(lists("podcast", "audiobook")).toEqual(lists());
+  });
+
+  it("tells narrators, lengths and series only of titles that have them", () => {
+    expect(traitsOf([])).toEqual(traitsOf(["audiobook"]));
+    expect(traitsOf(["podcast"])).toMatchObject({
+      listened: true,
+      narrated: false,
+      inSeries: false,
+    });
+    expect(traitsOf(["ebook", "comic"])).toMatchObject({
+      listened: false,
+      narrated: false,
+      inSeries: true,
+      maker: "Author",
+    });
   });
 
   it("listens to sound and reads the rest", () => {
     expect(WORK_FORMATS.filter(isAudioFormat)).toEqual(["audiobook", "podcast"]);
-    expect(underwayLabel(null)).toBe("Listening");
-    expect(underwayLabel("podcast")).toBe("Listening");
-    expect(underwayLabel("comic")).toBe("Reading");
+    expect(underwayLabel([])).toBe("Listening");
+    expect(underwayLabel(["podcast"])).toBe("Listening");
+    expect(underwayLabel(["ebook", "audiobook"])).toBe("Listening");
+    expect(underwayLabel(["comic", "ebook"])).toBe("Reading");
   });
 });
 

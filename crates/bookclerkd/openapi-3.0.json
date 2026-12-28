@@ -42477,7 +42477,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Only works whose furthest acquire state is this one.",
+            "description": "Only works whose furthest acquire state is this one; with `format`,\nthat of their editions in it.",
             "required": false,
             "schema": {
               "type": "string",
@@ -102256,7 +102256,7 @@
                     "$ref": "#/components/schemas/AcquireStatus"
                   }
                 ],
-                "description": "The furthest acquire state any edition reached."
+                "description": "The furthest acquire state any edition reached. A list asked for one\n`format` answers this, `acquirable_editions` and `length_minutes` for\nthe editions in it alone."
               },
               "edition_count": {
                 "type": "integer",
@@ -109301,7 +109301,7 @@
                 "$ref": "#/components/schemas/AcquireStatus"
               }
             ],
-            "description": "The furthest acquire state any edition reached."
+            "description": "The furthest acquire state any edition reached. A list asked for one\n`format` answers this, `acquirable_editions` and `length_minutes` for\nthe editions in it alone."
           },
           "edition_count": {
             "type": "integer",

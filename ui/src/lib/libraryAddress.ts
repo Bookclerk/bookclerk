@@ -114,7 +114,8 @@ export function readLibraryAddress(search: string): LibraryAddress {
     browse:
       ENTITY_KINDS.find(
         (kind) =>
-          kind === browse && browseChoices(format).some((choice) => choice.value === browse),
+          kind === browse &&
+          browseChoices(format ? [format] : []).some((choice) => choice.value === browse),
       ) ?? "titles",
     q: params.get("q") ?? "",
     filters,

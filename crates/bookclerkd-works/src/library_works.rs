@@ -413,7 +413,8 @@ pub struct WorksQuery {
     /// Only works the library has in this format: one tab of the Library.
     #[param(inline)]
     format: Option<WorkFormatJson>,
-    /// Only works whose furthest acquire state is this one.
+    /// Only works whose furthest acquire state is this one; with `format`,
+    /// that of their editions in it.
     #[param(inline)]
     status: Option<AcquireStatus>,
     /// Only works held by this store account id.
@@ -477,7 +478,9 @@ pub struct WorkSummaryJson {
     /// Those of `formats` the library has: someone holds an edition in it,
     /// or one was acquired.
     held_formats: Vec<WorkFormatJson>,
-    /// The furthest acquire state any edition reached.
+    /// The furthest acquire state any edition reached. A list asked for one
+    /// `format` answers this, `acquirable_editions` and `length_minutes` for
+    /// the editions in it alone.
     acquire_status: AcquireStatus,
     /// How many editions the work has.
     #[schema(example = 2)]
@@ -1135,7 +1138,11 @@ fn summary(
         cover_edition_id: row.cover_edition_id,
         cover_path,
         formats: row.formats.into_iter().map(Into::into).collect(),
-        held_formats: row.held_formats.into_iter().map(Into::into).collect(),
+        held_formats: row
+            .held_formats
+            .into_iter()
+            .map(|held| held.format.into())
+            .collect(),
         acquire_status: row.acquire_status,
         edition_count: row.edition_count,
         holding_count: row.holding_count,

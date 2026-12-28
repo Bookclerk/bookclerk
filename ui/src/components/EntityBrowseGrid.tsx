@@ -6,24 +6,14 @@ import { TasteMatch } from "@/components/TasteMatch";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import { fetchLibraryEntities, type EntityKind, type EntityTile, type WorkFormat } from "@/lib/api";
-import { titlesNoun } from "@/lib/formats";
 import { watchNearScreen } from "@/lib/nearScreen";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
-/** Empty-list text for each list. */
-const EMPTY: Record<EntityKind, (format: WorkFormat | null) => string> = {
-  series: (format) =>
-    format
-      ? `None of the library's ${titlesNoun(format, 2)} are in a series.`
-      : "No series in the library yet.",
-  authors: (format) =>
-    format
-      ? `None of the library's ${titlesNoun(format, 2)} name who made them.`
-      : "No authors in the library yet.",
-  narrators: (format) =>
-    format
-      ? `None of the library's ${titlesNoun(format, 2)} name a narrator.`
-      : "No narrators in the library yet.",
+/** Empty-list text for each list, of titles called `noun`. */
+const EMPTY: Record<EntityKind, (noun: string) => string> = {
+  series: (noun) => `None of the library's ${noun} are in a series.`,
+  authors: (noun) => `None of the library's ${noun} name who made them.`,
+  narrators: (noun) => `None of the library's ${noun} name a narrator.`,
 };
 
 /**
@@ -32,16 +22,18 @@ const EMPTY: Record<EntityKind, (format: WorkFormat | null) => string> = {
  * page that fails to load waits for the patron's retry.
  *
  * @param props - Which list to show; the only format whose works count,
- *   `null` for every one; and `reload`, a counter whose every change reads
+ *   `null` for every one; `noun`, what its titles are called; and `reload`, a counter whose every change reads
  *   the first page again (the Library's Refresh).
  */
 export function EntityBrowseGrid({
   kind,
   format,
+  noun,
   reload = 0,
 }: {
   kind: EntityKind;
   format: WorkFormat | null;
+  noun: string;
   reload?: number;
 }) {
   const [items, setItems] = useState<EntityTile[]>([]);
@@ -141,7 +133,7 @@ export function EntityBrowseGrid({
   // A page can come back empty while more follow (the database's row cap
   // ends a page early): keep reading until one has tiles or none follow.
   if (items.length === 0 && !next) {
-    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind](format)}</p>;
+    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind](noun)}</p>;
   }
   return (
     <div className="py-4">

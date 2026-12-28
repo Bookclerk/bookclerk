@@ -211,11 +211,11 @@ function BookBody({
         }
         onAddFree={
           // Acquire downloads a recording the library already lists.
-          serverCan.acquire && data.freeEdition && !(data.recordingHeld && library.canAcquire)
+          serverCan.acquire && data.freeEdition && !(data.formatHeld && library.canAcquire)
             ? () => void data.addFree()
             : undefined
         }
-        freeHeld={data.recordingHeld}
+        freeHeld={data.formatHeld}
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}

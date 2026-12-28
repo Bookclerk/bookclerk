@@ -50,7 +50,7 @@ import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
 import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
 import type { TitleDetail } from "@/lib/titleDetail";
-import { formatOfTitle, openingFormat, workIn } from "@/lib/versions";
+import { formatOfTitle, hasEdition, openingFormat, workIn } from "@/lib/versions";
 
 /** How far a book page's first read got. */
 type BookState = "loading" | "ready" | "missing" | "failed";
@@ -74,6 +74,8 @@ export interface BookPageData {
    * with a `work` for a dramatised edition of a book held as a narration.
    */
   recordingHeld: boolean;
+  /** Whether the library holds that recording in the format shown, too. */
+  formatHeld: boolean;
   /** The work's id, held or not, when one is known. */
   workId: string | null;
   /** The work's series and people with their page ids, once read. */
@@ -501,6 +503,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   }, [priceKey]);
 
   const recordingHeld = work !== null && (otherFormat || !found.otherRecording);
+  const formatHeld =
+    recordingHeld && (!otherFormat || workIn(work, format).editions.some(hasEdition));
   // Beside a held copy of another kind, only the store's own numbers.
   const freeEdition = recordingHeld
     ? unfinishedOpenEdition(workIn(work, format), stores)
@@ -560,6 +564,7 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     format,
     setFormat,
     recordingHeld,
+    formatHeld,
     freeEdition,
     workId,
     names: people,

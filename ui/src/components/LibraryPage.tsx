@@ -16,12 +16,7 @@ import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
 import { useLayoutPreference } from "@/components/layoutPreference";
 import { useCoverWidth } from "@/components/libraryLayoutState";
 import { LibraryShelf } from "@/components/LibraryShelf";
-import {
-  BrowseSelect,
-  LibraryHeading,
-  LibraryToolbar,
-  SortSelect,
-} from "@/components/LibraryToolbar";
+import { LibraryHeading, LibraryToolbar, SortSelect } from "@/components/LibraryToolbar";
 import { useLibraryFormats } from "@/components/useLibraryFormats";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
 import { WorkTile } from "@/components/WorkTile";
@@ -65,13 +60,21 @@ import {
   type WindowBooks,
   type WindowEntryView,
 } from "@/lib/join";
-import { browseChoices, formatTab, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
+import {
+  browseChoices,
+  formatTab,
+  formatTabs,
+  isAudioFormat,
+  titlesNoun,
+  traitsOf,
+} from "@/lib/formats";
 import {
   comparePageEnds,
   mergeLibraryList,
   showsStandaloneLinkedBooks,
   type LibraryPlace,
 } from "@/lib/libraryMerge";
+import { listColumns, sortChoices } from "@/lib/libraryList";
 import { readLibraryAddress, writeLibraryAddress, type BrowseMode } from "@/lib/libraryAddress";
 import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
 import { bookFromPath } from "@/lib/bookRoute";
@@ -83,6 +86,7 @@ import { useLiveRefresh } from "@/lib/live";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
+import { workIn } from "@/lib/versions";
 import { workStatus } from "@/lib/workStatus";
 import { useMedia } from "@/lib/useMedia";
 
@@ -93,6 +97,9 @@ type LoadKind = "replace" | "reread" | "reload" | "append";
 
 /** No filters, one object so a load does not see a change in it. */
 const NO_FILTERS: WorksFilters = {};
+
+/** No formats, while those of the library are not known. */
+const NO_FORMATS: readonly WorkFormat[] = [];
 
 /** No values of a filter. */
 const NO_VALUES: readonly string[] = [];
@@ -117,9 +124,11 @@ type ShownAs = LibraryLayout | null;
  * the same list: a book this library has too gets an "Also in" line, and
  * one only they hold gets a row of its own in the list's order.
  *
- * A library with titles in several formats has a tab for each; a tab narrows
- * everything on the page, the series and people too, and the address keeps
- * it. A book in two formats is one title under both.
+ * The page follows what the library holds. With titles in several formats it
+ * has a tab for each; a tab narrows everything on the page, the series and
+ * people too, and the address keeps it. A book in two formats is one title
+ * under both. Lists, orders, columns, filters, shelves and words are those
+ * that the formats shown have (see `traitsOf`), whichever those are.
  *
  * The titles show as the viewer likes: shelves by theme over all of them,
  * covers, or a list. A search or a filter always answers with one list, so
@@ -183,13 +192,23 @@ export function LibraryPage({
   const [everything, setEverything] = useState(opened.everything);
   // How many works pass the filters; null while the server has not said.
   const [total, setTotal] = useState<number | null>(null);
-  const [browse, setBrowse] = useState<BrowseMode>(opened.browse);
+  const [pickedBrowse, setBrowse] = useState<BrowseMode>(opened.browse);
   const [pickedSort, setSortKey] = useState<WorkSort>(opened.sort);
-  const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
   const heldFormats = useLibraryFormats(facetReads);
-  const formats = formatTabs(heldFormats, format);
+  const held = heldFormats ?? NO_FORMATS;
+  const formats = formatTabs(held, format);
+  // The formats of the titles on the page, none while they are not known.
+  const shownFormats = format === null ? held : [format];
+  const traits = traitsOf(shownFormats);
+  // A list or an order that these titles do not have waits for ones that do.
+  const browse = browseChoices(shownFormats).some(({ value }) => value === pickedBrowse)
+    ? pickedBrowse
+    : "titles";
+  const sortKey = sortChoices(shownFormats, canListen).some(({ value }) => value === pickedSort)
+    ? pickedSort
+    : "title";
   const openBook = useOpenBook();
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -754,18 +773,23 @@ export function LibraryPage({
   useLiveRefresh(["playback"], () => loadWorks("reread"), { pollMs: 0, enabled: canListen });
 
   const { speed } = usePlayerState();
-  // How far somebody has listened says nothing of a copy that is read.
-  const isRead = format !== null && !isAudioFormat(format);
+  // Where somebody is in a recording says nothing of a copy that is read;
+  // that they are done with the book does.
+  const isRead = !traits.listened;
   const statusOf = (work: WorkSummary) =>
     isRead
-      ? workStatus({ ...work, held_formats: [format] }, undefined, { personal: canListen, speed })
+      ? workStatus(
+          { ...work, held_formats: [...shownFormats] },
+          work.listening?.is_finished ? { is_finished: true, is_started: true } : undefined,
+          { personal: canListen, speed },
+        )
       : workStatus(work, work.listening, { personal: canListen, speed });
 
   const searching = Boolean(debouncedQ);
   const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);
   const results = searching || filtersOn > 0 || everything;
   // The formats to listen to here, a shelf of what is not started for each.
-  const listened = (format === null ? heldFormats : [format]).filter(isAudioFormat);
+  const listened = shownFormats.filter(isAudioFormat);
   const shownAs: ShownAs = layout === "shelves" && results ? "covers" : layout;
   const clearFilters = () => {
     setFilters(NO_FILTERS);
@@ -798,7 +822,7 @@ export function LibraryPage({
       <>
         {counted === null && more
           ? `${items.length} shown, more as you scroll`
-          : `${here} ${titlesNoun(format, here)}`}
+          : `${here} ${titlesNoun(format, held, here)}`}
         {counted !== null || !more
           ? elsewhere > 0
             ? moreLinked
@@ -842,12 +866,12 @@ export function LibraryPage({
     }
   }
 
-  /** Queues every held edition of `work` that is not acquired yet. */
+  /** Queues every held edition of `work` the tab shows that is not acquired yet. */
   async function onAcquireWork(work: WorkSummary) {
     setBusyKey(work.id);
     try {
       const detail = await fetchWork(work.id);
-      const editions = acquirableEditions(detail);
+      const editions = acquirableEditions(workIn(detail, format));
       if (editions.length === 0) {
         setError(`Nothing of “${work.title}” is waiting to be acquired.`);
         return;
@@ -876,18 +900,11 @@ export function LibraryPage({
     onLogout();
   }
 
-  /** Shows one format's titles, or every one, as the page now shows them. */
-  function pickFormat(next: WorkFormat | null) {
-    setFormat(next);
-    // Not every tab lists the same people.
-    if (!browseChoices(next).some(({ value }) => value === browse)) setBrowse("titles");
-  }
-
   const handlers = {
     busy: busyKey !== null,
     onOpen: (work: WorkSummary) =>
       openBook({ work: work.id }, { title: titleFromWork(work), format: format ?? undefined }),
-    onPlay: canPlay ? (work: WorkSummary) => void onPlayWork(work) : undefined,
+    onPlay: canPlay && traits.listened ? (work: WorkSummary) => void onPlayWork(work) : undefined,
     onAcquire: acquires ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
   // With one format in the library, and one for the book, a mark says nothing.
@@ -897,11 +914,13 @@ export function LibraryPage({
   const tile = (work: WorkSummary) => (
     <WorkTile {...handlers} work={shown(work)} status={statusOf(work)} marked={marked(work)} />
   );
+  // The other libraries' books are recordings, whatever this one holds.
+  const columns = elsewhere > 0 ? traitsOf([...shownFormats, "audiobook"]) : traits;
   const elsewhereNote = (entries: WindowEntryView[]) =>
     entries.length > 0 ? <ElsewhereNote entries={entries} /> : undefined;
   const filterPanel = (
     <LibraryFilters
-      format={format}
+      shown={shownFormats}
       filters={filters}
       onChange={setFilters}
       place={shownPlace}
@@ -921,12 +940,15 @@ export function LibraryPage({
         </div>
       </header>
 
-      <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
-        <main className={cn("flex flex-col gap-4", pageWidthClass)}>
+      <div
+        data-page-scroll
+        className="min-h-0 flex-1 overflow-auto max-sm:scroll-pt-26 max-sm:pt-0 px-3 py-5 sm:px-5"
+      >
+        <main className={cn("flex flex-col gap-4 max-sm:pt-5", pageWidthClass)}>
           <LibraryHeading
-            formats={formats}
+            held={heldFormats}
             format={format}
-            onFormat={pickFormat}
+            onFormat={setFormat}
             browse={browse}
             onBrowse={setBrowse}
             layout={layout}
@@ -969,21 +991,21 @@ export function LibraryPage({
           ) : null}
           {browse !== "titles" ? (
             <>
-              {formats.length > 0 ? (
-                <div>
-                  <BrowseSelect format={format} browse={browse} onBrowse={setBrowse} />
-                </div>
-              ) : null}
               <CoversNearScreen value={true}>
-                <EntityBrowseGrid key={browse} kind={browse} format={format} reload={gridReloads} />
+                <EntityBrowseGrid
+                  key={browse}
+                  kind={browse}
+                  format={format}
+                  noun={titlesNoun(format, held, 2)}
+                  reload={gridReloads}
+                />
               </CoversNearScreen>
             </>
           ) : (
             <>
               <LibraryToolbar
-                format={format}
+                shown={shownFormats}
                 tabbed={formats.length > 0}
-                onBrowse={setBrowse}
                 q={q}
                 onQ={setQ}
                 findsByMeaning={findsByMeaning}
@@ -1021,7 +1043,7 @@ export function LibraryPage({
                 <div className="min-w-0 flex-1">
                   {shownAs === "shelves" ? (
                     <div className="mb-6 flex flex-col gap-6">
-                      {canPlay && (format === null || isAudioFormat(format)) ? (
+                      {canPlay && traits.listened ? (
                         <ContinueListening key={format ?? "all"} format={format} />
                       ) : null}
                       <LibraryShelf
@@ -1052,7 +1074,7 @@ export function LibraryPage({
                               filters={NOT_STARTED}
                               onSeeAll={() => {
                                 // Alone in the library, a format needs no tab.
-                                if (heldFormats.length > 1) setFormat(audio);
+                                if (held.length > 1) setFormat(audio);
                                 setSortKey("added");
                                 setFilters(NOT_STARTED);
                               }}
@@ -1078,7 +1100,7 @@ export function LibraryPage({
                         </LibraryShelf>
                       ) : null}
                       <h2 className="-mb-3 font-display text-xl font-semibold tracking-tight text-ink">
-                        All {titlesNoun(format, 2)}
+                        All {titlesNoun(format, held, 2)}
                       </h2>
                     </div>
                   ) : layout === "shelves" ? (
@@ -1101,6 +1123,7 @@ export function LibraryPage({
                       style={
                         {
                           "--cover": `calc(${coverPx / 16}rem + var(--cover-growth))`,
+                          "--list-columns": listColumns(columns),
                         } as CSSProperties
                       }
                     >
@@ -1140,20 +1163,26 @@ export function LibraryPage({
                         </div>
                       ) : listState === "failed" ? null : listState === "empty" ? (
                         <p className="col-span-full px-4 py-16 text-center text-sm text-ink/70">
-                          No {titlesNoun(format, 2)} match this view.
+                          No {titlesNoun(format, held, 2)} match this view.
                           {canAcquire
                             ? " Run a scan or adjust filters."
                             : " Link a store under Accounts."}
                         </p>
                       ) : (
                         <CoversNearScreen value={true}>
-                          {shownAs === "list" ? <WorkListHeading /> : null}
+                          {shownAs === "list" ? (
+                            <WorkListHeading
+                              traits={columns}
+                              noun={titlesNoun(null, shownFormats, 1)}
+                            />
+                          ) : null}
                           {items.map((item) =>
                             item.kind === "remote" ? (
                               shownAs === "list" ? (
                                 <RemoteWorkRow
                                   key={`elsewhere:${item.entry.key}`}
                                   entry={item.entry}
+                                  traits={columns}
                                 />
                               ) : (
                                 <RemoteWorkTile
@@ -1168,6 +1197,7 @@ export function LibraryPage({
                                 work={shown(item.work)}
                                 status={statusOf(item.work)}
                                 marked={marked(item.work)}
+                                traits={columns}
                                 note={elsewhereNote(item.elsewhere)}
                               />
                             ) : (
@@ -1198,13 +1228,14 @@ export function LibraryPage({
                 <FiltersScreen
                   done={
                     counted === null
-                      ? `Show ${titlesNoun(format, 2)}`
-                      : `Show ${counted} ${titlesNoun(format, counted)}`
+                      ? `Show ${titlesNoun(format, held, 2)}`
+                      : `Show ${counted} ${titlesNoun(format, held, counted)}`
                   }
                   onClose={() => setFiltersOpen(false)}
                 >
                   {shownAs === "shelves" || formats.length === 0 ? null : (
                     <SortSelect
+                      shown={shownFormats}
                       sort={sortKey}
                       onSort={setSortKey}
                       personal={canListen}

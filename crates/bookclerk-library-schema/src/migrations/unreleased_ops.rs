@@ -2484,7 +2484,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // read the model, and a refresh never overwrites one that read later.
     // `formats` is the comma-joined set of what the work's editions are read
     // or listened to as (`WorkFormat`), `held_formats` those of them the
-    // library has; `acquire_status` the furthest state any edition reached.
+    // library has, each as `format:acquire_status:acquirable_editions`;
+    // `acquire_status` the furthest state any edition reached.
     // `sort_series`, `length_minutes` and `purchased_at` are sort keys:
     // series then position (works with no series last), the longest held
     // edition's runtime (0 when unknown) and the newest purchase time

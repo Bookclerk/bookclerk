@@ -394,7 +394,7 @@ async fn player_runtime_includes_works_past_the_former_stats_cap() {
          SELECT id,'acquired',id,'' FROM editions",
         "INSERT INTO library_work_rows(work_id,kind,title,sort_title,sort_author,formats,held_formats,acquire_status, \
          edition_count,holding_count,added_at,sort_series,length_minutes,purchased_at,refreshed_at) \
-         SELECT id,kind,title,title,'','audiobook','audiobook','acquired',1,1,'','',2,'','' FROM works",
+         SELECT id,kind,title,title,'','audiobook','audiobook:acquired:0','acquired',1,1,'','',2,'','' FROM works",
     ] {
         store.db().execute_unprepared(seed).await.unwrap();
     }

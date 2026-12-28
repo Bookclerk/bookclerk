@@ -7,26 +7,29 @@ import { WorkCover } from "@/components/WorkCover";
 import { Button } from "@/components/ui/button";
 import type { WorkSummary } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
-import { formatMarks, formatName, marksInWords } from "@/lib/formats";
+import { formatMarks, formatName, marksInWords, type TitleTraits } from "@/lib/formats";
 import { formatDuration } from "@/lib/libraryFilters";
 import { rowOffersAcquire, rowOffersPlay } from "@/lib/playTarget";
 import { workSeries, type WorkStatus } from "@/lib/workStatus";
 import { cn } from "@/lib/utils";
 
 /**
- * The columns of the Library's list, shared by its heading and every row:
- * cover, book, narrator, series, length, format, store, status, buttons.
- * They need the list to be wide; a narrower one keeps cover, book and
- * buttons and says the rest under the book.
+ * The columns of the Library's list, shared by its heading and every row,
+ * from `listColumns`. They need the list to be wide; a narrower one
+ * keeps cover, title and buttons and says the rest under the title.
  */
 export const listColumnsClass =
-  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_4.5rem_minmax(6.5rem,0.8fr)_minmax(0,0.8fr)_minmax(0,1.7fr)_7rem]";
+  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[var(--list-columns)]";
 
 /** A cell only a wide list has a column for. */
 export const wideCellClass = "hidden min-w-0 truncate text-sm text-ink/75 @4xl:block";
 
-/** The names of the list's columns, over a wide list. */
-export function WorkListHeading() {
+/**
+ * The names of the list's columns, over a wide list.
+ *
+ * @param props - What the titles have to tell, and what one is called.
+ */
+export function WorkListHeading({ traits, noun }: { traits: TitleTraits; noun: string }) {
   return (
     <div
       aria-hidden
@@ -35,10 +38,10 @@ export function WorkListHeading() {
         "hidden border-b border-ink/15 px-2 py-2 text-xs font-semibold text-ink/70 @4xl:grid",
       )}
     >
-      <span className="col-span-2">Book</span>
-      <span>Narrator</span>
-      <span>Series</span>
-      <span className="text-right">Length</span>
+      <span className="col-span-2 first-letter:uppercase">{noun}</span>
+      {traits.narrated ? <span>Narrator</span> : null}
+      {traits.inSeries ? <span>Series</span> : null}
+      {traits.narrated ? <span className="text-right">Length</span> : null}
       <span>Format</span>
       <span>Store</span>
       <span>Status</span>
@@ -78,7 +81,7 @@ function StatusLine({ status }: { status: WorkStatus }) {
  *   `onAcquire`, one with something left to acquire shows Acquire; `note`
  *   is a last line under the people (such as the other libraries that
  *   hold the work too); `marked` shows a narrow list's formats too, which a
- *   wide one has a column for.
+ *   wide one has a column for; `traits` are the columns there are.
  */
 export function WorkRow({
   work,
@@ -88,6 +91,7 @@ export function WorkRow({
   onPlay,
   busy,
   marked,
+  traits,
   note,
 }: {
   work: WorkSummary;
@@ -97,6 +101,7 @@ export function WorkRow({
   onPlay?: (work: WorkSummary) => void;
   busy: boolean;
   marked: boolean;
+  traits: TitleTraits;
   note?: ReactNode;
 }) {
   const match = <TasteMatch match={work.taste_match} progress={work.listening} />;
@@ -144,13 +149,19 @@ export function WorkRow({
         </span>
         {note}
       </div>
-      <span className={wideCellClass} title={narrators}>
-        {narrators}
-      </span>
-      <span className={wideCellClass} title={series ?? undefined}>
-        {series}
-      </span>
-      <span className={cn(wideCellClass, "text-right tabular-nums")}>{length}</span>
+      {traits.narrated ? (
+        <span className={wideCellClass} title={narrators}>
+          {narrators}
+        </span>
+      ) : null}
+      {traits.inSeries ? (
+        <span className={wideCellClass} title={series ?? undefined}>
+          {series}
+        </span>
+      ) : null}
+      {traits.narrated ? (
+        <span className={cn(wideCellClass, "text-right tabular-nums")}>{length}</span>
+      ) : null}
       <span className={wideCellClass}>
         {only ?? (
           <button

@@ -14,6 +14,7 @@ import {
   type WindowEntryView,
   type WindowRequest,
 } from "@/lib/join";
+import type { TitleTraits } from "@/lib/formats";
 import { cn } from "@/lib/utils";
 
 /** Where a request to a library stands. */
@@ -93,8 +94,10 @@ function remoteWork(entry: WindowEntryView) {
  * marked Yours when it is on the person's own store accounts there, with
  * a Request button when no library holding it has a copy yet (it is on a
  * store account there, or only its branches hold it).
+ *
+ * @param props - The book, and what the list has columns for.
  */
-export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
+export function RemoteWorkRow({ entry, traits }: { entry: WindowEntryView; traits: TitleTraits }) {
   const book = remoteWork(entry);
   if (!book) return null;
   const { first, ask, series, stores, formats, where, yours } = book;
@@ -120,9 +123,9 @@ export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
         </p>
         {ask ? <RequestButton key={`${ask.libraryId}/${ask.workId}`} ask={ask} /> : null}
       </div>
-      <span className={wideCellClass}>{first.narrators}</span>
-      <span className={wideCellClass}>{series}</span>
-      <span className={wideCellClass} />
+      {traits.narrated ? <span className={wideCellClass}>{first.narrators}</span> : null}
+      {traits.inSeries ? <span className={wideCellClass}>{series}</span> : null}
+      {traits.narrated ? <span className={wideCellClass} /> : null}
       <span className={wideCellClass}>{formats}</span>
       <span className={wideCellClass}>
         {stores.map((store) => (

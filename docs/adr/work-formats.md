@@ -37,7 +37,10 @@ The library index keeps two lists per work, computed at refresh:
 
 - **`formats`**: the formats the work has an edition in;
 - **`held_formats`**: those with an edition someone holds, or that was
-  acquired.
+  acquired, each with its own download state and how many of its editions
+  can still be acquired. A row asked for in one `format` gives that format's,
+  so an eBook still to be downloaded doesn't read as acquired because the
+  audiobook is.
 
 ### 2. Formats replace the carrier and work kind on the page API
 
@@ -53,6 +56,19 @@ A work has one card and one page, whatever formats it comes in. Tabs only
 filter: a work the library has in two formats is in both tabs and once in
 **All**. A tab is shown for a format the library holds a title in, and there
 are no tabs while there is only one. The tab is part of the page's address.
+
+No format is the usual one. The page's lists, orders, columns, filters,
+shelves and words are those the formats shown have: the tab's format, or
+every one the library holds. A library of eBooks alone has no narrators,
+lengths or **Continue listening**, whether or not it has tabs. Until the
+formats are known, nothing is left out. The tabs, whichever they are, share
+the line of the page's name while they fit, which is measured rather than set
+for a width of screen.
+
+With several formats, the lists (titles, series, people) are a second row of
+tabs, not a menu: one press reaches any of them. A phone keeps both rows in
+reach as it scrolls, and gives the first row's place to the second while the
+patron moves on through the books.
 
 A card marks the formats of its work with the tabs' own icons, shaded for a
 held one and outlined for one that exists but is not held. A library of one

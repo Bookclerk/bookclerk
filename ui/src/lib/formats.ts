@@ -62,15 +62,37 @@ export function formatName(format: WorkFormat): string {
 }
 
 /**
- * What a list of titles calls them: by the format of its tab, or as books.
+ * What a list of titles calls them. A tab goes by its format; without one
+ * they are what the whole list has in common.
  *
  * @param format - The tab's format; `null` for every format.
- * @param count - How many there are.
- * @returns For example `eBooks`, or `book` for one of any format.
+ * @param held - The formats the library has titles in; empty while unknown.
+ * @param count - How many titles there are.
+ * @returns For example `eBooks` in a tab, `podcast` where there is nothing
+ *   else, `books` for audiobooks beside eBooks, `titles` once podcasts are
+ *   among them.
  */
-export function titlesNoun(format: WorkFormat | null, count: number): string {
-  const names = format ? NAMES[format] : { one: "book", many: "books" };
-  return count === 1 ? names.one : names.many;
+export function titlesNoun(
+  format: WorkFormat | null,
+  held: readonly WorkFormat[],
+  count: number,
+): string {
+  const { one, many } = format ? NAMES[format] : commonNames(held);
+  return count === 1 ? one : many;
+}
+
+/**
+ * What titles of any of these formats are all called.
+ *
+ * @param held - The formats; empty while unknown.
+ * @returns The names of one title and of several.
+ */
+function commonNames(held: readonly WorkFormat[]): Pick<FormatNames, "one" | "many"> {
+  const [only, ...others] = held;
+  if (others.length === 0 && (only === "podcast" || only === "comic")) return NAMES[only];
+  return held.includes("podcast")
+    ? { one: "title", many: "titles" }
+    : { one: "book", many: "books" };
 }
 
 /**
@@ -140,48 +162,61 @@ export interface BrowseChoice {
 }
 
 /**
- * The lists a tab offers: its titles, or the series and people of them.
- *
- * @param format - The tab's format; `null` for every format.
- * @returns The lists, in order.
+ * What a page can say of its titles, by the formats they are in: a library
+ * of podcasts has no narrators, one of eBooks no lengths.
  */
-export function browseChoices(format: WorkFormat | null): BrowseChoice[] {
-  switch (format) {
-    case "podcast":
-      return [
-        { value: "titles", label: "Shows" },
-        { value: "authors", label: "Hosts" },
-      ];
-    case "comic":
-      return [
-        { value: "titles", label: "Titles" },
-        { value: "series", label: "Series" },
-        { value: "authors", label: "Creators" },
-      ];
-    case "ebook":
-    case "print":
-      return [
-        { value: "titles", label: "Titles" },
-        { value: "series", label: "Series" },
-        { value: "authors", label: "Authors" },
-      ];
-    case "audiobook":
-    case null:
-      return [
-        { value: "titles", label: "Titles" },
-        { value: "series", label: "Series" },
-        { value: "authors", label: "Authors" },
-        { value: "narrators", label: "Narrators" },
-      ];
-  }
+export interface TitleTraits {
+  /** Whether any is listened to. */
+  listened: boolean;
+  /** Whether any is read aloud, so it has narrators and a length. */
+  narrated: boolean;
+  /** Whether any can be part of a series. */
+  inSeries: boolean;
+  /** Who makes them, for example `Author`. */
+  maker: string;
 }
 
 /**
- * What being part of the way through a title is called in a tab.
+ * What titles of some formats have to tell.
  *
- * @param format - The tab's format; `null` for every format.
- * @returns `Reading` for what is read, else `Listening`.
+ * @param shown - The formats of the titles; empty while unknown, which
+ *   leaves nothing out.
+ * @returns What any of them has.
  */
-export function underwayLabel(format: WorkFormat | null): string {
-  return format === null || isAudioFormat(format) ? "Listening" : "Reading";
+export function traitsOf(shown: readonly WorkFormat[]): TitleTraits {
+  const any = (test: (format: WorkFormat) => boolean) => shown.length === 0 || shown.some(test);
+  const only = shown.length === 1 ? shown[0] : null;
+  return {
+    listened: any(isAudioFormat),
+    narrated: any((format) => format === "audiobook"),
+    inSeries: any((format) => format !== "podcast"),
+    maker: only === "podcast" ? "Host" : only === "comic" ? "Creator" : "Author",
+  };
+}
+
+/**
+ * The lists a page offers: its titles, or the series and people of them.
+ *
+ * @param shown - The formats of the titles; empty while unknown.
+ * @returns The lists, in order: those any of the formats has.
+ */
+export function browseChoices(shown: readonly WorkFormat[]): BrowseChoice[] {
+  const { narrated, inSeries, maker } = traitsOf(shown);
+  const titles = inSeries ? "Titles" : "Shows";
+  return [
+    { value: "titles", label: titles },
+    ...(inSeries ? [{ value: "series", label: "Series" } as const] : []),
+    { value: "authors", label: `${maker}s` },
+    ...(narrated ? [{ value: "narrators", label: "Narrators" } as const] : []),
+  ];
+}
+
+/**
+ * What being part of the way through a title is called.
+ *
+ * @param shown - The formats of the titles; empty while unknown.
+ * @returns `Reading` where nothing is listened to, else `Listening`.
+ */
+export function underwayLabel(shown: readonly WorkFormat[]): string {
+  return traitsOf(shown).listened ? "Listening" : "Reading";
 }

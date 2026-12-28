@@ -206,7 +206,14 @@ async fn a_refresh_writes_one_row_per_held_work_and_pages_by_title_under(profile
     assert_eq!(row.work_id, hobbit);
     assert_eq!(row.kind, WorkKind::Book);
     assert_eq!(row.formats, vec![WorkFormat::Audiobook]);
-    assert_eq!(row.held_formats, vec![WorkFormat::Audiobook]);
+    assert_eq!(
+        row.held_formats,
+        [super::HeldFormat {
+            format: WorkFormat::Audiobook,
+            acquire_status: AcquireStatus::NotAcquired,
+            acquirable_editions: 1,
+        }]
+    );
     assert_eq!(row.holding_count, 2);
     assert_eq!(row.acquire_status, AcquireStatus::NotAcquired);
     assert!(

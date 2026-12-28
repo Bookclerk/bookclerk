@@ -65,8 +65,9 @@ use crate::store_support::batch;
 ///   with their ancestors) instead of each store's spelling.
 /// - 6: narrator facets name the narrators of the held recordings, not
 ///   those of every recording a store lists for the work.
-/// - 7: rows name the work's formats and which of them the library has
-///   (`formats`, `held_formats`) in place of its media kinds.
+/// - 7: rows name the work's formats and which of them the library has, with
+///   how far each is acquired (`formats`, `held_formats`), in place of its
+///   media kinds.
 pub const LIBRARY_INDEX_LAYOUT: i64 = 7;
 
 /// RFC 3339 now, with microseconds so stamps order as text.
@@ -574,7 +575,8 @@ pub struct WorkPageQuery {
     pub sort: WorkSort,
     /// Only works the library has in this format.
     pub format: Option<WorkFormat>,
-    /// Only works whose furthest acquire state is this one.
+    /// Only works whose furthest acquire state is this one: with
+    /// [`Self::format`], that of its editions alone.
     pub status: Option<AcquireStatus>,
     /// Only works held by this store account id (any plugin).
     pub account: Option<String>,
@@ -590,6 +592,18 @@ pub struct WorkPageQuery {
     pub after: Option<WorkCursor>,
     /// Most rows to return; at least 1.
     pub limit: u64,
+}
+
+impl WorkPageQuery {
+    /// A stored row as this query's list shows it: with [`Self::format`], as
+    /// that format's; see [`LibraryWorkRow::in_format`].
+    fn row(&self, model: library_work_rows::Model) -> Option<LibraryWorkRow> {
+        let row = LibraryWorkRow::from_model(model)?;
+        Some(match self.format {
+            Some(format) => row.in_format(format),
+            None => row,
+        })
+    }
 }
 
 /// What a catalog item the library does not hold says about itself, read
@@ -757,6 +771,17 @@ const SCOPE_INCLUDE: &str = "include";
 /// `patron_scope_keys.effect` of an exclude value.
 const SCOPE_EXCLUDE: &str = "exclude";
 
+/// One format the library has a work in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFormat {
+    /// The format.
+    pub format: WorkFormat,
+    /// The furthest acquire state an edition in it reached.
+    pub acquire_status: AcquireStatus,
+    /// How many of the held editions in it an acquire would still queue.
+    pub acquirable_editions: u64,
+}
+
 /// One row of the page index, as list views show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryWorkRow {
@@ -777,8 +802,9 @@ pub struct LibraryWorkRow {
     /// Formats of all the work's editions, in the order of the tabs.
     pub formats: Vec<WorkFormat>,
     /// Those of [`Self::formats`] the library has.
-    pub held_formats: Vec<WorkFormat>,
-    /// The furthest acquire state any edition reached.
+    pub held_formats: Vec<HeldFormat>,
+    /// The furthest acquire state any edition reached; in one format alone
+    /// after [`Self::in_format`].
     pub acquire_status: AcquireStatus,
     /// How many editions the work has.
     pub edition_count: u64,
@@ -848,6 +874,37 @@ fn parse_formats(stored: &str) -> Vec<WorkFormat> {
         .collect()
 }
 
+/// Parses the stored formats the library has, skipping what it can't read.
+fn parse_held_formats(stored: &str) -> Vec<HeldFormat> {
+    stored
+        .split(',')
+        .filter_map(|held| {
+            let mut parts = held.split(':');
+            Some(HeldFormat {
+                format: WorkFormat::parse(parts.next()?)?,
+                acquire_status: AcquireStatus::parse(parts.next()?)?,
+                acquirable_editions: parts.next()?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// The formats the library has as the page index stores them:
+/// `format:acquire_status:acquirable_editions`, in the order of the tabs.
+fn join_held_formats(held: impl IntoIterator<Item = HeldFormat>) -> String {
+    held.into_iter()
+        .map(|held| {
+            format!(
+                "{}:{}:{}",
+                held.format.as_str(),
+                held.acquire_status.as_str(),
+                held.acquirable_editions
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// A set of formats as the page index stores it, in the order of the tabs.
 fn join_formats(formats: &BTreeSet<WorkFormat>) -> String {
     formats
@@ -871,7 +928,7 @@ impl LibraryWorkRow {
             kind: WorkKind::parse(&model.kind)?,
             acquire_status: AcquireStatus::parse(&model.acquire_status)?,
             formats: parse_formats(&model.formats),
-            held_formats: parse_formats(&model.held_formats),
+            held_formats: parse_held_formats(&model.held_formats),
             edition_count: count(model.edition_count),
             holding_count: count(model.holding_count),
             work_id: model.work_id,
@@ -885,6 +942,27 @@ impl LibraryWorkRow {
             purchased_at: (!model.purchased_at.is_empty()).then_some(model.purchased_at),
             acquirable_editions: count(model.acquirable_editions),
         })
+    }
+
+    /// The row as one format's list shows it: how far that format is
+    /// acquired and what of it can be, whatever became of the others. Only a
+    /// format that is listened to keeps the length.
+    ///
+    /// # Arguments
+    ///
+    /// * `format` - The format; the row stays as it is when the library has
+    ///   the work in no edition of it.
+    #[must_use]
+    pub fn in_format(mut self, format: WorkFormat) -> Self {
+        let Some(held) = self.held_formats.iter().find(|held| held.format == format) else {
+            return self;
+        };
+        self.acquire_status = held.acquire_status;
+        self.acquirable_editions = held.acquirable_editions;
+        if !format.is_audio() {
+            self.length_minutes = None;
+        }
+        self
     }
 }
 
@@ -973,16 +1051,49 @@ pub fn build_work_row(
         .iter()
         .filter_map(|a| Some((a.edition_id.as_str(), AcquireStatus::parse(&a.status)?)))
         .collect();
+    // Editions a holder can download now: a holding whose access the store
+    // ended (a membership title that left the catalog) keeps the work in
+    // the library but offers nothing to acquire.
+    let open_editions: HashSet<&str> = held
+        .iter()
+        .filter(|h| h.access != HoldingAccess::Ended.as_str())
+        .filter_map(|h| inputs.listing_editions.get(&h.listing_id))
+        .map(String::as_str)
+        .collect();
+    let status_of = |edition: &str| {
+        statuses
+            .get(edition)
+            .copied()
+            .unwrap_or(AcquireStatus::NotAcquired)
+    };
+    // Of those, the ones an acquire by edition would still queue: never
+    // tried, failed or reset, as opposed to acquired or on the way.
+    let is_acquirable = |edition: &str| {
+        open_editions.contains(edition)
+            && matches!(
+                status_of(edition),
+                AcquireStatus::NotAcquired | AcquireStatus::Error
+            )
+    };
     let mut formats = BTreeSet::new();
-    let mut held_formats = BTreeSet::new();
+    let mut held_formats: BTreeMap<WorkFormat, HeldFormat> = BTreeMap::new();
     for edition in &inputs.editions {
         let Some(format) = edition_format(work, edition, &inputs.expression_kinds) else {
             continue;
         };
         formats.insert(format);
         let id = edition.id.as_str();
-        if held_editions.contains(id) || statuses.get(id) == Some(&AcquireStatus::Acquired) {
-            held_formats.insert(format);
+        let status = status_of(id);
+        if held_editions.contains(id) || status == AcquireStatus::Acquired {
+            let of_format = held_formats.entry(format).or_insert(HeldFormat {
+                format,
+                acquire_status: status,
+                acquirable_editions: 0,
+            });
+            if acquire_rank(status) > acquire_rank(of_format.acquire_status) {
+                of_format.acquire_status = status;
+            }
+            of_format.acquirable_editions += u64::from(is_acquirable(id));
         }
     }
     let acquire_status = statuses
@@ -1031,29 +1142,7 @@ pub fn build_work_row(
         .filter_map(|h| h.purchased_at.as_deref())
         .max()
         .unwrap_or_default();
-    // Editions a holder can download now: a holding whose access the store
-    // ended (a membership title that left the catalog) keeps the work in
-    // the library but offers nothing to acquire.
-    let open_editions: HashSet<&str> = held
-        .iter()
-        .filter(|h| h.access != HoldingAccess::Ended.as_str())
-        .filter_map(|h| inputs.listing_editions.get(&h.listing_id))
-        .map(String::as_str)
-        .collect();
-    // Of those, the ones an acquire by edition would still queue: never
-    // tried, failed or reset, as opposed to acquired or on the way.
-    let acquirable_editions = open_editions
-        .iter()
-        .filter(|id| {
-            matches!(
-                statuses
-                    .get(**id)
-                    .copied()
-                    .unwrap_or(AcquireStatus::NotAcquired),
-                AcquireStatus::NotAcquired | AcquireStatus::Error
-            )
-        })
-        .count();
+    let acquirable_editions = open_editions.iter().filter(|id| is_acquirable(id)).count();
     Some(library_work_rows::Model {
         work_id: work.id.clone(),
         kind: work.kind.clone(),
@@ -1065,7 +1154,7 @@ pub fn build_work_row(
         series_position,
         cover_edition_id,
         formats: join_formats(&formats),
-        held_formats: join_formats(&held_formats),
+        held_formats: join_held_formats(held_formats.into_values()),
         acquire_status: acquire_status.as_str().to_string(),
         edition_count: i64::try_from(inputs.editions.len()).unwrap_or(i64::MAX),
         holding_count: i64::try_from(held.len()).unwrap_or(i64::MAX),
@@ -2280,7 +2369,7 @@ impl LibraryStore {
             })
             .await?
             .into_iter()
-            .filter_map(LibraryWorkRow::from_model)
+            .filter_map(|model| query.row(model))
             .map(|row| (row.work_id.clone(), row))
             .collect();
         Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
@@ -2529,7 +2618,9 @@ impl LibraryStore {
             let full = u64::try_from(groups.len()).unwrap_or(u64::MAX) >= page;
             after = groups.last().map(|group| group.value.clone());
             for group in groups {
-                for value in group.value.split(',').filter(|value| !value.is_empty()) {
+                for member in group.value.split(',').filter(|member| !member.is_empty()) {
+                    // A held format carries its acquire state after a colon.
+                    let value = member.split_once(':').map_or(member, |(value, _)| value);
                     let entry = counts.entry(value.to_string()).or_default();
                     *entry = entry.saturating_add(count(group.works));
                 }
@@ -2674,7 +2765,7 @@ impl LibraryStore {
         Ok(WorkPage {
             works: models
                 .into_iter()
-                .filter_map(LibraryWorkRow::from_model)
+                .filter_map(|model| query.row(model))
                 .collect(),
             next,
         })
@@ -2755,7 +2846,7 @@ impl LibraryStore {
         Ok((
             models
                 .into_iter()
-                .filter_map(LibraryWorkRow::from_model)
+                .filter_map(|model| query.row(model))
                 .collect(),
             total,
         ))
@@ -2850,13 +2941,13 @@ pub fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows
         select = select.filter(format_condition(format));
     }
     if let Some(status) = query.status {
-        select = select.filter(C::AcquireStatus.eq(status.as_str()));
+        select = select.filter(status_condition(&[status], query.format));
     }
     if let Some(account) = &query.account {
         select = select.filter(C::WorkId.in_subquery(account_works_subquery(account)));
     }
     if let Some(filter) = &query.filter {
-        select = select.filter(filter_condition(filter));
+        select = select.filter(filter_condition(filter, query.format));
     }
     if let Some(scope) = &query.scope {
         select = select.filter(scope_condition(scope, query.owner_accounts.as_ref()));
@@ -2864,16 +2955,31 @@ pub fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows
     select
 }
 
-/// Rows of the works the library has in `format`, whose stored set is
-/// comma-joined.
-fn format_condition(format: WorkFormat) -> Condition {
+/// Rows whose `held_formats` has a member starting with `start`, which ends
+/// in the colon after a format or its acquire state.
+fn held_format_condition(start: &str) -> Condition {
     use library_work_rows::Column as C;
-    let format = format.as_str();
     Condition::any()
-        .add(C::HeldFormats.eq(format))
-        .add(C::HeldFormats.like(format!("{format},%")))
-        .add(C::HeldFormats.like(format!("%,{format}")))
-        .add(C::HeldFormats.like(format!("%,{format},%")))
+        .add(C::HeldFormats.like(format!("{start}%")))
+        .add(C::HeldFormats.like(format!("%,{start}%")))
+}
+
+/// Rows of the works the library has in `format`.
+fn format_condition(format: WorkFormat) -> Condition {
+    held_format_condition(&format!("{}:", format.as_str()))
+}
+
+/// Rows whose furthest acquire state is one of `statuses`: of the work, or
+/// with `format` of its editions in that format alone.
+fn status_condition(statuses: &[AcquireStatus], format: Option<WorkFormat>) -> Condition {
+    use library_work_rows::Column as C;
+    match format {
+        None => Condition::all()
+            .add(C::AcquireStatus.is_in(statuses.iter().map(|status| status.as_str()))),
+        Some(format) => any_of(statuses.iter().map(|status| {
+            held_format_condition(&format!("{}:{}:", format.as_str(), status.as_str()))
+        })),
+    }
 }
 
 /// The held works (`library_work_rows.work_id`) inside `scope`, as a
@@ -2977,8 +3083,9 @@ fn scope_works_subquery(key_set: &str, effect: &str) -> sea_orm::sea_query::Sele
         .to_owned()
 }
 
-/// The condition a [`WorkFilter`] puts on `library_work_rows`.
-fn filter_condition(filter: &WorkFilter) -> Condition {
+/// The condition a [`WorkFilter`] puts on `library_work_rows`; in the list of
+/// one `format`, an acquire state is that format's.
+fn filter_condition(filter: &WorkFilter, format: Option<WorkFormat>) -> Condition {
     use library_work_rows::Column as C;
     match filter {
         WorkFilter::Facet { facet, value } => facet_condition(*facet, std::slice::from_ref(value)),
@@ -3034,15 +3141,14 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
                 .add(C::WorkId.not_in_subquery(reported_works_subquery(user_id, false)))
                 .add(C::WorkId.not_in_subquery(finished_works_subquery(user_id)))
         }
-        WorkFilter::AnyStatus(statuses) => Condition::all()
-            .add(C::AcquireStatus.is_in(statuses.iter().map(|status| status.as_str()))),
+        WorkFilter::AnyStatus(statuses) => status_condition(statuses, format),
         WorkFilter::AnyFormat(formats) => {
             any_of(formats.iter().map(|format| format_condition(*format)))
         }
-        WorkFilter::Any(filters) => any_of(filters.iter().map(filter_condition)),
-        WorkFilter::All(filters) => filters
-            .iter()
-            .fold(Condition::all(), |all, one| all.add(filter_condition(one))),
+        WorkFilter::Any(filters) => any_of(filters.iter().map(|one| filter_condition(one, format))),
+        WorkFilter::All(filters) => filters.iter().fold(Condition::all(), |all, one| {
+            all.add(filter_condition(one, format))
+        }),
     }
 }
 

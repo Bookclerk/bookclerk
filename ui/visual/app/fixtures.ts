@@ -919,13 +919,33 @@ const MORE_FORMATS: Record<string, { all: string[]; held: string[] }> = {
   "w-time": { all: ["audiobook", "ebook", "comic"], held: ["audiobook", "ebook", "comic"] },
 };
 
-/** Whether {@link MORE_FORMATS} holds for the answer being made: the `formats` scenario. */
-let severalFormats = false;
+/** The scenarios whose library holds something else than audiobooks alone. */
+const HOLDINGS: Partial<Record<Scenario, (b: Book) => { all: string[]; held: string[] }>> = {
+  // Audiobooks, and some of the books in other formats too.
+  formats: (b) => MORE_FORMATS[b.id] ?? AUDIOBOOK,
+  // Audiobooks, and every other book as an eBook too.
+  "two-formats": (b) =>
+    BOOKS.indexOf(b) % 2 === 0
+      ? { all: ["audiobook", "ebook"], held: ["audiobook", "ebook"] }
+      : AUDIOBOOK,
+  // Nothing to listen to.
+  "ebooks-only": () => ({ all: ["ebook"], held: ["ebook"] }),
+};
+
+/** A book there is only the recording of. */
+const AUDIOBOOK = { all: ["audiobook"], held: ["audiobook"] };
+
+/** The variation the answer being made is for. */
+let answering: Scenario | undefined;
 
 /** The formats a sample book comes in, and those the library has. */
 function formatsOf(b: Book): { all: string[]; held: string[] } {
-  const more = severalFormats ? MORE_FORMATS[b.id] : undefined;
-  return more ?? { all: ["audiobook"], held: ["audiobook"] };
+  return (answering && HOLDINGS[answering]?.(b)) ?? AUDIOBOOK;
+}
+
+/** Whether a sample book is listened to in a format, or in any it is held in. */
+function isHeard(b: Book, format: string | null): boolean {
+  return format === null ? formatsOf(b).held.includes("audiobook") : format === "audiobook";
 }
 
 /**
@@ -997,7 +1017,7 @@ function otherEditions(b: Book): Record<string, unknown>[] {
         held.includes(format),
       ),
     );
-  if (!severalFormats || b.id !== "w-dracula") return texts;
+  if (answering !== "formats" || b.id !== "w-dracula") return texts;
   return [
     edition("cast", {
       expression_kind: "dramatisation",
@@ -1671,9 +1691,13 @@ const QR_SVG = (() => {
  * A sample book as a row of `GET /api/library/works`.
  *
  * @param b - The book.
+ * @param format - The only format the row tells of; none for every one.
  * @returns Its work summary.
  */
-function workSummary(b: Book): Record<string, unknown> {
+function workSummary(b: Book, format: string | null = null): Record<string, unknown> {
+  const waiting = b.status === "not_acquired" || b.status === "error";
+  const listening = LISTENING[b.id];
+  const heard = isHeard(b, format);
   return {
     id: b.id,
     kind: "book",
@@ -1687,14 +1711,15 @@ function workSummary(b: Book): Record<string, unknown> {
     acquire_status: b.status,
     edition_count: 1,
     holding_count: b.status === "acquired" ? 1 : 0,
-    acquirable_editions:
-      b.status === "not_acquired" || b.status === "error" ? formatsOf(b).held.length : 0,
+    acquirable_editions: waiting ? (format ? 1 : formatsOf(b).held.length) : 0,
     added_at: ago(b.boughtDaysAgo * DAY),
-    length_minutes: b.minutes,
+    length_minutes: heard ? b.minutes : null,
     purchased_at: ago(b.boughtDaysAgo * DAY),
-    narrators: b.narrators.split(", "),
+    narrators: formatsOf(b).held.includes("audiobook") ? b.narrators.split(", ") : [],
     stores: [b.store],
-    ...(LISTENING[b.id] ? { listening: LISTENING[b.id] } : {}),
+    ...(listening && (formatsOf(b).held.includes("audiobook") || listening.is_finished)
+      ? { listening }
+      : {}),
     ...(MATCHES[b.id] === undefined ? {} : { taste_match: MATCHES[b.id] }),
   };
 }
@@ -1842,7 +1867,7 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
   if (params.get("sort") === "added") found.sort((a, b) => a.boughtDaysAgo - b.boughtDaysAgo);
   return {
     json: {
-      works: found.map(workSummary),
+      works: found.map((b) => workSummary(b, format)),
       next_cursor: null,
       ...(q ? {} : { total: found.length }),
     },
@@ -2625,7 +2650,10 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
-    ...statsAnswers(NOW_MS, BOOKS.map(workSummary)),
+    ...statsAnswers(
+      NOW_MS,
+      BOOKS.map((b) => workSummary(b)),
+    ),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",
@@ -2944,7 +2972,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "PUT /api/playback/queue": (body) => {
       const { works } = body as { works: string[] };
       const books = works.flatMap((id) => BOOKS.filter((b) => workSummary(b).id === id));
-      return { json: { works: books.map(workSummary) } };
+      return { json: { works: books.map((b) => workSummary(b)) } };
     },
     "POST /api/playback/sessions": (body) => {
       const id = (body as { edition_id?: string } | null)?.edition_id ?? "";
@@ -3663,7 +3691,7 @@ export function answer(
   search = "",
 ): Answer | undefined {
   const role = new URLSearchParams(search).get("role");
-  severalFormats = scenario === "formats";
+  answering = scenario;
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
@@ -3738,7 +3766,7 @@ export function answer(
           state: "ready",
           works: BOOKS.filter((b) => b.id !== id)
             .slice(0, 4)
-            .map(workSummary),
+            .map((b) => workSummary(b)),
         },
       };
     }
@@ -3760,6 +3788,8 @@ export function answer(
 export const SCENARIOS = {
   /** Some books come in more than sound ({@link MORE_FORMATS}). */
   formats: {},
+  "two-formats": {},
+  "ebooks-only": {},
   /** The signed-in patron keeps their listening to themselves. */
   "stats-hidden": {
     "GET /api/stats/patrons": () => ({

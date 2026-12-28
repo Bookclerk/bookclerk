@@ -34,7 +34,10 @@ pub struct Model {
     /// `audiobook,ebook`.
     pub formats: String,
     /// Those of [`Self::formats`] the library has: an edition of the format
-    /// has a holding or was acquired. The Library's tabs filter by it.
+    /// has a holding or was acquired. Each is written
+    /// `format:acquire_status:acquirable_editions`, such as
+    /// `audiobook:acquired:0,ebook:not_acquired:1`. The Library's tabs filter
+    /// by it.
     pub held_formats: String,
     /// The furthest acquire state any edition of the work reached
     /// (`AcquireStatus::as_str`).

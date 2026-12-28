@@ -738,8 +738,8 @@ fn as_ebook(listing: &resolve::ListingDraft, product: &str, isbn: &str) -> resol
 
 #[tokio::test]
 async fn the_library_lists_and_browses_by_the_formats_it_has() {
-    use crate::store::library_index::{FacetValuesOf, WorkPageQuery};
-    use crate::WorkFormat;
+    use crate::store::library_index::{FacetValuesOf, WorkFilter, WorkPageQuery};
+    use crate::{AcquireStatus, WorkFormat};
     for profile in Profile::ALL {
         let store = store_under(profile).await;
         store
@@ -791,7 +791,10 @@ async fn the_library_lists_and_browses_by_the_formats_it_has() {
                 (
                     w.title.as_str(),
                     w.formats.as_slice(),
-                    w.held_formats.as_slice(),
+                    w.held_formats
+                        .iter()
+                        .map(|held| held.format)
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect();
@@ -799,8 +802,8 @@ async fn the_library_lists_and_browses_by_the_formats_it_has() {
         assert_eq!(
             shown,
             [
-                ("Caliban's War", &both[..], &both[..1]),
-                ("Leviathan Wakes", &both[..], &both[..]),
+                ("Caliban's War", &both[..], both[..1].to_vec()),
+                ("Leviathan Wakes", &both[..], both.to_vec()),
             ],
             "{profile:?}"
         );
@@ -823,6 +826,60 @@ async fn the_library_lists_and_browses_by_the_formats_it_has() {
             [("audiobook".to_string(), 2), ("ebook".to_string(), 1)],
             "{profile:?}"
         );
+
+        // Its recording is here, its ebook is not: each list tells of its
+        // own format, and filters by its state.
+        store
+            .set_acquire_status(
+                "B1",
+                "acct-1",
+                AcquireStatus::Acquired,
+                Some("Wakes.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .refresh_library_works(&[ebooks[0].work_id.clone()])
+            .await
+            .unwrap();
+        for (format, state, left) in [
+            (None, AcquireStatus::Acquired, 1),
+            (Some(WorkFormat::Audiobook), AcquireStatus::Acquired, 0),
+            (Some(WorkFormat::Ebook), AcquireStatus::NotAcquired, 1),
+        ] {
+            let rows = page(format).await;
+            let row = rows.iter().find(|w| w.title == "Leviathan Wakes").unwrap();
+            assert_eq!(
+                (row.acquire_status, row.acquirable_editions),
+                (state, left),
+                "{profile:?} {format:?}"
+            );
+            for status in [AcquireStatus::Acquired, AcquireStatus::NotAcquired] {
+                for query in [
+                    WorkPageQuery {
+                        status: Some(status),
+                        ..WorkPageQuery::default()
+                    },
+                    WorkPageQuery {
+                        filter: Some(WorkFilter::AnyStatus(vec![status])),
+                        ..WorkPageQuery::default()
+                    },
+                ] {
+                    let query = WorkPageQuery {
+                        format,
+                        limit: 10,
+                        ..query
+                    };
+                    let found = store.library_works_page(&query).await.unwrap().works;
+                    assert_eq!(
+                        found.iter().any(|w| w.title == "Leviathan Wakes"),
+                        status == state,
+                        "{profile:?} {format:?} {status:?}"
+                    );
+                }
+            }
+        }
 
         for (kind, format, works) in [
             (BrowseKind::Series, None, vec![2]),

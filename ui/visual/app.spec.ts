@@ -182,6 +182,19 @@ const PAGES: AppPage[] = [
     path: "/library?format=ebook",
     scenario: "formats",
   },
+  // Two formats leave the title line more room than five.
+  { name: "library-two-formats", viewer: "owner", path: "/library", scenario: "two-formats" },
+  // A library with nothing to listen to has no tabs, and nothing of a recording.
+  { name: "library-ebooks-only", viewer: "owner", path: "/library", scenario: "ebooks-only" },
+  {
+    name: "library-ebooks-only-list",
+    viewer: "owner",
+    path: "/library",
+    scenario: "ebooks-only",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "List", exact: true }).click();
+    },
+  },
   // A book in three formats, two of them here, with several recordings.
   {
     name: "book-page-formats",
@@ -4131,6 +4144,76 @@ test("Discover's placeholder fills the window as its shelves do", async ({ page 
     Math.max(...cards.map((c) => c.getBoundingClientRect().right)),
   );
   expect(right).toBeGreaterThanOrEqual(size.width - 24);
+});
+
+test("a format's tab tells and does what is of that format alone", async ({ page }) => {
+  const acquired: unknown[] = [];
+  await serveSamples(page, "owner", "formats");
+  await page.route("**/api/library/acquire", (route) => {
+    acquired.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { job_id: "j-1" } });
+  });
+  await page.goto(APP_ORIGIN + "/library?format=ebook&show=all");
+  const card = page.locator("[data-work-id=w-dracula]");
+  await expect(card).toContainText("Acquired");
+  // The recording is here and half heard; the eBook is not played.
+  await expect(card.getByRole("button", { name: "Play Dracula" })).toHaveCount(0);
+  await expect(card).not.toContainText("left");
+  // A touch screen has these buttons in the list, not over a cover.
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Play Dracula" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Acquire The Time Machine" }).click();
+  await expect.poll(() => acquired).toEqual([{ editions: ["e-time-ebook"] }]);
+});
+
+test("a phone's formats make way for the lists while the page scrolls on", async ({ page }) => {
+  test.skip(page.viewportSize()!.width >= 640, "the formats are beside the name");
+  await serveSamples(page, "owner", "formats");
+  await page.goto(APP_ORIGIN + "/library");
+  const top = (name: string) =>
+    page.getByRole("group", { name, exact: true }).evaluate((el) => el.getBoundingClientRect().top);
+  const scroll = (to: number) =>
+    page.locator("[data-page-scroll]").evaluate((el, y) => el.scrollTo(0, y), to);
+  const bar = page.getByRole("heading", { name: "Library", level: 1 }).locator("..");
+  await expect(page.getByRole("heading", { name: "All books" })).toBeAttached();
+  const formats = await top("Format");
+  // On through the books, the lists are where the formats were.
+  await scroll(600);
+  const under = await bar.evaluate((el) => el.getBoundingClientRect().bottom);
+  // No book shows over the bar.
+  const gap = await bar.evaluate(
+    (el) =>
+      el.getBoundingClientRect().top -
+      el.closest("[data-page-scroll]")!.getBoundingClientRect().top,
+  );
+  expect(gap).toBeCloseTo(0, 0);
+  await expect.poll(async () => Math.abs((await top("Show")) - under)).toBeLessThan(1);
+  expect(await top("Format")).toBeLessThan(under - 40);
+  // A little way back, and the formats are there again.
+  await scroll(560);
+  await expect.poll(async () => Math.abs((await top("Format")) - under)).toBeLessThan(1);
+  expect(await top("Show")).toBeGreaterThan(under + 40);
+  await scroll(900);
+  await expect.poll(async () => Math.abs((await top("Show")) - under)).toBeLessThan(1);
+  await scroll(0);
+  await expect.poll(async () => Math.abs((await top("Format")) - formats)).toBeLessThan(1);
+});
+
+test("the Library offers what its formats have", async ({ page }) => {
+  await serveSamples(page, "owner", "ebooks-only");
+  await page.goto(APP_ORIGIN + "/library?browse=narrators&sort=length");
+  const lists = page.getByRole("group", { name: "Show", exact: true });
+  await expect(lists.getByRole("button")).toHaveText(["Titles", "Series", "Authors"]);
+  await expect(page.getByRole("group", { name: "Format" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Recently added" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Continue listening" })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/library$/);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  const orders = page.getByRole("combobox", { name: "Sort by" });
+  await expect(orders).toHaveValue("title");
+  await expect(orders.getByRole("option", { name: "Duration" })).toHaveCount(0);
+  // Finished says so of the book, whichever copy it was.
+  await expect(page.locator("[data-work-id=w-hound]")).toContainText("Finished");
 });
 
 test("Back from a book finds the Library as it was", async ({ page }) => {

@@ -61,6 +61,17 @@ Small icons under each title show the formats the book comes in, the same
 icons as on the tabs. A shaded icon is a format the library has; an outlined
 one exists but isn't here.
 
+### The page follows your library
+
+The Library shows what your books have to offer, and changes as the library
+does. One that holds only eBooks has no narrators, lengths or **Continue
+listening**; one that holds only podcasts lists **Shows** and **Hosts**. The
+first book in another format brings the format tabs, and what goes with that
+format. The tabs stand beside the page's name while they fit there, and under
+it when they don't. On a phone, the tabs stay at the top as you scroll through
+your books. The formats make way for **Titles**, **Series** and the others
+meanwhile, and come back as soon as you scroll the other way.
+
 ### Choose how it looks
 
 Three buttons at the top right change how the Library shows its titles.
@@ -69,19 +80,21 @@ Bookclerk remembers your choice on every device you sign in on.
 - **Shelves**: rows of covers to pick from, with every book under them. The
   shelves are **Continue listening**, **Recently added**, **Not started**
   and, for people allowed to download books, **Waiting to be acquired**.
-  **See all** opens the whole of one.
+  **See all** opens the whole of one. Without anything to listen to, the
+  first and third are left out.
 - **Covers**: every book as a cover. The slider beside the count makes the
   covers larger or smaller in this browser.
 - **List**: one book a line, with its narrator, series, length, formats,
-  store and status. Open a book to see its versions, or press the format
-  icons, which show where the list is wide enough for columns.
+  store and status, as far as your books have them. Open a book to see its
+  versions. Where the list is wide enough for columns, you can press the
+  format icons for that too.
 
 **Titles**, **Series**, **Authors** and **Narrators** browse the library, or
 the format you picked, by each of those; a tile opens its
 [page](discover.md#series-author-and-narrator-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
-have only **Shows** and **Hosts**. When the page has format tabs, these are one
-menu beside **Filters**.
+have only **Shows** and **Hosts**. When the page has format tabs, these are a
+second row of tabs under them.
 
 ### Find a book
 
@@ -120,7 +133,7 @@ lists genres, audiences (such as _Teen_), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
-date, date added or duration, or **For you**: the books that match your taste
+date, date added or, for audiobooks, duration, or **For you**: the books that match your taste
 best first. A search or a filter shows its matches as one
 list, so **Shelves** puts the shelves away until you press **Back to
 shelves**.
@@ -139,7 +152,8 @@ A book that comes in several formats has one page for all of them. Buttons
 under its title switch between **Audiobook**, **eBook** and the others, each
 with its length and whether the library has it. The cover, details, versions
 and buttons follow the format you pick. The page opens in the format of the
-tab you came from, or else in one the library has.
+tab you came from. Without one, it opens in the format of the store's title
+you pressed, or else in one the library has.
 
 The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
@@ -176,8 +190,10 @@ library's own tags, converting its files and lining up its chapters.
 
 **Versions** are the recordings or texts of a book that really differ: another
 reader, a full cast, an abridged one, or another language. The library's own
-come first, and each has its own **Play** or **Acquire**. Versions in other
-languages stay folded until you press the button that names the languages.
+come first. One whose audio is here has its own **Play**, and one that is
+still to be downloaded has **Acquire**, for people allowed to download books.
+Versions in other languages that the library doesn't have stay folded until
+you press the button that names the languages.
 
 **Editions** are the same version published more than once. Open them to see
 each one's publisher, year and stores.

@@ -13,8 +13,9 @@ export interface LayoutOption<L extends string> {
 
 /**
  * The switch between a page's layouts: joined buttons with the one in
- * force raised. A phone shows their icons alone, and so does any but a very
- * wide page when `compact`.
+ * force raised. A phone shows their icons alone. When `fitted`, the
+ * `group/heading` around it says by `data-labels` whether the names fit (see
+ * `useHeadingFit`).
  *
  * @param props - The layouts in order, the one shown (none lit until it is
  *   known), and what changes it.
@@ -23,12 +24,12 @@ export function LayoutSwitch<L extends string>({
   options,
   layout,
   onLayout,
-  compact = false,
+  fitted = false,
 }: {
   options: readonly LayoutOption<L>[];
   layout: L | null;
   onLayout: (next: L) => void;
-  compact?: boolean;
+  fitted?: boolean;
 }) {
   return (
     <div
@@ -49,7 +50,12 @@ export function LayoutSwitch<L extends string>({
           )}
         >
           <Icon className="h-4 w-4" aria-hidden />
-          <span className={cn("sr-only", compact ? "2xl:not-sr-only" : "sm:not-sr-only")}>
+          <span
+            className={cn(
+              "sr-only",
+              fitted ? "group-data-[labels=full]/heading:not-sr-only" : "sm:not-sr-only",
+            )}
+          >
             {label}
           </span>
         </button>
