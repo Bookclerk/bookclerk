@@ -922,7 +922,9 @@ async fn a_new_transcript_is_embedded_at_once() {
         .expect("the book");
     assert_ne!(stamp, write_id);
     assert!(unembedded(&library, &space).await.is_empty());
-    assert_eq!(words_of(&library, &book).await, Some(words));
+    // The fake model never says the same word twice.
+    let again = words_of(&library, &book).await.expect("the words");
+    assert!(!again.is_empty() && again != words);
 
     // A model that fails leaves the new transcript for the walk.
     model.fails.store(true, Ordering::SeqCst);
