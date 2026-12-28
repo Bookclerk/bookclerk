@@ -46,9 +46,27 @@ pub(crate) const PATIENTLY: Duration = QUERY_DEADLINE;
 /// The route a search is logged under.
 const SEARCH_ROUTE: &str = "GET /api/library/works";
 
-/// Longest text read by meaning, in bytes. A query is a
-/// phrase or a sentence; the model reads no more than a passage anyway.
-const MAX_QUERY_BYTES: usize = 1024;
+/// How much of a text is read by meaning, in characters: its start, about
+/// as much as the model reads at once. A pasted description says what its
+/// book is about there, and reading all of it in pieces found the book no
+/// more often (`docs/internals/taste-evaluation.md`).
+const MAX_QUERY_CHARS: usize = 1_600;
+
+/// The start of `text` that is read by meaning: up to [`MAX_QUERY_CHARS`],
+/// ending after a whole word where there is one to end after.
+fn start_of(text: &str) -> &str {
+    let Some((end, next)) = text.char_indices().nth(MAX_QUERY_CHARS) else {
+        return text;
+    };
+    let start = &text[..end];
+    if next.is_whitespace() {
+        return start.trim_end();
+    }
+    match start.trim_end().rfind(char::is_whitespace) {
+        Some(space) => start[..space].trim_end(),
+        None => start,
+    }
+}
 
 /// Similar works listed when the request names no `limit`.
 const DEFAULT_SIMILAR: usize = 12;
@@ -287,14 +305,14 @@ pub(crate) async fn ready_model(
 /// * `state` - The daemon.
 /// * `library` - The library the vectors are read from.
 /// * `model` - The model of [`ready_model`].
-/// * `text` - What to look for, as typed.
+/// * `text` - What to look for, as typed; only the start of a long one is
+///   read.
 /// * `patience` - How long to wait for the answer.
 ///
 /// # Returns
 ///
-/// `None` when the text is too long for a query, or the model or the index
-/// did not answer in time or failed (logged): the search then goes by its
-/// words.
+/// `None` when the model or the index did not answer in time or failed
+/// (logged): the search then goes by its words.
 pub(crate) async fn about(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
@@ -302,9 +320,7 @@ pub(crate) async fn about(
     text: &str,
     patience: Duration,
 ) -> Option<Arc<Vec<MeaningMatch>>> {
-    if text.len() > MAX_QUERY_BYTES {
-        return None;
-    }
+    let text = start_of(text);
     let answer = tokio::time::timeout(patience, async {
         let space = model.vector_space().clone();
         let kept = state.work_vectors.cached_query(&space, text).await;
@@ -705,14 +721,27 @@ mod tests {
             "the pages reuse the vector"
         );
 
-        // Text too long to be a query is read by its words alone.
-        let page = list(
-            &state,
-            search(&"Dragonkind ".repeat(MAX_QUERY_BYTES / 8), None, None),
-        )
-        .await
-        .unwrap();
-        assert!(page.works.is_empty(), "{:?}", titles(&page));
+        // A pasted text is read by its start, and once.
+        let long = format!("{}machines", "Dragonkind ".repeat(MAX_QUERY_CHARS / 8));
+        let page = list(&state, search(&long, None, None)).await.unwrap();
+        let mut listed = titles(&page);
+        listed.sort_unstable();
+        assert_eq!(listed, ["A Dragon Tale", "The Dragon Returns"]);
+        let embedded = model.texts_embedded();
+        let longer = format!("{long} and more");
+        list(&state, search(&longer, None, None)).await.unwrap();
+        assert_eq!(model.texts_embedded(), embedded, "the same start");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_after_a_whole_word() {
+        assert_eq!(start_of("a dragon"), "a dragon");
+        let long = "é—x ".repeat(MAX_QUERY_CHARS);
+        let start = start_of(&long);
+        assert!(start.chars().count() <= MAX_QUERY_CHARS);
+        assert!(start.ends_with('x'), "{start}");
+        let unbroken = "本".repeat(MAX_QUERY_CHARS + 1);
+        assert_eq!(start_of(&unbroken).chars().count(), MAX_QUERY_CHARS);
     }
 
     #[tokio::test]

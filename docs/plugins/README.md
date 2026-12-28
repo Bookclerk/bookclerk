@@ -65,7 +65,7 @@ Authors write a Workers-shaped module:
   runner for `api_version = 3`.
 
 The trusted adapter isolate installs the granted bindings on `env` for
-each invocation: `CONFIG`, `SECRETS`, `EVENTS`, `WORK_FS` and named
+each invocation: `CONFIG`, `SECRETS`, `EVENTS` and named
 databases. It never exposes HTTP endpoints, PIDs, credentials or Cap'n
 Proto to authors.
 

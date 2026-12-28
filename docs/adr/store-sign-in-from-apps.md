@@ -96,8 +96,8 @@ We considered three ways for an app to sign in to a store:
 - Every sign-in to a store takes one more click.
 - A store password typed into the library's form passes through the library
   and the plugin on its way to the store, as it already did on the proxied
-  page. Neither logs or keeps it, and the library registers it for log redaction
-  before anything else sees it.
+  page. Neither logs or keeps it, and the library redacts it from logs while
+  the request runs and for a minute after.
 - The library's form stands on the library's address, so a password manager
   offers the Bookclerk login there first. The form says not to use it, and
   the person picks the store's login by searching for it.

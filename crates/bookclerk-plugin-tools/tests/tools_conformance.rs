@@ -269,6 +269,11 @@ fn check_accepts_module_name_when_path_is_omitted() {
 }
 
 #[test]
+fn check_rejects_work_fs_in_a_workerd_plugin() {
+    assert_check_fails("invalid-workerd-work-fs", "[work_fs] is not available");
+}
+
+#[test]
 fn check_rejects_kv_oauth_binding() {
     assert_check_fails("invalid-kv-oauth", "collides");
     assert_check_fails("invalid-kv-secret", "collides");

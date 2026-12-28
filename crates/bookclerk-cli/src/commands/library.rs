@@ -229,7 +229,7 @@ pub enum LibraryCommand {
         #[arg(long, conflicts_with = "json")]
         full: bool,
     },
-    /// Search the library's works by title, people, series or store id.
+    /// Search the library's works by title, people, series, store id or description.
     Search {
         /// Search text: names, `author:`, `series:` and other fields, quotes, `-word`, `OR`.
         query: String,

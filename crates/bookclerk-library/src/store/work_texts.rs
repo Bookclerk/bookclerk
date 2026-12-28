@@ -29,8 +29,9 @@
 use std::collections::BTreeMap;
 
 use bookclerk_plugin_abi::TypedDbStatement;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
+use super::chapters::edition_field_event;
 use super::library_model::find_chunked_paged;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
@@ -133,6 +134,19 @@ pub const PUBLISH_SQL: &str = "UPDATE works SET description = ?, subjects = ?, c
 /// Room in the publication batch for the statement that drops unnamed
 /// versions: its SQL and its binds.
 const DROP_ROOM: usize = 512;
+
+/// Room in the publication batch for the event a new description
+/// publishes: its SQL and its binds.
+const EVENT_ROOM: usize = 2_048;
+
+/// The `fields` entry of the event a new description publishes.
+const DESCRIPTION_FIELD: &str = "description";
+
+/// Whether writing `texts` over `row` can change the description. A stored
+/// description in pieces is not at hand here and counts as another one.
+fn describes_anew(row: &works::Model, texts: &WorkTexts) -> bool {
+    row.text_version.is_some() || row.description != texts.description
+}
 
 /// Bytes `value` takes in a cell, unescaped.
 fn width(value: Option<&str>) -> usize {
@@ -353,7 +367,7 @@ impl LibraryStore {
             self.db_capabilities(),
             "work text",
         ));
-        let mut writing: Vec<String> = Vec::new();
+        let mut placeable = Vec::new();
         let mut alone: Vec<String> = Vec::new();
         for row in rows {
             if row.text_version.is_some() {
@@ -368,7 +382,18 @@ impl LibraryStore {
                 alone.push(row.id);
                 continue;
             }
-            let (statements, swap_at) = publish_statements(&row, &texts, &placed, 0);
+            placeable.push((row, texts, placed));
+        }
+        let described: Vec<String> = placeable
+            .iter()
+            .filter(|(row, texts, _)| describes_anew(row, texts))
+            .map(|(row, _, _)| row.id.clone())
+            .collect();
+        let announced = self.announced_editions_of_works(&described).await?;
+        let mut writing: Vec<String> = Vec::new();
+        for (row, texts, placed) in placeable {
+            let edition_id = announced.get(&row.id).map(String::as_str);
+            let (statements, swap_at) = publish_statements(&row, &texts, &placed, 0, edition_id);
             // Texts that fit one request but not a shared batch.
             if shared.push_group(statements, swap_at).is_err() {
                 alone.push(row.id);
@@ -410,7 +435,106 @@ impl LibraryStore {
         failed.map_or(Ok(()), Err)
     }
 
+    /// An edition of `work_id`, or of an episode of it, that someone holds:
+    /// what an event about the work's own texts names. `None` for a work
+    /// the library only knows of, whose texts no index or plugin follows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn held_edition_of_work(&self, work_id: &str) -> Result<Option<String>> {
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT e.id AS edition_id FROM works w \
+             JOIN expressions x ON x.work_id = w.id \
+             JOIN editions e ON e.expression_id = x.id \
+             JOIN store_listings l ON l.edition_id = e.id \
+             JOIN holdings h ON h.listing_id = l.id \
+             WHERE w.id = ? OR w.parent_work_id = ? \
+             ORDER BY e.id LIMIT 1",
+            [Value::from(work_id), Value::from(work_id)],
+        )
+        .await
+        .map_err(LibraryError::from_db_err)?;
+        rows.first()
+            .map(|row| {
+                row.try_get("", "edition_id")
+                    .map_err(LibraryError::from_db_err)
+            })
+            .transpose()
+    }
+
+    /// [`Self::held_edition_of_work`] for many works at once, by work id; a
+    /// work nobody holds is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn announced_editions_of_works(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
+        // The works themselves, then the works they are the parent of: one
+        // statement with an `OR` would not use an index on every engine.
+        let mut held: BTreeMap<String, String> = BTreeMap::new();
+        for owner in ["id", "parent_work_id"] {
+            let sql = |count: usize| {
+                format!(
+                    "SELECT w.{owner} AS work_id, MIN(e.id) AS edition_id FROM works w \
+                     JOIN expressions x ON x.work_id = w.id \
+                     JOIN editions e ON e.expression_id = x.id \
+                     JOIN store_listings l ON l.edition_id = e.id \
+                     JOIN holdings h ON h.listing_id = l.id \
+                     WHERE w.{owner} IN ({}) GROUP BY w.{owner}",
+                    vec!["?"; count].join(", ")
+                )
+            };
+            let mut width = self.wide_lookup_chunk();
+            // At most one row an id.
+            let rows = self.db_capabilities().max_result_rows;
+            if rows > 0 {
+                width = width.min(usize::try_from(rows).unwrap_or(usize::MAX));
+            }
+            let found = super::library_model::read_in_chunks(
+                ids,
+                width,
+                |part| {
+                    let binds = part.iter().map(|id| batch::text(id)).collect();
+                    let most = u32::try_from(part.len()).unwrap_or(u32::MAX);
+                    self.admits_read(&batch::query(&sql(part.len()), binds, most))
+                },
+                |part| {
+                    let binds: Vec<Value> = part.iter().map(|id| Value::from(id.as_str())).collect();
+                    let sql = sql(part.len());
+                    async move {
+                        bookclerk_db_exec::query_canonical(self.db(), &sql, binds)
+                            .await?
+                            .iter()
+                            .map(|row| {
+                                let work_id: String = row.try_get("", "work_id")?;
+                                let edition_id: String = row.try_get("", "edition_id")?;
+                                Ok((work_id, edition_id))
+                            })
+                            .collect()
+                    }
+                },
+            )
+            .await?;
+            for (work_id, edition_id) in found {
+                held.entry(work_id)
+                    .and_modify(|first| {
+                        if edition_id < *first {
+                            first.clone_from(&edition_id);
+                        }
+                    })
+                    .or_insert(edition_id);
+            }
+        }
+        Ok(held)
+    }
+
     /// Writes `texts` over `row`, as stored when read, if it is unchanged.
+    ///
+    /// A new description of a held work is announced in the same batch with
+    /// an `edition_updated` event, so the search index of every node reads
+    /// it.
     ///
     /// # Returns
     ///
@@ -422,6 +546,11 @@ impl LibraryStore {
     /// Returns the database error.
     #[doc(hidden)]
     pub async fn swap_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Result<bool> {
+        let announced = if describes_anew(row, texts) {
+            self.held_edition_of_work(&row.id).await?
+        } else {
+            None
+        };
         let mut placed = self.place_work_texts(row, texts);
         let mut batches = WriteBatches::new(self.db_capabilities(), "work text piece")
             .folding_repeats(self.db_capabilities());
@@ -443,7 +572,8 @@ impl LibraryStore {
             }
         }
         let operation_id = format!("work-texts-{}", uuid::Uuid::new_v4());
-        let (statements, swap_at) = publish_statements(row, texts, &placed, pieces);
+        let (statements, swap_at) =
+            publish_statements(row, texts, &placed, pieces, announced.as_deref());
         match self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await
@@ -520,12 +650,17 @@ impl LibraryStore {
         } else {
             0
         };
+        let event_room = if describes_anew(row, texts) {
+            EVENT_ROOM
+        } else {
+            0
+        };
         let mut budget = [
             cap(caps.max_result_bytes, 0),
             cap(caps.max_payload_bytes, PUBLISH_SQL.len()),
             cap(
                 caps.max_request_bytes,
-                PUBLISH_SQL.len() + DROP_ROOM + cover_bump_room,
+                PUBLISH_SQL.len() + DROP_ROOM + cover_bump_room + event_room,
             ),
         ]
         .into_iter()
@@ -592,11 +727,14 @@ impl LibraryStore {
 /// # Arguments
 ///
 /// * `pieces` - How many piece rows were staged under the placed version.
+/// * `announced` - The edition whose `edition_updated` event tells of a new
+///   description; `None` when there is nothing to tell.
 fn publish_statements(
     row: &works::Model,
     texts: &WorkTexts,
     placed: &Placed,
     pieces: usize,
+    announced: Option<&str>,
 ) -> (Vec<TypedDbStatement>, usize) {
     let column = |field: TextField| {
         batch::text_opt(
@@ -647,6 +785,16 @@ fn publish_statements(
                 vec![batch::text(&row.id), batch::text(&stamp)],
                 1,
             ),
+        ));
+    }
+    if let Some(edition_id) = announced {
+        statements.push(edition_field_event(
+            edition_id,
+            DESCRIPTION_FIELD,
+            DESCRIPTION_FIELD,
+            &stamp,
+            "EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
+            &[batch::text(&row.id), batch::text(&stamp)],
         ));
     }
     (statements, swap_at)

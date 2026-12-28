@@ -852,7 +852,7 @@ fn post_http_payload(
     payload: &UploadPayload,
     still_sharing: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, UploadError> {
-    use crate::redact::contains_registered_secret;
+    use crate::contains_registered_secret;
 
     let body = serde_json::to_string(payload).map_err(|e| UploadError::Failed(e.to_string()))?;
     let body = redact_str(&body);
@@ -1375,6 +1375,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_report_is_an_error_and_not_in_the_history() {
+        let (addr, server) =
+            serve_once("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n".into());
+        let dir = tempfile::tempdir().unwrap();
+        let handle = DiagnosticsHandle::new(
+            DiagnosticsConfig {
+                share_reports: true,
+                collector_url: format!("http://{addr}"),
+                ..DiagnosticsConfig::default()
+            },
+            "0.0.0-test",
+            ProcessRole::Cli,
+        );
+        handle.set_files_dir(dir.path());
+        let err = handle.upload_blocking("test").unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err, UploadError::LimitReached);
+        assert!(err.to_string().ends_with("try again later"), "{err}");
+        assert!(crate::load_report_history(dir.path()).is_empty());
+        // Nobody listens any more.
+        assert!(matches!(
+            handle.upload_blocking("test"),
+            Err(UploadError::Failed(_))
+        ));
+    }
+
+    #[test]
     fn a_reply_without_a_report_id_records_nothing() {
         let (addr, server) =
             serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".into());
@@ -1520,9 +1547,9 @@ mod tests {
 
     #[test]
     fn exact_config_secret_redacted_in_upload() {
-        use crate::redact::{
-            clear_registered_secrets, register_secret, secrets_registry_test_lock,
-        };
+        use crate::redact::secrets_registry_test_lock;
+        use crate::register_secret;
+        use crate::secret_registry::clear_registered_secrets;
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::{Arc, Mutex};

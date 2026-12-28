@@ -102,7 +102,7 @@ impl std::fmt::Debug for EnvAuthPassword {
 pub fn auth_password_from_env() -> Result<Option<String>> {
     let password = resolve_auth_password(crate::secret_var_os)?;
     if let Some(pw) = &password {
-        crate::redact::register_secret(pw);
+        crate::register_secret(pw);
     }
     Ok(password)
 }

@@ -256,7 +256,7 @@ fn postgres_target(config: &Config) -> PluginResult<bookclerk_config::ConnectedP
             "the configured PostgreSQL connection could not be read: {err}"
         ))
     })?;
-    bookclerk_config::register_secret(url.as_str());
+    bookclerk_config::register_secret_url(url.as_str());
     // The guest that connects has no log of its own.
     if let Some(warning) = bookclerk_db_exec::pg_transport::PgTransport::from_url(&url)
         .ok()
@@ -789,6 +789,72 @@ impl DatabaseRegistry {
         Self {
             active: Some(Arc::new(ext)),
         }
+    }
+}
+
+/// What opens a guest's approved `[[databases]]` when it starts.
+///
+/// Held by [`SessionServices::databases`]. Each binding is an isolated
+/// database the active database plugin serves, never the library.
+#[derive(Clone)]
+pub struct PluginDatabases {
+    /// The active database plugin.
+    database: Arc<ExternalDatabase>,
+    /// Library whose `plugin_databases` registry records each unit.
+    store: bookclerk_library::LibraryStore,
+}
+
+impl PluginDatabases {
+    /// Databases served by `database` and recorded in `store`.
+    #[must_use]
+    pub fn new(database: Arc<ExternalDatabase>, store: bookclerk_library::LibraryStore) -> Self {
+        Self { database, store }
+    }
+
+    /// Opens every database `manifest` declares and `owner`'s grant covers,
+    /// creating and migrating it when needed.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Host config, for where a new database lives.
+    /// * `manifest` - The plugin's manifest; a grant for a binding it no
+    ///   longer declares opens nothing.
+    /// * `owner` - The running guest, which supplies the migrations.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed, naming the plugin, when an approved database cannot be
+    /// opened, rather than leaving the guest to run without its state.
+    pub(crate) async fn open_granted(
+        &self,
+        config: &Config,
+        manifest: &crate::PluginManifest,
+        owner: &PluginSession,
+    ) -> PluginResult<Vec<(String, crate::rpc_session::GuestDatabaseFactory)>> {
+        let names: Vec<String> = crate::granted_database_bindings(owner.grant())
+            .into_iter()
+            .filter(|name| manifest.databases.iter().any(|row| row.binding == *name))
+            .collect();
+        let started = std::time::Instant::now();
+        let opened = self
+            .database
+            .open_binding_databases(config, &self.store, owner.id(), &names, owner)
+            .await
+            .map_err(|err| {
+                PluginError::message(format!(
+                    "plugin `{}` could not open its own databases {names:?}: {err}",
+                    owner.id()
+                ))
+            })?;
+        if !opened.is_empty() {
+            tracing::debug!(
+                plugin_id = %owner.id(),
+                databases = opened.len(),
+                elapsed_ms = started.elapsed().as_millis(),
+                "opened the plugin's own databases"
+            );
+        }
+        Ok(opened)
     }
 }
 

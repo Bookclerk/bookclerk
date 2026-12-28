@@ -670,11 +670,11 @@ pub(crate) async fn forward(
     let submitted = SubmittedForm::read(&body);
     // Before the check or the plugin, either of which could quote one in an
     // error that is logged.
-    if let Some(form) = &submitted {
-        form.passwords
-            .iter()
-            .for_each(bookclerk_config::register_secret);
-    }
+    let _typed: Vec<bookclerk_config::SecretHold> = submitted
+        .iter()
+        .flat_map(|form| &form.passwords)
+        .map(|password| bookclerk_config::hold_secret(password))
+        .collect();
     if let Some(refusal) = refuse_library_login(state, identity_id, submitted.as_ref()).await {
         return refusal;
     }

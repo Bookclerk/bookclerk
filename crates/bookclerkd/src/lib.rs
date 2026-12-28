@@ -692,6 +692,8 @@ async fn start_host(config: Config, mode: HostMode) -> anyhow::Result<HostParts>
             }
         }
     };
+    // After the open, which closes a files folder it has just put a key in.
+    bookclerk_config::warn_if_open_to_others(&paths);
     assemble_host(opened, mode).await
 }
 
@@ -781,6 +783,10 @@ async fn assemble_host(
         hooks: std::sync::OnceLock::new(),
     });
     daemon_hooks::install(&state);
+    // Before the first reconcile, so every guest starts with its databases.
+    if let Some(database) = state.database_registry.read().await.active() {
+        state.deployment_runtime().set_plugin_databases(database);
+    }
     state.covers.record_fingerprints_in(state.library.clone());
 
     // Only a listening daemon serves a public address: the ingress host is

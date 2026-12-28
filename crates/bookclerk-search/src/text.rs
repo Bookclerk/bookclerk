@@ -182,6 +182,37 @@ impl Folder {
 #[derive(Clone, Default)]
 pub(crate) struct NameTokenizer;
 
+/// Tantivy tokenizer of the book text field: the stem of each word and of
+/// its other spellings, and nothing else. A text is long and only ever
+/// searched by stem, so the words themselves would double the index for
+/// nothing.
+#[derive(Clone, Default)]
+pub(crate) struct TextTokenizer;
+
+impl Tokenizer for TextTokenizer {
+    type TokenStream<'a> = NameTokens;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> NameTokens {
+        let mut folder = Folder::new();
+        let mut tokens = Vec::new();
+        for (position, piece) in folder.pieces(text).into_iter().enumerate() {
+            for form in std::iter::once(piece.word).chain(piece.also) {
+                tokens.push(Token {
+                    offset_from: 0,
+                    offset_to: 0,
+                    position,
+                    text: folder.stem(&form),
+                    position_length: 1,
+                });
+            }
+        }
+        NameTokens {
+            tokens: tokens.into_iter(),
+            current: Token::default(),
+        }
+    }
+}
+
 /// The tokens of one field value.
 pub(crate) struct NameTokens {
     /// Tokens not read yet, in order.

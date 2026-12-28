@@ -1,4 +1,4 @@
-use sea_orm::EntityTrait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::*;
 use crate::test_support::{sqlite, uncapped, Profile};
@@ -119,6 +119,63 @@ async fn long_work_texts_are_stored_in_pieces_under_every_profile() {
             "{name}"
         );
         assert!(pieces(&store).await.is_empty(), "{name}");
+    }
+}
+
+/// The editions `edition_updated` events name a new description of.
+async fn described_events(store: &LibraryStore) -> Vec<String> {
+    uncapped(
+        crate::entities::domain_events::Entity::find()
+            .filter(crate::entities::domain_events::Column::EventType.eq("edition_updated"))
+            .all(store.db()),
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|event| serde_json::from_str::<serde_json::Value>(&event.payload).unwrap())
+    .filter(|payload| payload["fields"] == serde_json::json!(["description"]))
+    .map(|payload| payload["editionId"].as_str().unwrap().to_string())
+    .collect()
+}
+
+#[tokio::test]
+async fn a_new_description_of_a_held_work_is_announced_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = format!("{profile:?}");
+        let (store, work_id) = one_work(profile).await;
+        let describe = |text: Option<&str>, subjects: &str| WorkEnrichment {
+            description: text.map(Into::into),
+            subjects: Some(subjects.into()),
+            ..WorkEnrichment::default()
+        };
+        assert!(described_events(&store).await.is_empty(), "{name}");
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice."), "Desert"))
+            .await
+            .unwrap();
+        let first = described_events(&store).await;
+        assert_eq!(first.len(), 1, "{name}");
+        // Other texts alone, and the same description, say nothing new.
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await, first, "{name}");
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice and sand."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await.len(), 2, "{name}");
+        // A work nobody holds is announced to nobody.
+        store
+            .remove_account_holdings("audible", "a1", crate::HoldingSelection::All)
+            .await
+            .unwrap();
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Sand."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await.len(), 2, "{name}");
     }
 }
 
@@ -601,5 +658,55 @@ async fn a_text_too_long_for_a_shared_batch_is_written_alone() {
             let work = store.get_work(id).await.unwrap().unwrap();
             assert_eq!(work.description.as_ref(), Some(description), "{bytes}");
         }
+    }
+}
+
+/// Works described together are announced like one described alone: once
+/// each, and only those whose description is new and that someone holds.
+#[tokio::test]
+async fn new_descriptions_written_together_are_announced_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = format!("{profile:?}");
+        let (store, first) = one_work(profile).await;
+        let mut ids = vec![first];
+        for (asin, title) in [("B00Y", "Emma"), ("B00Z", "Persuasion")] {
+            let record = store
+                .upsert_book(&NewBook::minimal(asin, "a1", "US", title))
+                .await
+                .unwrap();
+            let work = store.work_of_holding(&record.holding_id).await.unwrap();
+            ids.push(work.unwrap());
+        }
+        // The third is a work nobody holds any more.
+        store
+            .remove_account_holdings(
+                "audible",
+                "a1",
+                crate::HoldingSelection::Products(&["B00Z".into()]),
+            )
+            .await
+            .unwrap();
+        let describe = |texts: [&str; 3]| {
+            let changes: std::collections::BTreeMap<String, String> =
+                ids.iter().cloned().zip(texts.map(String::from)).collect();
+            let store = &store;
+            async move {
+                store
+                    .update_many_work_texts(&changes, |_, description| {
+                        Some(WorkTexts {
+                            description: Some(description.clone()),
+                            ..WorkTexts::default()
+                        })
+                    })
+                    .await
+                    .unwrap();
+            }
+        };
+        describe(["Spice.", "Matches.", "Letters."]).await;
+        let announced = described_events(&store).await;
+        assert_eq!(announced.len(), 2, "{name}");
+        assert_ne!(announced[0], announced[1], "{name}");
+        describe(["Spice.", "Matchmaking.", "A letter."]).await;
+        assert_eq!(described_events(&store).await.len(), 3, "{name}");
     }
 }

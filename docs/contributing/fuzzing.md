@@ -53,6 +53,8 @@ boundary extends it.
 | `artifact_url` | The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead | `bookclerk-plugin-catalog::check_remote_url`, `ArtifactSource::of_coordinate` |
 | `model_fetch`                | What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (`models.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse`                                                                                                                                                                                                                                                                                                                                         |
 | `archive_extract`            | Archives people upload (ZIP, tar and gzip tar): entry names, links, sizes and compression ratios, walked by the media worker's extract job; and plugin packages, walked by the installer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-archive::extract`                                                                                                                                                                                                                                                                                                                                                                                |
+| `native_backup`              | Backups given to `bookclerk import native` (gzip tar): which names, entry types and sizes may reach the files folder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::read_backup`                                                                                                                                                                                                                                                                                                                                                                            |
+| `libation_db`                | A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file whose own schema could name views, triggers and virtual tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-migrate::read_libation_db`                                                                                                                                                                                                                                                                                                                                                                       |
 | `archive_report`             | The media worker's extract report, read by the host: written paths, sizes and totals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::ExtractReport::validate`                                                                                                                                                                                                                                                                                                                                                                |
 | `chapter_write` | M4B files the media worker writes a chapter list into (store downloads, and what a remux made of them): track ids, chapter references and chunk offsets in `moov`, and the boxes around the media | `bookclerk-media::write_audiobook_chapters` |
 | `media_keep_codec`           | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-media::package_keeping_codec`                                                                                                                                                                                                                                                                                                                                                                    |
@@ -585,6 +587,19 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   same rule, never where a file is and never in a second spelling. The shared oracle is
   `fuzz/oracles/archive_extract.rs`,
   replayed from `bookclerk-archive`.
+- **`native_backup`**: the input is a backup, tried as it is and as the tar
+  inside a whole gzip stream. Two reads agree, every file handed over has a
+  name on a list written apart from the crate's (never `master.key`,
+  `node-identity.json` or a plugin's program), no two names differ only by
+  case, and sizes match the headers and stay under the caps. The shared
+  oracle is `fuzz/oracles/native_backup.rs`, replayed from
+  `bookclerk-archive`.
+- **`libation_db`**: the input is a SQLite file, read from disk under small
+  caps. The read keeps to its deadline and leaves the file as it was. A file
+  it accepts has an ordinary table by each name the query reads, asked of
+  SQLite's `table_list` rather than of the schema text the reader checks.
+  The shared oracle is `fuzz/oracles/libation_db.rs`, replayed from
+  `bookclerk-migrate`.
 - **`archive_report`**: the input is a worker's JSON report. A report the
   host accepts names only paths that stay inside the folder by the same
   independent rule, in canonical form and none folding to another, with
@@ -1163,9 +1178,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
 - **`library_search_query`** takes the whole input as the text a person
   typed. Any text must stay within the word limits and search a fixed
   six-book index without an error. For lowercase words and `-word`, a
-  naive reading of the books' titles and authors says which books must be
-  found and which must be left out. `bookclerk-search` replays the same
-  oracle.
+  naive reading of the books' titles, authors and descriptions says which
+  books must be found and which must be left out. `bookclerk-search` replays
+  the same oracle.
 - **`linked_works_page`** selects one of the six Library sorts, a page size,
   an ownership filter and a sequence of works before the first newline.
   After the newline, optional bytes supply a caller's JSON cursor.
@@ -3273,7 +3288,8 @@ The tests and corpora live in `tools/catalog/` (see the
     dumps (editions, authors, works) differ; payloads made only of
     plainly valid values are accepted.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
-  reads the body of an autocomplete request.
+  reads the body of an autocomplete request, and the text one of our own
+  Workers passes to the `CatalogBooks` entrypoint.
   - Test and corpus: `name-request.fuzz.test.ts`, `corpus/name_request/`.
   - Oracle: an independent validator of the body's fields, which accepts
     exactly what the parser accepts (a prefix that folds to nothing may
@@ -4142,7 +4158,10 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
   product's catalog hit carries exactly it, in USD. Reader
   `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
-  `fuzz/graphicaudio_grid/`.
+  `fuzz/graphicaudio_grid/`. The same bytes are read for the toolbar's count
+  ("Items 1-50 of 120"), by `parseGridSpan`: it gives a page size from
+  1 to 200 and a total under ten million, or nothing, and nothing for a page
+  without a toolbar.
 - **`chirp_personal`**: one GraphQL answer, as JSON text, read both as the
   aliased by-id answer (aliases `a0` to `a2`) and as a library page. A
   refusal is `unavailable`, exactly when there is no `data` object (or no

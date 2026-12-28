@@ -7,10 +7,10 @@ use bookclerk_library::{
     content_kind_from_classic, AcquireStatus, LibraryStore, NewBook, UserBookFields,
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
-use rusqlite::Connection;
 
-use crate::error::{MigrateError, Result};
+use crate::error::Result;
 use crate::files::{storage_key_for, AudioPathMap};
+use crate::libation_db::{read_libation_db, LibationDbLimits};
 
 #[derive(Debug, Default)]
 /// Counts and warnings from importing a classic `LibationContext.db`.
@@ -42,7 +42,8 @@ pub struct LibraryImportSummary {
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
+/// Returns an error when the file is not a Libation library, holds more than
+/// [`read_libation_db`] accepts, or a store write fails.
 pub async fn import_library_db(
     classic_db: &Path,
     store: &LibraryStore,
@@ -52,123 +53,9 @@ pub async fn import_library_db(
     account_id_map: &HashMap<(String, String), String>,
     _dry_run: bool,
 ) -> Result<LibraryImportSummary> {
-    let conn = Connection::open_with_flags(
-        classic_db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| {
-        MigrateError::Library(format!("failed to open {}: {err}", classic_db.display()))
-    })?;
-
-    // Ensure expected tables exist (older DBs may differ slightly).
-    let has_books: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Books'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
-    if !has_books {
-        return Err(MigrateError::Library(
-            "LibationContext.db has no Books table".into(),
-        ));
-    }
-
-    let sql = r#"
-        SELECT
-            b.AudibleProductId AS asin,
-            b.Title AS title,
-            b.Subtitle AS subtitle,
-            b.Locale AS locale,
-            b.ContentType AS content_type,
-            b.LengthInMinutes AS length_minutes,
-            b.IsAbridged AS is_abridged,
-            b.DatePublished AS date_published,
-            lb.Account AS account,
-            lb.DateAdded AS date_added,
-            lb.IsDeleted AS is_deleted,
-            COALESCE(udi.BookStatus, 0) AS book_status,
-            udi.Tags AS tags,
-            udi.Rating_OverallRating AS rating_overall,
-            udi.Rating_PerformanceRating AS rating_performance,
-            udi.Rating_StoryRating AS rating_story,
-            udi.IsFinished AS is_finished,
-            (
-                SELECT GROUP_CONCAT(c.Name, ', ')
-                FROM BookContributor bc
-                JOIN Contributors c ON c.ContributorId = bc.ContributorId
-                WHERE bc.BookId = b.BookId AND bc.Role = 1
-            ) AS authors,
-            (
-                SELECT GROUP_CONCAT(c.Name, ', ')
-                FROM BookContributor bc
-                JOIN Contributors c ON c.ContributorId = bc.ContributorId
-                WHERE bc.BookId = b.BookId AND bc.Role = 2
-            ) AS narrators,
-            (
-                SELECT s.Name
-                FROM SeriesBook sb
-                JOIN Series s ON s.SeriesId = sb.SeriesId
-                WHERE sb.BookId = b.BookId
-                LIMIT 1
-            ) AS series_name,
-            (
-                SELECT sb."Order"
-                FROM SeriesBook sb
-                WHERE sb.BookId = b.BookId
-                LIMIT 1
-            ) AS series_order,
-            (
-                SELECT s.AudibleSeriesId
-                FROM SeriesBook sb
-                JOIN Series s ON s.SeriesId = sb.SeriesId
-                WHERE sb.BookId = b.BookId
-                LIMIT 1
-            ) AS series_asin
-        FROM LibraryBooks lb
-        JOIN Books b ON b.BookId = lb.BookId
-        LEFT JOIN UserDefinedItem udi ON udi.BookId = b.BookId
-        WHERE lb.IsDeleted = 0
-    "#;
-
-    let mut stmt = conn
-        .prepare(sql)
-        .map_err(|err| MigrateError::Library(format!("query prepare failed: {err}")))?;
-
     let mut summary = LibraryImportSummary::default();
-    // Collect all classic rows up front so the (non-Send) rusqlite iterator is
-    // dropped before we `.await` any async store operations below.
-    let rows: Vec<ClassicBookRow> = stmt
-        .query_map([], |row| {
-            Ok(ClassicBookRow {
-                asin: row.get::<_, String>(0)?,
-                title: row.get::<_, String>(1)?,
-                subtitle: row.get::<_, String>(2).unwrap_or_default(),
-                locale: row.get::<_, String>(3).unwrap_or_else(|_| "us".into()),
-                content_type: row.get::<_, i64>(4).unwrap_or(1),
-                length_minutes: row.get::<_, Option<i64>>(5)?,
-                is_abridged: row.get::<_, i64>(6).unwrap_or(0) != 0,
-                date_published: row.get::<_, Option<String>>(7)?,
-                account: row.get::<_, String>(8)?,
-                date_added: row.get::<_, Option<String>>(9)?,
-                book_status: row.get::<_, i64>(11).unwrap_or(0),
-                tags: row.get::<_, Option<String>>(12)?,
-                rating_overall: row.get::<_, Option<f64>>(13)?.map(|v| v as f32),
-                rating_performance: row.get::<_, Option<f64>>(14)?.map(|v| v as f32),
-                rating_story: row.get::<_, Option<f64>>(15)?.map(|v| v as f32),
-                is_finished: row.get::<_, i64>(16).unwrap_or(0) != 0,
-                authors: row.get::<_, Option<String>>(17)?,
-                narrators: row.get::<_, Option<String>>(18)?,
-                series_name: row.get::<_, Option<String>>(19)?,
-                series_order: row.get::<_, Option<String>>(20)?,
-                series_asin: row.get::<_, Option<String>>(21)?,
-            })
-        })
-        .map_err(|err| MigrateError::Library(format!("query failed: {err}")))?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|err| MigrateError::Library(format!("row read failed: {err}")))?;
-    drop(stmt);
-    drop(conn);
+    // Read up front: the connection can't be held across an `.await`.
+    let rows = read_libation_db(classic_db, &LibationDbLimits::DEFAULT)?;
 
     for row in rows {
         if row.asin.is_empty() {
@@ -281,52 +168,6 @@ pub async fn import_library_db(
     Ok(summary)
 }
 
-/// One classic Libation library row collected before async store writes.
-struct ClassicBookRow {
-    /// Audible product id (`AudibleProductId`); empty rows are skipped.
-    asin: String,
-    /// Classic `Books.Title` without the subtitle suffix.
-    title: String,
-    /// Classic subtitle; empty string when the column is null.
-    subtitle: String,
-    /// Marketplace locale (`us`, `uk`, …); defaults to `us` when missing.
-    locale: String,
-    /// Classic EF Core `ContentType` discriminant mapped via `content_kind_from_classic`.
-    content_type: i64,
-    /// Runtime in minutes from `LengthInMinutes`, when present.
-    length_minutes: Option<i64>,
-    /// True when classic `IsAbridged` is non-zero.
-    is_abridged: bool,
-    /// Classic publish date string; parsed later by [`parse_dt`].
-    date_published: Option<String>,
-    /// Classic `LibraryBooks.Account` id used to look up the Bookclerk account.
-    account: String,
-    /// Classic `DateAdded` string used as `purchased_at` when parseable.
-    date_added: Option<String>,
-    /// Classic `UserDefinedItem.BookStatus` mapped onto [`AcquireStatus`].
-    book_status: i64,
-    /// Operator tags from `UserDefinedItem.Tags`.
-    tags: Option<String>,
-    /// Overall star rating from classic `Rating_OverallRating`.
-    rating_overall: Option<f32>,
-    /// Narration/performance star rating from classic `Rating_PerformanceRating`.
-    rating_performance: Option<f32>,
-    /// Story star rating from classic `Rating_StoryRating`.
-    rating_story: Option<f32>,
-    /// True when classic `IsFinished` is non-zero.
-    is_finished: bool,
-    /// Comma-separated contributor names with classic role 1 (authors).
-    authors: Option<String>,
-    /// Comma-separated contributor names with classic role 2 (narrators).
-    narrators: Option<String>,
-    /// First linked series name, when the title belongs to a series.
-    series_name: Option<String>,
-    /// Classic series `Order` string; cleared for podcast parents on import.
-    series_order: Option<String>,
-    /// Audible series id (`AudibleSeriesId`) of the first linked series.
-    series_asin: Option<String>,
-}
-
 /// Parses a classic date as RFC 3339 or `YYYY-MM-DD HH:MM:SS[.frac]`; returns `None` when unparseable.
 fn parse_dt(value: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(value) {
@@ -344,6 +185,7 @@ fn parse_dt(value: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use tempfile::tempdir;
 
     #[tokio::test]

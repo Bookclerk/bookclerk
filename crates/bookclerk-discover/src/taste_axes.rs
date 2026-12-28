@@ -778,8 +778,8 @@ impl AxisBook {
 /// The words of a description as it is embedded: markup removed and as
 /// many pieces as are embedded ([`crate::embed::description_chunks`]).
 fn description_words(description: &str) -> Vec<String> {
-    let text =
-        crate::embed::description_chunks(&crate::embed::plain_description(description)).join(" ");
+    let text = crate::embed::description_chunks(&bookclerk_library::plain_description(description))
+        .join(" ");
     text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
         .map(|word| word.trim_matches(['\'', '’']))
         .filter(|word| !word.is_empty())
