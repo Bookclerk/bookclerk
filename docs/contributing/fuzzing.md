@@ -2108,7 +2108,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   it is embedded in are in order, apart and inside what was listened to,
   their pieces are never empty nor over 1,600 characters (the limit the
   oracle asks for), and together
-  they hold all of the text in order. The oracle is
+  they hold all of the text in order. The captions it is shown as are in
+  order, never overlap and are never of no length, each of one or two
+  lines, every word in exactly one of them, and the WebVTT file holds a
+  timing line and the text for each with no markup in it. The ebook it
+  is written as, with and without chapters, has every word in exactly
+  one paragraph and in order, no empty paragraph, no control character,
+  and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once

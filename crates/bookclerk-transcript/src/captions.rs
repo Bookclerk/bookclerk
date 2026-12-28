@@ -13,6 +13,11 @@
 
 use crate::file::Transcript;
 
+/// Names the rules below: raised whenever the same transcript would be
+/// cut into other cues, so a caller holding captions of older rules reads
+/// them again.
+pub const FORMAT: u32 = 1;
+
 /// Most characters on one line of a cue.
 pub const LINE_CHARS: usize = 42;
 

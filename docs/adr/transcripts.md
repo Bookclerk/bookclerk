@@ -4,9 +4,10 @@
   plugin with its Parakeet pack
   ([Speech model packs](../internals/speech-model-packs.md)) and the
   `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
-  also makes the transcript's vectors, are built; the Whisper pack, the
-  GPU path, captions, ebooks and sending vectors to the catalog are not
-  yet
+  also makes the transcript's vectors, and captions and ebooks
+  ([Captions and an ebook](../server/playback.md#captions-and-an-ebook))
+  are built; the Whisper pack, the GPU path, the read-along ebook and
+  sending vectors to the catalog are not yet
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), which this adds a
   task to, [The embedder in Rust](rust-embedder.md),
@@ -146,6 +147,22 @@ that records the model and revision that wrote it. Captions and ebooks
 are rendered from it; a read-along ebook that embeds the audio is an
 option, off by default.
 
+Captions (WebVTT, one file a track) and the ebook (EPUB 3, text alone)
+are written from the transcript files each time they are asked for and
+stored nowhere, so they can never disagree with the transcript or
+outlive the copy. Only a transcript of the whole recording is rendered:
+a sampled one would read as captions that stop and a book with holes.
+Captions are served behind the checks of the play session whose track
+they belong to. The ebook is a copy to keep, so it also needs the
+Download member control, as a saved audio file does. The rules that cut
+text into cues and paragraphs are pure code in `bookclerk-transcript`
+(`captions`, `ebook`), each with a format number that is part of the
+answer's `ETag`.
+
+A model without word times still gives captions: the time of a stretch
+is shared among its words by their length, which is close enough to read
+along and not to highlight a word.
+
 **A transcript travels only with its audio.** A linked library that may
 acquire a copy may take the transcript with it, because it could make the
 same text from the audio. A transcript never goes to the catalog or to
@@ -215,8 +232,9 @@ contribution will send with them.
 - Sixty seconds of audio is 1.92 MB, more than a batch of texts. The
   bridge a workerd plugin calls `AI` through accepts bodies up to 3 MiB
   for it.
-- Word times are optional per model, so captions need a model that lists
-  them; a model without them still gives text for vectors.
+- Word times are optional per model. Captions from a model without them
+  are timed to the stretch, not the word; highlighting a word as it is
+  said needs a model that lists them.
 - A full transcript costs CPU time the operator must choose to spend;
   sampling keeps the default cost under a minute a book.
 - The names in a book are right only as often as the hints and the model

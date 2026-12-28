@@ -24,6 +24,7 @@
 //!   text in order.
 
 use bookclerk_transcript::captions::{self, CUE_CHARS};
+use bookclerk_transcript::ebook;
 use bookclerk_transcript::file::{
     Transcript, TranscriptError, MAX_COVERED_SPANS, MAX_FILE_BYTES, MAX_LINE_BYTES, MAX_STRETCHES,
 };
@@ -135,6 +136,7 @@ pub fn check(data: &[u8]) {
     assert!(transcript.covered_ms() <= transcript.header.duration_ms);
     check_windows(&transcript);
     check_captions(&transcript);
+    check_ebook(&transcript);
 }
 
 /// Checks the windows an accepted file is embedded in.
@@ -228,4 +230,91 @@ fn check_captions(transcript: &Transcript) {
         }
     }
     assert_eq!(lines.next(), None);
+}
+
+/// Checks the ebook an accepted file is written as: every word of the
+/// file in exactly one paragraph and in order, whatever the chapters, and
+/// pages in which what was heard is text and never markup.
+fn check_ebook(transcript: &Transcript) {
+    // A page shows no control character; a word of nothing else is not
+    // written.
+    let shown = |word: &str| -> String {
+        let kept: String = word
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+            .collect();
+        kept.trim().to_owned()
+    };
+    let said: Vec<String> = transcript
+        .stretches
+        .iter()
+        .flat_map(|stretch| {
+            if stretch.words.is_empty() {
+                stretch
+                    .text
+                    .split_whitespace()
+                    .map(shown)
+                    .collect::<Vec<_>>()
+            } else {
+                stretch.words.iter().map(|word| shown(&word.0)).collect()
+            }
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    let half = transcript.header.duration_ms / 2;
+    let chapters = [
+        ebook::Chapter {
+            title: "<a>".into(),
+            start_ms: 0,
+        },
+        ebook::Chapter {
+            title: "b & c".into(),
+            start_ms: half,
+        },
+    ];
+    for chapters in [&chapters[..0], &chapters[..]] {
+        let files = [(0, transcript.clone()), (half, transcript.clone())];
+        let sections = ebook::sections(&files, chapters, "title");
+        assert_eq!(sections.len(), chapters.len().max(1));
+        let written: Vec<&str> = sections
+            .iter()
+            .flat_map(|section| section.paragraphs.iter().map(String::as_str))
+            .collect();
+        assert!(written.iter().all(|paragraph| !paragraph.is_empty()));
+        assert_eq!(
+            written.join(" "),
+            [said.join(" "), said.join(" ")].join(" ").trim()
+        );
+        let book = ebook::Book {
+            identifier: "urn:x:1",
+            title: "title",
+            authors: &[],
+            language: transcript.header.language.as_deref(),
+            modified: "2026-01-01T00:00:00Z",
+        };
+        let paragraphs = written.len();
+        let mut pages = 0;
+        for (path, text) in ebook::documents(&book, &sections) {
+            assert!(!text.chars().any(|c| c != '\n' && c.is_control()), "{path}");
+            // An ampersand only ever starts one of the escapes.
+            for (at, _) in text.match_indices('&') {
+                let rest = &text[at..];
+                assert!(
+                    ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;"]
+                        .iter()
+                        .any(|escape| rest.starts_with(escape)),
+                    "{path}"
+                );
+            }
+            for line in text.lines().filter(|line| line.starts_with("<p>")) {
+                let inner = line
+                    .strip_prefix("<p>")
+                    .and_then(|line| line.strip_suffix("</p>"))
+                    .expect("a whole paragraph on one line");
+                assert!(!inner.is_empty() && !inner.contains(['<', '>']), "{path}");
+                pages += 1;
+            }
+        }
+        assert_eq!(pages, paragraphs);
+    }
 }

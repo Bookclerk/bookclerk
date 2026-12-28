@@ -2817,6 +2817,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -2985,6 +2986,7 @@ dependencies = [
  "windows-sys 0.101.0",
  "wiremock",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
