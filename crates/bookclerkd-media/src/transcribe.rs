@@ -658,17 +658,24 @@ impl<'a> Pace<'a> {
         self.ctx.is_some_and(JobExecCtx::is_cancelled)
     }
 
+    /// Whether someone cancelled the job. Asks the library at most once in
+    /// [`CANCEL_POLL`].
+    pub(crate) async fn cancel_asked(&mut self) -> bool {
+        if self.cancelled() {
+            return true;
+        }
+        if self.polled.elapsed() < CANCEL_POLL {
+            return false;
+        }
+        self.polled = Instant::now();
+        job_cancelled(self.ctx, self.library).await
+    }
+
     /// Why the job should stop now, when it should. Measures the load at
     /// most once in `load_every`, the first time at once.
     pub(crate) async fn stop(&mut self) -> Option<Stop> {
-        if self.cancelled() {
+        if self.cancel_asked().await {
             return Some(Stop::Cancelled);
-        }
-        if self.polled.elapsed() >= CANCEL_POLL {
-            self.polled = Instant::now();
-            if job_cancelled(self.ctx, self.library).await {
-                return Some(Stop::Cancelled);
-            }
         }
         if self
             .slice
@@ -1610,8 +1617,12 @@ async fn transcribe_edition(
                 }
                 // The transcript stands whatever becomes of its words and
                 // vectors: the next walk makes those that are missing.
-                if let Err(err) = count_words(&library, &destinations, edition_id).await {
-                    warn!(edition_id, error = %err, "could not store a transcript's words");
+                match count_words(&library, &destinations, edition_id, &mut pace).await {
+                    Ok(Counted::Stored | Counted::Skipped | Counted::Gone) => {}
+                    Ok(Counted::Cancelled) => anyhow::bail!("cancelled"),
+                    Err(err) => {
+                        warn!(edition_id, error = %err, "could not store a transcript's words");
+                    }
                 }
                 if let Some(mut embedder) = ModelEmbedder::current(&router).await {
                     let piece_chars = piece_chars(embedder.max_tokens());
@@ -1766,7 +1777,7 @@ async fn walk_transcripts(
                     Some(Stop::SliceOver) => break 'walk "more remain",
                     Some(Stop::Busy) => break 'walk "the node is busy; more remain",
                 }
-                match count_words(&library, &destinations, edition_id).await {
+                match count_words(&library, &destinations, edition_id, &mut pace).await {
                     Ok(Counted::Stored) => {
                         totals.counted += 1;
                         pass.changed = true;
@@ -1776,6 +1787,10 @@ async fn walk_transcripts(
                         pass.skipped = true;
                     }
                     Ok(Counted::Gone) => {}
+                    Ok(Counted::Cancelled) => {
+                        keep_pass(pass);
+                        anyhow::bail!("cancelled");
+                    }
                     Err(error) => {
                         // The next slice starts again at this edition.
                         keep_pass(pass);
@@ -1844,8 +1859,15 @@ async fn walk_transcripts(
                     pass.changed = true;
                     // The new text is counted and embedded at once; what
                     // fails here the walk's last lists make up for.
-                    if let Err(err) = count_words(&library, &destinations, edition_id).await {
-                        warn!(edition_id, error = %err, "could not store a transcript's words");
+                    match count_words(&library, &destinations, edition_id, &mut pace).await {
+                        Ok(Counted::Stored | Counted::Skipped | Counted::Gone) => {}
+                        Ok(Counted::Cancelled) => {
+                            keep_pass(pass);
+                            anyhow::bail!("cancelled");
+                        }
+                        Err(err) => {
+                            warn!(edition_id, error = %err, "could not store a transcript's words");
+                        }
                     }
                     if let Some(embedder) = embedder.as_mut() {
                         let embedded = embed_edition(

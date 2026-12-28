@@ -683,6 +683,13 @@ async fn the_walk_embeds_stored_transcripts() {
         .expect("read"),
         Embedded::Paused(Stop::Cancelled)
     );
+    // Nor are its words read and counted for a cancelled job.
+    assert_eq!(
+        count_words(&library, &destinations, &land, &mut pace)
+            .await
+            .expect("read"),
+        Counted::Cancelled
+    );
     set_idle_until(None);
     keep_pass(Pass::default());
 }
@@ -783,12 +790,16 @@ async fn the_walk_counts_the_words_of_stored_transcripts() {
     assert!(summary.contains("1 left for later"), "{summary}");
     assert!(idle());
     assert_eq!(words_of(&library, &land).await, None);
+    let walk = walk_with(None, None);
+    let mut pace = Pace::new(None, &library, &walk);
     assert_eq!(
-        count_words(&library, &[], &land).await.expect("read"),
+        count_words(&library, &[], &land, &mut pace)
+            .await
+            .expect("read"),
         Counted::Skipped
     );
     assert_eq!(
-        count_words(&library, &[], "no such edition")
+        count_words(&library, &[], "no such edition", &mut pace)
             .await
             .expect("read"),
         Counted::Gone

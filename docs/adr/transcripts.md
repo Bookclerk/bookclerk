@@ -1,11 +1,11 @@
 # ADR: Transcripts come from an optional plugin through a speech-to-text task
 
-- **Status:** Accepted; the `speechToText` task, the `transcriber`
+- **Status:** Accepted; the `speechToText` task, the words of a
+  transcript in the Library's search ([Words](#words)), the `transcriber`
   plugin with its Parakeet pack
   ([Speech model packs](../internals/speech-model-packs.md)) and the
   `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
-  also makes the transcript's vectors and counts its words for the
-  Library's search, are built; the Whisper pack, the
+  also makes the transcript's vectors, are built; the Whisper pack, the
   GPU path, captions, ebooks and sending vectors to the catalog are not
   yet
 - **Date:** 2026-12-25

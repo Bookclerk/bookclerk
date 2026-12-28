@@ -16,10 +16,10 @@
 //! - [`check`] says when a stretch's text looks wrong and should be made
 //!   again;
 //! - [`mod@file`] is the transcript as it is stored beside the audio;
-//! - [`passages`] says which windows of a stored transcript a
-//!   text-embedding model reads, and makes one vector of several;
 //! - [`words`] counts the words of a stored transcript for the search
-//!   index.
+//!   index;
+//! - [`passages`] says which windows of a stored transcript a
+//!   text-embedding model reads, and makes one vector of several.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.

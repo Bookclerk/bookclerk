@@ -13,8 +13,9 @@
 //!   the input, unless that is so near the limit that they take a second
 //!   segment, whose first word is then spelled in full;
 //! - the input read as ASCII text gives the counts a plain split gives,
-//!   once initials and grouped digits are put together, and those survive
-//!   being written and read.
+//!   once initials and grouped digits are put together and no more than
+//!   [`words::MAX_WORDS`] different words are kept, the first ones, and
+//!   those survive being written and read.
 
 use std::collections::BTreeMap;
 
@@ -80,6 +81,14 @@ pub fn check(data: &[u8]) {
         at = end + 1;
     }
     let mut plain: BTreeMap<String, u32> = BTreeMap::new();
+    // Too long a word is left out, and so is a new one once there are
+    // `MAX_WORDS`.
+    let mut count = |word: String| {
+        let full = plain.len() >= words::MAX_WORDS;
+        if word.len() <= words::MAX_WORD_BYTES && (!full || plain.contains_key(&word)) {
+            *plain.entry(word).or_default() += 1;
+        }
+    };
     let mut open = String::new();
     for (n, (start, stop)) in entries.iter().enumerate() {
         let word = text[*start..*stop].to_ascii_lowercase();
@@ -100,13 +109,12 @@ pub fn check(data: &[u8]) {
         }
         let ended = std::mem::replace(&mut open, word);
         if n > 0 {
-            *plain.entry(ended).or_default() += 1;
+            count(ended);
         }
     }
     if !open.is_empty() {
-        *plain.entry(open).or_default() += 1;
+        count(open);
     }
-    plain.retain(|word, _| word.len() <= words::MAX_WORD_BYTES);
     let mut spoken = SpokenWords::default();
     spoken.add_text(text);
     assert!(

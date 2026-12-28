@@ -47,38 +47,55 @@ pub(crate) enum Embedded {
     Paused(Stop),
 }
 
-/// Reads the transcript files of `rows` from `destination`.
+/// Why the transcript files of an edition were not all read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// One could not be fetched or is no transcript file.
+    Failed,
+    /// The job was cancelled.
+    Cancelled,
+}
+
+/// Reads the transcript files of `rows` from `destination`, asking `pace`
+/// before each whether the job is cancelled.
 ///
 /// # Returns
 ///
-/// Each file's transcript with where the file starts in the copy; `None`
-/// when one could not be fetched or is no transcript file.
+/// Each file's transcript with where the file starts in the copy.
+///
+/// # Errors
+///
+/// Says why they were not all read.
 pub(crate) async fn read_files(
     destination: &OwnerDestination,
     edition_id: &str,
     rows: &[bookclerk_library::FileTranscript],
-) -> Option<Vec<(u64, Transcript)>> {
+    pace: &mut Pace<'_>,
+) -> Result<Vec<(u64, Transcript)>, Unread> {
     let mut files = Vec::new();
     for row in rows {
         let Some(key) = row.transcript_key.as_deref() else {
             continue;
         };
+        if pace.cancel_asked().await {
+            return Err(Unread::Cancelled);
+        }
         let bytes = match destination.backend.get(key).await {
             Ok(bytes) => bytes,
             Err(err) => {
                 debug!(edition_id, key, error = %err, "could not fetch a transcript file");
-                return None;
+                return Err(Unread::Failed);
             }
         };
         match Transcript::parse(&bytes) {
             Ok(transcript) => files.push((row.offset_ms, transcript)),
             Err(err) => {
                 warn!(edition_id, key, error = %err, "a stored transcript file could not be read");
-                return None;
+                return Err(Unread::Failed);
             }
         }
     }
-    Some(files)
+    Ok(files)
 }
 
 /// The spans of the copy's running time that were listened to whole and
@@ -193,8 +210,10 @@ pub(crate) async fn embed_edition(
     let Some(destination) = destinations.iter().find(|d| d.id == first.destination) else {
         return Ok(Embedded::Skipped);
     };
-    let Some(files) = read_files(destination, edition_id, &rows).await else {
-        return Ok(Embedded::Skipped);
+    let files = match read_files(destination, edition_id, &rows, pace).await {
+        Ok(files) => files,
+        Err(Unread::Failed) => return Ok(Embedded::Skipped),
+        Err(Unread::Cancelled) => return Ok(Embedded::Paused(Stop::Cancelled)),
     };
     // The files are written over when the transcript is made again: were
     // that to happen between the read of the rows and of the files, the

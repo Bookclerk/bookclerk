@@ -2114,9 +2114,12 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
 - **`transcript_words`**: reading never panics, and a refused segment
   leaves no word behind. An accepted one holds words of 1 to 160 bytes,
   each once, in byte order and said at least once; written again they
-  fit one segment no longer than the input and read back the same. The
-  input read as ASCII text gives the counts a plain split at everything
-  but letters, digits, apostrophes and hyphens gives. The oracle is
+  read back the same and are no longer than the input, unless that is so
+  near the size limit that they take a second segment, whose first word
+  is then spelled in full. The input read as ASCII text gives the counts
+  a plain split at everything but letters, digits, apostrophes and
+  hyphens gives, once initials and grouped digits are put together and
+  only the first 131,072 different words are kept. The oracle is
   `fuzz/oracles/transcript_words.rs`, replayed from
   `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is

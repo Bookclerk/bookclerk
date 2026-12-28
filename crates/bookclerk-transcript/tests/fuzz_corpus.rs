@@ -69,3 +69,20 @@ fn fuzz_corpus_transcript_words_replays() {
     }
     assert_eq!(accepted, ["long-count", "nothing-said", "sentence"]);
 }
+
+/// A text with more different words than are kept: the oracle leaves out
+/// the same ones, and still counts a kept word said again after them.
+#[test]
+fn the_words_oracle_keeps_as_many_words() {
+    let most = bookclerk_transcript::words::MAX_WORDS;
+    let mut text = String::new();
+    for n in 0..most + 2 {
+        text.push_str(&format!("w{n} "));
+    }
+    text.push_str("w0");
+    words_oracle::check(text.as_bytes());
+    let mut spoken = SpokenWords::default();
+    spoken.add_text(&text);
+    assert_eq!(spoken.iter().count(), most);
+    assert!(spoken.iter().any(|word| word == ("w0", 2)));
+}
