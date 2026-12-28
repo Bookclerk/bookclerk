@@ -348,9 +348,9 @@ desktop/app--settings-branches-operator--dark.png 8e30ed64f415f813e5f6b68a865e4b
 
 desktop/app--settings-branches-operator--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
-desktop/app--settings-connected-services--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+desktop/app--settings-connected-services--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-desktop/app--settings-connected-services--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
+desktop/app--settings-connected-services--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
 desktop/app--settings-devices--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
@@ -400,9 +400,9 @@ desktop/app--settings-plugin-detail--dark.png 8e30ed64f415f813e5f6b68a865e4bb786
 
 desktop/app--settings-plugin-detail--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
-desktop/app--settings-plugin-link-code--dark.png 641391e71f49bf43ec474e1a7741d67b04d8a190
+desktop/app--settings-plugin-link-code--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-desktop/app--settings-plugin-link-code--light.png 641391e71f49bf43ec474e1a7741d67b04d8a190
+desktop/app--settings-plugin-link-code--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
 desktop/app--settings-plugins--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
@@ -1520,13 +1520,13 @@ phone/app--settings-branches-operator--full--light.png 8caef4196f74fdb96a6403d82
 
 phone/app--settings-branches-operator--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--settings-connected-services--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--full--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--full--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
 phone/app--settings-devices--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
