@@ -458,7 +458,13 @@ const PAGES: AppPage[] = [
   },
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
-  { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
+  // Over a page whose own controls it does not cut in half on a phone.
+  {
+    name: "account-menu-operator",
+    viewer: "operator",
+    path: "/activity",
+    prepare: openAccountMenu,
+  },
   { name: "library-no-storage", viewer: "owner", path: "/library", scenario: "no-storage" },
   {
     name: "book-page-no-storage",
@@ -868,6 +874,46 @@ async function closeFilters(page: Page): Promise<void> {
  */
 function filterChoice(page: Page, name: string): Locator {
   return page.getByRole("checkbox", { name: new RegExp(`^${name}\\b`) });
+}
+
+/**
+ * Shows only the books at a stage of the patron's own: a phone has the
+ * choices among its filters, a wider page beside the search.
+ *
+ * @param page - The browser page.
+ * @param stage - The stage's name.
+ */
+async function pickStage(page: Page, stage: string): Promise<void> {
+  const quick = page
+    .getByRole("group", { name: "My progress" })
+    .getByRole("button", { name: stage, exact: true });
+  await expect(page.getByRole("button", { name: /^Filters/ })).toBeVisible();
+  if (await quick.isVisible()) {
+    await quick.click();
+    return;
+  }
+  await openFilters(page);
+  await page.getByRole("button", { name: "My progress" }).click();
+  await filterChoice(page, stage).check();
+  await closeFilters(page);
+}
+
+/**
+ * Puts the Library's books in an order: a phone has it among its filters, a
+ * wider page beside the search.
+ *
+ * @param page - The browser page.
+ * @param label - The order's name.
+ */
+async function pickOrder(page: Page, label: string): Promise<void> {
+  const quick = page.getByLabel("Sort by");
+  if (await quick.isVisible()) {
+    await quick.selectOption({ label });
+    return;
+  }
+  await openFilters(page);
+  await page.getByRole("dialog").getByLabel("Sort by").selectOption({ label });
+  await closeFilters(page);
 }
 
 /**
@@ -2741,7 +2787,7 @@ test("the Library's shelves step aside for a filter, a search and See all, and c
   await expect(waiting).toHaveCount(0);
   await expect(listed).toHaveCount(10);
 
-  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await pickStage(page, "Finished");
   await expect(listed).toHaveCount(1);
   await expect(added).toHaveCount(0);
   expect(JSON.parse(queries.at(-1)?.get("filters") ?? "null")).toEqual({ progress: ["finished"] });
@@ -2804,7 +2850,7 @@ test("the Library orders and filters by taste, and the match can be hidden", asy
   await expect(listed.filter({ hasText: "Dracula" }).getByText("91%")).toHaveCount(0);
   await expect(matches).toHaveCount(7);
 
-  await page.getByLabel("Sort by").selectOption({ label: "For you" });
+  await pickOrder(page, "For you");
   await expect(listed.first()).toHaveAttribute("data-work-id", "w-frankenstein");
   await expect(page).toHaveURL(/[?&]sort=for_you(&|$)/);
   await openFilters(page);
@@ -3077,7 +3123,7 @@ test("the Library's search, filters and order survive a reload", async ({ page }
   await page.goto(APP_ORIGIN + "/library");
   await page.getByRole("button", { name: "See all of Recently added" }).click();
   await expect(page).toHaveURL(/\?sort=added&show=all$/);
-  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await pickStage(page, "Finished");
   await page.getByRole("searchbox", { name: "Search the library" }).fill("moby");
   await expect(page).toHaveURL(/\?q=moby&progress=finished&sort=added&show=all$/);
   const asked = page.waitForRequest((request) => {
