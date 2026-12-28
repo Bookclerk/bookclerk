@@ -78,9 +78,24 @@ fn text_trim(value: Option<&str>) -> bookclerk_plugin_abi::DbValue {
     batch::text_opt(value.map(str::trim).filter(|v| !v.is_empty()))
 }
 
-/// The statements that store one offer: `UPDATE`, then `INSERT OR IGNORE`
-/// (canonical SQL-v1 has no `DO UPDATE`) for the current price, and the same
-/// pair for its history. An offer older than the stored one changes nothing.
+/// The offers in the order [`offer_upsert`] needs them written: a listing's
+/// member price before everyone's.
+pub(super) fn write_order<T>(
+    offers: impl IntoIterator<Item = T>,
+    audience: impl Fn(&T) -> OfferAudience,
+) -> Vec<T> {
+    let mut offers: Vec<T> = offers.into_iter().collect();
+    offers.sort_by_key(|offer| std::cmp::Reverse(audience(offer)));
+    offers
+}
+
+/// The statements that store one offer: its history, then `UPDATE` and
+/// `INSERT OR IGNORE` (canonical SQL-v1 has no `DO UPDATE`) for the current
+/// price. An offer older than the stored one changes nothing.
+///
+/// The history is written first because it compares the offer with the ones
+/// stored before it. For the same reason a quote's member price is written
+/// before everyone's (see [`write_order`]).
 pub(super) fn offer_upsert(listing_id: &str, offer: &ListingOffer) -> Vec<TypedDbStatement> {
     let at = offer.observed_at.to_rfc3339();
     let terms = &offer.terms;
@@ -108,7 +123,11 @@ pub(super) fn offer_upsert(listing_id: &str, offer: &ListingOffer) -> Vec<TypedD
     update.push(batch::text(&at));
     let mut insert = values();
     insert.extend(key());
-    let mut statements = vec![
+    let mut statements = Vec::new();
+    if offer.price_cents.is_some() || terms.credit_price.is_some() {
+        statements.extend(history_upsert(listing_id, offer));
+    }
+    statements.extend([
         batch::exec(
             "UPDATE listing_offers SET price_cents = ?, price_label = ?, currency = ?, \
              regular_price_cents = ?, regular_price_label = ?, sale_ends_at = ?, \
@@ -123,10 +142,7 @@ pub(super) fn offer_upsert(listing_id: &str, offer: &ListingOffer) -> Vec<TypedD
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             insert,
         ),
-    ];
-    if offer.price_cents.is_some() || terms.credit_price.is_some() {
-        statements.extend(history_upsert(listing_id, offer));
-    }
+    ]);
     statements
 }
 
@@ -140,9 +156,24 @@ const NEWEST_STRETCH: &str = "h.first_seen_at = (SELECT MAX(n.first_seen_at) \
 const SAME_PRICE: &str = "COALESCE(h.price_cents, -1) = ? AND COALESCE(h.currency, '') = ? \
      AND COALESCE(h.regular_price_cents, -1) = ? AND COALESCE(h.credit_price, -1) = ?";
 
+/// Whether the store's last quote named everyone's price and no longer the
+/// one for the bound audience, as when a public sale replaces the member
+/// price. Binds the listing twice, then the audience; never holds for
+/// everyone's own price.
+const LEFT_OUT: &str = "EXISTS (SELECT 1 FROM listing_offers e WHERE e.listing_id = ? \
+     AND e.audience = 'non_member' AND e.observed_at > (SELECT o.observed_at \
+     FROM listing_offers o WHERE o.listing_id = ? AND o.audience = ?))";
+
+/// Whether the current offer is newer than the bound time. Binds the
+/// listing, the audience and the time.
+const SUPERSEDED: &str = "EXISTS (SELECT 1 FROM listing_offers c WHERE c.listing_id = ? \
+     AND c.audience = ? AND c.observed_at > ?)";
+
 /// The two statements that add one offer to the history: the newest stretch
-/// is carried on when it states the same price, else a new one starts. An
-/// offer no newer than the newest stretch adds nothing.
+/// is carried on when it states the same price and the store named it in its
+/// last quote too, else a new one starts. An offer older than the current
+/// one, or no newer than the newest stretch, adds nothing: the stretch alone
+/// can't tell, as its last-seen time is up to [`HISTORY_STEP`] behind.
 fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 2] {
     let at = offer.observed_at.to_rfc3339();
     let due = (offer.observed_at - HISTORY_STEP).to_rfc3339();
@@ -161,12 +192,20 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
             batch::int(offer.terms.credit_price.unwrap_or(-1)),
         ]
     };
+    let left_out = || {
+        [
+            batch::text(listing_id),
+            batch::text(listing_id),
+            batch::text(offer.audience.as_str()),
+        ]
+    };
     let mut carry_on = vec![batch::text(&at)];
     carry_on.extend(key());
     carry_on.push(batch::text(&due));
     // The row's own columns are compared unaliased, as an UPDATE names them.
     carry_on.extend(same());
     carry_on.extend(key());
+    carry_on.extend(left_out());
     let mut start: Vec<bookclerk_plugin_abi::DbValue> = key().into();
     start.extend([
         batch::text(&at),
@@ -178,14 +217,18 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
     ]);
     start.extend(key());
     start.push(batch::text(&at));
+    start.extend(key());
+    start.push(batch::text(&at));
     start.extend(same());
     start.extend(key());
+    start.extend(left_out());
     let own = |condition: &str| condition.replace("h.", "");
     [
         batch::exec(
             &format!(
                 "UPDATE listing_price_history SET last_seen_at = ? \
-                 WHERE listing_id = ? AND audience = ? AND last_seen_at < ? AND {} AND {}",
+                 WHERE listing_id = ? AND audience = ? AND last_seen_at < ? AND {} AND {} \
+                 AND NOT {LEFT_OUT}",
                 own(SAME_PRICE),
                 own(NEWEST_STRETCH),
             ),
@@ -196,10 +239,11 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
                 "INSERT OR IGNORE INTO listing_price_history \
                  (listing_id, audience, first_seen_at, last_seen_at, price_cents, currency, \
                   regular_price_cents, credit_price) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT {SUPERSEDED} AND NOT EXISTS (\
                  SELECT 1 FROM listing_price_history h \
                  WHERE h.listing_id = ? AND h.audience = ? \
-                 AND (h.last_seen_at >= ? OR ({SAME_PRICE} AND {NEWEST_STRETCH})))"
+                 AND (h.last_seen_at >= ? OR ({SAME_PRICE} AND {NEWEST_STRETCH} \
+                 AND NOT {LEFT_OUT})))"
             ),
             start,
         ),

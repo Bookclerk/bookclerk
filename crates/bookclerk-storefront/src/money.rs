@@ -201,6 +201,7 @@ mod tests {
     fn labels_follow_the_currency() {
         assert_eq!(money_label(1495, "USD"), "$14.95");
         assert_eq!(money_label(905, "gbp"), "£9.05");
+        assert_eq!(money_label(1299, "EUR"), "€12.99");
         assert_eq!(money_label(600, "JPY"), "¥600");
         assert_eq!(money_label(1200, "CAD"), "12.00 CAD");
         assert_eq!(money_label(1234, "KWD"), "1.234 KWD");

@@ -374,6 +374,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hint_says_whether_credits_are_taken_only_when_the_store_did() {
+        let taken = |credit_sale| {
+            let mut hint = PurchaseHint::default();
+            hint.set_terms(&OfferTerms {
+                credit_sale,
+                ..OfferTerms::default()
+            });
+            hint.credits_accepted
+        };
+        assert_eq!(taken(CreditSale::Unknown), None);
+        assert_eq!(taken(CreditSale::Accepted), Some(true));
+        assert_eq!(taken(CreditSale::Refused), Some(false));
+    }
+
+    #[test]
     fn a_sale_that_ended_and_a_member_price_that_went_are_not_shown() {
         let now = Utc::now();
         let mut ended = listing("1", 1, now);

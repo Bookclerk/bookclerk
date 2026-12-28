@@ -25,7 +25,7 @@ use bookclerk_resolve as resolve;
 use bookclerk_storefront::OfferTerms;
 
 use super::listing_reads::ListingPage;
-use super::price_history::offer_upsert;
+use super::price_history::{offer_upsert, write_order};
 use super::taste_rows::{mark_time, taste_mark_of_listing};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
@@ -909,7 +909,8 @@ impl LibraryStore {
                     self.run_catalog_batch(full).await?;
                 }
             }
-            for offer in input.offers.iter().filter(|o| !o.is_empty()) {
+            let offers = input.offers.iter().filter(|o| !o.is_empty());
+            for offer in write_order(offers, |o| o.audience) {
                 if let Some(full) = batches.push_group(offer_upsert(&id, offer).to_vec())? {
                     self.run_catalog_batch(full).await?;
                 }
@@ -1020,7 +1021,8 @@ impl LibraryStore {
             &now_text,
             self.db_capabilities().max_cell_bytes,
         ));
-        for offer in listing.offers.iter().filter(|o| !o.is_empty()) {
+        let offers = listing.offers.iter().filter(|o| !o.is_empty());
+        for offer in write_order(offers, |o| o.audience) {
             statements.extend(offer_upsert(&row.id, offer));
         }
         let operation_id = format!("catalog-listings-{}", uuid::Uuid::new_v4());
@@ -1050,7 +1052,8 @@ impl LibraryStore {
     pub async fn record_listing_offers(&self, offers: &[(String, ListingOffer)]) -> Result<()> {
         let mut batches = WriteBatches::new(self.db_capabilities(), "listing offer");
         let mut first_error = None;
-        for (listing_id, offer) in offers.iter().filter(|(_, o)| !o.is_empty()) {
+        let offers = offers.iter().filter(|(_, o)| !o.is_empty());
+        for (listing_id, offer) in write_order(offers, |(_, o)| o.audience) {
             if let Some(full) = batches.push_group(offer_upsert(listing_id, offer))? {
                 if let Err(err) = self.run_catalog_batch(full).await {
                     first_error.get_or_insert(err);

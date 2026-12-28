@@ -759,6 +759,73 @@ async fn price_history_keeps_one_row_per_unchanged_stretch() {
     }
 }
 
+/// A member price the store stopped naming for a while, as during a public
+/// sale, is two stretches although it came back the same; a quote written
+/// late starts none, also within the hour the last-seen time may be behind.
+#[tokio::test]
+async fn price_history_breaks_where_a_price_was_not_named() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let mut listing = title("9780000000001");
+        listing.offers.clear();
+        let id = store.record_catalog_listings(&[listing]).await.unwrap().ids[0]
+            .clone()
+            .unwrap();
+        let start = Utc::now() - chrono::Duration::days(30);
+        for (minutes, everyone, member) in [
+            (0, 2_000, Some(1_000)),
+            (600, 2_000, Some(1_000)),
+            (1_200, 500, None),
+            (1_800, 2_000, Some(1_000)),
+            (1_830, 2_000, Some(1_000)),
+            // Asked for earlier, written later.
+            (1_815, 100, Some(50)),
+            (2_400, 2_000, Some(1_000)),
+        ] {
+            let (product, mut offer) = quote(start, 0, everyone, false);
+            offer.observed_at = start + chrono::Duration::minutes(minutes);
+            let member = member.map(|cents| {
+                let price = ListingOffer {
+                    audience: OfferAudience::Member,
+                    price_cents: Some(cents),
+                    ..offer.clone()
+                };
+                (product.clone(), price)
+            });
+            let mut offers = vec![(product, offer)];
+            offers.extend(member);
+            store.record_product_offers(&offers).await.unwrap();
+        }
+        let history = store
+            .price_history(std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        let of = |audience| -> Vec<_> {
+            let minutes = |at: DateTime<Utc>| (at - start).num_minutes();
+            history[&id]
+                .iter()
+                .filter(|s| s.audience == audience)
+                .map(|s| {
+                    let (from, until) = (minutes(s.first_seen_at), minutes(s.last_seen_at));
+                    (from, until, s.price_cents.unwrap())
+                })
+                .collect()
+        };
+        assert_eq!(
+            of(OfferAudience::Member),
+            vec![(0, 600, 1_000), (1_800, 2_400, 1_000)],
+            "{profile:?}"
+        );
+        assert_eq!(
+            of(OfferAudience::NonMember),
+            vec![(0, 600, 2_000), (1_200, 1_200, 500), (1_800, 2_400, 2_000)],
+            "{profile:?}"
+        );
+    }
+}
+
 /// The sale and credit terms of a quote read back; a quote for a product the
 /// pool doesn't list, or lists in another marketplace, is left out.
 #[tokio::test]

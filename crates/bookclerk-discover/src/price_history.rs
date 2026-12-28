@@ -310,5 +310,20 @@ mod tests {
         // A member price that ends while everyone's stays the same.
         let ended = [usd(NonMember, (0, 9), 999), usd(Member, (0, 3), 799)];
         assert_eq!(read(&ended), vec![(0, 3, 799), (9, 9, 999)]);
+        // A sale between two equal member prices.
+        let sale = [
+            usd(NonMember, (0, 1), 2_999),
+            usd(Member, (0, 1), 1_000),
+            usd(NonMember, (2, 2), 500),
+            usd(NonMember, (3, 4), 2_999),
+            usd(Member, (3, 4), 1_000),
+        ];
+        assert_eq!(read(&sale), vec![(0, 1, 1_000), (2, 2, 500), (3, 4, 1_000)]);
+        // One that begins while everyone's stays the same.
+        let begun = [usd(NonMember, (0, 9), 999), usd(Member, (6, 9), 799)];
+        assert_eq!(read(&begun), vec![(0, 0, 999), (6, 9, 799)]);
+        // One that comes and goes within it.
+        let brief = [usd(NonMember, (0, 9), 999), usd(Member, (3, 5), 799)];
+        assert_eq!(read(&brief), vec![(0, 0, 999), (3, 5, 799), (9, 9, 999)]);
     }
 }

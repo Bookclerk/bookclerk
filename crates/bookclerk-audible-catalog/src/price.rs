@@ -182,6 +182,14 @@ mod tests {
             assert_eq!(member.member_cents, Some(499), "{kind}");
             assert_eq!(member.terms.regular_price_cents, None, "{kind}");
         }
+        // Without a list price there is nothing to call it reduced from.
+        let alone = parse_catalog_price(&json!({
+            "lowest_price": { "base": 4.99, "currency_code": "USD", "type": "sale" }
+        }))
+        .unwrap();
+        assert_eq!(alone.list_cents, Some(499));
+        assert_eq!(alone.member_cents, None);
+        assert_eq!(alone.terms.regular_price_cents, None);
     }
 
     #[test]

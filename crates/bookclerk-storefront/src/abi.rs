@@ -1011,6 +1011,18 @@ mod tests {
         assert_eq!(regular, Some("$29.99"));
     }
 
+    #[test]
+    fn credit_sales_round_trip_through_the_wire() {
+        for sale in [
+            CreditSale::Unknown,
+            CreditSale::Accepted,
+            CreditSale::Refused,
+        ] {
+            assert_eq!(CreditSale::from(abi::CreditSale::from(sale)), sale);
+        }
+        assert_eq!(known_credit_sale(CreditSale::Unknown), None);
+    }
+
     /// What a guest says about a sale is checked against the price it goes
     /// with, which a free title states only in its label.
     #[test]

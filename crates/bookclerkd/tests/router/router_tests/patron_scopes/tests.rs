@@ -578,6 +578,19 @@ async fn a_discover_answer_names_what_the_patron_may_see() {
 async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
     let (_state, app, library) = phase2_harness("op-token-hide-prices").await;
     let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let query = r#"{"title":"The Left Hand of Darkness","isbn":"9780441478125"}"#;
+    // While the patron may see prices they get the history of each store, and no
+    // store is configured here.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/discover/price-history",
+        &member_cookie,
+        Some(query),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, serde_json::json!({ "stores": [] }));
     let member = library
         .get_portal_identity("test", "member-ext")
         .await
@@ -598,7 +611,6 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
     let (status, me) = send(&app, "GET", "/api/auth/me", &member_cookie, None).await;
     assert_eq!(status, StatusCode::OK, "{me}");
     assert_eq!(me["see_prices"], false, "{me}");
-    let query = r#"{"title":"The Left Hand of Darkness","isbn":"9780441478125"}"#;
     let (status, body) = send(
         &app,
         "POST",
