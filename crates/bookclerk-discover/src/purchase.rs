@@ -346,6 +346,15 @@ fn store_answer_cache() -> &'static crate::ttl_cache::TtlCache<Vec<PurchaseHint>
     CACHE.get_or_init(|| crate::ttl_cache::TtlCache::new(STORE_ANSWER_TTL, STORE_ANSWERS_KEPT))
 }
 
+/// The kept answer of [`store_answer_cache`] under `key`, unless a sale in it
+/// has ended since the store gave it.
+fn kept_answer(key: &str) -> Option<Vec<PurchaseHint>> {
+    let now = chrono::Utc::now();
+    store_answer_cache()
+        .get(key)
+        .filter(|hints| !hints.iter().any(|hint| hint.sale_ended_since(now)))
+}
+
 /// Which of a plugin's deployed instances a store is: its instance id, else
 /// its plugin key. Two instances share a store id but answer on their own.
 fn instance_of(store: &dyn bookclerk_source::ContentSource) -> &str {
@@ -953,7 +962,7 @@ pub async fn resolve_purchase_hints_batch(
         let mut missing: Vec<(usize, String)> = Vec::new();
         for (i, (query, region)) in queries.iter().zip(&batch.regions).enumerate() {
             let key = store_answer_key(source.as_ref(), query, region);
-            match store_answer_cache().get(&key) {
+            match kept_answer(&key) {
                 Some(kept) => {
                     has_answer |= !kept.is_empty();
                     for hint in kept {
@@ -1119,7 +1128,7 @@ async fn stored_prices(
         .filter(|(_, (query, region))| {
             sources.iter().any(|source| {
                 let key = store_answer_key(source.as_ref(), query, region);
-                store_answer_cache().get(&key).is_none()
+                kept_answer(&key).is_none()
             })
         })
         .map(|(index, (query, region))| (index, stored_card(registry, query, region)))
@@ -1188,7 +1197,7 @@ async fn join_lookups(
                 return out;
             };
             let key = store_answer_key(source.as_ref(), &batch.queries[card], &batch.regions[card]);
-            if let Some(hints) = store_answer_cache().get(&key) {
+            if let Some(hints) = kept_answer(&key) {
                 // The other batch may have added its records to the pool.
                 batch.note_addition();
                 out.push(CardAnswer {
@@ -3611,6 +3620,37 @@ mod tests {
         let best = answer.best.unwrap();
         assert_eq!(best.price_cents, Some(777));
         assert_eq!(best.priced_at, Some(quoted));
+    }
+
+    /// A kept answer stops counting when its sale ends: the store is asked
+    /// again.
+    #[tokio::test]
+    async fn a_kept_answer_whose_sale_ended_is_asked_for_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (registry, asked) = one_store("ended-sale", Answer::Priced);
+        let store = registry.get("ended-sale").unwrap();
+        let query = batch_query("ended sale", &[]);
+        let key = store_answer_key(store.as_ref(), &query, &query_region(&query));
+        let now = chrono::Utc::now();
+        let sale = |ends: chrono::DateTime<chrono::Utc>| PurchaseHint {
+            source: "ended-sale".into(),
+            product_id: "SALE".into(),
+            price_cents: Some(1),
+            sale_ends_at: Some(ends),
+            priced_at: Some(now - chrono::Duration::minutes(5)),
+            ..PurchaseHint::default()
+        };
+        let mut calls = Vec::new();
+        for minutes in [1, -1] {
+            let ends = now + chrono::Duration::minutes(minutes);
+            store_answer_cache().insert(key.clone(), vec![sale(ends)]);
+            let answer = resolve_purchase_hints(&registry, None, &query, StoreWait::AllStores)
+                .await
+                .unwrap();
+            let shown = answer.hints.iter().any(|hint| hint.product_id == "SALE");
+            calls.push((shown, asked.load(SeqCst)));
+        }
+        assert_eq!(calls, vec![(true, 0), (false, 1)]);
     }
 
     /// An offer the pool failed to store leaves its store unanswered and is

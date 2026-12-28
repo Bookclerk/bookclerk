@@ -139,15 +139,25 @@ pub(crate) fn offers_of_hint(hint: &SourcePurchaseHint, now: DateTime<Utc>) -> V
 
 /// The hint a stored listing reads as under the store id `source`, or `None`
 /// when none of its prices is current.
+///
+/// A store that last named only a member price has a hint for a caller who
+/// pays that (`as_member`), and none for anyone else.
 fn hint_of_listing(
     source: &str,
     listing: &PricedListingRow,
+    as_member: bool,
     now: DateTime<Utc>,
 ) -> Option<PurchaseHint> {
-    let offer = listing
-        .offer(OfferAudience::NonMember)
-        .filter(|offer| is_current(offer, OFFER_MAX_AGE, now))?;
     let member = member_offer(listing);
+    let stated = listing.offer(OfferAudience::NonMember);
+    let everyone = stated.filter(|offer| is_current(offer, OFFER_MAX_AGE, now));
+    let offer = everyone.or_else(|| {
+        member.filter(|member| {
+            as_member
+                && is_current(member, OFFER_MAX_AGE, now)
+                && stated.is_none_or(|old| old.observed_at + MEMBER_PRICE_LAG < member.observed_at)
+        })
+    })?;
     let url = listing.url.clone().or_else(|| {
         seed_purchase_hint(source, &listing.product_id, None, &listing.marketplace)
             .and_then(|seed| seed.url)
@@ -159,8 +169,8 @@ fn hint_of_listing(
         url,
     );
     hint.currency.clone_from(&offer.currency);
-    hint.list_price_cents = offer.price_cents;
-    hint.list_price_label.clone_from(&offer.price_label);
+    hint.list_price_cents = everyone.and_then(|e| e.price_cents);
+    hint.list_price_label = everyone.and_then(|e| e.price_label.clone());
     hint.member_price_cents = member.and_then(|m| m.price_cents);
     hint.member_price_label = member.and_then(|m| m.price_label.clone());
     hint.price_cents = hint.member_price_cents.or(hint.list_price_cents);
@@ -291,7 +301,7 @@ impl StoredPrices {
     ) -> Option<StoredPrice> {
         let (_, hint) = self
             .listings_at(index, plugin_key)
-            .filter_map(|row| Some((row, hint_of_listing(source, row, now)?)))
+            .filter_map(|row| Some((row, hint_of_listing(source, row, as_member, now)?)))
             .min_by_key(|(row, _)| {
                 let price = price_paid(row, as_member);
                 (price.is_none(), price)
@@ -302,6 +312,14 @@ impl StoredPrices {
 }
 
 impl PurchaseHint {
+    /// Whether the hint's sale was running when the store priced it and is
+    /// over at `now`. A store that names an end already past is taken at its
+    /// word, or it would be asked again on every look.
+    pub(crate) fn sale_ended_since(&self, now: DateTime<Utc>) -> bool {
+        self.sale_ends_at
+            .is_some_and(|end| end <= now && self.priced_at.is_none_or(|at| at < end))
+    }
+
     /// Sets what the hint says about a sale and about credits.
     pub(crate) fn set_terms(&mut self, terms: &OfferTerms) {
         self.regular_price_cents = terms.regular_price_cents;
@@ -465,6 +483,51 @@ mod tests {
         };
         assert_eq!(product(true).as_deref(), Some("a"));
         assert_eq!(product(false).as_deref(), Some("b"));
+    }
+
+    /// A price the store named only for members answers an account holder,
+    /// and nobody else.
+    #[test]
+    fn a_members_only_price_answers_a_member() {
+        let now = Utc::now();
+        let hint = |row: PricedListingRow, as_member| {
+            stored(vec![row], &[])
+                .price_of(0, "libro", "libro-key", as_member, fresh_for(1), now)
+                .map(|price| price.hint)
+        };
+        let mut alone = listing("1", 0, now);
+        alone.offers.remove(0);
+        let shown = hint(alone.clone(), true).unwrap();
+        assert_eq!(shown.price_cents, Some(400));
+        assert_eq!(shown.member_price_cents, Some(400));
+        assert_eq!(shown.list_price_cents, None);
+        assert_eq!(shown.priced_at, Some(now));
+        assert!(hint(alone, false).is_none());
+        // Everyone's price is too old to show, the member's is not.
+        let mut newer = listing("1", 0, now);
+        newer.offers[0].observed_at = now - Duration::hours(30);
+        assert_eq!(hint(newer, true).unwrap().list_price_cents, None);
+        // Both were named at once, and the sale they were for is over.
+        let mut over = listing("1", 1, now);
+        over.offers[0].terms.sale_ends_at = Some(now - Duration::minutes(1));
+        assert!(hint(over, true).is_none());
+    }
+
+    #[test]
+    fn a_kept_answer_ends_with_its_sale() {
+        let now = Utc::now();
+        let ended = |priced: i64, end: i64| {
+            PurchaseHint {
+                priced_at: Some(now - Duration::minutes(priced)),
+                sale_ends_at: Some(now - Duration::minutes(end)),
+                ..PurchaseHint::default()
+            }
+            .sale_ended_since(now)
+        };
+        assert!(ended(5, 1));
+        assert!(!ended(5, -1), "still running");
+        assert!(!ended(5, 10), "over when the store named it");
+        assert!(!PurchaseHint::default().sale_ended_since(now));
     }
 
     #[test]
