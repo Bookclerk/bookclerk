@@ -1024,7 +1024,7 @@ async fn instance_secret_row(
     .await
 }
 
-/// Unseals a plugin instance's secret and registers it with redaction.
+/// Unseals a plugin instance's secret, which also registers it with redaction.
 ///
 /// # Errors
 ///
@@ -1038,7 +1038,6 @@ fn open_instance_secret(row: &EncryptedSecretRecord, name: &str) -> Result<Strin
     })?;
     let text = String::from_utf8(plaintext)
         .map_err(|_| invalid(&format!("secret ref `{name}` is not UTF-8")))?;
-    bookclerk_config::register_secret(&text);
     Ok(text)
 }
 
@@ -1077,7 +1076,6 @@ async fn generated_secret(
         random.as_mut_slice(),
     );
     let text = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
-    bookclerk_config::register_secret(&text);
     let record = build_sealed_record(
         text.as_bytes(),
         secret_kind::PLUGIN_INSTANCE,

@@ -9,7 +9,7 @@ if [ "$1" = configure ]; then
     adduser --quiet --system --group --home /var/lib/bookclerk --no-create-home bookclerk
   fi
   if [ ! -d /var/lib/bookclerk ]; then
-    install -d -o bookclerk -g bookclerk -m 0750 /var/lib/bookclerk
+    install -d -o bookclerk -g bookclerk -m 0700 /var/lib/bookclerk
   fi
 fi
 
