@@ -457,7 +457,9 @@ impl RecordingBackend {
     /// with no probe (`role` says whether it is probed) and with the origin
     /// its earlier file had, unless the destination shows another file at
     /// `key` now: a write can fail after it replaced the bytes (its metadata
-    /// did not land, say), and those came from where this run got them. Best
+    /// did not land, say), and those came from where this run got them. A
+    /// destination that can't say which file it holds is most likely one the
+    /// write never reached, so the earlier origin goes back then too. Best
     /// effort: a release that fails is logged, and the write's own error is
     /// what the caller sees.
     async fn release(&self, key: &str, started: StartedWrite) {
