@@ -644,6 +644,7 @@ const NODES = [
     this_node: true,
     kind: "shared",
     relationship: "shared_branch",
+    needs_confirmation: false,
     owner_user_id: 1,
     owner: { user_id: 1, display_name: "Robin Reader", role: "owner" },
   },
@@ -669,6 +670,7 @@ const NODES = [
     this_node: false,
     kind: "branch",
     relationship: "remote_branch",
+    needs_confirmation: false,
     owner_user_id: 3,
     share_books: true,
     include_branches: false,
@@ -696,6 +698,7 @@ const NODES = [
     this_node: false,
     kind: "shared",
     relationship: "shared_branch",
+    needs_confirmation: false,
     owner_user_id: null,
     owner: null,
   },
@@ -2726,6 +2729,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         transport: "websocket",
         enrollment: true,
         spki_fingerprint: null,
+        library_key: "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
         branches: [
           {
             node_id: "node-kit",

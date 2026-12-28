@@ -69,6 +69,23 @@ collection-scoped Member sees the downloaded books inside their
 collections. A Member always sees, and can open, every book they own
 through their own store accounts, whatever their scope says.
 
+What a scoped Member owns is therefore decided by the library, never by
+the Member (added 2026-12-25). A branch runs on its owner's computer, so
+its word about its owner's store accounts could open any hidden book:
+
+- A store holding opens a book past its owner's scope only when the
+  library's own scan, or one run by a node trusted with everything, was the
+  last to list it (`holdings.vouched`). A holding a Member's branch
+  reported still counts for the shared library.
+- While a Member is limited, their branch gets no scan jobs, and its
+  catalog sessions and answers are refused (`reading_limit`).
+- An account of theirs with unconfirmed holdings is scanned in full, not
+  from its last change token, so the next scan confirms or removes them.
+
+Rejected: hiding a scoped Member's own books (they paid for them), and
+asking the store about each book when it is opened (slow, and it needs the
+store online).
+
 Rules on metadata fields and the explicit content rule also filter books the library does
 not hold, by their metadata: Discover shelves and storefront search
 results show a scoped Member only what their scope allows.

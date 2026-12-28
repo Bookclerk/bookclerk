@@ -150,7 +150,7 @@ const EMBED_RECHECK_INTERVAL: chrono::Duration = chrono::Duration::hours(1);
 static LAST_EMBED_RECHECK: AtomicI64 = AtomicI64::new(0);
 
 /// The model the library chose for text embeddings, run in its plugin.
-pub(crate) struct ModelEmbedder {
+pub struct ModelEmbedder {
     /// The node's model router.
     router: Arc<AiRouter>,
     /// The model's full name, `@<plugin id>/<model id>`.
@@ -159,6 +159,8 @@ pub(crate) struct ModelEmbedder {
     space: VectorSpace,
     /// Numbers in each vector.
     dimensions: usize,
+    /// Most tokens of one text the model reads, when it lists a limit.
+    max_tokens: Option<u32>,
 }
 
 impl ModelEmbedder {
@@ -172,7 +174,7 @@ impl ModelEmbedder {
     ///
     /// The embedder, or `None` when no plugin deployed here serves a text
     /// embedding model (none is installed yet, or the plugin is off).
-    pub(crate) async fn current(router: &Arc<AiRouter>) -> Option<Self> {
+    pub async fn current(router: &Arc<AiRouter>) -> Option<Self> {
         let routed = router.model_for(AiTask::TextEmbeddings).await?;
         let dimensions = routed
             .model
@@ -189,6 +191,7 @@ impl ModelEmbedder {
             },
             name,
             dimensions,
+            max_tokens: routed.model.max_tokens,
         })
     }
 }
@@ -298,6 +301,13 @@ impl ModelEmbedder {
                 self.name
             ))
         })
+    }
+
+    /// Most tokens of one text the model reads, when it lists a limit;
+    /// what follows them in a text takes no part in its vector.
+    #[must_use]
+    pub fn max_tokens(&self) -> Option<u32> {
+        self.max_tokens
     }
 
     /// The space of this model's vectors.

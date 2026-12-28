@@ -8011,6 +8011,7 @@ test_visible_mod! {
     mod scan_state;
     mod series_books;
     mod series_siblings;
+    mod sign_in_throttle;
     mod storage_scan;
     mod store_entities;
     mod stats_request;
@@ -8092,7 +8093,7 @@ pub use follow_request::{
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
-pub use holdings::{HoldingSelection, NodeHoldingSelection};
+pub use holdings::{HoldingSelection, NodeHoldingSelection, ScanReporter};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
@@ -8132,8 +8133,8 @@ pub use taste_request::{
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{
-    NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
+    section_target, NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE,
+    VECTOR_KIND_SECTION, VECTOR_KIND_TEXT, VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use work_passages::{
     passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,

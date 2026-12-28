@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import base64
 import dataclasses
+import email.message
 import hashlib
 import http.client
 import json
@@ -87,6 +88,9 @@ OCI_MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
 OCI_EMPTY_TYPE = "application/vnd.oci.empty.v1+json"
 OCI_ARTIFACT_TYPE = "application/vnd.bookclerk.model-pack.v1"
 OCI_FILE_TYPE = "application/vnd.bookclerk.model-pack.file.v1"
+#: OCI media types of the artifact that holds a model's own source files.
+OCI_SOURCE_ARTIFACT_TYPE = "application/vnd.bookclerk.model-source.v1"
+OCI_SOURCE_FILE_TYPE = "application/vnd.bookclerk.model-source.file.v1"
 #: The empty JSON object every artifact manifest names as its config.
 OCI_EMPTY_BLOB = b"{}"
 
@@ -138,22 +142,41 @@ class FilePin:
 class SourcePin:
     """Where one upstream file comes from.
 
+    A file comes from one of two places: a Hugging Face repository at one
+    commit, or an OCI registry repository as the blob with the pinned digest.
+
     Attributes:
-        repository: Hugging Face repository, `owner/name`.
-        revision: Full commit of that repository, 40 hexadecimal characters.
-        path: The file's path in the repository.
+        repository: Hugging Face repository, `owner/name`; empty for a
+            registry blob.
+        revision: Full commit of that repository, 40 hexadecimal characters;
+            empty for a registry blob.
+        path: The file's path in the repository, or the name a registry
+            blob is given in the work directory.
         pin: The file's size and digest.
+        registry: `host/path` of the OCI repository that holds the file as
+            a blob; empty for a Hugging Face file.
     """
 
     repository: str
     revision: str
     path: str
     pin: FilePin
+    registry: str = ""
 
     @property
     def url(self) -> str:
         """The download address of this exact revision of the file."""
+        if self.registry:
+            host, _, repository = self.registry.partition("/")
+            return f"https://{host}/v2/{repository}/blobs/sha256:{self.pin.sha256}"
         return f"https://huggingface.co/{self.repository}/resolve/{self.revision}/{urllib.parse.quote(self.path)}"
+
+    @property
+    def page(self) -> str:
+        """Where a person finds the file: what a pack says it was built from."""
+        if self.registry:
+            return f"{self.registry}@sha256:{self.pin.sha256}"
+        return f"https://huggingface.co/{self.repository}/tree/{self.revision}"
 
     @property
     def local_name(self) -> str:
@@ -227,7 +250,7 @@ class ModelSpec:
 
 def _sources_digest(sources: Sequence[SourcePin]) -> str:
     """A SHA-256 over upstream files' addresses and pins, in order."""
-    listed = [[pin.repository, pin.revision, pin.path, pin.pin.bytes, pin.pin.sha256] for pin in sources]
+    listed = [[pin.registry or pin.repository, pin.revision, pin.path, pin.pin.bytes, pin.pin.sha256] for pin in sources]
     return hashlib.sha256(json.dumps(listed, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -318,6 +341,10 @@ class Pins:
     models: dict[str, AnySpec]
 
 
+#: An OCI repository as `host/path`, in lowercase.
+_REGISTRY_REFERENCE = re.compile(r"[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+")
+
+
 def _is_hex(value: object, length: int) -> bool:
     """Whether `value` is `length` lowercase hexadecimal characters."""
     return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value)
@@ -336,22 +363,36 @@ def _source(raw: dict[str, Any], where: str) -> SourcePin:
         raw: The JSON object.
         where: Path of the object in the file, for error messages.
 
+    An entry with `registry` names a blob of an OCI repository and must not
+    also name a Hugging Face `repository` or `revision`; any other entry is
+    a Hugging Face file.
+
     Raises:
         PackError: A field is missing or malformed.
     """
     repository, revision, path = raw.get("repository"), raw.get("revision"), raw.get("path")
     size, digest = raw.get("bytes"), raw.get("sha256")
-    if not isinstance(repository, str) or repository.count("/") != 1 or ".." in repository:
-        raise PackError(f"{where}.repository must be `owner/name`")
-    if not _is_hex(revision, 40):
-        raise PackError(f"{where}.revision must be a full commit id")
+    registry = raw.get("registry")
+    if registry is not None:
+        if not isinstance(registry, str) or not _REGISTRY_REFERENCE.fullmatch(registry) or ".." in registry:
+            raise PackError(f"{where}.registry must be `host/path` in lowercase")
+        if repository is not None or revision is not None:
+            raise PackError(f"{where} names a registry, so it has no repository or revision")
+    else:
+        if not isinstance(repository, str) or repository.count("/") != 1 or ".." in repository:
+            raise PackError(f"{where}.repository must be `owner/name`")
+        if not _is_hex(revision, 40):
+            raise PackError(f"{where}.revision must be a full commit id")
     if not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/"):
         raise PackError(f"{where}.path must be a relative path")
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         raise PackError(f"{where}.bytes must be a positive integer")
     if not _is_hex(digest, 64):
         raise PackError(f"{where}.sha256 must be 64 lowercase hexadecimal characters")
-    assert isinstance(revision, str) and isinstance(digest, str)
+    assert isinstance(digest, str)
+    if isinstance(registry, str):
+        return SourcePin("", "", path, FilePin(size, digest), registry)
+    assert isinstance(repository, str) and isinstance(revision, str)
     return SourcePin(repository, revision, path, FilePin(size, digest))
 
 
@@ -722,7 +763,12 @@ def fetch(
     if target.is_file() and sha256_file(target) == pin.pin:
         return target
     directory.mkdir(parents=True, exist_ok=True)
-    open_url = opener or (lambda url: urllib.request.urlopen(url, timeout=120))  # noqa: S310 - https only, pinned digest
+    if opener is not None:
+        open_url = opener
+    elif pin.registry:
+        open_url = lambda _url: open_registry_blob(pin)  # noqa: E731
+    else:
+        open_url = lambda url: urllib.request.urlopen(url, timeout=120)  # noqa: E731, S310 - https only, pinned digest
     waits = list(backoff)
     while True:
         try:
@@ -879,7 +925,7 @@ def oci_manifest(spec: AnySpec, source: str, files: Sequence[tuple[str, FilePin]
     Returns:
         The manifest's bytes.
     """
-    upstream = f"https://huggingface.co/{spec.upstream.repository}/tree/{spec.upstream.revision}"
+    upstream = spec.upstream.page
     document = {
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_TYPE,
@@ -1883,6 +1929,88 @@ def _urllib_transport(request: urllib.request.Request) -> tuple[int, dict[str, s
         return error.code, {k.lower(): v for k, v in error.headers.items()}, error.read(MAX_REPLY_BYTES + 1)
 
 
+#: An address a registry may send a blob request on to: https, a lowercase
+#: host with an optional port, and URL characters only.
+_BLOB_REDIRECT = re.compile(r"https://[a-z0-9][a-z0-9.-]{0,252}(:[0-9]{1,5})?/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,4095}\Z")
+#: The statuses a registry answers a blob request with to send it on.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def blob_redirect(location: str) -> str:
+    """Checks the address a registry sends a blob request on to.
+
+    A registry answers a blob request with where the bytes are stored. The
+    address comes from the network and is opened next, without the bearer
+    token, so it must be an https address made of URL characters.
+
+    Args:
+        location: The `Location` header of the registry's reply.
+
+    Returns:
+        The address, unchanged.
+
+    Raises:
+        PackError: The location is not https, names no lowercase host, or
+            holds a character that does not belong in an address.
+    """
+    if not _BLOB_REDIRECT.match(location):
+        raise PackError("the registry sent a blob address this client will not use")
+    return location
+
+
+def _open_unredirected(request: urllib.request.Request) -> BinaryIO:
+    """Opens a request with `urllib`, raising a redirect as its `HTTPError`."""
+    reply: BinaryIO = urllib.request.build_opener(_NoRedirect).open(request, timeout=120)
+    return reply
+
+
+def open_registry_blob(
+    pin: SourcePin,
+    transport: Transport | None = None,
+    send: Callable[[urllib.request.Request], BinaryIO] | None = None,
+    open_url: Callable[[str], BinaryIO] | None = None,
+) -> BinaryIO:
+    """Opens a pinned blob of a public OCI repository for reading.
+
+    The registry is asked for an anonymous pull token, then for the blob
+    named by the pin's digest. When it answers with a redirect, the address
+    it names is opened without the token, which is never sent to another
+    host. Nothing here trusts the bytes: `fetch` measures them against the
+    pin.
+
+    Args:
+        pin: A source pin with a `registry`.
+        transport: Sends the token request; `urllib` when omitted.
+        send: Opens the blob request without following a redirect, raising
+            it as `urllib.error.HTTPError`; `urllib` when omitted.
+        open_url: Opens the address a redirect names; `urllib` when omitted.
+
+    Returns:
+        The blob, open for reading.
+
+    Raises:
+        PackError: The token reply or the redirect is not usable.
+        urllib.error.HTTPError: The registry refused the token or the blob.
+        OSError: The connection failed.
+    """
+    host, _, repository = pin.registry.partition("/")
+    scope = urllib.parse.quote(f"repository:{repository}:pull", safe=":,/")
+    token_url = f"https://{host}/token?service={host}&scope={scope}"
+    status, _, body = (transport or _urllib_transport)(urllib.request.Request(token_url))  # noqa: S310 - https only
+    if status != 200:
+        raise urllib.error.HTTPError(token_url, status, "the registry refused a pull token", email.message.Message(), None)
+    request = urllib.request.Request(pin.url, headers={"Authorization": f"Bearer {parse_token_reply(body)}"})  # noqa: S310 - https only
+    try:
+        return (send or _open_unredirected)(request)
+    except urllib.error.HTTPError as error:
+        if error.code not in _REDIRECT_STATUSES:
+            raise
+        location = error.headers.get("Location") or ""
+        error.close()
+    follow = open_url or (lambda url: urllib.request.urlopen(url, timeout=120))  # noqa: S310 - https only, checked above
+    return follow(blob_redirect(location))
+
+
 class Registry:
     """A client for the few OCI distribution calls a publish needs.
 
@@ -1905,7 +2033,7 @@ class Registry:
             PackError: The reference is not `host/path` in lowercase.
         """
         host, _, repository = reference.partition("/")
-        if not re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+", reference):
+        if not _REGISTRY_REFERENCE.fullmatch(reference):
             raise PackError("a registry reference is `host/path` in lowercase")
         self.host = host
         self.repository = repository
@@ -2016,6 +2144,83 @@ def publish(spec: AnySpec, built: Built, registry: Registry) -> dict[str, Any]:
     return {"name": f"{registry.host}/{registry.repository}", "digest": digest, "tag": tag, "uploaded": uploaded}
 
 
+def source_manifest(spec: AnySpec, source: str, pins: Sequence[SourcePin]) -> bytes:
+    """Writes the OCI manifest of the source files one registry repository holds.
+
+    A registry keeps a blob only while a manifest names it, so the files a
+    pack is built from are stored as an artifact of their own: one layer per
+    file, named by its `org.opencontainers.image.title` annotation. It
+    carries no time stamp, so the same files always have the same digest.
+
+    Args:
+        spec: The model the files belong to.
+        source: Repository the model's packs are built in.
+        pins: The files, in layer order.
+
+    Returns:
+        The manifest's bytes.
+    """
+    document = {
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST_TYPE,
+        "artifactType": OCI_SOURCE_ARTIFACT_TYPE,
+        "config": oci_descriptor(OCI_EMPTY_TYPE, sha256_bytes(OCI_EMPTY_BLOB)),
+        "layers": [oci_descriptor(OCI_SOURCE_FILE_TYPE, pin.pin, pin.local_name) for pin in pins],
+        "annotations": {
+            "org.opencontainers.image.title": f"{spec.model_id} source",
+            "org.opencontainers.image.source": source,
+            "org.opencontainers.image.licenses": spec.license,
+            "org.opencontainers.image.description": f"Files the Bookclerk model pack {spec.model_id} is built from",
+        },
+    }
+    return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def publish_sources(spec: AnySpec, source: str, work: Path, connect: Callable[[str], Registry]) -> list[dict[str, Any]]:
+    """Pushes a model's registry-pinned source files to their repositories.
+
+    Each file is measured against its pin first, so what `fetch` later
+    downloads by digest is what was pushed. Files pinned to a Hugging Face
+    revision are not sent anywhere.
+
+    Args:
+        spec: The model.
+        source: Repository the model's packs are built in.
+        work: Directory holding the files under their pinned names.
+        connect: Opens the client for a `host/path` repository.
+
+    Returns:
+        For each repository, its name, the artifact's digest and tag, and
+        how many blobs were sent.
+
+    Raises:
+        PackError: The model has no registry-pinned file, a file is missing
+            or is not the pinned one, or a registry refused an upload.
+    """
+    by_repository: dict[str, list[SourcePin]] = {}
+    for pin in spec.sources():
+        if pin.registry:
+            by_repository.setdefault(pin.registry, []).append(pin)
+    if not by_repository:
+        raise PackError(f"{spec.model_id} has no source file pinned to a registry")
+    for pins in by_repository.values():
+        for pin in pins:
+            path = work / pin.local_name
+            if not path.is_file() or sha256_file(path) != pin.pin:
+                raise PackError(f"{path} is missing or does not match its pin")
+    results = []
+    for reference, pins in by_repository.items():
+        registry = connect(reference)
+        uploaded = int(registry.push_blob(sha256_bytes(OCI_EMPTY_BLOB), OCI_EMPTY_BLOB))
+        for pin in pins:
+            uploaded += int(registry.push_blob(pin.pin, work / pin.local_name))
+        manifest = source_manifest(spec, source, pins)
+        tag = f"sha256-{sha256_bytes(manifest).sha256[:12]}"
+        digest = registry.push_manifest(manifest, tag)
+        results.append({"name": reference, "digest": digest, "tag": tag, "uploaded": uploaded})
+    return results
+
+
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
@@ -2025,6 +2230,22 @@ def _write_output(values: dict[str, Any]) -> None:
     """Prints `key=value` lines, the form a workflow appends to its outputs."""
     for key, value in values.items():
         print(f"{key}={value}")
+
+
+def _registry_account() -> tuple[str, str]:
+    """Reads the account a push signs in with from the environment.
+
+    Returns:
+        The user name and its token. The token is never printed.
+
+    Raises:
+        PackError: Either variable is unset or empty.
+    """
+    password = os.environ.get("REGISTRY_PASSWORD", "")
+    username = os.environ.get("REGISTRY_USERNAME", "")
+    if not password or not username:
+        raise PackError("publish reads REGISTRY_USERNAME and REGISTRY_PASSWORD from the environment")
+    return username, password
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2037,7 +2258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         The process exit status.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("command", choices=["fetch", "sources-digest", "kind", "build", "check", "pin", "publish", "list"])
+    parser.add_argument("command", choices=["fetch", "sources-digest", "kind", "build", "check", "pin", "publish", "publish-sources", "list"])
     parser.add_argument("--model", help="model id from models.json")
     parser.add_argument("--work", type=Path, default=Path("target/model-packs/work"), help="directory for upstream files")
     parser.add_argument("--out", type=Path, default=Path("target/model-packs/out"), help="directory for built packs")
@@ -2090,15 +2311,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PackError("the build is not the pinned one: " + "; ".join(problems))
             else:
                 print(f"{spec.model_id} matches its pins")
+        elif args.command == "publish-sources":
+            username, password = _registry_account()
+            for result in publish_sources(spec, pins.source, work, lambda reference: Registry(reference, username, password)):
+                _write_output(result)
         else:
             built = read_built(spec, args.out)
             problems = pin_report(spec, built)
             if problems:
                 raise PackError("refusing to publish a build that is not the pinned one: " + "; ".join(problems))
-            password = os.environ.get("REGISTRY_PASSWORD", "")
-            username = os.environ.get("REGISTRY_USERNAME", "")
-            if not password or not username:
-                raise PackError("publish reads REGISTRY_USERNAME and REGISTRY_PASSWORD from the environment")
+            username, password = _registry_account()
             reference = f"{args.registry or pins.registry}/{spec.model_id}"
             _write_output(publish(spec, built, Registry(reference, username, password)))
     except PackError as error:

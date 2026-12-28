@@ -23,18 +23,13 @@ const ECDH = { name: "ECDH", namedCurve: "P-384" } as const;
 /** Bytes of an AES-GCM nonce. */
 const NONCE_BYTES = 12;
 
-/** What a pickup delivers, before sealing. */
-export type PickupMessage =
-  | {
-      /** The person approved. */
-      readonly code: string;
-      /** The issuer Hardcover named. */
-      readonly iss: string;
-    }
-  | {
-      /** The OAuth error Hardcover returned. */
-      readonly error: string;
-    };
+/** What a pickup delivers, before sealing: an approved sign-in. */
+export interface PickupMessage {
+  /** The authorization code. */
+  readonly code: string;
+  /** The issuer Hardcover named. */
+  readonly iss: string;
+}
 
 /**
  * Derives the AES-GCM key both sides compute.

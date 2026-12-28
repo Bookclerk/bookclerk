@@ -203,6 +203,30 @@ pub async fn accept_scan_rows(
     let pass_id = handed_pass_id(job_id, generation);
     let mut listed: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
+    // A Member's branch may rewrite the listing behind a holding the library
+    // confirmed, so those holdings stop counting before the first row is
+    // written: a batch that ends early leaves none of them confirmed.
+    if scan_reporter(store, node_id).await? == crate::ScanReporter::MemberBranch {
+        let mut named: std::collections::BTreeMap<&str, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for title in &books {
+            named
+                .entry(&title.book.account_id)
+                .or_default()
+                .push(title.book.product_id.clone());
+        }
+        for (account_id, product_ids) in named {
+            store
+                .mark_holdings_seen(
+                    plugin_key,
+                    account_id,
+                    &pass_id,
+                    &product_ids,
+                    crate::ScanReporter::MemberBranch,
+                )
+                .await?;
+        }
+    }
     let mut upserted = 0u64;
     for title in books {
         let book = &title.book;
@@ -247,14 +271,31 @@ pub async fn accept_scan_rows(
                 .push(sighting.product_id);
         }
     }
+    let reporter = scan_reporter(store, node_id).await?;
     // Every listed product counts as still held by this pass, so a complete
     // full pass's end leaves it in place.
     for (account_id, product_ids) in listed {
         store
-            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids)
+            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids, reporter)
             .await?;
     }
     Ok(ScanAccept::Accepted { upserted })
+}
+
+/// Whose word the node's scan rows are. A branch trusted only with its
+/// owner's work reports that patron's own word for what they own, which never
+/// opens a book their reading limit hides.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+async fn scan_reporter(store: &LibraryStore, node_id: &str) -> Result<crate::ScanReporter> {
+    Ok(match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => crate::ScanReporter::Library,
+        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
+            crate::ScanReporter::MemberBranch
+        }
+    })
 }
 
 /// Checks that the node may report on `account_id` of the scan job at
@@ -442,6 +483,8 @@ pub async fn accept_scan_pass_end(
 /// The sync token the owner hands with a Host scan of one account: the
 /// stored token while the account's last complete pass is recent enough to
 /// build on, otherwise empty (a full pass), as a local pass would start.
+/// Also empty when the account must be read whole
+/// ([`LibraryStore::account_needs_full_scan`]).
 ///
 /// # Errors
 ///
@@ -451,6 +494,12 @@ pub async fn handed_sync_token(
     plugin_key: &str,
     account_id: &str,
 ) -> Result<String> {
+    if store
+        .account_needs_full_scan(plugin_key, account_id)
+        .await?
+    {
+        return Ok(String::new());
+    }
     // A pass the owner stopped part way is not resumed on a Host: the
     // token is the last finished pass's, the one a fresh pass would send.
     let now = chrono::Utc::now();

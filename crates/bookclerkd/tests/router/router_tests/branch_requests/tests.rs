@@ -61,6 +61,7 @@ pub(crate) async fn add_branch(store: &bookclerk_library::LibraryStore, owner: i
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())

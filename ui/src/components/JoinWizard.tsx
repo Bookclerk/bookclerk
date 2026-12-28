@@ -228,6 +228,15 @@ export function JoinWizard({ defaultBranchName, onJoined, onCancel }: JoinWizard
                   </label>
                 </div>
               ) : null}
+              <div className="space-y-2">
+                <p className="text-sm text-ink/70">
+                  The library&apos;s own key, also on its <strong>Settings → Branches</strong> page.
+                  Compare them if a tunnel or proxy sits in front of the library:
+                </p>
+                <p className="break-all rounded bg-card px-3 py-2 font-mono text-xs text-ink">
+                  {fingerprintGroups(library.library_key).join(" ")}
+                </p>
+              </div>
               <div className="space-y-1">
                 <label className="block text-sm font-medium text-ink" htmlFor="join-branch-name">
                   Name this branch

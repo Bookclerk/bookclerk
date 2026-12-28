@@ -15,7 +15,9 @@
 //!   carry;
 //! - [`check`] says when a stretch's text looks wrong and should be made
 //!   again;
-//! - [`mod@file`] is the transcript as it is stored beside the audio.
+//! - [`mod@file`] is the transcript as it is stored beside the audio;
+//! - [`passages`] says which windows of a stored transcript a
+//!   text-embedding model reads, and makes one vector of several.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.
@@ -25,6 +27,7 @@ pub mod check;
 pub mod cut;
 pub mod file;
 pub mod hints;
+pub mod passages;
 pub mod plan;
 
 /// Samples a second of the audio a speech model takes, one channel.

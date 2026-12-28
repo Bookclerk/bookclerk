@@ -18,6 +18,7 @@ use crate::atomic_ops::DbAtomicResult;
 use serde_json::json;
 
 use super::{AtomicSelection, CompiledAtomic};
+use crate::entities::sign_in_counts;
 use crate::store_support::{bump, bump_if_any, bump_if_stamped, LiveTopic};
 
 /// One statement in a planned batch (SQL, binds, and structural kind).
@@ -1710,8 +1711,12 @@ pub fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan
     }
 }
 
-/// Plans a password-hash write that bumps `security_version` and clears elevated sessions.
+/// Plans a password-hash write that bumps `security_version`, clears elevated sessions, and
+/// ends the account's sign-in lockouts and OpenID grants.
 fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &str) -> AtomicPlan {
+    let account = sign_in_counts::user_account(user_id);
+    let [forget_counts, forget_clients] =
+        sign_in_counts::FORGET_ACCOUNT_SQL.map(|forget| sql(forget, vec![j_str(&account)]));
     AtomicPlan {
         locks: Vec::new(),
         statements: vec![
@@ -1736,6 +1741,8 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
                 "DELETE FROM operator_sessions WHERE elevated_from_user_id = ?",
                 vec![j_i64(user_id)],
             ),
+            forget_counts,
+            forget_clients,
             sql(
                 "SELECT id, role, status, display_name, login_name, email, password_hash, \
                         security_version, created_at, updated_at, last_seen_at, avatar_source \
@@ -1757,7 +1764,7 @@ fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &
             ),
         ],
         outcome_index: 0,
-        payload_index: Some(3),
+        payload_index: Some(5),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
