@@ -1067,6 +1067,22 @@ pub fn normalize_own_user_agent_host(host: &str) -> Option<String> {
     normalize_tcp_host(host).filter(|pattern| !pattern.contains(','))
 }
 
+/// Normalizes a `[capabilities.media_hosts]` host: the same grammar as
+/// [`normalize_own_user_agent_host`], so an exact host or `*.` wildcard, never
+/// `*`.
+///
+/// # Arguments
+///
+/// * `host` - Author-supplied `capabilities.media_hosts` host.
+///
+/// # Returns
+///
+/// The normalized pattern, or `None` when it is invalid or `*`.
+#[must_use]
+pub fn normalize_media_host(host: &str) -> Option<String> {
+    normalize_own_user_agent_host(host)
+}
+
 /// True when an IDNA-normalized request host is covered by an allowlist pattern.
 ///
 /// Both sides are IDNA-normalized first; invalid hosts or patterns never

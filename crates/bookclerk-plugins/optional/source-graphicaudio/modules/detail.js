@@ -491,6 +491,23 @@ export function parseProductDetail(html) {
     const sampleRaw = page.attr(".product-media-player audio", "src");
     const sample = sampleRaw === undefined ? undefined : sampleUrl(sampleRaw);
     if (sample !== undefined)
-        hit.sampleUrl = sample;
+        hit.sampleUrl = bucketAddress(sample);
     return hit;
+}
+/** The store's sample bucket, as its pages link it: a path on the shared S3 host. */
+const SAMPLES_ON_SHARED_HOST = "https://s3.amazonaws.com/graphicaudiosamples/";
+/** The same bucket under its own host, the one `[capabilities.media_hosts]` lists. */
+const SAMPLES_ON_OWN_HOST = "https://graphicaudiosamples.s3.amazonaws.com/";
+/**
+ * A sample's address under the sample bucket's own host. The shared S3 host
+ * serves everyone's buckets, so the manifest does not ask for it.
+ *
+ * @param url - The sample's address, as {@link sampleUrl} accepts it.
+ * @returns The same file under the bucket's host, or `url` itself when it is
+ *   not in that bucket.
+ */
+function bucketAddress(url) {
+    return url.startsWith(SAMPLES_ON_SHARED_HOST)
+        ? SAMPLES_ON_OWN_HOST + url.slice(SAMPLES_ON_SHARED_HOST.length)
+        : url;
 }

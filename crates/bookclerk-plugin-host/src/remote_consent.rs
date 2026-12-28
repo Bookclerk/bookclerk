@@ -441,6 +441,7 @@ pub fn narrow_remote_grant(requested: &PluginGrant, consent: &PluginGrant) -> Pl
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
+        media_hosts_reason: requested.media_hosts_reason.clone(),
         metrics_blobs: requested.metrics_blobs.clone(),
         // Targets name folders on the owner's computer, not this one: here
         // each path is read where the manifest says.

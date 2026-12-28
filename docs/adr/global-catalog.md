@@ -1086,7 +1086,7 @@ answer to an upload offers the print again and is told `counted`.
 - The answer is `{"answers": [...]}`, one per offer: `send` (upload it
   within the hour), `counted` (the catalog holds that print and now has
   this key as a witness, without an upload), `full` (the file has the
-  prints the catalog keeps), `later` (the key has 400 uploads
+  prints the catalog keeps, and none gives up its place to this key), `later` (the key has 400 uploads
   outstanding) or `refused`.
 
 **Uploads.** `POST /catalog/v1/fingerprints` takes one print as
@@ -1110,6 +1110,28 @@ slots and stop. Both bounds are conditions of the statement that records
 a witness, not only of the answer to the offer, so two uploads that arrive
 together cannot both take the last place. A print is one object however
 many keys or subjects name it.
+
+Four slots that belonged to whoever came first would let four keys made
+for the purpose keep every honest print of a book out. So a key that finds
+a subject full takes the place of one print: the one whose first witness
+registered last, if that was on a later day than the key itself, the
+weights of the print's keys do not yet add up to one, and the print is not
+published. That print's witnesses for the subject are removed in the batch
+that records the new one, and the choice is made again inside that
+statement.
+
+A print whose keys' weights add up to one keeps its place. That covers the
+print of a library at full weight, so an old key cannot clear out what
+established libraries hold, and every print that can vest, so the fold
+never publishes a print whose witnesses were removed while it worked. The
+weights are counted before any cut, which only protects more. A print an
+older key also witnessed keeps its place too.
+
+Holding a place against a library therefore takes keys older than the
+library's or thirty key-days a print, four times; that much is not
+prevented, and it is what vesting a junk print costs as well. A new library
+that loses its place this way is not told; its print counts again when it
+next offers it and finds room.
 
 **Same recording.** When a print arrives, or a print the catalog holds is
 offered for a subject it was not filed under, the Worker compares it with

@@ -1,0 +1,2 @@
+d:*.store.example
+https://img.store.example/a.jpg?w=1

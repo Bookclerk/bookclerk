@@ -36,7 +36,8 @@ const MAX_BOUND = 90;
  *
  * - `send`: upload the print within ASK_SECONDS.
  * - `counted`: the catalog holds this print and has this key as its witness.
- * - `full`: the edition's file has all the prints the catalog keeps.
+ * - `full`: the edition's file has all the prints the catalog keeps, and
+ *   none of them gives up its place to this key.
  * - `later`: this key has too many uploads outstanding.
  */
 export type OfferAnswer = "send" | "counted" | "full" | "later";
@@ -53,6 +54,17 @@ interface WitnessRow {
 
 /** Who has witnessed which print, by subject. */
 type Witnessed = Map<string, Map<string, Set<string>>>;
+
+/**
+ * What decides whether a key may take the place of a print of a subject
+ * that has all the prints it keeps.
+ */
+interface Seats {
+  /** The day each witnessing key registered, and the asking key's. */
+  readonly days: ReadonlyMap<string, number>;
+  /** Published pairs, as `subject\ndigest`: a published print keeps its place. */
+  readonly folded: ReadonlySet<string>;
+}
 
 /**
  * The day a time falls in.
@@ -187,6 +199,93 @@ async function peers(
 }
 
 /**
+ * Reads what decides who may take a place in the subjects that are full.
+ *
+ * @param db - The intake database.
+ * @param known - Who has witnessed which print.
+ * @param keyId - The key that asks for a place.
+ * @returns The keys' registration days and the published pairs of the
+ *   subjects that are full or that the key's own prints can fill before
+ *   the request is answered; empty when there is none.
+ */
+async function seats(db: D1Database, known: Witnessed, keyId: string): Promise<Seats> {
+  const days = new Map<string, number>();
+  const folded = new Set<string>();
+  // Also the subjects this key's own offers can fill within one request.
+  const full = [...known].filter(
+    ([, prints]) => prints.size >= MAX_SUBJECT_PRINTS - MAX_KEY_PRINTS,
+  );
+  if (full.length === 0) return { days, folded };
+  const keys = new Set([keyId]);
+  for (const [, prints] of full)
+    for (const held of prints.values()) for (const k of held) keys.add(k);
+  for (const run of runs([...keys])) {
+    const { results } = await db
+      .prepare(
+        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; registered_day: number }>();
+    for (const row of results) days.set(row.key_id, row.registered_day);
+  }
+  for (const run of runs(full.map(([subject]) => subject))) {
+    const { results } = await db
+      .prepare(
+        `SELECT subject, digest FROM fingerprint_folded WHERE subject IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ subject: string; digest: string }>();
+    for (const row of results) folded.add(`${row.subject}\n${row.digest}`);
+  }
+  return { days, folded };
+}
+
+/**
+ * The print of a full subject that gives up its place to a key: the one
+ * whose first witness registered last, when that is after the key did, the
+ * weights of the print's keys do not yet add up to one, and the print is
+ * not published. Places would otherwise belong to whoever came first, and
+ * a few keys made for the purpose could keep every honest print of an
+ * edition out; an older key costs its holder the wait.
+ *
+ * A print whose keys' weights add up to one keeps its place: a library at
+ * full weight never loses one, so no old key can clear out what established
+ * libraries hold, and neither does a print that can vest, so the fold never
+ * publishes a print whose witnesses were removed while it worked. The
+ * weights are counted before any cut (keyTrust), which only protects more.
+ *
+ * @param subject - The subject.
+ * @param prints - Its prints and their keys.
+ * @param keyId - The key that asks for a place.
+ * @param held - Registration days and published pairs.
+ * @param today - The current day.
+ * @returns The digest of the print that goes, or undefined when none does.
+ */
+function displaced(
+  subject: string,
+  prints: ReadonlyMap<string, ReadonlySet<string>>,
+  keyId: string,
+  held: Seats,
+  today: number,
+): string | undefined {
+  const own = held.days.get(keyId);
+  if (own === undefined) return undefined;
+  let last: { digest: string; day: number } | undefined;
+  for (const [digest, keys] of prints) {
+    if (held.folded.has(`${subject}\n${digest}`)) continue;
+    // A key whose day is not known counts as the oldest there is.
+    const days = [...keys].map((k) => held.days.get(k) ?? 0);
+    const day = Math.min(...days);
+    // Whole days of the ramp, so this and the statement's sum agree exactly.
+    const grown = days.reduce((sum, d) => sum + Math.min(RAMP_DAYS, Math.max(0, today - d)), 0);
+    if (day <= own || grown >= RAMP_DAYS) continue;
+    if (last === undefined || day > last.day || (day === last.day && digest < last.digest))
+      last = { digest, day };
+  }
+  return last?.digest;
+}
+
+/**
  * Adds one witness to what is known.
  *
  * @param known - Who has witnessed which print, changed in place.
@@ -204,23 +303,30 @@ function note(known: Witnessed, subject: string, digest: string, keyId: string):
 
 /**
  * The subjects a key may still witness a print for: those where it has
- * not already, and where the print is known or neither the subject nor the
- * key has reached its number of different prints.
+ * not already, and where the print is known, or the key has not reached
+ * its number of different prints and the subject has not reached its own
+ * or holds a print that gives up its place to the key (displaced).
  *
  * @param known - Who has witnessed which print.
  * @param keyId - The key.
  * @param digest - The print's digest.
  * @param subjects - The subjects asked about.
- * @returns `open`, the subjects it may witness, and `mine`, how many of
- *   the subjects it already has.
+ * @param held - What decides who may take a place in a full subject.
+ * @param today - The current day.
+ * @returns `open`, the subjects it may witness; `mine`, how many of the
+ *   subjects it already has; and `gone`, by subject, the print that gives
+ *   up its place.
  */
 function openSubjects(
   known: Witnessed,
   keyId: string,
   digest: string,
   subjects: readonly string[],
-): { open: string[]; mine: number } {
+  held: Seats,
+  today: number,
+): { open: string[]; mine: number; gone: Map<string, string> } {
   const open: string[] = [];
+  const gone = new Map<string, string>();
   let mine = 0;
   for (const subject of subjects) {
     const prints = known.get(subject) ?? new Map<string, Set<string>>();
@@ -231,8 +337,57 @@ function openSubjects(
     const own = [...prints.values()].filter((keys) => keys.has(keyId)).length;
     if (own >= MAX_KEY_PRINTS) continue;
     if (prints.has(digest) || prints.size < MAX_SUBJECT_PRINTS) open.push(subject);
+    else {
+      const goes = displaced(subject, prints, keyId, held, today);
+      if (goes === undefined) continue;
+      open.push(subject);
+      gone.set(subject, goes);
+    }
   }
-  return { open, mine };
+  return { open, mine, gone };
+}
+
+/**
+ * A statement that makes room in a full subject for a print of an older
+ * key, run before the witness statement in the same batch: it removes the
+ * witnesses of the one print that gives up its place (see displaced), and
+ * nothing when the subject has room, holds the print already, or the key
+ * has reached its own number of prints there. The choice is made again
+ * here, inside the write, as the caps are.
+ *
+ * @param db - The intake database.
+ * @param subject - The subject.
+ * @param digest - The print that asks for a place.
+ * @param keyId - Its witnessing key.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @returns The bound statement.
+ */
+function roomStatement(
+  db: D1Database,
+  subject: string,
+  digest: string,
+  keyId: string,
+  now: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `DELETE FROM fingerprint_witnesses WHERE subject = ?1 AND digest = (
+         SELECT w.digest FROM fingerprint_witnesses w
+           LEFT JOIN contributor_keys k ON k.key_id = w.key_id
+          WHERE w.subject = ?1
+            AND NOT EXISTS (SELECT 1 FROM fingerprint_folded f
+                             WHERE f.subject = ?1 AND f.digest = w.digest)
+          GROUP BY w.digest
+         HAVING MIN(COALESCE(k.registered_day, 0)) >
+                (SELECT registered_day FROM contributor_keys WHERE key_id = ?3)
+            AND SUM(MIN(?7, MAX(0, ?6 - COALESCE(k.registered_day, 0)))) < ?7
+          ORDER BY MIN(COALESCE(k.registered_day, 0)) DESC, w.digest LIMIT 1)
+         AND NOT EXISTS (SELECT 1 FROM fingerprint_witnesses WHERE subject = ?1 AND digest = ?2)
+         AND (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses WHERE subject = ?1) >= ?4
+         AND (SELECT COUNT(DISTINCT digest) FROM fingerprint_witnesses
+               WHERE subject = ?1 AND key_id = ?3) < ?5`,
+    )
+    .bind(subject, digest, keyId, MAX_SUBJECT_PRINTS, MAX_KEY_PRINTS, dayOf(now), RAMP_DAYS);
 }
 
 /**
@@ -341,6 +496,7 @@ export async function answerOffers(
     for (const row of results) held.set(row.digest, row.hashes);
   }
   const known = await witnessed(db, offers.flatMap(offerSubjects));
+  const places = await seats(db, known, keyId);
 
   const writes: D1PreparedStatement[] = [];
   // Held prints this key offered, each with the subjects it was offered
@@ -355,7 +511,14 @@ export async function answerOffers(
   const joining = new Map<number, string[]>();
   const answers = offers.map((offer, index): OfferAnswer => {
     const subjects = offerSubjects(offer);
-    const { open, mine } = openSubjects(known, keyId, offer.digest, subjects);
+    const { open, mine, gone } = openSubjects(
+      known,
+      keyId,
+      offer.digest,
+      subjects,
+      places,
+      dayOf(now),
+    );
     if (held.has(offer.digest) && (open.length > 0 || mine > 0)) {
       const into = joined.get(offer.digest);
       if (into === undefined) joined.set(offer.digest, [...subjects]);
@@ -370,6 +533,11 @@ export async function answerOffers(
     }
     if (held.has(offer.digest)) {
       for (const subject of open) {
+        const goes = gone.get(subject);
+        if (goes !== undefined) {
+          known.get(subject)?.delete(goes);
+          writes.push(roomStatement(db, subject, offer.digest, keyId, now));
+        }
         note(known, subject, offer.digest, keyId);
         writes.push(
           witnessStatement(db, subject, offer.digest, keyId, offer.durationMs, now),
@@ -500,7 +668,14 @@ export async function takePrint(
       .all<{ subject: string }>()
   ).results.map((row) => row.subject);
   const known = await witnessed(db, subjects);
-  const { open } = openSubjects(known, keyId, digest, subjects);
+  const { open, gone } = openSubjects(
+    known,
+    keyId,
+    digest,
+    subjects,
+    await seats(db, known, keyId),
+    dayOf(now),
+  );
 
   const stored = await db
     .prepare("SELECT 1 AS held FROM fingerprint_prints WHERE digest = ?")
@@ -517,6 +692,7 @@ export async function takePrint(
         )
         .bind(digest, hashes.length, dayOf(now)),
       ...open.flatMap((subject) => [
+        ...(gone.has(subject) ? [roomStatement(db, subject, digest, keyId, now)] : []),
         witnessStatement(db, subject, digest, keyId, ask.duration_ms, now),
         queueStatement(db, subject, now),
       ]),

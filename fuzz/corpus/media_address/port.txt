@@ -1,0 +1,2 @@
+d:*
+https://img.example:8443/a

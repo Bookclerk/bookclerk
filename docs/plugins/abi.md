@@ -2359,7 +2359,8 @@ Each `WantedTitle` has:
   The host remembers which wish it stands for. It must be the `storeRef`
   that `readPersonalState` answers for the same title.
 - `title`, `authors` (names, first author first) and an optional `https`
-  `coverUrl`.
+  `coverUrl`, on
+  [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
 - `identifiers`: those of the work and of its audiobook editions, best
   first. A wish names the first ISBN and the first ASIN.
 - `otherIdentifiers`: those of its print and ebook editions, which the
@@ -2444,8 +2445,8 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
-| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
-| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
+| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` or not on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
+| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)). It must be on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
 
 Every record names all three kinds. Each kind enum starts with
 `unspecified`, which is what a record that forgets the field sends, and
@@ -2663,7 +2664,9 @@ a rule:
   language that was asked, with the same language, control character and
   licence rules as a passage;
 - a picture is `{ imageUrl, sourceName, sourceUrl?, credit?, licence? }`:
-  an `https://` address the host downloads through the media downloader.
+  an `https://` address the host downloads through the media downloader,
+  on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
+  The host leaves out a picture on any other.
   `credit` names who made it, and `licence` is a short name such as
   `CC BY 2.0`, not an SPDX identifier;
 - `sourceName` and a picture's `licence` are at most
@@ -4523,10 +4526,10 @@ again when it wakes.
   use.
 - A `stream_copy` job's statements also stop at the job's cancel and
   deadline. In every other call they stop when the guest does.
-- Two starts have no database of their own, because the library that owns it
-  is not at hand or no work is done: a branch running a scan or acquire for
-  another library, and the check of a plugin's settings before they are
-  saved.
+- Three starts carry no database, and one that can't be opened doesn't stop
+  them: a branch running a scan or acquire for another library, the check of
+  a plugin's settings before they are saved, and guided setup
+  (`setup.provision` and `setup.deprovision`).
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.
