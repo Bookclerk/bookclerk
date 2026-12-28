@@ -7,7 +7,7 @@ use bookclerk_plugin_abi::{
 };
 use sea_orm::{ActiveModelTrait as _, ActiveValue::Set, EntityTrait as _};
 
-use crate::entities::{edition_file_fingerprints, edition_files};
+use crate::entities::{edition_file_fingerprints, edition_files, edition_identifiers};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedFile};
 
@@ -203,6 +203,51 @@ async fn a_copy_says_what_it_is_and_nothing_about_where() {
         assert_eq!(file.algorithm, ALGORITHM);
         assert_eq!(file.digest, digest(7));
         assert_eq!((file.hashes, file.duration_ms), (9_000, 1_114_290));
+        // The store gave the ASIN, and nothing says so of an upload.
+        assert_eq!(copy.store_identifiers, copy.identifiers);
+        assert!(upload.store_identifiers.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_copy_tells_what_its_store_gave_from_what_a_lookup_found() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let edition = &editions[0];
+        Recorded {
+            store: Some("audible"),
+            copy: Some(("m4b", "original")),
+            ..Recorded::whole("A/A.m4b", 7)
+        }
+        .of(&store, edition)
+        .await;
+        // An ASIN another marketplace has for a book of the same title, and
+        // an Open Library id: both found by a lookup, not given by the store.
+        for (scheme, value) in [("asin", "B0LOOKUP00"), ("openlibrary_edition", "OL7M")] {
+            edition_identifiers::ActiveModel {
+                edition_id: Set(edition.clone()),
+                scheme: Set(scheme.into()),
+                value: Set(value.into()),
+                marketplace: Set(String::new()),
+                strength: Set("strong".into()),
+                strong_key: Set(Some(format!("test:{scheme}:{value}"))),
+                created_at: Set("2026-12-01T00:00:00Z".into()),
+            }
+            .insert(store.db())
+            .await
+            .unwrap();
+        }
+        let copies = listed(&store, 10).await;
+        let [copy] = copies.as_slice() else {
+            panic!("one copy under {profile:?}: {copies:?}");
+        };
+        assert_eq!(copy.identifiers.len(), 3, "{copy:?}");
+        let given: Vec<&str> = copy
+            .store_identifiers
+            .iter()
+            .map(|id| id.value.as_str())
+            .collect();
+        assert_eq!(given, ["B0PRINT000"], "under {profile:?}");
     }
 }
 

@@ -12239,6 +12239,10 @@ class FingerprintedCopy(TypedDict):
             (`libro`); absent for an upload or when the library does not know. Omitted
             when absent (wire zero value).
         files: Its audio files in playing order, at most `maxFingerprintFiles`.
+        storeIdentifiers: Those of `identifiers` a store that lists the edition can have
+            given, as `EditionListing.identifiers` are; empty when `store` is absent.
+            The rest may come from a lookup that found them by the title, so only these
+            say for certain what the audio is a copy of.
     """
 
     workId: NotRequired[str]
@@ -12246,6 +12250,7 @@ class FingerprintedCopy(TypedDict):
     identifiers: list[Identifier]
     store: NotRequired[str]
     files: list[AudioFingerprint]
+    storeIdentifiers: list[Identifier]
 
 
 class FingerprintPage(TypedDict):

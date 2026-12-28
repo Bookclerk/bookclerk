@@ -8769,6 +8769,12 @@ pub struct FingerprintedCopy {
     /// Its audio files in playing order, at most `maxFingerprintFiles`.
     #[serde(default)]
     pub files: Vec<AudioFingerprint>,
+    /// Those of `identifiers` a store that lists the edition can have given, as
+    /// `EditionListing.identifiers` are; empty when `store` is absent. The rest
+    /// may come from a lookup that found them by the title, so only these say
+    /// for certain what the audio is a copy of.
+    #[serde(default)]
+    pub store_identifiers: Vec<Identifier>,
 }
 
 /// Success payload of `Library.fingerprints`.
@@ -21308,6 +21314,14 @@ pub fn write_fingerprinted_copy(
             write_audio_fingerprint(items.reborrow().get(list_len(i)?), item)?;
         }
     }
+    {
+        let mut items = b
+            .reborrow()
+            .init_store_identifiers(list_len(v.store_identifiers.len())?);
+        for (i, item) in v.store_identifiers.iter().enumerate() {
+            write_identifier(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
     Ok(())
 }
 
@@ -21332,6 +21346,11 @@ pub fn read_fingerprinted_copy(
             .get_files()?
             .iter()
             .map(|item| read_audio_fingerprint(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        store_identifiers: r
+            .get_store_identifiers()?
+            .iter()
+            .map(|item| read_identifier(item))
             .collect::<capnp::Result<Vec<_>>>()?,
     })
 }

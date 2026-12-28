@@ -3258,7 +3258,10 @@ a `patronId` filter is `forbidden`.
 audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
 A copy names its edition with the edition's own identifiers, the `store` it
 was downloaded from (absent for an upload), and its `files` in playing
-order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+order. `storeIdentifiers` are those of the identifiers a store that lists
+the edition can have given, chosen as a listing's are, and are empty for a
+copy without a `store`; the others may come from a lookup by the title.
+Each file has an `algorithm`, a `digest`, a number of `hashes` and a
 `durationMs`. It names no account, patron or path. A page can hold fewer
 copies than asked for while `cursor` says more follow.
 `fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at

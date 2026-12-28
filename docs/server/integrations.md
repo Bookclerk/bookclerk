@@ -532,8 +532,8 @@ Unless you turn it off, the plugin also sends the catalog two things:
   audiobooks**, so that libraries can recognise the same recording under
   different stores and numbers. A fingerprint recognises a recording and
   can't be played. It is sent only for books your library downloaded from a
-  store, with the edition's ISBN, ASIN or Open Library id and the length of
-  each file.
+  store, with the ISBN or ASIN that store gave the edition and the length
+  of each file.
 
 You approve the two apart, and either works without the other.
 

@@ -167,6 +167,65 @@ fn edition_listing(
 }
 
 impl LibraryStore {
+    /// Those of each edition's identifiers a store that lists it can have
+    /// given ([`stated_identifiers`]), over the listings a store account
+    /// holds. An edition no account holds a listing of has none.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_ids` - The editions.
+    /// * `identifiers` - Their identifiers ([`Self::wire_identifiers_of`]).
+    pub(super) async fn stated_identifiers_of(
+        &self,
+        edition_ids: &[String],
+        identifiers: &HashMap<String, Vec<Identifier>>,
+    ) -> Result<HashMap<String, Vec<Identifier>>> {
+        use store_listings::Column as C;
+        let listed =
+            find_chunked_paged::<store_listings::Entity, _>(self, edition_ids, &[C::Id], |part| {
+                store_listings::Entity::find().filter(C::EditionId.is_in(part.iter().cloned()))
+            })
+            .await?;
+        let held: BTreeSet<String> = find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            edition_ids,
+            &[C::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(C::EditionId.is_in(part.iter().cloned()))
+                    .filter(C::Id.in_subquery(held_by_an_account()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|listing| listing.id)
+        .collect();
+        let mut stores: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for listing in &listed {
+            stores
+                .entry(listing.edition_id.as_str())
+                .or_default()
+                .insert(listing.plugin_key.as_str());
+        }
+        let mut stated: HashMap<String, Vec<Identifier>> = HashMap::new();
+        for listing in listed.iter().filter(|listing| held.contains(&listing.id)) {
+            let edition = listing.edition_id.as_str();
+            let shared = stores.get(edition).is_some_and(|stores| stores.len() > 1);
+            let given = stated_identifiers(
+                identifiers.get(edition).cloned().unwrap_or_default(),
+                &listing.product_id,
+                shared,
+            );
+            let of_edition = stated.entry(listing.edition_id.clone()).or_default();
+            for id in given {
+                if !of_edition.contains(&id) {
+                    of_edition.push(id);
+                }
+            }
+        }
+        Ok(stated)
+    }
+
     /// One page of what the stores say about the editions of books the
     /// library's store accounts hold, by listing id.
     ///
