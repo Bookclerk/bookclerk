@@ -80,7 +80,7 @@ Models live in the plugin's data directory, one directory per model id:
 
 ```text
 models/
-  bekko-a8m/
+  bookclerk-a8m-1/
     model.json         the model description
     core.onnx          the cut graph
     tokenizer.spm.fb   the SentencePiece Lite model, whole vocabulary
@@ -254,10 +254,10 @@ scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 cargo build --release -p bookclerk-plugin-ai-embedder --example embed --example tokens
 
 py=target/model-packs/venv/bin/python
-$py scripts/model_packs.py fetch --model bekko-a8m
-$py scripts/model_packs.py build --model bekko-a8m --spm-to-fb target/model-packs/tools/spm_to_fb
-$py scripts/model_packs.py check --model bekko-a8m --examples target/release/examples
-$py scripts/model_packs.py pin --model bekko-a8m
+$py scripts/model_packs.py fetch --model bookclerk-a8m-1
+$py scripts/model_packs.py build --model bookclerk-a8m-1 --spm-to-fb target/model-packs/tools/spm_to_fb
+$py scripts/model_packs.py check --model bookclerk-a8m-1 --examples target/release/examples
+$py scripts/model_packs.py pin --model bookclerk-a8m-1
 ```
 
 `pin --write` records new digests after a deliberate change to a model,
@@ -361,13 +361,13 @@ The plugin package carries its own `models.json`
 ```json
 {
   "registry": "ghcr.io/bookclerk/models",
-  "default": "bekko-a8m",
+  "default": "bookclerk-a8m-1",
   "models": {
-    "bekko-a8m": {
-      "label": "Bekko",
-      "summary": "Fast on any machine: about 25 ms per book description on one core.",
-      "model_json": { "bytes": 6442, "sha256": "4fe507f8…" },
-      "download_bytes": 119884217,
+    "bookclerk-a8m-1": {
+      "label": "Bookclerk 1",
+      "summary": "Trained on book descriptions for Bookclerk. Fast on any machine: about 28 ms per book description on one core.",
+      "model_json": { "bytes": 6449, "sha256": "d5f850b0…" },
+      "download_bytes": 122532666,
       "memory_bytes": 83886080
     }
   }
