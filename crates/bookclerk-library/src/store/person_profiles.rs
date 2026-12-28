@@ -256,8 +256,8 @@ fn existing() -> sea_orm::sea_query::SelectStatement {
 /// `column` names an author, host or narrator of a held work.
 fn of_held_works<C: ColumnTrait>(column: C) -> Condition {
     Condition::any()
-        .add(column.in_subquery(people_of_held(PersonRole::Author, None)))
-        .add(column.in_subquery(people_of_held(PersonRole::Narrator, None)))
+        .add(column.in_subquery(people_of_held(PersonRole::Author, None, None)))
+        .add(column.in_subquery(people_of_held(PersonRole::Narrator, None, None)))
 }
 
 /// `select` with the long text column `prose` cut to its first character,
@@ -480,7 +480,7 @@ impl LibraryStore {
         let held: BTreeSet<String> = find_chunked::<works::Entity, _>(self, &all, |part| {
             works::Entity::find()
                 .filter(works::Column::Id.is_in(part.to_vec()))
-                .filter(works::Column::Id.in_subquery(held_works_in_scope(None)))
+                .filter(works::Column::Id.in_subquery(held_works_in_scope(None, None)))
         })
         .await?
         .into_iter()

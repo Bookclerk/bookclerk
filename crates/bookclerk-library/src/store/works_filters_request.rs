@@ -10,7 +10,7 @@
 
 use std::marker::PhantomData;
 
-use bookclerk_resolve::{MediaKind, WorkKind};
+use bookclerk_resolve::WorkFormat;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -208,10 +208,8 @@ pub struct WorksFilters {
     pub progress: Vec<ListeningStage>,
     /// Furthest acquire states.
     pub status: Vec<AcquireStatus>,
-    /// Media kinds of the work's editions.
-    pub media_kind: Vec<MediaKind>,
-    /// Kinds of work.
-    pub kind: Vec<WorkKind>,
+    /// Formats the library has the work in.
+    pub format: Vec<WorkFormat>,
     /// Least matches with the caller's taste (`match` on the wire); the
     /// lowest named counts ([`Self::match_floor`]).
     pub taste_match: Vec<MatchFloor>,
@@ -242,8 +240,7 @@ impl WorksFilters {
             + self.tag.len()
             + self.progress.len()
             + self.status.len()
-            + self.media_kind.len()
-            + self.kind.len()
+            + self.format.len()
             + self.taste_match.len()
     }
 
@@ -303,11 +300,8 @@ impl WorksFilters {
         if !self.status.is_empty() {
             filters.push(WorkFilter::AnyStatus(self.status.clone()));
         }
-        if !self.media_kind.is_empty() {
-            filters.push(WorkFilter::AnyMedia(self.media_kind.clone()));
-        }
-        if !self.kind.is_empty() {
-            filters.push(WorkFilter::AnyKind(self.kind.clone()));
+        if !self.format.is_empty() {
+            filters.push(WorkFilter::AnyFormat(self.format.clone()));
         }
         filters
     }
@@ -345,10 +339,8 @@ struct FiltersFields {
     progress: Vec<String>,
     /// See [`WorksFilters::status`].
     status: Vec<String>,
-    /// See [`WorksFilters::media_kind`].
-    media_kind: Vec<String>,
-    /// See [`WorksFilters::kind`].
-    kind: Vec<String>,
+    /// See [`WorksFilters::format`].
+    format: Vec<String>,
     /// See [`WorksFilters::taste_match`].
     #[serde(rename = "match")]
     taste_match: Vec<String>,
@@ -439,8 +431,8 @@ fn names<T: PartialEq>(
 /// [`MAX_WORKS_FILTER_VALUES`] values (a genre counts once for each label
 /// it lists), a value over
 /// [`MAX_WORKS_FILTER_VALUE_BYTES`], an empty value of a facet other than
-/// `series`, or a name `progress`, `status`, `media_kind`, `kind` or
-/// `match` does not have.
+/// `series`, or a name `progress`, `status`, `format` or `match` does not
+/// have.
 pub fn parse_works_filters(text: &str) -> Result<WorksFilters> {
     let invalid = |err: serde_json::Error| LibraryError::Invalid(format!("`filters`: {err}"));
     let mut de = serde_json::Deserializer::from_str(text);
@@ -460,8 +452,7 @@ pub fn parse_works_filters(text: &str) -> Result<WorksFilters> {
         collection: texts("collection", fields.collection, false)?,
         progress: names("progress", fields.progress, ListeningStage::parse)?,
         status: names("status", fields.status, AcquireStatus::parse)?,
-        media_kind: names("media_kind", fields.media_kind, MediaKind::parse)?,
-        kind: names("kind", fields.kind, WorkKind::parse)?,
+        format: names("format", fields.format, WorkFormat::parse)?,
         taste_match: names("match", fields.taste_match, MatchFloor::parse)?,
     };
     let labels: usize = filters.genre.iter().map(|genre| more_labels(genre)).sum();
@@ -481,7 +472,7 @@ mod tests {
     fn each_facet_named_makes_one_filter() {
         let filters = parse_works_filters(
             r#"{"genre":[" fantasy ","fantasy","horror"],"series":[""],"status":["acquired","queued"],
-                "progress":["listening"],"tag":["reread"],"media_kind":["audio"],"kind":["book"],"author":[]}"#,
+                "progress":["listening"],"tag":["reread"],"format":["audiobook","comic"],"author":[]}"#,
         )
         .unwrap();
         assert_eq!(filters.values(), 9);
@@ -503,8 +494,7 @@ mod tests {
                 }]),
                 WorkFilter::Any(vec![WorkFilter::Listening { user_id: Some(7) }]),
                 WorkFilter::AnyStatus(vec![AcquireStatus::Acquired, AcquireStatus::Queued]),
-                WorkFilter::AnyMedia(vec![MediaKind::Audio]),
-                WorkFilter::AnyKind(vec![WorkKind::Book]),
+                WorkFilter::AnyFormat(vec![WorkFormat::Audiobook, WorkFormat::Comic]),
             ]
         );
         let none = parse_works_filters("{}").unwrap();

@@ -5,7 +5,9 @@
  *
  * @module
  */
+import type { WorkFormat } from "@/lib/api";
 import type { CatalogTitle } from "@/lib/catalogTitle";
+import { parseFormat } from "@/lib/formats";
 import { normalizePathname } from "@/lib/routes";
 
 /** Which book a page shows. */
@@ -30,6 +32,8 @@ export interface BookSeed {
    * where the book was opened from a list of the stores' books.
    */
   commerce?: boolean;
+  /** The format its page opens in: the one of the tab it was opened from. */
+  format?: WorkFormat;
 }
 
 /** Longest part of a book address, in characters; no store's ids come near it. */
@@ -76,6 +80,31 @@ export function pathForBook(route: BookRoute): string {
   return "work" in route
     ? `/books/${encodeURIComponent(route.work)}`
     : `/books/${encodeURIComponent(route.store)}/${encodeURIComponent(route.product)}`;
+}
+
+/**
+ * The format a book page's address asks for.
+ *
+ * @param search - The address's query, such as `?from=library&format=ebook`.
+ * @returns The format, or `null` when it names none.
+ */
+export function formatFromSearch(search: string): WorkFormat | null {
+  return parseFormat(new URLSearchParams(search).get("format"));
+}
+
+/**
+ * An address's query with the format a book's page shows.
+ *
+ * @param search - The query now.
+ * @param format - The format, or nothing to leave the choice to the page.
+ * @returns The new query, with its `?`, or an empty string.
+ */
+export function searchWithFormat(search: string, format: WorkFormat | null | undefined): string {
+  const params = new URLSearchParams(search);
+  if (format) params.set("format", format);
+  else params.delete("format");
+  const text = params.toString();
+  return text ? `?${text}` : "";
 }
 
 /**
