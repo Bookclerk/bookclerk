@@ -1682,6 +1682,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-paths",
  "bookclerk-plugin-sdk",
  "bytes",
  "fs4 1.1.1",
