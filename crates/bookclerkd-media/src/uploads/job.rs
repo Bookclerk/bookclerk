@@ -9,6 +9,7 @@
 //! naming. Each member ends with an outcome the uploader can read back;
 //! nothing is retried member by member.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -613,7 +614,7 @@ impl Run<'_> {
         let first_path = self.staged(first.member_no);
         let read = self.read_audio(group).await?;
         let tags = read.first().and_then(|file| file.tags.clone());
-        let evidence = identify::evidence(group, tags.as_ref(), group.audio.len());
+        let evidence = identify::evidence(group, tags.as_ref(), runtime_of(&read));
         let digest = staging::sha256_file(&first_path).await?;
         let product_id = digest.get(..32).unwrap_or(&digest);
         let draft = identify::listing_draft(&evidence, product_id);
@@ -818,13 +819,7 @@ impl Run<'_> {
     /// mismatch flags the edition for review; the upload goes on either
     /// way, and a failure is logged.
     async fn check_files(&self, edition_id: &str, read: &[ReadAudio]) {
-        let parts: Vec<FilePart<'_>> = read
-            .iter()
-            .map(|audio| FilePart {
-                path: &audio.path,
-                tags: audio.tags.as_ref(),
-            })
-            .collect();
+        let parts = file_parts(read);
         let (facts, _) = facts_of(&parts);
         let staged: Vec<PathBuf> = read
             .iter()
@@ -938,13 +933,7 @@ impl Run<'_> {
                 warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "could not store an uploaded file's probe");
             }
         }
-        let parts: Vec<FilePart<'_>> = read
-            .iter()
-            .map(|audio| FilePart {
-                path: &audio.path,
-                tags: audio.tags.as_ref(),
-            })
-            .collect();
+        let parts = file_parts(read);
         let wide = file_chapters(&parts);
         // A book in parts has one timeline per part, so only one file's
         // streams can be placed.
@@ -1035,13 +1024,27 @@ impl Run<'_> {
                     .map_or_else(|| content_type(&ext), |tags| tags.container.content_type()),
             });
         }
+        // Extras lose their folders, so two discs may each bring a
+        // `cover.jpg`: a name already taken gets a name of its own rather
+        // than replacing the file that has it.
+        let mut taken: HashSet<String> = files.iter().map(|f| f.key.to_lowercase()).collect();
+        // How many extras had each name, so numbering goes on from there.
+        let mut seen: HashMap<String, u32> = HashMap::new();
         for (candidate, kind) in &group.extras {
-            let name = safe_name(&candidate.path);
-            let key = if folder.is_empty() {
-                name
-            } else {
-                format!("{folder}/{name}")
-            };
+            let count = seen
+                .entry(safe_name(&candidate.path).to_lowercase())
+                .or_default();
+            *count = count.saturating_add(1);
+            let key = extra_names(&candidate.path, *count)
+                .map(|name| {
+                    if folder.is_empty() {
+                        name
+                    } else {
+                        format!("{folder}/{name}")
+                    }
+                })
+                .find(|key| taken.insert(key.to_lowercase()))
+                .unwrap_or_default();
             files.push(PlannedFile {
                 member_no: candidate.member_no,
                 key,
@@ -1090,6 +1093,22 @@ struct ReadAudio {
     size: u64,
     /// Its tags; `None` when the reader could not read it.
     tags: Option<bookclerk_media::TagRecord>,
+}
+
+/// `read` as the evidence checks take a book's files, in play order.
+fn file_parts(read: &[ReadAudio]) -> Vec<FilePart<'_>> {
+    read.iter()
+        .map(|audio| FilePart {
+            path: &audio.path,
+            tags: audio.tags.as_ref(),
+        })
+        .collect()
+}
+
+/// The running time of the whole book in milliseconds: what its files
+/// state, added up; `None` when any of them states none.
+fn runtime_of(read: &[ReadAudio]) -> Option<u64> {
+    facts_of(&file_parts(read)).0.runtime_ms
 }
 
 /// One file of a book and where it goes on one destination.
@@ -1193,6 +1212,22 @@ fn safe_name(path: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// The names the extra at `path` may be stored under, best first: its own,
+/// its own after its disc folder's (`CD2 cover.jpg`), then numbered ones
+/// (`cover (2).jpg`) from `nth`, or 2, without end.
+fn extra_names(path: &str, nth: u32) -> impl Iterator<Item = String> {
+    let own = safe_name(path);
+    let with_disc = identify::disc_folder(path).map(|disc| safe_name(&format!("{disc} {own}")));
+    let (stem, ext) = own
+        .rsplit_once('.')
+        .map_or((own.clone(), String::new()), |(stem, ext)| {
+            (stem.to_string(), format!(".{ext}"))
+        });
+    std::iter::once(own)
+        .chain(with_disc)
+        .chain((nth.max(2)..).map(move |n| format!("{stem} ({n}){ext}")))
 }
 
 /// The folder an archive's entries go under: its path without the
@@ -1384,6 +1419,47 @@ mod tests {
         assert_eq!(extension("Book/none"), "bin");
         assert_eq!(content_type("m4b"), "audio/mp4");
         assert_eq!(content_type("exe"), "application/octet-stream");
+    }
+
+    #[test]
+    fn extras_with_one_name_get_names_of_their_own() {
+        let names = |path| extra_names(path, 1).take(3).collect::<Vec<_>>();
+        assert_eq!(
+            names("Book/CD2/cover.jpg"),
+            ["cover.jpg", "CD2 cover.jpg", "cover (2).jpg"]
+        );
+        assert_eq!(names("Book/a?.txt"), ["a_.txt", "a_ (2).txt", "a_ (3).txt"]);
+        assert_eq!(extra_names("a?.txt", 7).nth(1).unwrap(), "a_ (7).txt");
+    }
+
+    #[test]
+    fn a_book_with_an_unreadable_part_has_no_running_time() {
+        let part = |minutes: Option<u32>| ReadAudio {
+            member_no: 0,
+            path: "Book/1.m4b".into(),
+            size: 1,
+            tags: minutes.map(|minutes| {
+                let track = bookclerk_tags::fixtures::FixtureTrack {
+                    id: 1,
+                    enabled: true,
+                    alt_group: 0,
+                    language: *b"eng",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: minutes * 60_000,
+                    btrt_bits: None,
+                };
+                bookclerk_tags::read_all(&bookclerk_tags::fixtures::multitrack_m4b(&[track]))
+                    .unwrap()
+            }),
+        };
+        assert_eq!(
+            runtime_of(&[part(Some(60)), part(Some(30))]),
+            Some(5_400_000)
+        );
+        assert_eq!(runtime_of(&[part(Some(60)), part(None)]), None);
+        assert_eq!(runtime_of(&[]), None);
     }
 
     #[test]

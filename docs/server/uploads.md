@@ -59,13 +59,15 @@ another path (by case or Unicode form) is refused.
    [media worker](media.md#uploaded-archives). Each archive's files go
    under a folder named after the archive.
 5. Files are grouped into books: everything in one folder is one book,
-   and each audio file at the top level is a book of its own. Covers,
-   EPUB and PDF files and text sidecars stay with their book. Files of
-   other types are refused.
+   and each audio file at the top level is a book of its own. Disc
+   folders join into one book (see [Disc folders](#disc-folders)).
+   Covers, EPUB and PDF files and text sidecars stay with their book.
+   Files of other types are refused.
 6. Each book is identified from its first audio file's tags and from an
    ASIN or ISBN in square brackets in its folder or file name, such as
    `The Hobbit [9780261102217]`. A title alone never joins an existing
-   edition.
+   edition. The book's running time is the sum of its audio files', and
+   stays empty when any of them cannot be read.
 7. The book's files are written to every destination, named by the
    destination's templates with the edition's `<call number>`.
 8. Each audio file's format, bitrate and running time are recorded from
@@ -81,6 +83,12 @@ another path (by case or Unicode form) is refused.
    the metadata providers for the book's chapters and lines them up with
    the stored audio (see
    [Aligning chapters to a copy](playback.md#aligning-chapters-to-a-copy)).
+
+A book stored without an ASIN is looked up in Audible's catalog after
+the next store scan, like any other book the library holds (see
+[Matching to Audible's catalog](stores.md#matching-to-audibles-catalog)). The running
+time is most of that match's score. A library with no store account never
+scans, so it never makes this match.
 
 Every file ends with one outcome:
 
@@ -100,6 +108,34 @@ with the upload's id and final state, so a plugin can follow it (see
 > [!NOTE]
 > ZIP (including Zip64 and Deflate64 entries) and tar, plain or gzip, are
 > expanded today. 7z may follow. RAR archives are refused.
+
+### Disc folders
+
+A book ripped from CDs often has one folder per disc. Folders named `CD`,
+`Disc` or `Disk` and a number of up to three digits are parts of the book
+in the folder above them, so this is one book, *Dune*, in three parts:
+
+```text
+Dune/
+  cover.jpg
+  CD1/01.mp3
+  CD1/02.mp3
+  CD2/01.mp3
+```
+
+- Capitals and separators don't matter: `CD1`, `cd 01`, `Disc-2`, `disk_3`
+  and `Disc 1 of 5` all work. A folder with anything more in its name,
+  such as `Disc 1 - Prologue`, is a book of its own.
+- The parts play in disc order, `CD2` before `CD10`. Audio directly in the
+  book's folder comes first. Within a folder, files play in name order.
+- When two discs bring a file of the same name, such as `cover.jpg`, both
+  are kept: the second is stored as `CD2 cover.jpg`.
+- The title comes from the first file's album tag, without the disc it
+  ends in: `Dune (Disc 1)` becomes `Dune`.
+- Disc folders at the top level of an upload are one book together.
+
+A book that was uploaded before its discs were joined stays as it is.
+Uploading it again is reported as a `duplicate` of its first disc.
 
 ## Review uploaded books
 

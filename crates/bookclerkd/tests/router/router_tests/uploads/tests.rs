@@ -706,3 +706,118 @@ async fn an_intake_file_that_grew_after_settling_fails() {
     assert_eq!(members[0].outcome, MemberOutcome::Failed);
     assert_eq!(members[0].reason.as_deref(), Some("intake_changed"));
 }
+
+/// One audio track of `minutes` minutes, as an M4B with no tags.
+fn untagged_m4b(minutes: u32) -> &'static [u8] {
+    let track = bookclerk_tags::fixtures::FixtureTrack {
+        id: 1,
+        enabled: true,
+        alt_group: 0,
+        language: *b"eng",
+        extended_language: None,
+        name: None,
+        dash_role: None,
+        duration_ms: minutes * 60_000,
+        btrt_bits: None,
+    };
+    Box::leak(bookclerk_tags::fixtures::multitrack_m4b(&[track]).into_boxed_slice())
+}
+
+/// A book ripped into disc folders is one edition: its parts play in disc
+/// order and every disc's own cover is kept. Its parts' running times, like
+/// those of a book in one folder, add up to the running time the Audible
+/// match scores.
+#[tokio::test]
+async fn books_in_parts_have_the_whole_running_time() {
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
+    let (state, app, library) = phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        cfg.uploads.free_disk_floor_percent = 0;
+    }
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    let members: [(&str, &'static [u8]); 7] = [
+        ("Long Book/CD10/01.m4b", untagged_m4b(10)),
+        ("Long Book/CD10/cover.jpg", b"ten"),
+        ("Long Book/Disc 2/01.m4b", untagged_m4b(20)),
+        ("Long Book/CD1/01.m4b", untagged_m4b(60)),
+        ("Long Book/CD1/cover.jpg", b"one"),
+        ("Flat Book/01.m4b", untagged_m4b(30)),
+        ("Flat Book/02.m4b", untagged_m4b(45)),
+    ];
+    let manifest = json!({ "files": members
+        .iter()
+        .map(|(path, bytes)| json!({ "path": path, "size": bytes.len() }))
+        .collect::<Vec<_>>() })
+    .to_string();
+    let (status, created) = send(
+        &app,
+        operator("POST", "/api/uploads")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(manifest))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    for (member, (_, bytes)) in (0..).zip(members) {
+        let (_, body) = send(&app, patch(&id, member, 0, bytes)).await;
+        assert_eq!(body["complete"], true, "{body}");
+    }
+    let (status, _) = send(
+        &app,
+        operator("POST", &format!("/api/uploads/{id}/commit"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let payload = JobPayload {
+        ingest_batch: Some(id.clone()),
+        ..JobPayload::default()
+    };
+    run_ingest_batch(&state, &payload, None).await.unwrap();
+
+    // The walk the Audible match reads its candidates from.
+    let page = library.enrich_candidates_page(None, 10).await.unwrap();
+    let mut books: Vec<_> = page
+        .candidates
+        .iter()
+        .map(|c| (c.title.as_str(), c.duration_minutes))
+        .collect();
+    books.sort_unstable();
+    assert_eq!(
+        books,
+        vec![("Flat Book", Some(75)), ("Long Book", Some(90))]
+    );
+
+    let discs = page
+        .candidates
+        .iter()
+        .find(|c| c.title == "Long Book")
+        .unwrap();
+    let mut stored = library
+        .edition_audio_files(&discs.edition_id)
+        .await
+        .unwrap();
+    stored.sort_by_key(|file| file.position);
+    let minutes: Vec<_> = stored
+        .iter()
+        .map(|file| file.duration_ms().map(|ms| ms / 60_000))
+        .collect();
+    assert_eq!(minutes, vec![Some(60), Some(20), Some(10)]);
+    let folder = storage
+        .path()
+        .join(&stored[0].storage_key)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_eq!(std::fs::read(folder.join("cover.jpg")).unwrap(), b"one");
+    assert_eq!(
+        std::fs::read(folder.join("CD10 cover.jpg")).unwrap(),
+        b"ten"
+    );
+}
