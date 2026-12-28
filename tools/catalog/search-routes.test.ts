@@ -147,6 +147,17 @@ describe("POST /catalog/v1/search", () => {
     assert.deepEqual(titles(answer).slice(0, 2), ["Tide", "After"]);
   });
 
+  it("answers text without spaces by meaning, however long", async () => {
+    const text =
+      "一位灯塔看守人在妻子去世之后独自面对大海与漫长的冬天并慢慢学会重新与村里的人们说话的故事";
+    assert.ok(text.length > 40);
+    const response = await post(SEARCH_PATH, { text }, env(loss), depsOver(files));
+    assert.equal(response.status, 200);
+    const answer = (await response.json()) as Answer;
+    assert.equal(answer.meaning, true);
+    assert.deepEqual(titles(answer).toSorted(), ["After", "Tide"]);
+  });
+
   it("goes by words alone when the vector fails, is refused or takes too long", async () => {
     const deps = depsOver(files);
     const services: SearchWordsService[] = [

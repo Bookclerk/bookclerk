@@ -31,29 +31,19 @@ const FRAGMENTS = [
   "\u0301",
   "é",
   "書",
+  "書".repeat(41),
   "'",
   "x".repeat(1601),
 ];
 
 /**
- * Whether a text holds a word of at most 40 characters once accents are
- * dropped, checked character by character.
+ * Whether a text holds a letter or a digit, checked character by character.
  *
  * @param text - The text.
  * @returns True when it does.
  */
-function hasWord(text: string): boolean {
-  let run = 0;
-  for (const c of [...text.normalize("NFKD").toLowerCase(), " "]) {
-    if (/\p{M}|'|’/u.test(c)) continue;
-    if (/\p{L}|\p{N}/u.test(c))
-      run += c === "æ" || c === "œ" || c === "ß" || c === "þ" ? 2 : c.length;
-    else {
-      if (run > 0 && run <= 40) return true;
-      run = 0;
-    }
-  }
-  return false;
+function hasLetterOrDigit(text: string): boolean {
+  return [...text].some((c) => /^(?:\p{L}|\p{N})$/u.test(c));
 }
 
 /**
@@ -68,7 +58,7 @@ function oracle(value: unknown): { text: string; limit: number } | undefined {
   const text: unknown = fields.get("text");
   const limit: unknown = fields.has("limit") ? fields.get("limit") : 10;
   if ([...fields.keys()].some((k) => k !== "text" && k !== "limit")) return undefined;
-  if (typeof text !== "string" || text.length > 1600 || !hasWord(text)) return undefined;
+  if (typeof text !== "string" || text.length > 1600 || !hasLetterOrDigit(text)) return undefined;
   if (typeof limit !== "number" || limit % 1 !== 0 || !(limit > 0 && limit < 51)) return undefined;
   return { text, limit };
 }

@@ -8,10 +8,15 @@
 // mutates its seed corpus against an independent check.
 
 import { DEFAULT_FOUND, MAX_FOUND, MAX_SEARCH } from "./search.ts";
-import { searchTerms } from "./search-terms.ts";
 
 /** Longest body accepted, in bytes: MAX_SEARCH characters of any script, escaped. */
 export const MAX_SEARCH_BODY = 16_384;
+
+/**
+ * What a search must hold. A long run of letters counts, though it is no
+ * word to look up: text without spaces is compared by meaning.
+ */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 
 /** A checked search. */
 export interface SearchRequest {
@@ -38,7 +43,7 @@ export type SearchParse =
  * @returns The search, or why it was refused.
  */
 export function checkSearch(text: unknown, limit: unknown): SearchParse {
-  if (typeof text !== "string" || text.length > MAX_SEARCH || searchTerms(text).length === 0)
+  if (typeof text !== "string" || text.length > MAX_SEARCH || !LETTER_OR_DIGIT.test(text))
     return { ok: false, reason: "text" };
   if (limit === undefined) return { ok: true, request: { text, limit: DEFAULT_FOUND } };
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_FOUND)
