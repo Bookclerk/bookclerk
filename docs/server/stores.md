@@ -221,8 +221,9 @@ patron's wishlist, both ways. There is nothing to set up.
 
 ### Matching to Audible's catalog
 
-After a scan, books from other stores can get an Audible ASIN from
-Audible's public catalog search. This needs no Audible account.
+After a scan, books from other stores, and
+[uploaded](uploads.md) ones, can get an Audible ASIN from Audible's public
+catalog search. This needs no Audible account.
 
 The match is made per edition: every held edition that has no ASIN yet
 is searched in the marketplace of the store that sells it. A confident
