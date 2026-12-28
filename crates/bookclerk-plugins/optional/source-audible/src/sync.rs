@@ -158,8 +158,23 @@ pub async fn collect_account_books(
     Ok((books, pages))
 }
 
-/// Maps one library item to a scan row; `None` without an ASIN or a title.
-fn item_to_scan_book(
+/// Reads one library item, as Audible sends it, into the row a scan answers
+/// with.
+///
+/// Public so the `audible_library_item` fuzz target and its replay test
+/// drive the code a scan runs.
+///
+/// # Arguments
+///
+/// * `item` - One entry of the library answer's `items` (untrusted).
+/// * `account_id` - The account whose library it is.
+/// * `marketplace` - The account's marketplace, which its ASIN belongs to.
+///
+/// # Returns
+///
+/// `None` without an ASIN or a title.
+#[must_use]
+pub fn item_to_scan_book(
     item: &serde_json::Value,
     account_id: &str,
     marketplace: &str,
