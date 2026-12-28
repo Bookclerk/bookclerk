@@ -33,6 +33,7 @@ async fn join(store: &LibraryStore, owner: i64) {
             owner_origin: "https://alpha.example".into(),
             remote_node_id: "node-a".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )

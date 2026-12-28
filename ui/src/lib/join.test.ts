@@ -10,6 +10,7 @@ import {
   branchSharingSummary,
   broughtConnectionsSummary,
   canChangeBranchSharing,
+  confirmBranch,
   connectionsAddedLine,
   branchTitlesNote,
   fingerprintGroups,
@@ -261,6 +262,9 @@ describe("joinErrorMessage", () => {
     expect(
       joinErrorMessage(new JoinApiError(409, "use this address", "origin_mismatch"), "f"),
     ).toBe("use this address");
+    expect(joinErrorMessage(new JoinApiError(409, "x", "library_key_changed"), "f")).toMatch(
+      /branch invite/,
+    );
     expect(joinErrorMessage("nope", "fallback")).toBe("fallback");
   });
 
@@ -622,6 +626,28 @@ describe("connectionsAddedLine", () => {
     expect(connectionsAddedLine("books.example.com", { ...report, not_allowed: true })).toBe(
       "books.example.com doesn't let you connect store accounts there; nothing was added.",
     );
+  });
+});
+
+describe("confirmBranch", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the branch and carries the second factor when there is one", async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response(JSON.stringify({ node_id: "n1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(confirmBranch("n1", { method: "totp", code: "123456" })).resolves.toEqual({
+      node_id: "n1",
+    });
+    await confirmBranch("n1");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/config/branches/confirm");
+    const bodies = fetchMock.mock.calls.map((call) => JSON.parse(String(call[1].body)));
+    expect(bodies).toEqual([
+      { node_id: "n1", step_up: { method: "totp", code: "123456" } },
+      { node_id: "n1" },
+    ]);
   });
 });
 

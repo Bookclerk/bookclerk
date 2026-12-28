@@ -54,6 +54,7 @@ use super::trust::{
     account_owned, accounts_named_as, claimant_may_run, job_named_account, job_trusted,
     node_trust_in_scope, owned_job_account, remote_has_titles, Claimant, NodeTrust,
 };
+use crate::config_documents::patron_is_limited;
 use crate::entities::accounts;
 use crate::error::{LibraryError, Result};
 use crate::models::{JobClaimCursor, JobKind, JobPayload, JobRecord, JobResourceClass};
@@ -882,6 +883,9 @@ pub async fn claim_routed_job(
     // A user's Host is checked against each named account once per call
     // too, rather than reading the accounts and links per candidate.
     let mut owned_accounts: BTreeMap<(String, AccountMatch), bool> = BTreeMap::new();
+    // Whether the user whose work this node is limited to has a reading
+    // limit, read once per call when a scan is reached.
+    let mut limited: Option<bool> = None;
     // The node-bound keys and each job shape's current requirements, read
     // once per call and only when a candidate gets that far.
     let mut current = CurrentRequirements::default();
@@ -929,6 +933,19 @@ pub async fn claim_routed_job(
                 }
                 None => job_trusted(store, &trust, &job).await?,
             };
+            // The same rule as `job_trusted`: a patron with a reading limit
+            // scans nothing on their own branch. Skipped here, the scan does
+            // not keep the node from the jobs behind it.
+            if let (true, NodeTrust::OwnedBy(user_id), JobKind::Scan) = (trusted, &trust, job.kind)
+            {
+                let limited = match limited {
+                    Some(known) => known,
+                    None => *limited.insert(patron_is_limited(store, *user_id).await?),
+                };
+                if limited {
+                    continue;
+                }
+            }
             if !trusted
                 || (request.claimant == Claimant::Remote && !remote_has_titles(store, &job).await?)
             {

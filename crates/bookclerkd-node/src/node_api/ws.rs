@@ -64,15 +64,15 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine as _;
 use bookclerk_control_plane::{
-    load_library_row, load_node_credential, record_node_connected, record_node_left,
+    library_identity, load_node_credential, record_node_connected, record_node_left,
     JobClaimLimits, RemoteClaimSettings,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
-    box_public_key, canonical_origin, encode_nonce, verify_auth, AuthContext, Body, Frame,
-    HeldFence, CLOSE_AUTH_FAILED, CLOSE_PROTOCOL, CLOSE_REVOKED, CLOSE_SUPERSEDED,
-    HANDSHAKE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS, MAX_FRAME_BYTES, NONCE_LEN, PING_INTERVAL_SECS,
-    SEND_QUEUE_FRAMES, SUBPROTOCOL,
+    box_public_key, canonical_origin, decode_nonce, encode_nonce, verify_auth, AuthContext, Body,
+    Frame, HeldFence, WelcomeContext, CLOSE_AUTH_FAILED, CLOSE_PROTOCOL, CLOSE_REVOKED,
+    CLOSE_SUPERSEDED, HANDSHAKE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS, MAX_FRAME_BYTES, NONCE_LEN,
+    PING_INTERVAL_SECS, SEND_QUEUE_FRAMES, SUBPROTOCOL,
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
@@ -509,6 +509,7 @@ async fn handshake(
     let Body::Hello {
         node_id,
         incarnation,
+        nonce: node_nonce,
         resume,
         ..
     } = hello.body
@@ -521,10 +522,17 @@ async fn handshake(
     if !is_plain_id(&incarnation) {
         return Err(Refusal::auth("malformed_hello", Some(&node_id)));
     }
-    let library_id = match load_library_row(library).await {
-        Ok(Some(row)) => row.library_id,
-        Ok(None) | Err(_) => return Err(Refusal::auth("library_unavailable", Some(&node_id))),
+    let Some(node_nonce) = decode_nonce(&node_nonce) else {
+        return Err(Refusal::auth("malformed_hello", Some(&node_id)));
     };
+    let identity = match library_identity(library).await {
+        Ok(identity) => identity,
+        Err(err) => {
+            tracing::warn!(error = %err, "the library's identity key could not be read");
+            return Err(Refusal::auth("library_unavailable", Some(&node_id)));
+        }
+    };
+    let library_id = identity.library_id().to_string();
     let nonce: [u8; NONCE_LEN] =
         rand::RngExt::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let challenge = Frame::new(
@@ -583,15 +591,26 @@ async fn handshake(
         &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
         owner_box_secret.as_mut_slice(),
     );
-    let box_key =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(box_public_key(&owner_box_secret));
+    let owner_box_key = box_public_key(&owner_box_secret);
+    // Signed with the library's key, so the host knows that the box key is
+    // the library's and not one put in on the way.
+    let sig = identity.sign_welcome(&WelcomeContext {
+        library_id: &library_id,
+        node_id: &node_id,
+        incarnation: &incarnation,
+        node_nonce: &node_nonce,
+        library_nonce: &nonce,
+        owner_origin,
+        box_key: &owner_box_key,
+    });
     // The welcome answers the auth frame, so it echoes its id.
     let welcome = Frame::new(
         auth_id,
         Body::Welcome {
             node_id: node_id.clone(),
             library_id,
-            box_key,
+            box_key: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(owner_box_key),
+            sig,
         },
     );
     if !send_frame(socket, &welcome).await {

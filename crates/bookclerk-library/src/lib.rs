@@ -481,3 +481,6 @@ pub use token_hash::{
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
+
+// Who reports a scan's titles, which decides what the library believes.
+pub use store::ScanReporter;

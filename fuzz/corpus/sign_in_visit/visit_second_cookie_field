@@ -1,0 +1,4 @@
+GET
+/api/portal/sign-in/0123456789abcdef0123456789abcdef/next?step=2
+cookie:a=b
+cookie:theme=dark; bookclerk_sign_in_page=00112233445566778899aabbccddeeff

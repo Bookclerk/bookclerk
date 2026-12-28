@@ -78,10 +78,11 @@ use bookclerk_control_plane::{
 };
 use bookclerk_node_client::{
     apply_shared_branch_bootstrap, authorize_join, bootstrap_database_kind, inspect_library,
-    install_problem, join_library, redeem_branch_code, redeem_shared_branch_code, refuse_cycle,
-    refuse_loop, BranchRedeem, InspectedLibrary, JoinError,
+    install_problem, join_library, redeem_branch_code, redeem_shared_branch_code,
+    refuse_changed_library_key, refuse_cycle, refuse_loop, BranchRedeem, InspectedLibrary,
+    JoinError,
 };
-use bookclerk_node_proto::{is_branch_name, ConnectionType, JOIN_CALLBACK_PATH};
+use bookclerk_node_proto::{is_branch_name, ConnectionType, LibraryKey, JOIN_CALLBACK_PATH};
 use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -172,6 +173,11 @@ pub struct InspectedLibraryView {
     /// Whether the operator must confirm `fingerprint` before joining.
     #[schema(example = true)]
     pub needs_fingerprint: bool,
+    /// The library's own identity key, which this install pins when it
+    /// joins. A person can compare it with the library's Settings →
+    /// Branches page.
+    #[schema(value_type = String, example = "Nflg3bNZ7h6Q7aePwVccVzry1BxzaqtguKtJlkfPE0M")]
+    pub library_key: LibraryKey,
 }
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
@@ -473,12 +479,14 @@ pub enum Replacing {
 ///
 /// A 409 `origin_mismatch` when the address now answers for another
 /// library, a 409 `fingerprint_unconfirmed` when its certificate pin
-/// changed, or `None` when it may go ahead.
+/// changed, a 409 `library_key_changed` when it is known by another
+/// identity key (a card holds none), or `None` when it may go ahead.
 #[doc(hidden)]
 pub fn refuse_other_library(
     library: &InspectedLibrary,
     library_id: &str,
     spki_pin: Option<&str>,
+    library_key: Option<&LibraryKey>,
     replacing: Replacing,
 ) -> Option<Response> {
     let (other_library, changed_pin) = match replacing {
@@ -509,7 +517,21 @@ pub fn refuse_other_library(
             changed_pin,
         ));
     }
+    if library_key.is_some_and(|known| *known != library.info.library_key) {
+        return Some(library_key_changed());
+    }
     None
+}
+
+/// The 409 `library_key_changed` for a library that answers with another
+/// identity key than the one this install knows it by.
+fn library_key_changed() -> Response {
+    join_error(
+        StatusCode::CONFLICT,
+        "library_key_changed",
+        "the library answers with another key than the one this install knows it by, so something between the two may be answering for it; \
+         if the library really has a new key, join with an invite from it",
+    )
 }
 
 /// The answer for a failed join step. Never echoes a link or code.
@@ -544,6 +566,7 @@ pub(crate) fn join_failed(err: &JoinError) -> Response {
         JoinError::Record(detail) => {
             join_error(StatusCode::BAD_GATEWAY, "join_failed", detail)
         }
+        JoinError::LibraryKeyChanged { .. } => library_key_changed(),
         JoinError::Cycle => join_error(
             StatusCode::CONFLICT,
             "join_cycle",
@@ -577,6 +600,7 @@ pub(crate) fn library_json(library: &InspectedLibrary) -> InspectedLibraryView {
         enrollment: library.info.enrollment,
         fingerprint: library.spki_pin.clone(),
         needs_fingerprint: library.spki_pin.is_some(),
+        library_key: library.info.library_key,
     }
 }
 
@@ -790,7 +814,7 @@ pub struct StartBody {
             ("impersonating" = (summary = "The session is impersonating a user.", value = json!({"error": "forbidden", "message": "You do not have access to this resource.", "status": 403}))),
         )),
         (status = 404, description = "With `from_card`: this install holds no active library card for that library (`not_found`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_found", "detail": "this install holds no library card for that library"})),
-        (status = 409, description = "The library's fingerprint is not confirmed, or changed since the card signed in (`fingerprint_unconfirmed`), this install holds data of its own for a shared branch join (`not_empty`), joining would make a loop (`join_cycle`) or, for a branch (not a shared branch, which adds no depth), make the tree too deep (`ancestry_too_deep`), or the library's address is not the one given, or no longer the card's library (`origin_mismatch`).", body = JoinConflict, examples(
+        (status = 409, description = "The library's fingerprint is not confirmed, or changed since the card signed in (`fingerprint_unconfirmed`), this install holds data of its own for a shared branch join (`not_empty`), joining would make a loop (`join_cycle`) or, for a branch (not a shared branch, which adds no depth), make the tree too deep (`ancestry_too_deep`), or the library's address is not the one given, or no longer the card's library (`origin_mismatch`), or the library answers with another key than the one this install knows it by (`library_key_changed`).", body = JoinConflict, examples(
             ("fingerprint_unconfirmed" = (summary = "A self-signed library's fingerprint was not confirmed.", value = json!({"error": "fingerprint_unconfirmed", "detail": "confirm the library's fingerprint first; it must match the one on its Settings → Branches page"}))),
             ("not_empty" = (summary = "This install already holds library data (shared branch join).", value = json!({"error": "not_empty", "detail": "this server already holds library data of its own (2 accounts, 148 books); only an empty server can join as a shared branch"}))),
             ("join_cycle" = (summary = "The library is this one or one of its branches.", value = json!({"error": "join_cycle", "detail": "that library is this library or one of its own branches; joining it would make a loop"}))),
@@ -840,6 +864,12 @@ pub async fn post_join_start(
     if let Err(err) = refused {
         return join_failed(&err);
     }
+    if let Err(err) =
+        refuse_changed_library_key(&store, &library.info.library_id, &library.info.library_key)
+            .await
+    {
+        return join_failed(&err);
+    }
     if !library.info.enrollment {
         return join_error(
             StatusCode::FORBIDDEN,
@@ -852,6 +882,7 @@ pub async fn post_join_start(
             &library,
             &card.library_id,
             card.spki_pin.as_deref(),
+            None,
             Replacing::Card,
         ) {
             return refusal;
@@ -900,6 +931,7 @@ pub async fn post_join_start(
     let pending = NewPendingJoin {
         owner_origin: library.origin.clone(),
         spki_pin: library.spki_pin.clone(),
+        library_key: library.info.library_key,
         parent_library_id: library.info.library_id.clone(),
         library_name: library.info.library_name.clone(),
         branch_name: branch_name.clone(),
@@ -1114,6 +1146,7 @@ pub async fn post_join_callback(
                 origin: &taken.join.owner_origin,
                 spki_pin: taken.join.spki_pin.as_deref(),
                 library_id: &taken.join.parent_library_id,
+                library_key: taken.join.library_key,
                 code: code.trim(),
                 verifier: &taken.verifier,
                 redirect_uri: &taken.join.redirect_uri,
@@ -1276,6 +1309,7 @@ async fn join_as_shared_branch(
                 origin: &taken.join.owner_origin,
                 spki_pin: taken.join.spki_pin.as_deref(),
                 library_id: &taken.join.parent_library_id,
+                library_key: taken.join.library_key,
                 code,
                 verifier: &taken.verifier,
                 redirect_uri: &taken.join.redirect_uri,
