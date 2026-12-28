@@ -3224,6 +3224,24 @@ The tests and corpora live in `tools/catalog/` (see the
     seconds of what the hashes span; subjects in one spelling. A body
     yields one entry per offer it lists, a bad offer is refused in its
     place, and bodies built only from valid values are accepted whole.
+- **Edition claims** (`parseClaimRequest` in `edition-claim.ts`). It reads
+  what a plugin says its stores say, which is published to every library
+  once two agree.
+  - Test and corpus: `edition-claim.fuzz.test.ts`, `corpus/edition_claim/`.
+  - Oracle: an independent reading of the format's limits. Every accepted
+    claim has a source of a public form, one to eight identifiers that are
+    fixed points of normalization with the leading one first, and only known
+    facts within their bounds, and its stored text reads back the same. A
+    bad claim is refused in its place, and bodies built only from valid
+    values are accepted whole.
+- **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
+  reads `contributed/manifest.json`, which the claim fold writes and the
+  fold and every lookup read back from the bucket.
+  - Test and corpus: `claim-manifest.fuzz.test.ts`,
+    `corpus/claim_manifest/`.
+  - Oracle: an independent reading. Every file has a path of its set and
+    shard and a positive size, shards rise without repeats, and what is
+    accepted is written back to a manifest that reads the same.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
@@ -4453,6 +4471,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
   catalog sent when it is a known one and `refused` when it is not, so a
   malformed answer never asks for an upload.
+- **Claim answers** (`parseClaimAnswers` in `src/intake.ts`). Corpus
+  `fuzz/claim_answer/`. Oracle: one answer per claim, each the word the
+  catalog sent when it is a known one and `refused` when it is not.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4470,7 +4491,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
 `corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
-guest's contributions against the Worker's intake.
+guest's contributions against the Worker's intake, and makes claims of
+altered store listings: whatever a store wrote, the Worker's parser must
+accept the claim and read the same facts.
 
 ### Audiobookshelf guest
 
