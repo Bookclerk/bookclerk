@@ -10,6 +10,7 @@ mod fetch_archive;
 mod fetch_drain;
 pub(crate) mod integration;
 pub(crate) mod lookup_account;
+mod named_media;
 mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;

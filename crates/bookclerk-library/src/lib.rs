@@ -396,7 +396,12 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    set_dispatch_chunk_for_test, sort_audio_files,
+    set_dispatch_chunk_for_test,
+    sign_in_throttle::{
+        SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, SignInWithdrawal,
+        MAX_SIGN_IN_CLIENTS, SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD,
+    },
+    sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
@@ -481,3 +486,6 @@ pub use token_hash::{
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
+
+// Who reports a scan's titles, which decides what the library believes.
+pub use store::ScanReporter;

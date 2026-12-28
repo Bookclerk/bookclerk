@@ -166,6 +166,10 @@ reason = "Credential chain."
 paths = ["~/.example"]
 reason = "Shared credentials."
 
+[capabilities.media_hosts]
+hosts = ["img.example.com"]
+reason = "Cover images."
+
 [[cli.commands]]
 name = "status"
 args = []

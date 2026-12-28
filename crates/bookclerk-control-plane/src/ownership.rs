@@ -13,7 +13,7 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::documents::{ConfigActor, VerifiedNodeOwner};
-use super::identity::{list_nodes, load_node, NodeRecord};
+use super::identity::{list_nodes, load_node, NodeKind, NodeRecord};
 use crate::entities::nodes;
 use crate::error::{LibraryError, Result};
 use crate::models::UserStatus;
@@ -58,7 +58,8 @@ pub async fn verify_node_owner(
 ///
 /// The owner must be an active user. Any role may own a node: owning one
 /// lets the user administer it, while the work the node is trusted with
-/// still follows the user's role.
+/// still follows the user's role. Assigning a branch to an Owner or
+/// Administrator confirms it for them ([`confirm_branch`]).
 ///
 /// # Errors
 ///
@@ -77,6 +78,7 @@ pub async fn set_node_owner(
             "unauthorized configuration write: operator authority is required".into(),
         ));
     }
+    let mut confirmed = false;
     if let Some(user_id) = owner {
         let user = store
             .get_user(user_id)
@@ -87,15 +89,75 @@ pub async fn set_node_owner(
                 "user {user_id} is disabled and cannot own a node"
             )));
         }
+        confirmed = user.role.is_privileged();
     }
     let res = nodes::Entity::update_many()
         .col_expr(nodes::Column::OwnerUserId, Expr::value(owner))
+        .col_expr(
+            nodes::Column::OwnerConfirmed,
+            Expr::value(i64::from(confirmed)),
+        )
         .filter(nodes::Column::NodeId.eq(node_id))
         .exec(store.db())
         .await
         .map_err(LibraryError::Orm)?;
     if res.rows_affected == 0 {
         return Err(LibraryError::not_found(EntityKind::Node, node_id));
+    }
+    load_node(store, node_id).await
+}
+
+/// Confirms branch `node_id` for its owner, an Owner or Administrator, so it
+/// may run every patron's work instead of only theirs.
+///
+/// A branch that joined while its owner was a Member keeps a Member's trust
+/// after they are promoted until this is called. The caller has checked
+/// who asks: the operator, or `by` with a fresh second factor.
+///
+/// # Arguments
+///
+/// * `node_id` - The branch.
+/// * `by` - The signed-in user who confirms, who must own the branch; `None`
+///   for the operator.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Forbidden`] when `by` does not own the node (an
+/// unknown node reads the same), [`LibraryError::NotFound`] when the
+/// operator names an unknown node, [`LibraryError::Invalid`] when the node
+/// is not a branch of an active Owner or Administrator, and the read or
+/// write error.
+pub async fn confirm_branch(
+    store: &LibraryStore,
+    node_id: &str,
+    by: Option<i64>,
+) -> Result<NodeRecord> {
+    if let Some(user_id) = by {
+        verify_node_owner(store, user_id, node_id).await?;
+    }
+    let node = load_node(store, node_id).await?;
+    let owner = match node.owner_user_id {
+        Some(owner) if node.kind == NodeKind::Branch => store.get_user(owner).await?,
+        _ => None,
+    };
+    let Some(owner) =
+        owner.filter(|user| user.status == UserStatus::Active && user.role.is_privileged())
+    else {
+        return Err(LibraryError::Invalid(format!(
+            "node {node_id} is not a branch of an active Owner or Administrator"
+        )));
+    };
+    // Guarded on the owner just checked, so a reassignment meanwhile is not
+    // confirmed for someone else.
+    let updated = nodes::Entity::update_many()
+        .col_expr(nodes::Column::OwnerConfirmed, Expr::value(1_i64))
+        .filter(nodes::Column::NodeId.eq(node_id))
+        .filter(nodes::Column::OwnerUserId.eq(owner.id))
+        .exec(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    if updated.rows_affected == 0 {
+        return Err(not_owned(node_id));
     }
     load_node(store, node_id).await
 }

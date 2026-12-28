@@ -1,7 +1,8 @@
 /**
- * Consent-form wording for the host values a plugin asks to read: the
- * `host_env:<NAME>` and `host_file:<path>` binding tokens minted from
- * `[capabilities.host_env]` and `[capabilities.host_files]`.
+ * Consent-form wording for the binding tokens a plugin's `[capabilities]`
+ * tables mint: the host values it asks to read (`host_env:<NAME>`,
+ * `host_file:<path>`) and the hosts its covers, pictures and samples may
+ * come from (`media_host:<host>`).
  *
  * A `host_env` name `N` is never read from `N` itself: the host reads only
  * `BOOKCLERK_PLUGIN_<ID>__N`, which the operator sets for that plugin. A
@@ -15,6 +16,9 @@ export const HOST_ENV_TOKEN_PREFIX = "host_env:";
 
 /** Grant token prefix for one `[capabilities.host_files]` path. */
 export const HOST_FILE_TOKEN_PREFIX = "host_file:";
+
+/** Grant token prefix for one `[capabilities.media_hosts]` host. */
+export const MEDIA_HOST_TOKEN_PREFIX = "media_host:";
 
 /** Grant token prefix for one `[[buckets]]` binding. */
 export const BUCKET_TOKEN_PREFIX = "bucket:";
@@ -33,6 +37,16 @@ export const NOTIFY_TOKEN_PREFIX = "notify:";
 
 /** Grant token prefix for one `[[webhooks]]` row the plugin answers itself. */
 export const WEBHOOK_RESPOND_TOKEN_PREFIX = "webhook_respond:";
+
+/** The `reason` lines of a plugin's `[capabilities]` tables, from the grant. */
+export interface CapabilityReasons {
+  /** The `[capabilities.host_env]` reason, if any. */
+  hostEnvReason?: string | null;
+  /** The `[capabilities.host_files]` reason, if any. */
+  hostFilesReason?: string | null;
+  /** The `[capabilities.media_hosts]` reason, if any. */
+  mediaHostsReason?: string | null;
+}
 
 /** How the consent form shows one binding token. */
 export interface BindingLabel {
@@ -77,6 +91,12 @@ export function bindingLabel(
     return {
       label: "Read this file or folder (read-only)",
       detail: token.slice(HOST_FILE_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(MEDIA_HOST_TOKEN_PREFIX)) {
+    return {
+      label: "Let Bookclerk download covers, pictures and samples from this site",
+      detail: token.slice(MEDIA_HOST_TOKEN_PREFIX.length),
     };
   }
   if (token.startsWith(METRICS_TOKEN_PREFIX)) {
@@ -124,24 +144,26 @@ export function bindingLabel(
 }
 
 /**
- * The plugin's reasons for the host values it asks for, one line each.
+ * The plugin's reasons for the host values and media hosts it asks for, one
+ * line each.
  *
  * @param bindings - The grant's binding tokens.
- * @param hostEnvReason - The `[capabilities.host_env]` reason, if any.
- * @param hostFilesReason - The `[capabilities.host_files]` reason, if any.
+ * @param reasons - The reasons `plugin.toml` gives, as the grant carries them.
  * @returns Lines to show under the bindings, empty when it asks for none.
  */
 export function hostValueReasons(
   bindings: readonly string[],
-  hostEnvReason?: string | null,
-  hostFilesReason?: string | null,
+  reasons: CapabilityReasons,
 ): string[] {
   const lines: string[] = [];
   if (bindings.some((b) => b.startsWith(HOST_ENV_TOKEN_PREFIX))) {
-    lines.push(`Values you set: ${hostEnvReason?.trim() || "no reason given"}`);
+    lines.push(`Values you set: ${reasons.hostEnvReason?.trim() || "no reason given"}`);
   }
   if (bindings.some((b) => b.startsWith(HOST_FILE_TOKEN_PREFIX))) {
-    lines.push(`Files: ${hostFilesReason?.trim() || "no reason given"}`);
+    lines.push(`Files: ${reasons.hostFilesReason?.trim() || "no reason given"}`);
+  }
+  if (bindings.some((b) => b.startsWith(MEDIA_HOST_TOKEN_PREFIX))) {
+    lines.push(`Covers and samples: ${reasons.mediaHostsReason?.trim() || "no reason given"}`);
   }
   return lines;
 }

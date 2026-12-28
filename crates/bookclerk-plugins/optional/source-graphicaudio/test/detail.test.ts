@@ -51,7 +51,16 @@ test("a product page reads as a full record", () => {
   assert.ok(synopsis.includes("\n\nFor a thousand years the ash fell"));
   assert.ok(!synopsis.includes("<"));
   assert.equal(hit.expressionKind, "dramatisation");
-  assert.equal(hit.sampleUrl, "https://s3.amazonaws.com/graphicaudiosamples/MISTBORN0101.mp3");
+  // The page links the shared S3 host; the manifest asks only for the bucket's own.
+  assert.equal(hit.sampleUrl, "https://graphicaudiosamples.s3.amazonaws.com/MISTBORN0101.mp3");
+});
+
+test("a sample outside the store's bucket keeps its address", () => {
+  const other = "https://s3.amazonaws.com/graphicaudiosamples-other/MISTBORN0101.mp3";
+  const hit = parseProductDetail(
+    PAGE.replaceAll("https://s3.amazonaws.com/graphicaudiosamples/MISTBORN0101.mp3", other),
+  );
+  assert.equal(hit?.sampleUrl, other);
 });
 
 test("a page without its own sample player has no sample", () => {

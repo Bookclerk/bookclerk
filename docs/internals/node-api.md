@@ -12,9 +12,9 @@ operator-auth layers, and every request first passes the transport policy.
 
 | Route | Purpose |
 | --- | --- |
-| `GET info` | The library: `{library_id, library_name, origin, transport, enrollment, spki_fingerprint?, software_version, ancestry}` |
-| `POST enroll` | Redeem an invite: `{link_id, secret, sign_pk, box_pk, software_version}` → `{library_id, node_id}` |
-| `POST enroll/oauth` | Redeem an approved sign-in: `{code, code_verifier, redirect_uri, sign_pk, box_pk, branch_name, software_version, connection?}` → `{library_id, node_id}`; for `connection: "shared_branch"` also `{connection, bootstrap}` (sealed to `box_pk`); for a branch whose user chose to bring their store connections, also `accounts`, the user's shareable store accounts and secrets sealed to `box_pk` |
+| `GET info` | The library: `{library_id, library_name, origin, transport, enrollment, spki_fingerprint?, library_key, software_version, ancestry}` |
+| `POST enroll` | Redeem an invite: `{link_id, sig, sign_pk, box_pk, software_version}` → `{library_id, node_id, sig}` (see [The library key](#the-library-key)) |
+| `POST enroll/oauth` | Redeem an approved sign-in: `{code, code_verifier, redirect_uri, sign_pk, box_pk, branch_name, software_version, connection?}` → `{library_id, node_id, sig}`; for `connection: "shared_branch"` also `{connection, bootstrap}` (sealed to `box_pk`); for a branch whose user chose to bring their store connections, also `accounts`, the user's shareable store accounts and secrets sealed to `box_pk` |
 | `GET connect` | The node socket (WebSocket, subprotocol `bookclerk-node.v1`) |
 | `GET artifacts/{sha256}` | An owner plugin archive, for a request signed `Authorization: Bookclerk-Node <node_id> <issued_at> <sig>` |
 | `PUT uploads/{id}/files/{n}`, `POST uploads/{id}/commit` | The files of a copy offer (see [The upload endpoint](../server/branches.md#the-upload-endpoint)) |
@@ -26,10 +26,12 @@ transport policy and its own bearer token:
 | --- | --- |
 | `GET /api/copies/v1/{copy_id}/files/{n}` | One file of a copy the library granted, for `Authorization: Bookclerk-Copy <token>`. A branch gets the token from `copy.grant` on the node socket, a clerk from `copy.grant` on [the clerk socket](../server/sign-in.md#the-clerk-socket) (see [Taking a copy from the library](../server/branches.md#taking-a-copy-from-the-library)) |
 
-**Handshake.** `hello {node_id, incarnation, software_version, resume}` →
+**Handshake.** `hello {node_id, incarnation, nonce, software_version, resume}` →
 `challenge {nonce, library_id}` → `auth {sig}` (Ed25519 over the library,
 node, incarnation, nonce and the owner's canonical origin, so a signature
-relayed through another server fails) → `welcome`. An unknown node or a bad
+relayed through another server fails) → `welcome {node_id, library_id,
+box_key, sig}`. The host checks `sig` with the library key it keeps, and
+closes with 4400 when it does not verify. An unknown node or a bad
 signature closes with 4401, a revoked node with 4403, a newer connection
 for the same node supersedes the old one with 4409, and a binary or
 malformed frame closes with 4400. When the owner closes a session after
@@ -62,11 +64,11 @@ it is slowed down, never refused or closed: its next frame waits unread.
 | `scan.pass_end {account_id, sync_token, complete, full}` (one per account, last) | `scan.accepted {batch: 0, upserted}` (holdings a complete full pass pruned), `lost`, or `error` `refused` |
 | `acquire.plan {after?}` | `acquire.targets {targets, destinations, next?}`: targets in holding-id order, only those after `after` (the last holding id the run was already planned), so titles that failed earlier in the run never fill the plan's 100-title cap. A plan looks at most 500 of the job's titles; when it stopped before looking at them all, `next` is the holding id to send as `after` next, even with no targets (titles another account already acquired add none). Each target is `{holding_id, plugin_key, account_id, title, call_number?, parent?, parent_call_number?}`, where `title` and `parent` are store listings `{product_id, source, marketplace, title, content_kind, is_abridged, asin?, isbn?, subtitle?, authors?, narrators?, series?, series_index?, series_product_id?, publisher?, categories?, length_minutes?, purchased_at?, published_at?}` (dates in RFC 3339) |
 | `copy.offer {job_id, fence, holding_id, files}` (each file `{name, role, size, sha256, content_type?, probe?, track?, chapters?}`; `chapters`, on the primary audio only, is the store's chapter list for the whole copy, up to 2000 `{title, start_ms}` in order with at most 64 KiB of titles) | `upload.granted` (then the upload routes above; the commit answers `202 taking` until the library's acquire of the copy ends), or `error` (`refused` with `copy_too_large`, larger than the library's whole scratch quota, or `staging_full`, too little room in it now; `unsupported` from a library that predates offers) |
-| `catalog.begin {share_books, include_branches}` | `catalog.session {fence, cursor, ancestry, destinations, wanted, members_books}`; `members_books` (absent reads as false) is the library's "Acquire all of this branch's members' books": the branch then also sends the members' books it lists (see [Acquiring all of a branch's members' books](../server/branches.md#acquiring-all-of-a-branchs-members-books)) |
+| `catalog.begin {share_books, include_branches}` | `catalog.session {fence, cursor, ancestry, destinations, wanted, members_books}`; `error` `refused` `reading_limit` while the branch's owner has a [reading limit](../server/branches.md#branches-of-patrons-with-a-reading-limit), or `refused` otherwise; `members_books` (absent reads as false) is the library's "Acquire all of this branch's members' books": the branch then also sends the members' books it lists (see [Acquiring all of a branch's members' books](../server/branches.md#acquiring-all-of-a-branchs-members-books)) |
 | `catalog.sync {fence, batch, cursor, done, titles}` | `catalog.accepted {batch, upserted, skipped, wanted}`, or `lost`. Each `wanted` entry (here and in `catalog.session`) names a title as `{store, product_id, marketplace?}`: one product sold in two marketplaces is two titles, and `marketplace` is left out when the store has none. Each title file is `{key, size, content_type?, version?}`; `version` (at most 128 bytes) changes when the file's content does, so a file replaced in place changes the manifest digest. Frames are parsed strictly, so a library and branch must both understand `version` (it was added before the first release) |
 | `catalog.offer {fence, store, product_id, marketplace?, digest, files}` (each file as in `copy.offer`; `digest` is the title's manifest digest as the branch read the files) | `upload.granted {upload_id, sealed_token, expires_in_secs}` (then the upload routes above, job id `catalog`; the commit answers `202 taking` until the library's acquire of the copy ends), `lost`, or `error` (`refused` with `edition_has_files`, `unknown_title`, `manifest_changed`, `copy_too_large` or `staging_full`; `unavailable` `no_destination`) |
-| `catalog.questions` | `catalog.ask {works}`: up to 100 questions `{work, identifiers}` waiting for this branch, or `error` `refused` |
-| `catalog.found {answers, missing}` | `ok`, or `error` `invalid` / `refused` (see [Shared catalog](../server/branches.md#shared-catalog)) |
+| `catalog.questions` | `catalog.ask {works}`: up to 100 questions `{work, identifiers}` waiting for this branch (none while its owner has a reading limit), or `error` `refused` |
+| `catalog.found {answers, missing}` | `ok`, or `error` `invalid` / `refused` (`reading_limit` as for `catalog.begin`; see [Shared catalog](../server/branches.md#shared-catalog)) |
 | `requests.claim` | `requests.claimed {requests}`: up to 16 interlibrary requests `{job, generation, work, store, marketplace, product_id}` leased to this branch for 5 minutes, or `error` `refused` |
 | `requests.finish {job, generation, outcome}` | `ok`, `lost` when the lease moved on, or `error` `invalid` for a malformed job id or generation; `outcome` is `accepted`, `not_listed` or `failed` (see [Requesting a book from a branch](../server/branches.md#requesting-a-book-from-a-branch)) |
 | `window.books {after}` | `window.page {works, next?}`: up to 100 works `{work, identifiers, editions}` of the library's books, or `error` `refused` / `invalid` (see [Books in other libraries](../server/branches.md#books-in-other-libraries)). Each edition is `{edition, yours?, copy?}`; `copy` `{source_store?, content_type, bitrate_kbps?, lossless?, version}` describes the audio file the library holds of it (a lowercase `type/subtype` media type of at most 64 bytes, 1 to 20000 kbit/s, and a version of 1 to 64 letters, digits and `-` that changes when the file does) and is absent when it holds none. `after` and `next` are opaque cursor strings: empty or absent for the first page, otherwise up to 64 letters, digits and `-`. Each `next` sorts after the `after` it answers. |
@@ -99,6 +101,48 @@ the host writes them back to the owner this way, as the account row the
 job was handed. A single-keeper account the branch keeps for that library
 is the exception: the branch saves the refresh in its own library, and
 its link pushes it up as `accounts.update`.
+
+### The library key
+
+A library often sits behind a reverse proxy or a tunnel that ends its TLS.
+That server can read and rewrite what a branch and the library send, so
+the two do not rely on TLS alone for the keys that protect secrets.
+
+Every library has one Ed25519 identity key, made on first use and sealed in
+`encrypted_secrets` (`kind = library_key`). Shared branches use the same
+one. A branch keeps the public half with its link
+(`library_links.library_key`) and accepts only answers the key signed:
+
+| Signed answer | Covers |
+| --- | --- |
+| `enroll` and `enroll/oauth` | Library id, node id, both public keys the library recorded, the connection type, and the sealed `bootstrap` and `accounts` |
+| `welcome` | Library id, node id, incarnation, the nonces of both sides, the library's origin, and `box_key` |
+
+The branch learns the key when it joins:
+
+- **With an invite**, from the invite itself. The invite's secret is never
+  sent: it derives a second Ed25519 key, and the branch signs the library
+  key, the link id, its own public keys and its version with it. The
+  library stores only that key's public half, so nothing on the way can
+  redeem the invite or put in keys of its own.
+- **With a sign-in**, from the library's `info`, on first use. A server that
+  rewrites every answer from that first request on could name a key of its
+  own. **Settings → Branches** on the library and the page that joins both
+  show the key, so a person can compare them. Such a server also carries
+  the sign-in and the redeem request. If it swaps the branch's keys there,
+  the signed answer gives it away and nothing joins, but what the answer
+  held was sealed to the swapped key: the store accounts that person chose
+  to bring, or a shared branch's database access. Only an invite rules that
+  out.
+
+A sign-in at a library this install joined before is refused with
+`library_key_changed` when the key differs. An invite may replace it.
+
+> [!NOTE]
+> The signature covers the handshake, not each frame after it. A server
+> that ends the TLS can still read frames and drop or change them. Store
+> sign-ins, job secrets and upload tokens stay sealed to keys it does not
+> have.
 
 ## The live socket (`/api/live`)
 

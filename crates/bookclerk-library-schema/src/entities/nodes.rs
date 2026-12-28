@@ -69,6 +69,11 @@ pub struct Model {
     /// catalog sync also sends the books its members acquired that it lists
     /// to this library (`catalog.session.members_books`).
     pub acquire_members_books: i64,
+    /// For a branch: `1` when letting it in was confirmed with a second
+    /// factor or done by the operator. Without it an Owner's or
+    /// Administrator's branch runs only its owner's work, as a Member's
+    /// does: it joined before they had the role.
+    pub owner_confirmed: i64,
 }
 
 /// Declared SeaORM relations (nodes are addressed by `node_id`).

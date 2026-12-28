@@ -1288,7 +1288,7 @@ refused before it deletes anything.
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
 | `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
-| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan that brought titles runs it too |
+| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan runs it too, while it goes on and after it brought titles |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than
@@ -1307,6 +1307,8 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Sign-in counts (`sign_in_counts`) | 24 hours after the last miss, once any lockout is over |
+| Clients an account knows (`sign_in_clients`) | 30 days after their last completed sign-in |
 | Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 

@@ -193,6 +193,10 @@ a later change supersedes one, its **Status** says so.
   bookmarks, ratings, follows and taste choices travel to every library
   their account is linked to as versioned records; events stay in their
   library.
+- [Sign-ins finish where they started](sign-ins-finish-where-they-started.md):
+  a finish code typed into the person's own library ends every relay
+  sign-in, the relay no longer redirects to a library, and a store's sign-in
+  pages open only for the person who started them.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.

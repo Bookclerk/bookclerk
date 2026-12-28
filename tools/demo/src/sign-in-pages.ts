@@ -14,9 +14,9 @@ const SIGN_IN_PAGE_PATH = /^\/api\/portal\/sign-in\/([0-9a-f]{32})(?:\/|$)/;
 
 /**
  * How long a sign-in page routes to the session that opened it, in seconds:
- * bookclerkd's sign-in timeout (five minutes) plus its one-minute grace.
+ * bookclerkd's sign-in timeout (ten minutes) plus its one-minute grace.
  */
-export const SIGN_IN_PAGE_SECONDS = 6 * 60;
+export const SIGN_IN_PAGE_SECONDS = 11 * 60;
 
 /**
  * The cookie that ties a sign-in page to the browser that opened it. Its

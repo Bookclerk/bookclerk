@@ -69,16 +69,16 @@ use bookclerk_control_plane::{
     LibraryLink, LibraryLinkKeys, NodeHeartbeat, NodeSampler, NODE_HEARTBEAT_INTERVAL,
 };
 use bookclerk_node_proto::{
-    claimed_problem, decode_nonce, open_account_reconcile, open_instance_secrets, open_secrets,
-    open_upload_token, questions_problem, seal_account_offer, seal_secret_update,
+    claimed_problem, decode_nonce, encode_nonce, open_account_reconcile, open_instance_secrets,
+    open_secrets, open_upload_token, questions_problem, seal_account_offer, seal_secret_update,
     sign_artifact_request, sign_auth, validate_box_public_key, window_page_problem, AccountBundle,
     ArtifactRequest, AuthContext, Body, BranchRequest, CarriedAccount, CatalogRef, CatalogTitle,
-    ClaimFilter, ClaimScope, Frame, HeldFence, KeeperOutcome, LookupAnswer, LookupWork,
+    ClaimFilter, ClaimScope, Frame, HeldFence, KeeperOutcome, LibraryKey, LookupAnswer, LookupWork,
     OfferedFile, RequestOutcome, SealError, SecretEntry, SecretRef, SecretValue, SigningKey,
-    UploadAnswer, UploadCommitRequest, WindowCursor, WindowWork, ACCOUNT_BUNDLE_VERSION,
-    ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED, HANDSHAKE_TIMEOUT_SECS,
-    IDLE_TIMEOUT_SECS, ITEM_JOB, PING_INTERVAL_SECS, SEND_QUEUE_FRAMES, UPLOADS_PATH,
-    UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
+    UploadAnswer, UploadCommitRequest, WelcomeContext, WindowCursor, WindowWork,
+    ACCOUNT_BUNDLE_VERSION, ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED,
+    HANDSHAKE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS, ITEM_JOB, NONCE_LEN, PING_INTERVAL_SECS,
+    SEND_QUEUE_FRAMES, UPLOADS_PATH, UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
@@ -357,6 +357,8 @@ pub(crate) struct Shared {
     endpoint: OwnerEndpoint,
     /// Library id the host enrolled into.
     library_id: String,
+    /// The library's identity key, which must sign every welcome.
+    library_key: LibraryKey,
     /// This host's node id there.
     node_id: String,
     /// This process's incarnation.
@@ -1925,7 +1927,7 @@ impl<R: HostJobRunner> HostClient<R> {
     /// # Errors
     ///
     /// Returns [`DialError`] when the link's origin or pin fails the
-    /// transport policy.
+    /// transport policy, or it holds no library key.
     pub fn new(
         config: HostClientConfig,
         runner: R,
@@ -1933,6 +1935,9 @@ impl<R: HostJobRunner> HostClient<R> {
     ) -> Result<(Self, HostClientHandle), DialError> {
         let endpoint =
             OwnerEndpoint::new(&config.link.owner_origin, config.link.spki_pin.as_deref())?;
+        let library_key = config.link.library_key.ok_or_else(|| {
+            DialError::Invalid("the link holds no key of its library; join it again".into())
+        })?;
         let (conn, _) = watch::channel(None);
         let (connections, _) = watch::channel(0);
         let (refreshed, _) = watch::channel(0);
@@ -1942,6 +1947,7 @@ impl<R: HostJobRunner> HostClient<R> {
         let shared = Arc::new(Shared {
             endpoint,
             library_id: config.link.parent_library_id.clone(),
+            library_key,
             node_id: config.link.remote_node_id.clone(),
             incarnation: config.incarnation,
             software_version: config.software_version,
@@ -2064,11 +2070,14 @@ impl<R: HostJobRunner> HostClient<R> {
         let shared = &self.shared;
         let resume = shared.held_fences();
         let resuming = !resume.is_empty();
+        let node_nonce: [u8; NONCE_LEN] =
+            rand::RngExt::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
         let hello = Frame::new(
             "hello",
             Body::Hello {
                 node_id: shared.node_id.clone(),
                 incarnation: shared.incarnation.clone(),
+                nonce: encode_nonce(&node_nonce),
                 software_version: shared.software_version.clone(),
                 resume,
             },
@@ -2105,6 +2114,7 @@ impl<R: HostJobRunner> HostClient<R> {
             node_id,
             library_id,
             box_key,
+            sig,
         } = welcome.body
         else {
             return Err(SessionEnd::Failed("expected a welcome".into()));
@@ -2124,6 +2134,29 @@ impl<R: HostJobRunner> HostClient<R> {
                 "the welcome carries no valid owner box key".into(),
             ));
         };
+        // Store sign-ins are sealed to this key, so it must come from the
+        // library itself: a proxy or tunnel that ends its TLS could put in
+        // its own.
+        let signed = WelcomeContext {
+            library_id: &shared.library_id,
+            node_id: &shared.node_id,
+            incarnation: &shared.incarnation,
+            node_nonce: &node_nonce,
+            library_nonce: &nonce,
+            owner_origin: shared.endpoint.origin(),
+            box_key: &owner_box_key,
+        };
+        if shared.library_key.verify_welcome(&signed, &sig).is_err() {
+            tracing::error!(
+                library_id = %shared.library_id,
+                library_key = %shared.library_key,
+                "the welcome is not signed with the library's key; something between this branch and the library may be answering for it"
+            );
+            close(&mut socket, CLOSE_PROTOCOL).await;
+            return Err(SessionEnd::Failed(
+                "the welcome is not signed by this library".into(),
+            ));
+        }
         if resuming {
             let resumed = next_handshake_frame(&mut socket).await?;
             let Body::Resumed {

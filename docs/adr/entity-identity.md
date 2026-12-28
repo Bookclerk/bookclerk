@@ -94,8 +94,9 @@ are what a store lists a series or person by (`listSeries`,
 
 A store without person ids credits one author on each book of a series, and
 decision 1 makes a row for each. A pass over the whole library
-(`LibraryStore::reconcile_entities`) joins them, after a scan that brought
-titles and hourly under the `maintenance.entities` lease, so libraries filled
+(`LibraryStore::reconcile_entities`) joins them: about every 30 seconds while
+a scan runs (less often when a pass takes over 3 seconds), after a scan that
+brought titles, and hourly under the `maintenance.entities` lease, so libraries filled
 before a rule existed are put right too.
 
 Two people of one folded name are one when they are credited on one work, when

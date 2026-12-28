@@ -46,6 +46,7 @@ use tracing::Instrument;
 use bookclerk_library::CdmService;
 
 use super::fetch_drain::FetchDrain;
+use super::named_media::NamedMedia;
 use super::scan_pass::{run_pass, PassIo};
 use super::sign_in_refresh::{
     read_in_time, ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD,
@@ -1476,6 +1477,7 @@ impl ExternalSource {
         for book in &mut page.books {
             self.keep_declared_ids(&mut book.identifiers);
         }
+        NamedMedia::of(&self.session).scan_books(&mut page.books);
         Ok(page)
     }
 
@@ -1950,13 +1952,14 @@ impl ContentSource for ExternalSource {
         };
         bookclerk_plugin_abi::validate_entity_listing(&listing, page, limit)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        let mut media = NamedMedia::of(&self.session);
         Ok(Some(bookclerk_source::EntityPage {
             found: listing.found,
-            profile: listing.profile,
+            profile: media.entity_profile(listing.profile),
             hits: listing
                 .hits
                 .into_iter()
-                .filter_map(|hit| self.admitted_hit(hit))
+                .filter_map(|hit| self.admitted_hit(&mut media, hit))
                 .collect(),
             next_page: listing.next_page.filter(|n| *n != 0),
             total: listing.total,
@@ -2015,6 +2018,7 @@ impl ContentSource for ExternalSource {
         };
         bookclerk_plugin_abi::validate_feed_page(&page, &query.cursor, query.limit)
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        let mut media = NamedMedia::of(&self.session);
         Ok(Some(bookclerk_source::FeedHits {
             list_date: page.list_date,
             entries: page
@@ -2025,7 +2029,7 @@ impl ContentSource for ExternalSource {
                         rank: entry.rank,
                         previous_rank: entry.previous_rank,
                         weeks_on_list: entry.weeks_on_list,
-                        hit: self.admitted_hit(entry.hit)?,
+                        hit: self.admitted_hit(&mut media, entry.hit)?,
                     })
                 })
                 .collect(),
@@ -2169,6 +2173,7 @@ impl ContentSource for ExternalSource {
             self.keep_declared_ids(&mut title.identifiers);
             self.keep_declared_ids(&mut title.other_identifiers);
         }
+        NamedMedia::of(&self.session).wanted_titles(&mut result.titles);
         if let Some(refreshed) = result.refreshed_credentials.take() {
             if !sent_credentials.is_empty() && !refreshed.is_empty() {
                 self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
@@ -2463,6 +2468,15 @@ impl ContentSource for ExternalSource {
                 .scan_state(&account_id)
                 .await
                 .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let whole = scope
+                .account_needs_full_scan(&account_id)
+                .await
+                .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let state = if whole {
+                state.map(bookclerk_library::ScanState::for_full_pass)
+            } else {
+                state
+            };
             let start = bookclerk_library::plan_pass(state.as_ref(), chrono::Utc::now());
             tracing::debug!(
                 plugin = %self.id(),
@@ -2739,10 +2753,7 @@ impl ContentSource for ExternalSource {
             )
             .await
         {
-            Ok(hits) => Ok(hits
-                .into_iter()
-                .filter_map(|hit| self.admitted_hit(hit))
-                .collect()),
+            Ok(hits) => Ok(self.catalog_hits(hits)),
             // A store with no catalog search has nothing to list.
             Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => Ok(Vec::new()),
             // Any other failure stays an error: the search page names the
@@ -2797,10 +2808,7 @@ impl ContentSource for ExternalSource {
             .cs_call(move |src| async move { src.expand_candidates(params).await })
             .await
         {
-            Ok(hits) => Ok(hits
-                .into_iter()
-                .filter_map(|hit| self.admitted_hit(hit))
-                .collect()),
+            Ok(hits) => Ok(self.catalog_hits(hits)),
             Err(err) => {
                 tracing::debug!(
                     plugin = %self.id(),
@@ -2825,10 +2833,7 @@ impl ContentSource for ExternalSource {
             .storefront(move |src| async move { src.expand_candidates(params).await })
             .await;
         match call {
-            Ok(hits) => Ok(hits
-                .into_iter()
-                .filter_map(|hit| self.admitted_hit(hit))
-                .collect()),
+            Ok(hits) => Ok(self.catalog_hits(hits)),
             Err(crate::PluginError::RateLimited { retry_after, .. }) => {
                 Err(bookclerk_source::SourceError::RateLimited(retry_after))
             }
@@ -2922,9 +2927,11 @@ impl ContentSource for ExternalSource {
         {
             Ok(results) => {
                 // A guest that answered short left the rest not looked up.
+                let mut media = NamedMedia::of(&self.session);
                 for (at, mut result) in sent.into_iter().zip(results) {
                     for priced in &mut result.records {
                         self.keep_declared_ids(&mut priced.record.identifiers);
+                        priced.record = media.catalog_hit(std::mem::take(&mut priced.record));
                     }
                     if let Some(slot) = out.get_mut(at) {
                         *slot = PricedAnswer::from(result).decode_html_entities();
@@ -2959,10 +2966,7 @@ impl ContentSource for ExternalSource {
             .cs_call(move |src| async move { src.list_deals(params).await })
             .await
         {
-            Ok(hits) => Ok(hits
-                .into_iter()
-                .filter_map(|hit| self.admitted_hit(hit))
-                .collect()),
+            Ok(hits) => Ok(self.catalog_hits(hits)),
             Err(err) => {
                 tracing::debug!(
                     plugin = %self.id(),
@@ -2978,8 +2982,13 @@ impl ContentSource for ExternalSource {
 impl ExternalSource {
     /// A guest's catalog hit as the host takes it: `None` (logged) for one
     /// whose kinds are outside this storefront's declared media, and without
-    /// the source ids whose label the plugin did not declare.
-    fn admitted_hit(&self, mut hit: bookclerk_plugin_sdk::CatalogHit) -> Option<CatalogHit> {
+    /// the source ids whose label the plugin did not declare or the addresses
+    /// `media` refuses.
+    fn admitted_hit(
+        &self,
+        media: &mut NamedMedia<'_>,
+        mut hit: bookclerk_plugin_sdk::CatalogHit,
+    ) -> Option<CatalogHit> {
         if !super::declared_media::declared(
             self.id(),
             &self.session.describe_snapshot().media,
@@ -2989,12 +2998,20 @@ impl ExternalSource {
             return None;
         }
         self.keep_declared_ids(&mut hit.identifiers);
-        Some(catalog_hit_from_abi(hit))
+        Some(catalog_hit_from_abi(media.catalog_hit(hit)))
     }
 
     /// Drops the source ids whose label this storefront did not declare.
     fn keep_declared_ids(&self, ids: &mut Vec<bookclerk_plugin_sdk::Identifier>) {
         super::declared_media::keep_declared_ids(self.id(), self.session.source_ids(), ids);
+    }
+
+    /// The hits of one reply [`Self::admitted_hit`] takes.
+    fn catalog_hits(&self, hits: Vec<bookclerk_plugin_sdk::CatalogHit>) -> Vec<CatalogHit> {
+        let mut media = NamedMedia::of(&self.session);
+        hits.into_iter()
+            .filter_map(|hit| self.admitted_hit(&mut media, hit))
+            .collect()
     }
 
     /// Calls the guest's `catalogDetail`. A failed call is an error, not
@@ -3014,7 +3031,7 @@ impl ExternalSource {
             .cs_lookup(move |src| async move { src.catalog_detail(params).await })
             .await
         {
-            Ok(hit) => Ok(hit.and_then(|hit| self.admitted_hit(hit))),
+            Ok(hit) => Ok(hit.and_then(|hit| self.catalog_hits(vec![hit]).pop())),
             Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
         }
     }
@@ -3122,7 +3139,12 @@ impl PassLedger<'_> {
             .await
             .map_err(pass_error)?;
         self.scope
-            .mark_holdings_seen(&self.account_id, &self.pass_id, &listed)
+            .mark_holdings_seen(
+                &self.account_id,
+                &self.pass_id,
+                &listed,
+                bookclerk_library::ScanReporter::Library,
+            )
             .await
             .map_err(pass_error)?;
         Ok(stored)
