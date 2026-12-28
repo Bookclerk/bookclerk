@@ -21,6 +21,7 @@ import {
   closePlaybackSession,
   deleteBookmark,
   editBookmark,
+  fetchCaptions,
   fetchPlaybackManifest,
   fetchPlaybackProgress,
   openPlaybackSession,
@@ -38,6 +39,9 @@ const SPEED_KEY = "bookclerk.player.speed";
 
 /** Where the chosen loudness is kept between visits. */
 const VOLUME_KEY = "bookclerk.player.volume";
+
+/** Where the choice of captions (`on` or `off`) is kept between visits. */
+const CAPTIONS_KEY = "bookclerk.player.captions";
 
 /**
  * Reads a value kept in this browser.
@@ -59,7 +63,7 @@ function kept(key: string): string | null {
  * @param key - Its name.
  * @param value - The value.
  */
-function keep(key: string, value: number): void {
+function keep(key: string, value: number | string): void {
   try {
     window.localStorage.setItem(key, String(value));
   } catch {
@@ -202,6 +206,9 @@ export function webPlayer(): Player {
     saveSpeed: (speed) => keep(SPEED_KEY, speed),
     loadVolume: () => kept(VOLUME_KEY),
     saveVolume: (volume) => keep(VOLUME_KEY, volume),
+    captions: fetchCaptions,
+    loadCaptions: () => kept(CAPTIONS_KEY),
+    saveCaptions: (on) => keep(CAPTIONS_KEY, on ? "on" : "off"),
   });
   const sample = new SamplePlayer({
     audio: () => {

@@ -571,6 +571,7 @@ TypeScript under `ui/src/lib`, tested without a browser:
 | `playback.ts`       | The daemon's playback routes ([Playback reference](../../server/playback.md))           |
 | `player.ts`         | The engine: one audio element, one play session, position reports, the sleep timer      |
 | `playerTimeline.ts` | One timeline over an edition's files, clock text, speeds                                |
+| `captions.ts`       | Reading a track's captions (WebVTT) and finding the lines at a moment                   |
 | `playerNow.ts`      | The words and times both players show for the place being heard                         |
 | `playerSettings.ts` | Skip length, what the timeline covers and going on, kept in the browser                 |
 | `playerLayout.ts`   | Which kind of screen it is: phone, short, medium or wide                                |
@@ -594,6 +595,12 @@ Rules the engine keeps:
 - The audio element streams `GET /api/playback/sessions/{id}/tracks/{index}`
   from the same origin with the session cookie. No token goes in a URL,
   and the app's content security policy needs no exception.
+- Captions are text the engine reads, not a `<track>` element: an audio
+  element draws none, and the desktop window plays through no element.
+  With captions turned on, the engine reads the loaded track's `captions`
+  path once, and puts the lines for the element's place in its state
+  (`PlayerState.caption`) on each time update. A track without captions,
+  or whose captions cannot be read, shows none and plays on.
 - A report goes out every 15 seconds while playing, on pause and at the
   end of the book. Reports for one session go out one at a time, and
   never wait on a report for an earlier session.
