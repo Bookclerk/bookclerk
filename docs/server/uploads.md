@@ -67,7 +67,7 @@ another path (by case or Unicode form) is refused.
    ASIN or ISBN in square brackets in its folder or file name, such as
    `The Hobbit [9780261102217]`. A title alone never joins an existing
    edition. The book's running time is the sum of its audio files', and
-   stays empty when any of them cannot be read.
+   stays empty when any of them cannot be read or did not arrive intact.
 7. The book's files are written to every destination, named by the
    destination's templates with the edition's `<call number>`.
 8. Each audio file's format, bitrate and running time are recorded from

@@ -225,6 +225,7 @@ impl Run<'_> {
         let members = batch_members(self.library, &self.batch.id).await?;
         let mut updates = Vec::new();
         let mut ready = Vec::new();
+        let mut lost = Vec::new();
         for member in members
             .into_iter()
             .filter(|member| member.outcome == MemberOutcome::Pending && member.parent_no.is_none())
@@ -232,13 +233,16 @@ impl Run<'_> {
             self.check_cancelled()?;
             match self.check_member(&member).await {
                 Ok(()) => ready.push(member),
-                Err(update) => updates.push(update),
+                Err(update) => {
+                    updates.push(update);
+                    lost.push(member.path.to_string());
+                }
             }
         }
         self.record(&mut summary, &updates).await?;
         let candidates = self.expand_archives(&mut summary, ready).await?;
         let candidates = self.refuse_silent(&mut summary, candidates).await?;
-        let (groups, refusals) = identify::group(&candidates);
+        let (groups, refusals) = identify::group(&candidates, &lost);
         let updates: Vec<_> = refusals
             .iter()
             .map(|refusal| outcome(refusal.member_no, MemberOutcome::Refused, refusal.reason))
@@ -614,7 +618,8 @@ impl Run<'_> {
         let first_path = self.staged(first.member_no);
         let read = self.read_audio(group).await?;
         let tags = read.first().and_then(|file| file.tags.clone());
-        let evidence = identify::evidence(group, tags.as_ref(), runtime_of(&read));
+        let runtime_ms = runtime_of(&read).filter(|_| !group.incomplete);
+        let evidence = identify::evidence(group, tags.as_ref(), runtime_ms);
         let digest = staging::sha256_file(&first_path).await?;
         let product_id = digest.get(..32).unwrap_or(&digest);
         let draft = identify::listing_draft(&evidence, product_id);
