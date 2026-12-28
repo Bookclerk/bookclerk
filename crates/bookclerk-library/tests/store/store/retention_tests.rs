@@ -58,11 +58,11 @@ async fn seed(db: &impl ConnectionTrait) {
             ),
             // Refresh tokens: expired and revoked go, live stays.
             format!(
-                "INSERT INTO oidc_refresh_tokens (token_hash, client_id, user_id, scope, \
+                "INSERT INTO oidc_refresh_tokens (grant_hash, token_hash, client_id, user_id, scope, \
                  expires_at, revoked_at, created_at) VALUES \
-                 ('r-old', 'cl', 1, 's', '{}', NULL, '{t}'), \
-                 ('r-revoked', 'cl', 1, 's', '{}', '{t}', '{t}'), \
-                 ('r-live', 'cl', 1, 's', '{}', NULL, '{t}')",
+                 ('g-old', 'r-old', 'cl', 1, 's', '{}', NULL, '{t}'), \
+                 ('g-revoked', 'r-revoked', 'cl', 1, 's', '{}', '{t}', '{t}'), \
+                 ('g-live', 'r-live', 'cl', 1, 's', '{}', NULL, '{t}')",
                 at(-1),
                 at(30),
                 at(30)

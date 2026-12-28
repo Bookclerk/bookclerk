@@ -5,8 +5,9 @@
 // Usage: node scripts/filter-wikidata.ts <latest-all.json.gz or https URL> <out folder>
 //
 // Two passes over the dump: the first writes books.jsonl (items with an
-// ISBN or an Open Library edition or work id) and collects the people and
-// series they link to; the second writes linked.jsonl with those. Each line is one
+// ISBN, an Open Library edition or work id or a Project Gutenberg number)
+// and collects the people and series they link to; the second writes
+// linked.jsonl with those and with everyone LibriVox numbers. Each line is one
 // entity as parseEntityLine yields it. The linked ids are held in memory.
 // Given an https URL, each pass streams the dump from it, so nothing of
 // the dump is stored (the Wikidata import job, scripts/wikidata-job.ts).
@@ -18,7 +19,13 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { createGunzip } from "node:zlib";
 
-import { entityIdHint, linkedIds, parseBookLine, parseEntityLine } from "../wikidata-dump.ts";
+import {
+  entityIdHint,
+  linkedIds,
+  mayBeLibrivoxPerson,
+  parseBookLine,
+  parseEntityLine,
+} from "../wikidata-dump.ts";
 
 const [dump, outFolder] = process.argv.slice(2);
 if (dump === undefined || outFolder === undefined)
@@ -92,9 +99,10 @@ started = Date.now();
 for await (const line of await lines()) {
   read++;
   const hint = entityIdHint(line);
-  if (hint !== undefined && !linked.has(hint)) continue;
+  const librivox = mayBeLibrivoxPerson(line);
+  if (hint !== undefined && !linked.has(hint) && !librivox) continue;
   const parsed = parseEntityLine(line);
-  if (!parsed.ok || !linked.has(parsed.entity.qid)) continue;
+  if (!parsed.ok || !(librivox || linked.has(parsed.entity.qid))) continue;
   kept++;
   await write(out, `${JSON.stringify(parsed.entity)}\n`);
 }

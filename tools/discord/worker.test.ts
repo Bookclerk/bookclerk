@@ -486,8 +486,12 @@ describe("asking a library", () => {
     assert.deepEqual(await library.next(), { type: "unreadable" });
     library.send({ type: "hello", name: "Renamed" });
     await vi.waitFor(async () => assert.equal(await routing.libraryName(library.id), "Renamed"));
-    for (let i = 0; i < 320; i++) library.send("x");
-    await vi.waitFor(() => assert.equal(library.closed?.reason, "too many messages"));
+    // The limit is 300 a clock minute. If a new minute starts during the burst,
+    // one of the two still gets more than that.
+    for (let i = 0; i < 602; i++) library.send("x");
+    await vi.waitFor(() => assert.equal(library.closed?.reason, "too many messages"), {
+      timeout: 10_000,
+    });
   });
 
   it("closes the oldest sockets of a library that opens many", async () => {
@@ -496,7 +500,9 @@ describe("asking a library", () => {
     const nodes: FakeLibrary[] = [];
     for (let i = 0; i <= MAX_SOCKETS; i++)
       nodes.push(await new FakeLibrary(library.id, secret).connect());
-    await vi.waitFor(() => assert.equal(nodes[0]?.closed?.reason, "too many connections"));
+    await vi.waitFor(() => assert.equal(nodes[0]?.closed?.reason, "too many connections"), {
+      timeout: 10_000,
+    });
     assert.equal(nodes[1]?.closed, undefined);
     // The newest one is asked.
     await link(routing, ID.user, library.id);
@@ -619,7 +625,8 @@ describe("a paired server", () => {
     const library = await (await FakeLibrary.register()).connect();
     await pair(routing, ID.guild, library.id, ID.channel);
     const ends = new Set<unknown>();
-    for (let i = 0; i < 12; i++) ends.add((await library.request(ADDED))["reason"]);
+    // More than 10 in one clock minute, also when a new minute starts meanwhile.
+    for (let i = 0; i < 22; i++) ends.add((await library.request(ADDED))["reason"]);
     assert.deepEqual(ends, new Set([undefined, "later"]));
   });
 

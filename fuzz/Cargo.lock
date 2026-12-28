@@ -1143,6 +1143,7 @@ dependencies = [
  "bookclerk-storage",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "bookclerk-tray",
  "bookclerk-window-policy",
  "bookclerk-workerd",
@@ -1229,6 +1230,7 @@ dependencies = [
  "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "chrono",
  "chrono-tz",
  "email_address",
@@ -1733,6 +1735,16 @@ version = "0.1.0"
 dependencies = [
  "rustls",
  "ureq",
+]
+
+[[package]]
+name = "bookclerk-transcript"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-plugin-abi",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5099,9 +5111,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"

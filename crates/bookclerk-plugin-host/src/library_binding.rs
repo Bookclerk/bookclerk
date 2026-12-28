@@ -18,18 +18,21 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
+use bookclerk_fingerprint::window::{self, Window};
 use bookclerk_library::{FoundBook, LibraryStore, WorkScope};
 use bookclerk_plugin_abi::library::{
     check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
-    check_download_query, check_holding_page, check_holding_query, check_name_page,
+    check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
+    check_fingerprint_read, check_holding_page, check_holding_query, check_name_page,
     check_name_query, check_shelf_patron, check_shelf_query, check_store_book_page,
     check_store_search, CheckedPage, LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE,
 };
 use bookclerk_plugin_abi::{
     BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAskOutcome, DownloadAsked,
-    DownloadPage, DownloadQuery, HoldingPage, HoldingQuery, Library, LibraryBook, NamePage,
-    NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
-    DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
+    DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, NamePage, NameQuery,
+    PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch, DISCOVER_CALLS_PER_MINUTE,
+    LIBRARY_CALLS_PER_MINUTE, MAX_FINGERPRINT_READ_BYTES,
 };
 
 use crate::call_window::{CallWindow, MeteredBinding};
@@ -391,6 +394,40 @@ impl Library for HostLibrary {
         let page = self.store.plugin_holdings(&checked, identity).await?;
         check_holding_page(&page, checked.page.limit, identity)?;
         Ok(page)
+    }
+
+    async fn fingerprints(&self, params: FingerprintQuery) -> Result<FingerprintPage> {
+        self.admit_library(&LibraryArea::Fingerprints.read_scope())?;
+        let page = check_fingerprint_query(&params)?;
+        let answer = self.store.plugin_fingerprints(page).await?;
+        check_fingerprint_page(&answer, page.limit)?;
+        Ok(answer)
+    }
+
+    async fn fingerprint(&self, params: FingerprintRead) -> Result<FingerprintBytes> {
+        self.admit_library(&LibraryArea::Fingerprints.read_scope())?;
+        check_fingerprint_read(&params)?;
+        let gone = || PluginError::not_found("the library stores no such fingerprint");
+        let window = Window::new(params.offset, MAX_FINGERPRINT_READ_BYTES);
+        let (first, count) = window.segments();
+        let print = self
+            .store
+            .fingerprint_segments(&params.digest, first, count)
+            .await
+            .map_err(|err| {
+                tracing::warn!(error = %err, "a stored fingerprint could not be read");
+                PluginError::unavailable("the library cannot be read now")
+            })?
+            .filter(|print| print.algorithm == bookclerk_fingerprint::ALGORITHM)
+            .ok_or_else(gone)?;
+        let size = window::size(print.hashes).ok_or_else(gone)?;
+        let bytes = window.cut(print.hashes, &print.segments).map_err(|err| {
+            tracing::warn!(error = %err, "a stored fingerprint does not decode");
+            PluginError::internal("the stored fingerprint is damaged")
+        })?;
+        let answer = FingerprintBytes { bytes, size };
+        check_fingerprint_bytes(&answer, params.offset)?;
+        Ok(answer)
     }
 }
 

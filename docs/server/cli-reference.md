@@ -73,6 +73,7 @@ Commands:
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
 - [`bookclerk library convert`](#bookclerk-library-convert): Add another copy of stored books, made from the copy the library holds and kept beside it (queued for the daemon, like acquire)
 - [`bookclerk library fill`](#bookclerk-library-fill): Give each destination the stored books it lacks, copied from another destination and never downloaded: after adding a destination, or widening its filter (queued for the daemon, like acquire)
+- [`bookclerk library transcribe`](#bookclerk-library-transcribe): Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
 - [`bookclerk library filters`](#bookclerk-library-filters): Manage saved quick filters
 - [`bookclerk library tags`](#bookclerk-library-tags): Read or set a work's library tags, which everyone sees, the Library filters by, and a patron scope can include or exclude
 - [`bookclerk library collections`](#bookclerk-library-collections): Read or set the library's collections: named parts of the library, each defined by storage key prefixes, which the Library filters by and a patron scope can include or exclude
@@ -364,6 +365,24 @@ Arguments:
 Options:
 
 - `--account <ACCOUNT>`: Only the books of this account id, stem, or nickname, which leaves out the ones only a branch shares
+- `--no-wait`: Queue the jobs and print their ids without waiting
+
+### `bookclerk library transcribe`
+
+Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
+
+```text
+bookclerk library transcribe [OPTIONS] [ID]...
+```
+
+Arguments:
+
+- `[ID]...`: Edition or title ids (uuid, ASIN, ISBN, product id) of stored books. When none is named: every stored book that has no transcript, except audio written within the last hour, which may still be arriving
+
+Options:
+
+- `--full`: Listen to the whole of each book named instead of sixteen two-minute samples. The wish is kept with the edition: its transcript is made in full again when its audio is replaced, and not for another copy while a full transcript stands
+- `--node <NODE>`: The node that holds the audio. This install when not given
 - `--no-wait`: Queue the jobs and print their ids without waiting
 
 ### `bookclerk library filters`
@@ -1074,7 +1093,7 @@ Commands:
 
 - [`bookclerk plugins config get`](#bookclerk-plugins-config-get): Show an instance's effective settings: schema defaults under the operator's document. Secrets show as set or unset, never their value
 - [`bookclerk plugins config set`](#bookclerk-plugins-config-set): Set one setting. A `secret` setting takes `--secret` and reads the value from stdin so it never appears on a command line
-- [`bookclerk plugins config unset`](#bookclerk-plugins-config-unset): Unset one setting so the schema default applies, or drop a secret
+- [`bookclerk plugins config unset`](#bookclerk-plugins-config-unset): Unset one setting so the schema default applies, or drop a secret. A secret the library makes is made anew when the plugin next starts
 
 #### `bookclerk plugins config get`
 
@@ -1109,7 +1128,7 @@ Options:
 
 #### `bookclerk plugins config unset`
 
-Unset one setting so the schema default applies, or drop a secret
+Unset one setting so the schema default applies, or drop a secret. A secret the library makes is made anew when the plugin next starts
 
 ```text
 bookclerk plugins config unset [OPTIONS] <INSTANCE> <KEY>

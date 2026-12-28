@@ -421,6 +421,10 @@ paths = [
     "fuzz/oracles/works_filters_request.rs",
     "fuzz/corpus/preferences_request/**",
     "fuzz/oracles/preferences_request.rs",
+    "fuzz/corpus/oidc_refresh_token/**",
+    "fuzz/oracles/oidc_refresh_token.rs",
+    "fuzz/corpus/provider_sign_in/**",
+    "fuzz/oracles/provider_sign_in.rs",
     "fuzz/corpus/passkey_claim/**",
     "fuzz/oracles/passkey_claim.rs",
     "fuzz/corpus/queue_entry_request/**",
@@ -627,6 +631,8 @@ paths = [
     "fuzz/oracles/folder_rules.rs",
     "fuzz/corpus/destination_id/**",
     "fuzz/oracles/destination_id.rs",
+    "fuzz/corpus/cookie_write/**",
+    "fuzz/oracles/cookie_write.rs",
     "fuzz/corpus/output_copies/**",
     "fuzz/oracles/output_copies.rs",
     "fuzz/corpus/output_languages/**",
@@ -637,6 +643,14 @@ paths = [
     "fuzz/oracles/diagnostics_lookup_reply.rs",
     "fuzz/corpus/relayed_log_line/**",
     "fuzz/oracles/relayed_log_line.rs",
+]
+
+[[test_input]]
+package = "bookclerk-transcript"
+# The transcript file oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/transcript_file/**",
+    "fuzz/oracles/transcript_file.rs",
 ]
 
 [[test_input]]

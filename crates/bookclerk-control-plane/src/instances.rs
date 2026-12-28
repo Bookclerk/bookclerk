@@ -325,8 +325,8 @@ pub async fn list_all_plugin_instances(store: &LibraryStore) -> Result<Vec<Plugi
     Ok(rows.into_iter().map(instance_from_model).collect())
 }
 
-/// Deletes an instance that has no deployments. Its configuration document,
-/// audit rows, and sealed secrets are left for retention cleanup.
+/// Deletes an instance that has no deployments, with its sealed secrets. Its
+/// configuration document and audit rows are left for retention cleanup.
 ///
 /// # Errors
 ///
@@ -362,6 +362,7 @@ pub async fn delete_plugin_instance(
         .await
         .map_err(LibraryError::Orm)?;
     super::webhooks::delete_instance_webhooks(store, id).await?;
+    bookclerk_library::delete_secrets_for_instance(store.db(), id.as_str()).await?;
     plugin_instances::Entity::delete_by_id(id.as_str().to_string())
         .exec(store.db())
         .await

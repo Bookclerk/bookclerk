@@ -2,11 +2,14 @@
 
 - **Status:** Accepted (design approved by the maintainer on 2026-12-25).
   Step 1 is built: a node fingerprints the audio files on its
-  destinations and stores the prints in the library database. Nothing
-  leaves the library yet. The catalog Worker can take contributed prints
-  ([fingerprint intake](global-catalog.md#fingerprint-intake)), but no
-  plugin sends them. The lookup service and the plugin entrypoint are
-  later steps
+  destinations and stores the prints in the library database. The catalog
+  Worker takes contributed prints
+  ([fingerprint intake](global-catalog.md#fingerprint-intake)) and the
+  `catalog` plugin sends them
+  ([Contributing audio fingerprints](fingerprint-contribution.md)). The
+  catalog also matches a clip against published prints
+  ([matching](global-catalog.md#matching));
+  the plugin entrypoint that asks it is a later step
 - **Date:** 2026-12-25
 - **Related:** [Audio streams](audio-streams.md),
   [Cover fingerprints](cover-fingerprints.md),

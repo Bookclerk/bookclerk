@@ -40,6 +40,7 @@ bookclerk-plugin-abi = { workspace = true, features = ["host"] }
 bookclerk-resolve.workspace = true
 bookclerk-storefront.workspace = true
 bookclerk-tags.workspace = true
+bookclerk-transcript.workspace = true
 rand.workspace = true
 zeroize.workspace = true
 base64.workspace = true

@@ -37,7 +37,7 @@ import {
   type SeriesData,
 } from "./records.ts";
 import type { MediaKind } from "./ol-dump.ts";
-import type { WikidataEntity } from "./wikidata-dump.ts";
+import { EDITION_EXTERNAL, type ExternalId, type WikidataEntity } from "./wikidata-dump.ts";
 import type { PlotFact } from "./wikipedia-plot.ts";
 
 /** Object key of the facts manifest. */
@@ -111,6 +111,14 @@ export interface BookFacts {
   readonly format?: MediaKind;
   /** The edition's page count. */
   readonly pages?: number;
+  /** Languages it is written in, with labels; a work's own is its original language. */
+  readonly languages?: readonly LinkedFact[];
+  /** Translators, with labels. */
+  readonly translators?: readonly LinkedFact[];
+  /** The work this edition or translation is of, with its label. */
+  readonly editionOf?: LinkedFact;
+  /** Its ids on other book sites (wikidata-dump.ts EXTERNAL_IDS). */
+  readonly external?: readonly ExternalId[];
   /**
    * The plot section of its English Wikipedia article, with the article's
    * title and revision, under CC BY-SA 4.0 (wikipedia-plot.ts).
@@ -119,7 +127,7 @@ export interface BookFacts {
   /**
    * The catalog id of the edition these facts were stated about, when
    * they are filed under that edition's work (recordEntries); such facts
-   * carry no date, format or page count, which are the edition's own.
+   * leave out what is the edition's own (carriedFacts).
    */
   readonly edition?: string;
 }
@@ -138,6 +146,8 @@ export interface PersonFacts {
   readonly isni: readonly string[];
   /** Pen names Wikidata lists for them; absent when it lists none. */
   readonly pseudonyms?: readonly string[];
+  /** Their ids on other book sites; absent when Wikidata lists none. */
+  readonly external?: readonly ExternalId[];
 }
 
 /** Zero catalog id: facts files are keyed by identifier, not by catalog id. */
@@ -182,8 +192,35 @@ export function bookFacts(
     ...(book.published === undefined ? {} : { published: book.published }),
     ...(book.format === undefined ? {} : { format: book.format }),
     ...(book.pages === undefined ? {} : { pages: book.pages }),
+    ...(book.languages === undefined ? {} : { languages: book.languages.map(at) }),
+    ...(book.translators === undefined ? {} : { translators: book.translators.map(at) }),
+    ...(book.editionOf === undefined ? {} : { editionOf: at(book.editionOf) }),
+    ...(book.external === undefined ? {} : { external: book.external }),
     ...(plot === undefined ? {} : { plot }),
   };
+}
+
+/**
+ * What an edition's facts say about its work: without the edition's own
+ * date, format, page count, languages, translators and ids.
+ *
+ * @param facts - The facts stated about the edition.
+ * @param edition - The edition's catalog id.
+ * @returns The facts to file under the work.
+ */
+function carriedFacts(facts: BookFacts, edition: string): BookFacts {
+  const {
+    published: _published,
+    format: _format,
+    pages: _pages,
+    languages: _languages,
+    translators: _translators,
+    editionOf: _editionOf,
+    external,
+    ...kept
+  } = facts;
+  const shared = external?.filter(([scheme]) => !EDITION_EXTERNAL.has(scheme)) ?? [];
+  return { ...kept, ...(shared.length === 0 ? {} : { external: shared }), edition };
 }
 
 /**
@@ -200,6 +237,7 @@ export function personFacts(person: WikidataEntity): PersonFacts {
     viaf: person.viaf,
     isni: person.isni,
     ...(person.pseudonyms.length === 0 ? {} : { pseudonyms: person.pseudonyms }),
+    ...(person.external === undefined ? {} : { external: person.external }),
   };
 }
 
@@ -313,6 +351,50 @@ export interface CatalogJoins {
   readonly workOf?: (edition: string) => Uint8Array | undefined;
 }
 
+/** The catalog's works and editions a book entity stands for, by record key. */
+export interface CatalogIds {
+  /** Ids of the works it names. */
+  readonly works: Map<string, Uint8Array>;
+  /** Ids of the editions it names or its ISBNs belong to. */
+  readonly editions: Map<string, Uint8Array>;
+  /** The identifiers that lead to each edition, as [scheme, value]. */
+  readonly names: Map<string, [string, string][]>;
+}
+
+/**
+ * The catalog's works and editions a book entity stands for: the works it
+ * names, and the editions it names or its ISBNs belong to.
+ *
+ * @param entity - A book.
+ * @param joins - Lookups in the catalog.
+ * @returns Their ids.
+ */
+export async function catalogIdsOf(
+  entity: WikidataEntity,
+  joins: CatalogJoins,
+): Promise<CatalogIds> {
+  const works = new Map<string, Uint8Array>();
+  const editions = new Map<string, Uint8Array>();
+  // The identifiers that lead to each edition, for the audio ones.
+  const names = new Map<string, [string, string][]>();
+  const addEdition = (cid: Uint8Array, scheme: string, value: string): void => {
+    const key = recordKey(cid);
+    editions.set(key, cid);
+    names.set(key, [...(names.get(key) ?? []), [scheme, value]]);
+  };
+  for (const id of entity.identifiers) {
+    if (id.scheme === "isbn") {
+      for (const cid of joins.editionsOf?.(id.value) ?? []) addEdition(cid, id.scheme, id.value);
+    } else if (id.scheme === "olid" && id.value.endsWith("W")) {
+      const cid = (await openLibraryWorkId(id.value)).bytes;
+      works.set(recordKey(cid), cid);
+    } else if (id.scheme === "olid" && id.value.endsWith("M")) {
+      addEdition((await openLibraryEditionId(id.value)).bytes, id.scheme, id.value);
+    }
+  }
+  return { works, editions, names };
+}
+
 /**
  * The record entries of one entity: Wikidata's own rows of the catalog's
  * records, keyed by catalog id.
@@ -329,7 +411,7 @@ export interface CatalogJoins {
  * id, while what it says (genres, series, authors, awards) holds for the
  * work. So each edition's work, when `joins` knows it and the entity does
  * not name that work itself, gets the facts as an entry of its own kind,
- * without the edition's date, format and page count and with the
+ * without what is the edition's own (carriedFacts) and with the
  * edition's id; a reader takes them only when the work has no facts
  * stated about itself (records.ts, recordAnswers).
  *
@@ -369,26 +451,7 @@ export async function recordEntries(
     }
     return out;
   }
-  // The works the entity names, and the editions it names or its ISBNs belong to.
-  const works = new Map<string, Uint8Array>();
-  const editions = new Map<string, Uint8Array>();
-  // The identifiers that lead to each edition, for the audio ones.
-  const names = new Map<string, [string, string][]>();
-  const addEdition = (cid: Uint8Array, scheme: string, value: string): void => {
-    const key = recordKey(cid);
-    editions.set(key, cid);
-    names.set(key, [...(names.get(key) ?? []), [scheme, value]]);
-  };
-  for (const id of entity.identifiers) {
-    if (id.scheme === "isbn") {
-      for (const cid of joins.editionsOf?.(id.value) ?? []) addEdition(cid, id.scheme, id.value);
-    } else if (id.scheme === "olid" && id.value.endsWith("W")) {
-      const cid = (await openLibraryWorkId(id.value)).bytes;
-      works.set(recordKey(cid), cid);
-    } else if (id.scheme === "olid" && id.value.endsWith("M")) {
-      addEdition((await openLibraryEditionId(id.value)).bytes, id.scheme, id.value);
-    }
-  }
+  const { works, editions, names } = await catalogIdsOf(entity, joins);
   if (works.size === 0 && editions.size === 0) return out;
   const series: { id: CatalogId; qid: string; name: string }[] = [];
   for (const s of entity.series) {
@@ -448,10 +511,9 @@ export async function recordEntries(
       reached.set(workKey, { cid: work, edition: cid });
   }
   for (const [key, { cid, edition }] of reached) {
-    const { published: _published, format: _format, pages: _pages, ...kept } = facts;
     out.push({
       key,
-      name: factJson({ ...kept, edition: formatId({ kind: "edition", bytes: edition }) }),
+      name: factJson(carriedFacts(facts, formatId({ kind: "edition", bytes: edition }))),
       kind: RECORD_KINDS.workEditionFacts,
       cid,
     });
@@ -523,13 +585,13 @@ export function parseFactManifest(value: unknown): FactManifest | undefined {
 }
 
 /**
- * Validates one list of files of a facts manifest.
+ * Validates one list of files of a facts or LibriVox manifest.
  *
  * @param files - Untrusted value.
  * @param folder - The folder every file must sit in.
  * @returns The files, or undefined when malformed.
  */
-function parseFactFiles(files: unknown, folder: string): NameFile[] | undefined {
+export function parseFactFiles(files: unknown, folder: string): NameFile[] | undefined {
   if (!Array.isArray(files) || files.length > MAX_FACT_FILES) return undefined;
   const list: NameFile[] = [];
   for (const item of files) {
