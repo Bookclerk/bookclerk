@@ -1380,13 +1380,20 @@ and rate limit as a [fingerprint](#fingerprint-intake).
 
 **One recording, however it is named.** Two stores' files of one recording have
 different digests. The [comparisons](#fingerprint-intake) of prints already say
-which files are the same recording, so two copies are one recording when they
-have as many files and each is the same recording as the file at its place. A
+which files are the same recording, so a copy speaks for another that has as
+many files when each was compared with the file at its place and is the same. A
 copy that is split into files differently is not matched. A verdict that comes
 after the vectors has the copies weighed again.
 
+"The same" is never followed from copy to copy. Prints that differ a little are
+the same, so a chain of made-up prints, each a little nearer to another book,
+would lead from any book to any other, and anyone may upload prints. So one
+recording can be published under more than one of its copies. That costs a row,
+and each is weighed again when either is.
+
 **Vesting.** A vector is published when at least two keys, whose weights add up
-to one, made vectors of the recording with a cosine of 0.9 or more. Two speech
+to one, made vectors of the copy, or of those the same, with a cosine of 0.9 or
+more. Each library has one voice, whatever number of copies it has. Two speech
 models gave 0.91 to 0.93 for the same passage, and one model hears a recording
 the same way twice. A key whose prints lost it all its weight is not heard. Of
 the vectors that vest, one of a whole book goes before one of samples, then the
@@ -1403,8 +1410,8 @@ shards a set:
 
 - `files-<shard>-<n>.parquet` leads from the first half of a file's digest,
   with its place and the number of files, to the copy the vector is under.
-  Every file known to be the recording is there, so any library that holds it
-  finds the vector.
+  Every file found the same as one of the copy's is there too, so a library that
+  holds the recording from another store finds the vector.
 - `<model>.<format>-<shard>-<n>.parquet` holds the vectors by copy, in the
   form of the [work vectors](#vectors).
 

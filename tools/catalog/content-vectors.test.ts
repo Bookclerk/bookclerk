@@ -317,7 +317,7 @@ describe("content vector weighing", () => {
     assert.equal(weighVectors([x, y], full).best, weighVectors([y, x], full).best);
   });
 
-  it("waits for young keys only while nothing else is vested", () => {
+  it("waits for young keys only when theirs would go first", () => {
     const pair = [of("a"), of("b")];
     assert.deepEqual(
       weighVectors(pair, () => 0.4),
@@ -328,6 +328,14 @@ describe("content vector weighing", () => {
     const found = weighVectors([...pair, ...young], (key) => (key < "c" ? 1 : 0));
     assert.equal(found.waiting, false);
     assert.ok(found.best !== undefined && found.best.keyId < "c");
+    // Unless what they say would be published instead: a whole book's after
+    // one of samples, or what more libraries say.
+    const old = (key: string): number => (key < "c" ? 1 : 0.1);
+    const sampled = pair.map((one) => ({ ...one, sampled: true }));
+    const better = weighVectors([...sampled, ...young], old);
+    assert.deepEqual([better.best?.sampled, better.waiting], [true, true]);
+    const third = of("e", { vector: vectorOf(1) });
+    assert.equal(weighVectors([...pair, ...young, third], old).waiting, true);
   });
 });
 
@@ -372,8 +380,8 @@ describe("content vector fold", () => {
     // A copy no library sent a vector for finds it by its files too.
     const other = [digest(21), digest(22)];
     assert.equal(await published(other), undefined);
-    await compared(mine[0], digest(21));
-    await compared(theirs[1], digest(22));
+    for (const [part, file] of [digest(21), digest(22)].entries())
+      for (const copy of [mine, theirs]) await compared(copy[part] ?? "", file);
     await send("c", [heardIn(mine)]);
     await db.prepare("UPDATE content_queue SET due_day = 0").run();
     assert.equal((await fold()).published, 1);
@@ -382,6 +390,60 @@ describe("content vector fold", () => {
     await compared(mine[0], digest(31), false);
     await send("d", [heardIn(mine)]);
     assert.equal((await fold()).published, 0);
+  });
+
+  it("weighs a published copy again by what is heard in those the same", async () => {
+    const [mine, theirs, other] = [digest(1), digest(2), digest(3)];
+    for (const key of ["a", "b"]) await send(key, [heardIn([mine], { sampled: true })]);
+    for (const key of ["c", "d"]) await send(key, [heardIn([theirs], { vector: vectorOf(0, 20) })]);
+    await compared(theirs, other);
+    assert.equal((await fold()).published, 2);
+    // Found to be one, both stay, each with the best of what was heard.
+    await compared(mine, theirs);
+    await db.prepare("INSERT INTO content_queue SELECT copy, 0, 0, 0 FROM content_files").run();
+    assert.equal((await fold()).published, 2);
+    for (const file of [mine, theirs]) await leadsTo([file], vectorOf(0, 20));
+    await leadsTo([other], vectorOf(0, 20));
+    // New words about one of them reach the other.
+    for (const key of ["a", "b"]) await send(key, [heardIn([mine], { vector: vectorOf(5) })]);
+    for (const key of ["c", "d"]) await send(key, [heardIn([theirs], { vector: vectorOf(5) })]);
+    await db
+      .prepare("DELETE FROM content_queue WHERE copy <> ?")
+      .bind(await copyKey([mine]))
+      .run();
+    assert.equal((await fold()).published, 2);
+    for (const file of [mine, theirs]) await leadsTo([file], vectorOf(5));
+  });
+
+  it("is not led from one book to another by prints between them", async () => {
+    const [mine, near, nearer, theirs] = [digest(1), digest(2), digest(3), digest(4)];
+    for (const key of ["a", "b"]) await send(key, [heardIn([mine])]);
+    for (const key of ["c", "d"]) await send(key, [heardIn([theirs], { vector: vectorOf(1) })]);
+    assert.equal((await fold()).published, 2);
+    // A library registered today uploads two prints, each a third of the way
+    // from one book's to the other's, so that neighbours are the same.
+    await compared(mine, near);
+    await compared(near, nearer);
+    await compared(nearer, theirs);
+    for (const vector of [vectorOf(0), vectorOf(1), vectorOf(2)]) {
+      await send(
+        "new1",
+        [near, nearer].map((file) => heardIn([file], { vector })),
+      );
+      await db
+        .prepare("INSERT OR REPLACE INTO content_queue SELECT copy, 0, 0, 0 FROM content_files")
+        .run();
+      await fold();
+      await leadsTo([mine], vectorOf(0));
+      await leadsTo([theirs], vectorOf(1));
+    }
+    // Nor does it take a book nobody has published yet along.
+    const unheard = digest(5);
+    await compared(nearer, unheard);
+    await send("new1", [heardIn([nearer])]);
+    await fold();
+    assert.equal(await published([unheard]), undefined);
+    assert.equal((await readSet(NAME)).length, 2);
   });
 
   it("does not take a copy cut into another number of files for the same", async () => {

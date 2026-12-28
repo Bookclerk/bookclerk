@@ -1,12 +1,20 @@
 // Publishing content vectors (docs/adr/global-catalog.md#content-vectors).
 //
-// A run weighs the copies the intake queued, one page at a time. Copies
-// with as many files whose files are, place by place, one recording are one
-// recording; when the vectors two libraries made of it agree, one of them
-// is published, under one copy, and every file known to be that recording
-// leads there. What changed goes into D1 as the rows of the published
-// files, and then every shard behind its rows is written whole and the
-// manifest replaced, as the fold of edition claims does (claim-fold.ts).
+// A run weighs the copies the intake queued, one page at a time. A copy
+// speaks for another with as many files when their files are, place by
+// place, one recording; when the vectors two libraries made of them agree,
+// one is published under the copy, and every file compared with one of its
+// files and found the same leads there.
+//
+// "The same" is never followed from copy to copy. Prints that differ a
+// little are the same, so a chain of made-up prints, each a little nearer to
+// another book, would lead from any book to any other, and any library may
+// upload prints. One recording may therefore be published under more than
+// one of its copies, which costs a row and misleads nobody.
+//
+// What changed goes into D1 as the rows of the published files, and then
+// every shard behind its rows is written whole and the manifest replaced,
+// as the fold of edition claims does (claim-fold.ts).
 //
 // Runs must not overlap, so a run holds a lease (claims.ts).
 
@@ -58,6 +66,12 @@ export const CONTENT_DAYS = 400;
  */
 export const MIN_LIKENESS = 0.9;
 
+/**
+ * Most libraries whose vectors of a recording are weighed, those that
+ * count most first: each vector is compared with every other.
+ */
+const MAX_VOICES = 256;
+
 /** Statements one database batch carries. */
 const BATCH = 50;
 
@@ -81,7 +95,7 @@ export interface ContentFoldDeps {
 export interface ContentFoldResult {
   /** Copies weighed. */
   readonly weighed: number;
-  /** Recordings whose published vector or files changed. */
+  /** Published copies whose vector or files changed. */
   readonly published: number;
   /** Shard files written. */
   readonly files: number;
@@ -110,24 +124,23 @@ export interface Heard {
  *
  * @param heard - Every vector of the recording in one space.
  * @param weight - A key's weight, from 0 to 1.
- * @returns The vector, if one is vested, and whether one has its two
- *   libraries and only waits for their weights.
+ * @returns The vector, if one is vested, and whether one that would go
+ *   before it has its two libraries and only waits for their weights.
  */
 export function weighVectors(
   heard: readonly Heard[],
   weight: (keyId: string) => number,
 ): { best: Heard | undefined; waiting: boolean } {
-  let waiting = false;
   const vested: { of: Heard; keys: number }[] = [];
+  const young: { of: Heard; keys: number }[] = [];
   for (const of of heard) {
     const keys = new Set([of.keyId]);
     for (const other of heard)
       if (likeness(of.vector, other.vector) >= MIN_LIKENESS) keys.add(other.keyId);
     if (keys.size < 2) continue;
     // Thirtieths of a ramp can add up to a hair less than one.
-    if ([...keys].reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9)
-      vested.push({ of, keys: keys.size });
-    else waiting = true;
+    const counts = [...keys].reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9;
+    (counts ? vested : young).push({ of, keys: keys.size });
   }
   vested.sort(
     (a, b) =>
@@ -136,7 +149,12 @@ export function weighVectors(
       b.of.coveredMs - a.of.coveredMs ||
       (a.of.vector.join() < b.of.vector.join() ? -1 : 1),
   );
-  return { best: vested[0]?.of, waiting: waiting && vested.length === 0 };
+  const [best] = vested;
+  const waiting = young.some(
+    ({ of, keys }) =>
+      best === undefined || (Number(of.sampled) - Number(best.of.sampled) || best.keys - keys) < 0,
+  );
+  return { best: best?.of, waiting };
 }
 
 /** One queued copy as a run read it. */
@@ -203,30 +221,19 @@ async function sameCopies(
 }
 
 /**
- * The rows that lead from every file of a recording to its published copy.
+ * The rows that lead to a published copy: from each of its files, and from
+ * each file that was compared with one of them and is the same recording.
  *
  * @param db - The intake database.
- * @param group - The copies that are the recording.
  * @param copy - The copy the vectors are under.
- * @returns The rows, sorted by file and place.
+ * @returns The rows.
  */
-async function rowsOf(
-  db: D1Database,
-  group: readonly string[],
-  copy: string,
-): Promise<ContentFileRow[]> {
-  const rows = new Map<string, ContentFileRow>();
-  for (const run of runs(group)) {
-    const { results } = await db
-      .prepare(`${alikeFiles(run.length)} SELECT DISTINCT part, parts, digest FROM alike`)
-      .bind(...run)
-      .all<{ part: number; parts: number; digest: string }>();
-    for (const { part, parts, digest } of results) {
-      const file = fileKey(digest);
-      rows.set(`${file} ${String(part).padStart(4, "0")}`, { file, part, parts, copy });
-    }
-  }
-  return [...rows].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
+async function rowsOf(db: D1Database, copy: string): Promise<ContentFileRow[]> {
+  const { results } = await db
+    .prepare(`${alikeFiles(1)} SELECT DISTINCT part, parts, digest FROM alike`)
+    .bind(copy)
+    .all<{ part: number; parts: number; digest: string }>();
+  return results.map(({ part, parts, digest }) => ({ file: fileKey(digest), part, parts, copy }));
 }
 
 /**
@@ -246,7 +253,7 @@ function shardOf(key: string): number {
  * @param db - The intake database.
  * @param copy - The copy its vectors are under.
  * @param vectors - The vectors that changed, by space.
- * @param rows - Its files' rows, or undefined when they stay as they are.
+ * @param rows - Its files' rows that are new.
  * @param now - Current time, whole seconds since the Unix epoch.
  * @returns The bound statements.
  */
@@ -254,7 +261,7 @@ function publishStatements(
   db: D1Database,
   copy: string,
   vectors: ReadonlyMap<string, Heard>,
-  rows: readonly ContentFileRow[] | undefined,
+  rows: readonly ContentFileRow[],
   now: number,
 ): D1PreparedStatement[] {
   const behind = `ON CONFLICT (part, shard) DO UPDATE SET version = version + 1,
@@ -277,14 +284,12 @@ function publishStatements(
         )
         .bind(space, shard, now),
     ]),
-    ...(rows === undefined
+    ...(rows.length === 0
       ? []
       : [
-          db.prepare(filesBehind).bind(now, copy),
-          db.prepare("DELETE FROM content_rows WHERE copy = ?").bind(copy),
           db
             .prepare(
-              `INSERT INTO content_rows (shard, file, part, parts, copy)
+              `INSERT OR IGNORE INTO content_rows (shard, file, part, parts, copy)
                SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, ?1 FROM json_each(?2)`,
             )
             .bind(
@@ -298,47 +303,64 @@ function publishStatements(
   ];
 }
 
+/** The published vectors of some copies, by copy and space. */
+type PublishedCopies = Map<string, Map<string, Published>>;
+
 /**
- * Weighs one page of copies, publishes what changed into D1 and settles
- * their places in the queue.
+ * Reads what is published under some copies.
  *
- * @param deps - What the run works with.
- * @param page - The copies.
- * @returns How many recordings changed.
+ * @param db - The intake database.
+ * @param copies - The copies.
+ * @returns Their vectors; a copy with none is absent.
  */
-async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]): Promise<number> {
-  const today = dayOf(now);
-  const groups = await sameCopies(
-    db,
-    page.map(({ copy }) => copy),
-  );
-  const heard = new Map<string, (Heard & { space: string })[]>();
-  const published = new Map<string, Map<string, Published>>();
-  for (const run of runs([...new Set([...groups.values()].flat())])) {
-    const [sent, live] = await db.batch<{
-      copy: string;
-      key_id: string;
-      space: string;
-      vector: readonly number[];
-      sampled: number;
-      covered_ms: number;
-    }>([
-      db
-        .prepare(
-          `SELECT copy, key_id, space, vector, sampled, covered_ms FROM content_vectors
-            WHERE copy IN (${marks(run.length)})`,
-        )
-        .bind(...run),
-      db
-        .prepare(
-          `SELECT copy, space, vector, sampled FROM content_published
-            WHERE copy IN (${marks(run.length)})`,
-        )
-        .bind(...run),
-    ]);
-    for (const row of sent?.results ?? []) {
-      const list = heard.get(row.copy) ?? [];
-      heard.set(row.copy, list);
+async function publishedOf(db: D1Database, copies: readonly string[]): Promise<PublishedCopies> {
+  const out: PublishedCopies = new Map();
+  for (const run of runs(copies)) {
+    const { results } = await db
+      .prepare(
+        `SELECT copy, space, vector, sampled FROM content_published
+          WHERE copy IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ copy: string; space: string; vector: readonly number[]; sampled: number }>();
+    for (const { copy, space, vector, sampled } of results) {
+      const spaces = out.get(copy) ?? new Map<string, Published>();
+      out.set(copy, spaces.set(space, { vector: Int8Array.from(vector), sampled: sampled === 1 }));
+    }
+  }
+  return out;
+}
+
+/**
+ * Reads what libraries heard in some copies.
+ *
+ * @param db - The intake database.
+ * @param copies - The copies.
+ * @returns Their vectors with the space of each; a copy with none is absent.
+ */
+async function heardIn(
+  db: D1Database,
+  copies: readonly string[],
+): Promise<Map<string, (Heard & { space: string })[]>> {
+  const out = new Map<string, (Heard & { space: string })[]>();
+  for (const run of runs(copies)) {
+    const { results } = await db
+      .prepare(
+        `SELECT copy, key_id, space, vector, sampled, covered_ms FROM content_vectors
+          WHERE copy IN (${marks(run.length)}) ORDER BY copy, key_id, space`,
+      )
+      .bind(...run)
+      .all<{
+        copy: string;
+        key_id: string;
+        space: string;
+        vector: readonly number[];
+        sampled: number;
+        covered_ms: number;
+      }>();
+    for (const row of results) {
+      const list = out.get(row.copy) ?? [];
+      out.set(row.copy, list);
       list.push({
         keyId: row.key_id,
         space: row.space,
@@ -347,14 +369,52 @@ async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]):
         coveredMs: row.covered_ms,
       });
     }
-    for (const row of live?.results ?? []) {
-      const spaces = published.get(row.copy) ?? new Map<string, Published>();
-      published.set(
-        row.copy,
-        spaces.set(row.space, { vector: Int8Array.from(row.vector), sampled: row.sampled === 1 }),
-      );
-    }
   }
+  return out;
+}
+
+/**
+ * Keeps one vector a library, its best, of the libraries that count most.
+ * A library with many copies of one recording has one voice.
+ *
+ * @param heard - Vectors of one recording in one space.
+ * @param weight - A key's weight, from 0 to 1.
+ * @returns At most MAX_VOICES of them.
+ */
+function voices(heard: readonly Heard[], weight: (keyId: string) => number): Heard[] {
+  const best = new Map<string, Heard>();
+  for (const of of heard) {
+    const other = best.get(of.keyId);
+    if (
+      other === undefined ||
+      (Number(of.sampled) - Number(other.sampled) || other.coveredMs - of.coveredMs) < 0
+    )
+      best.set(of.keyId, of);
+  }
+  return [...best.values()].sort((a, b) => weight(b.keyId) - weight(a.keyId)).slice(0, MAX_VOICES);
+}
+
+/**
+ * Weighs one page of copies, publishes what changed into D1 and settles
+ * their places in the queue.
+ *
+ * @param deps - What the run works with.
+ * @param page - The copies.
+ * @returns How many published copies changed.
+ */
+async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]): Promise<number> {
+  const today = dayOf(now);
+  const near = await sameCopies(
+    db,
+    page.map(({ copy }) => copy),
+  );
+  const published = await publishedOf(db, [...new Set([...near.values()].flat())]);
+  // A copy's vectors speak for the published copies it is the same as, too,
+  // so those are weighed with it, each by what is the same as itself.
+  const homes = [...published.keys()].filter((copy) => !near.has(copy));
+  for (const run of runs(homes))
+    for (const [copy, others] of await sameCopies(db, run)) near.set(copy, others);
+  const heard = await heardIn(db, [...new Set([...near.values()].flat())]);
   const trust = new Map<string, number>();
   const weights = await keyWeights(
     db,
@@ -362,25 +422,27 @@ async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]):
     today,
     trust,
   );
+  const weight = (key: string): number => weights.get(key) ?? 0;
 
-  const settle: D1PreparedStatement[] = [];
   let moved = 0;
-  for (const { copy, version, queued_day } of page) {
-    const group = groups.get(copy) ?? [];
-    // One recording is published under one copy: the one it already has.
-    const home = group.find((other) => published.has(other)) ?? copy;
+  /**
+   * Weighs what was heard in one copy and those the same as it, and
+   * publishes what changed under it.
+   *
+   * @param home - The copy.
+   * @returns Whether vectors only wait for their libraries' weights.
+   */
+  const weigh = async (home: string): Promise<boolean> => {
     const held = published.get(home) ?? new Map<string, Published>();
     // A key whose prints lost it all its weight is not one of the two.
-    const counted = group
-      .flatMap((other) => heard.get(other) ?? [])
+    const counted = (near.get(home) ?? [])
+      .flatMap((copy) => heard.get(copy) ?? [])
       .filter(({ keyId }) => trust.get(keyId) !== 0);
     let waiting = false;
     const changed = new Map<string, Heard>();
     for (const space of new Set(counted.map((of) => of.space))) {
-      const found = weighVectors(
-        counted.filter((of) => of.space === space),
-        (key) => weights.get(key) ?? 0,
-      );
+      const mine = counted.filter((of) => of.space === space);
+      const found = weighVectors(voices(mine, weight), weight);
       waiting ||= found.waiting;
       const { best } = found;
       const before = held.get(space);
@@ -394,23 +456,32 @@ async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]):
       )
         changed.set(space, best);
     }
-    if (changed.size > 0 || held.size > 0) {
-      const rows = await rowsOf(db, group, home);
-      const before = await db
-        .prepare(
-          "SELECT file, part, parts, copy FROM content_rows WHERE copy = ? ORDER BY file, part",
-        )
-        .bind(home)
-        .all<ContentFileRow>();
-      const same = JSON.stringify(rows) === JSON.stringify(before.results);
-      if (changed.size > 0 || !same) {
-        moved++;
-        await db.batch(publishStatements(db, home, changed, same ? undefined : rows, now));
-        const spaces = new Map(held);
-        for (const [space, of] of changed) spaces.set(space, of);
-        // The page's next copy may be this recording too.
-        published.set(home, spaces);
-      }
+    if (changed.size === 0 && held.size === 0) return waiting;
+    const { results: before } = await db
+      .prepare("SELECT file, part FROM content_rows WHERE copy = ?")
+      .bind(home)
+      .all<{ file: string; part: number }>();
+    const known = new Set(before.map(({ file, part }) => `${file} ${part}`));
+    // Two prints found the same stay the same, so rows are only added.
+    const rows = (await rowsOf(db, home)).filter(({ file, part }) => !known.has(`${file} ${part}`));
+    if (changed.size > 0 || rows.length > 0) {
+      moved++;
+      await db.batch(publishStatements(db, home, changed, rows, now));
+      // The page's next copy may be the same as this one.
+      published.set(home, new Map([...held, ...changed]));
+    }
+    return waiting;
+  };
+
+  const settle: D1PreparedStatement[] = [];
+  const weighed = new Map<string, boolean>();
+  for (const { copy, version, queued_day } of page) {
+    const live = (near.get(copy) ?? []).filter((other) => published.has(other));
+    let waiting = false;
+    for (const home of live.length > 0 ? live : [copy]) {
+      const waits = weighed.get(home) ?? (await weigh(home));
+      weighed.set(home, waits);
+      waiting ||= waits;
     }
     settle.push(
       waiting && today - queued_day <= QUEUE_DAYS
