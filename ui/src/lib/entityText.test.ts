@@ -34,13 +34,11 @@ describe("the words of series and person pages", () => {
     expect(countHeld(6, 2)).toBe("6 books, 2 in your library");
   });
 
-  it("names the cheapest store of a book not held", () => {
-    const priced = card({
-      purchase_hints: [hint("audible", 1499), hint("libro", 1299), hint("chirp", null)],
-      length_minutes: 270,
-    });
-    expect(storeNote(priced, false)).toBe("$12.99 on Libro.fm, 4h 30m");
-    expect(storeNote(card({}), true)).toBe("On your wishlist");
-    expect(storeNote(card({}), false)).toBe("Not in your library");
+  it("names the best offer of a book not held", () => {
+    const long = card({ length_minutes: 270 });
+    expect(storeNote(long, hint("libro", 1299), false)).toBe("$12.99 on Libro.fm, 4h 30m");
+    expect(storeNote(long, hint("chirp", null), false)).toBe("4h 30m");
+    expect(storeNote(card({}), null, true)).toBe("On your wishlist");
+    expect(storeNote(card({}), null, false)).toBe("Not in your library");
   });
 });

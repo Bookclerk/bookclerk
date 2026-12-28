@@ -11746,14 +11746,14 @@
             }
           },
           "500": {
-            "description": "The configuration could not be read or written, or a secret was not stored.",
+            "description": "The configuration could not be read or written. The document and its secrets are saved together or not at all.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorMessage"
                 },
                 "example": {
-                  "error": "document revision 8 was saved but secret `api_token` was not stored (the secret store refused the write); submit the secret again"
+                  "error": "database error: disk I/O error"
                 }
               }
             }
@@ -78390,6 +78390,16 @@
             "type": "string",
             "description": "Ascending or descending order for [`Self::sort`].",
             "example": "desc"
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the stores that were asked for this page and did not\nanswer (out of time, or failing), so their titles may be missing. The\npages after it do not ask them again; a new search does. Omitted when\nevery store answered.",
+            "example": [
+              "graphicaudio"
+            ]
           }
         }
       },
@@ -90690,15 +90700,13 @@
           },
           "held": {
             "type": "integer",
-            "format": "int64",
-            "description": "How many of its books the library holds.",
+            "description": "How many of its books the library holds, as the series' page counts\nthem.",
             "example": 7,
             "minimum": 0
           },
           "known": {
             "type": "integer",
-            "format": "int64",
-            "description": "How many books it is known to have.",
+            "description": "How many books it is known to have, as the series' page counts them.",
             "example": 9,
             "minimum": 0
           }
@@ -97512,8 +97520,18 @@
           },
           "incomplete": {
             "type": "boolean",
-            "description": "True when the batch deadline cut this lookup short (the hints are the\nquery's trusted seeds alone), or when the hints could not be checked\nagainst the card's recording in time: a client should not keep the\nanswer and asks again later. Omitted (false) for a finished lookup.",
+            "description": "True when a store in `unanswered` has not answered yet, or when the\nhints could not be checked against the card's recording in time: the\nhints here are good to show, but a cheaper one may be missing, so a\nclient asks again shortly, which asks only the stores still missing.\nUntil then any hint here may name another recording of the book, since\nthe check may be what did not finish, also with stores in `unanswered`.\nOmitted (false) for a finished lookup.",
             "example": false
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the stores that have not answered for this title: out of\ntime, failing, or paused after asking to slow down. A store that\nanswered without a hint does not sell the title and is not named.\nOmitted when every store answered.",
+            "example": [
+              "chirp"
+            ]
           }
         }
       },
@@ -100571,7 +100589,8 @@
           "store",
           "tracks",
           "entries",
-          "held"
+          "held",
+          "books"
         ],
         "properties": {
           "id": {
@@ -100626,15 +100645,21 @@
           },
           "held": {
             "type": "integer",
-            "description": "How many of `entries` the library holds (in the shown track).",
+            "description": "How many of `books` the library holds (in the shown track).",
             "example": 4,
+            "minimum": 0
+          },
+          "books": {
+            "type": "integer",
+            "description": "How many books the series has in the shown track, of those the\ncaller may see. Two entries can be one book, so it can be less than\n`entries` lists. A box set is none, unless the series is sold only\nin box sets; the books only a held one contains count. A book that\nis not out yet is none until the library holds it. The library's\nstatistics count the same way.",
+            "example": 9,
             "minimum": 0
           },
           "missing": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/MissingPrice",
-                "description": "What the entries the library lacks cost together, from each one's\ncheapest store; absent when none has a price, or for a caller who\nmay not see prices."
+                "description": "What the `books` the library lacks cost together, from each one's\ncheapest store; absent when none has a price, or for a caller who\nmay not see prices. An entry for a book that a held box set contains\nis not in it."
               },
               {
                 "type": "null"
@@ -100748,7 +100773,7 @@
           },
           "entries": {
             "type": "integer",
-            "description": "Entries with a recording of this kind, before the caller's scope.",
+            "description": "How many books the series has in this kind, before the caller's\nscope, counted as the page's `books`.",
             "example": 9,
             "minimum": 0
           },

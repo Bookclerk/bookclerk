@@ -1,0 +1,28 @@
+# The packages the weekly security pass of mutation testing goes through,
+# changed or not (docs/contributing/ci.md#security-pass). It covers the
+# security surface AGENTS.md lists, plus where sign-in, store files, TLS and
+# the traffic between nodes are handled. A test checks that every name is a
+# workspace package and that the AGENTS.md list is covered.
+packages = [
+  "bookclerk-archive",
+  "bookclerk-codecs",
+  "bookclerk-db-exec",
+  "bookclerk-jail",
+  "bookclerk-keystore",
+  "bookclerk-media-worker",
+  "bookclerk-mp4",
+  "bookclerk-node-proto",
+  "bookclerk-plugin-abi",
+  "bookclerk-plugin-abi-sql",
+  "bookclerk-plugin-abi-wire",
+  "bookclerk-plugin-host",
+  "bookclerk-plugin-manifest",
+  "bookclerk-sandbox",
+  "bookclerk-secrets",
+  "bookclerk-storage",
+  "bookclerk-tls",
+  "bookclerk-workerd",
+  "bookclerkd-auth",
+  "bookclerkd-link",
+  "bookclerkd-node",
+]

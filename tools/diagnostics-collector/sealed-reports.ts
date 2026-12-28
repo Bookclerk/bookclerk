@@ -62,7 +62,7 @@ export const SEALED_KINDS: Readonly<Record<string, SealedKind>> = {
     label: "Fuzz crashes (inputs and batch log)",
     lifetime:
       "Handed from the batch job to the triage job; listed until the triage report of the same run is stored, and deleted after 7 days.",
-    dailyUploads: 10,
+    dailyUploads: 30,
     keep: "each",
     consumes: null,
     tracksAdvisories: false,
@@ -73,7 +73,7 @@ export const SEALED_KINDS: Readonly<Record<string, SealedKind>> = {
     label: "Fuzz crash triage (stacks, minimized inputs, logs)",
     lifetime:
       "Kept while any draft advisory it backs is open; deleted 14 days after the last one is closed or published, or after 90 days.",
-    dailyUploads: 10,
+    dailyUploads: 30,
     keep: "each",
     consumes: "fuzz-crashes",
     tracksAdvisories: true,

@@ -89,7 +89,7 @@ export function installFake(
     const entry: Seen = { method: request.method, url: request.url, headers, operation, variables };
     seen.push(entry);
     if (isGraphql) {
-      const answer = graphql(entry);
+      const answer = await graphql(entry);
       return answer instanceof Response ? answer : json(answer);
     }
     return files(entry) ?? new Response("not found", { status: 404 });

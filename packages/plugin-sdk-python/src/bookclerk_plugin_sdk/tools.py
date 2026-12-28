@@ -2595,6 +2595,12 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("secrets", str(secrets.get("binding") or _SEALED_ENV), 0))
     work_fs = m.get("work_fs")
     if isinstance(work_fs, dict):
+        if m.get("runtime") == "workerd":
+            raise ValueError(
+                "plugin.toml: [work_fs] is not available to a workerd plugin: the host has no "
+                "file store to hand it. Use [[buckets]] for files and [[databases]] or "
+                "[[kv_namespaces]] for state"
+            )
         named.append(("work_fs", str(work_fs.get("binding") or "WORK_FS"), 0))
     oauth = m.get(_SIGN_IN_TABLE)
     if isinstance(oauth, dict):

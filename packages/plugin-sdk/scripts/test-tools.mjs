@@ -73,6 +73,7 @@ run(["check", path.join(fixtures, "valid-module-name-only")], true);
 run(["check", path.join(fixtures, "invalid-kv-oauth")], false, "collides");
 run(["check", path.join(fixtures, "invalid-kv-secret")], false, "collides");
 run(["check", path.join(fixtures, "invalid-kv-work-fs")], false, "collides");
+run(["check", path.join(fixtures, "invalid-workerd-work-fs")], false, "[work_fs] is not available");
 run(["check", path.join(fixtures, "invalid-kv-oauth-name")], false, "collides");
 run(["check", path.join(fixtures, "invalid-producer-database")], false, "collides");
 run(["check", path.join(fixtures, "valid-producer-shares-oauth-name")], true);

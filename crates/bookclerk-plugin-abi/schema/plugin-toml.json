@@ -297,7 +297,7 @@
         "properties": { "runtime": { "const": "workerd" } },
         "required": ["runtime"]
       },
-      "then": { "required": ["workerd"] }
+      "then": { "required": ["workerd"], "properties": { "work_fs": false } }
     },
     {
       "if": {
