@@ -399,6 +399,9 @@ pub struct SeriesEntryRow {
     pub series_id: String,
     /// Work id.
     pub work_id: String,
+    /// The language whose recordings are in the series; `""` for any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     /// Position label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,

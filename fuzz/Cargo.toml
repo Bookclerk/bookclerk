@@ -563,6 +563,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "book_title"
+path = "fuzz_targets/book_title.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "library_resolve"
 path = "fuzz_targets/library_resolve.rs"
 test = false
