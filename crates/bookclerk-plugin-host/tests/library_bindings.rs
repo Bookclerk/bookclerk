@@ -359,9 +359,7 @@ async fn hear_a_book(library: &LibraryStore) {
         .await
         .expect("files")
         .remove(0);
-    let FileOwner::Edition(edition) = &file.owner else {
-        panic!("an edition's file: {file:?}");
-    };
+    let FileOwner::Edition(edition) = &file.owner;
     let transcript = NewCopyTranscript {
         edition_id: edition,
         mode: Mode::Sample,

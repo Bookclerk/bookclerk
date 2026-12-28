@@ -16,7 +16,7 @@ plugin. The design is in the
 
 | File                         | What it does                                                                                              |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, the intake of fingerprints and edition claims, the fingerprint lookup and match, the hourly folds and the merge of the fingerprint layers; also the `CatalogBooks` entrypoint our own Workers bind |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, MCP, the intake of fingerprints, edition claims and content vectors, the fingerprint lookup and match, the hourly folds and the merge of the fingerprint layers; also the `CatalogBooks` entrypoint our own Workers bind |
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
 | `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
@@ -28,13 +28,17 @@ plugin. The design is in the
 | `claim-intake.ts` | Records edition claims in the intake database and answers each |
 | `claim-fold.ts` | The claim fold: publishes each fact two libraries state, under a lease of its own |
 | `claim-files.ts` | The contributed set: its shard files' names, its manifest, and lookups that read it beside the base index |
+| `content-vector.ts` | Sans-IO parser for content vectors: what a library heard in a recording, as one embedding |
+| `content-intake.ts` | Records content vectors in the intake database and answers each |
+| `content-fold.ts` | The content fold: publishes the vector of a recording once two libraries' agree, under a lease of its own |
+| `content-files.ts` | The content set: its shard files' names, its manifest and the files that lead from an audio file to its copy |
 | `fingerprint-files.ts` | The published fingerprint set: prints files, postings files and the manifest that names their layers |
 | `snappy.ts` | Snappy decoding for pages of the fingerprint files, with every length checked |
 | `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
 | `fingerprint-merge.ts` | The merge: rewrites small layers of the fingerprint set as larger ones, a few shards a run |
 | `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
 | `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
-| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints and store facts to this Worker |
+| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints, store facts and content vectors to this Worker |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `book-reads.ts`              | What the `CatalogBooks` entrypoint answers our own Workers: books by typed title, pasted identifier or id |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |

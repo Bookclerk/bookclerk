@@ -78,11 +78,7 @@ import {
   foldClaims,
   type ClaimFoldResult,
 } from "./claim-fold.ts";
-import {
-  MAX_CONTENT_BODY,
-  parseContentRequest,
-  type ContentVector,
-} from "./content-vector.ts";
+import { MAX_CONTENT_BODY, parseContentRequest, type ContentVector } from "./content-vector.ts";
 import { answerVectors } from "./content-intake.ts";
 import {
   CONTENT_LEASE,

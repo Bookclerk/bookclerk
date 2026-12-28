@@ -3260,6 +3260,24 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent reading. Every file has a path of its set and
     shard and a positive size, shards rise without repeats, and what is
     accepted is written back to a manifest that reads the same.
+- **Content vectors** (`parseContentRequest` in `content-vector.ts`). It reads
+  what a plugin says was heard in its recordings, which is published to every
+  library once two agree.
+  - Test and corpus: `content-vector.fuzz.test.ts`,
+    `corpus/content_vector/`.
+  - Oracle: an independent reading. Every accepted vector names 1 to 2,000
+    files by 32-byte digests in canonical base64url, is of a listed model and
+    format with that model's number of dimensions, spells its bytes one way,
+    has no byte of -128 and points somewhere. A bad vector is refused in its
+    place, and bodies built only from valid values are accepted whole.
+- **Content vector manifests** (`parseContentManifest` in
+  `content-files.ts`). It reads `content-vectors/manifest.json`, which the
+  content fold writes and reads back from the bucket.
+  - Test and corpus: `content-manifest.fuzz.test.ts`,
+    `corpus/content_manifest/`.
+  - Oracle: an independent validator accepts exactly the same documents. No
+    file is both in use and due for deletion, and what is accepted is written
+    back to a manifest that reads the same.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
@@ -4492,8 +4510,8 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
   catalog sent when it is a known one and `refused` when it is not, so a
   malformed answer never asks for an upload.
-- **Claim answers** (`parseClaimAnswers` in `src/intake.ts`). Corpus
-  `fuzz/claim_answer/`. Oracle: one answer per claim, each the word the
+- **Claim and vector answers** (`parseClaimAnswers` in `src/intake.ts`, which
+  reads both). Corpus `fuzz/claim_answer/`. Oracle: one answer per entry, each the word the
   catalog sent when it is a known one and `refused` when it is not.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
@@ -4514,7 +4532,8 @@ the guest's title normalization against the Worker's on mutated seeds of
 `corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
 guest's contributions against the Worker's intake, and makes claims of
 altered store listings: whatever a store wrote, the Worker's parser must
-accept the claim and read the same facts.
+accept the claim and read the same facts. It does the same for random content
+vectors, which must still point the same way after they are cut to bytes.
 
 ### Audiobookshelf guest
 

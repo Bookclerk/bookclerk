@@ -456,12 +456,7 @@ function queueStatement(db: D1Database, subject: string, now: number): D1Prepare
  * @param now - Current time, whole seconds since the Unix epoch.
  * @returns The bound statement.
  */
-function queueCopies(
-  db: D1Database,
-  low: string,
-  high: string,
-  now: number,
-): D1PreparedStatement {
+function queueCopies(db: D1Database, low: string, high: string, now: number): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO content_queue (copy, due_day, queued_day, version)

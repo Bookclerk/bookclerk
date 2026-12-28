@@ -3224,6 +3224,7 @@ if (book) {
 | `holdings` | `list` | |
 | `fingerprints` | `list`, `get` | |
 | `listings` | `list` | |
+| `vectors` | `list` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3290,8 +3291,26 @@ from another store or from a lookup by title is left out:
 - A store whose product ids are not among the edition's identifiers keeps
   the ISBN only when the edition has exactly one.
 
-**Limits.** Pages hold at most 200 entries (the default), and a plugin can
-make 120 calls a minute on each computer, over all its sessions, then
+**Vectors.** `vectors.list` walks the recordings the library
+[transcribed](../server/media.md#transcripts) and answers one vector for what
+each says as a whole. Two vectors compare when their `model` and `format` are
+the same. An entry names:
+
+- its edition (`editionId`), the `store` its copy was downloaded from (absent
+  for an upload) and its `files` in playing order, each as the `digest`
+  `fingerprints.list` gives it;
+- `model` as `@<plugin id>/<model id>`, the model's `revision`, and `format`,
+  which says how the vector was put together from the transcript;
+- `sampled`, whether only samples were listened to, and `coveredMs`, how much
+  was;
+- `vector`, little-endian 32-bit floats of length 1.
+
+The text is never answered. A recording without a fingerprint of every file
+is left out. A page holds at most 32 entries (`MAX_VECTOR_PAGE`), fewer when
+they have many files, while `cursor` says more follow.
+
+**Limits.** Pages hold at most 200 entries (the default) where nothing else
+is said, and a plugin can make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
 for downloads and everything in `env.DISCOVER` need the running library, and
 answer `unavailable` when it is not there yet.
@@ -3300,7 +3319,7 @@ Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
 `get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`,
-`fingerprint` and `listings`.
+`fingerprint`, `listings` and `vectors`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 

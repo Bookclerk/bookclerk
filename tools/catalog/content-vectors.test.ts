@@ -25,12 +25,7 @@ import {
   type ContentFoldResult,
   type Heard,
 } from "./content-fold.ts";
-import {
-  answerVectors,
-  MAX_COPY_KEYS,
-  MAX_KEY_FILES,
-  MAX_KEY_VECTORS,
-} from "./content-intake.ts";
+import { answerVectors, MAX_COPY_KEYS, MAX_KEY_FILES, MAX_KEY_VECTORS } from "./content-intake.ts";
 import {
   CONTENT_SPACES,
   copyKey,
@@ -120,11 +115,7 @@ function heardIn(files: readonly string[], changes: Partial<ContentVector> = {})
  * @param now - The time.
  * @returns The answers.
  */
-function send(
-  key: string,
-  vectors: readonly ContentVector[],
-  now = NOW,
-): Promise<ClaimAnswer[]> {
+function send(key: string, vectors: readonly ContentVector[], now = NOW): Promise<ClaimAnswer[]> {
   return answerVectors(db, key, vectors, now);
 }
 
@@ -328,12 +319,12 @@ describe("content vector weighing", () => {
 
   it("waits for young keys only while nothing else is vested", () => {
     const pair = [of("a"), of("b")];
-    assert.deepEqual(weighVectors(pair, () => 0.4), { best: undefined, waiting: true });
+    assert.deepEqual(
+      weighVectors(pair, () => 0.4),
+      { best: undefined, waiting: true },
+    );
     assert.equal(weighVectors(pair, () => 0.5).waiting, false);
-    const young = [
-      of("c", { vector: vectorOf(1) }),
-      of("d", { vector: vectorOf(1) }),
-    ];
+    const young = [of("c", { vector: vectorOf(1) }), of("d", { vector: vectorOf(1) })];
     const found = weighVectors([...pair, ...young], (key) => (key < "c" ? 1 : 0));
     assert.equal(found.waiting, false);
     assert.ok(found.best !== undefined && found.best.keyId < "c");

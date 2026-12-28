@@ -315,7 +315,8 @@ async print(digest: string): Promise<Uint8Array> {
 ```
 
 `this.env.LIBRARY.listings.list()` walks what each store says about each
-edition its accounts hold.
+edition its accounts hold. `this.env.LIBRARY.vectors.list()` walks one vector
+for each transcribed recording, made of what is said in it.
 
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
 [Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).

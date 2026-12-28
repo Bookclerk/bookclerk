@@ -86,7 +86,10 @@ export async function answerVectors(
   // the youngest.
   const keys = new Map<string, Map<string, number>>();
   // This key's own rows, by copy and space.
-  const own = new Map<string, Pick<VectorRow, "vector" | "sampled" | "covered_ms" | "stated_day">>();
+  const own = new Map<
+    string,
+    Pick<VectorRow, "vector" | "sampled" | "covered_ms" | "stated_day">
+  >();
   for (const run of runs([...new Set(copies)], MAX_BOUND - 1)) {
     const { results } = await db
       .prepare(

@@ -306,10 +306,7 @@ function publishStatements(
  * @param page - The copies.
  * @returns How many recordings changed.
  */
-async function weighPage(
-  { db, now }: ContentFoldDeps,
-  page: readonly Queued[],
-): Promise<number> {
+async function weighPage({ db, now }: ContentFoldDeps, page: readonly Queued[]): Promise<number> {
   const today = dayOf(now);
   const groups = await sameCopies(
     db,
@@ -477,7 +474,9 @@ async function shardFile(
   }
   const space = CONTENT_SPACES.find((s) => spaceName(s) === set);
   const { results } = await db
-    .prepare("SELECT copy, vector FROM content_published WHERE space = ? AND shard = ? ORDER BY copy")
+    .prepare(
+      "SELECT copy, vector FROM content_published WHERE space = ? AND shard = ? ORDER BY copy",
+    )
     .bind(set, shard)
     .all<{ copy: string; vector: readonly number[] }>();
   if (space === undefined || results.length === 0) return undefined;

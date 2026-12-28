@@ -744,7 +744,7 @@ reason = "Answers /book in your chat."
   and `reviews`. `patrons` has no parts, and no `identity`: it always names
   someone.
 - The parts of `library` are `books`, `downloads`, `holdings`,
-  `fingerprints` and `listings`, and those
+  `fingerprints`, `listings` and `vectors`, and those
   of `discover` are `search` and `shelves`. All of them only take `read`,
   except `library.downloads`, whose `write` asks for downloads.
 - A row and an [event](#events-events-a-plugin-receives-and-sends) of the

@@ -51,7 +51,7 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 ## What it contributes
 
 The default export's `scheduled` runs once an hour, unless the `contribute`
-setting is off. It makes two walks, each once a day (`src/walk.ts`), and each
+setting is off. It makes three walks, each once a day (`src/walk.ts`), and each
 works when only its own part of `LIBRARY` is approved:
 
 - `src/claims.ts` walks `env.LIBRARY.listings` and states what each store
@@ -62,31 +62,38 @@ works when only its own part of `LIBRARY` is approved:
   fingerprints of every copy that came from a store and whose edition has an
   ISBN, ASIN or Open Library id. It uploads those the catalog answers `send`
   for.
+- `src/heard.ts` walks `env.LIBRARY.vectors` and sends one vector of what is
+  said in each transcribed copy that came from a store, named by its
+  fingerprints. It sends only those of the platform embedder's models
+  (`@embedder/`), cut to one byte a number. The plugin never sees the
+  transcript.
 
 How they send it:
 
 - `signing_key` is a [generated secret](../../../../docs/plugins/manifest.md#settings):
   the seed of an Ed25519 key that signs contributions and nothing else.
 - The key is registered, with about a minute of proof of work, when an
-  offer or a claim is answered `unregistered`. The search yields every second or so,
+  offer, a claim or a vector is answered `unregistered`. The search yields every second or so,
   so lookups go on.
-- `KV` holds each walk's place (`walk`, `walk:listings`) and one
+- `KV` holds each walk's place (`walk`, `walk:listings`, `walk:vectors`) and one
   `settled:<hash>` entry per copy or edition the catalog has answered for,
   which lasts 90 days. A copy's hash covers what was sent. An edition's
   covers its source and first identifier, and the entry holds hashes of what
-  was said. Either way a change is sent at the next walk.
+  was said. A vector's covers its files, model and format, and the entry holds a
+  hash of the vector. Either way a change is sent at the next walk.
 - The catalog keeps the last thing a library says of an edition. Two listings
   of one edition that disagree would replace each other every day, so
   nothing said in the last week is said again.
-- A run ends after five minutes, both walks together, or 64 MiB of uploads. A closed or
+- A run ends after five minutes, all walks together, or 64 MiB of uploads. A closed or
   unreachable catalog is left alone for six hours.
 - A batch the catalog does not understand is offered again in halves, and
-  the copy or listing at fault is passed over for a week. After three in a row the
+  the copy, listing or vector at fault is passed over for a week. After three in a row the
   catalog is left alone for a day.
 
 The decisions are in the
 [contribution ADR](../../../../docs/adr/fingerprint-contribution.md) and
-under [Edition claims](../../../../docs/adr/global-catalog.md#edition-claims).
+under [Edition claims](../../../../docs/adr/global-catalog.md#edition-claims) and
+[Content vectors](../../../../docs/adr/global-catalog.md#content-vectors).
 
 ## Develop
 
@@ -103,8 +110,8 @@ npm run build
 npm test
 ```
 
-`protocol.ts`, `client.ts`, `intake.ts`, `walk.ts`, `claims.ts` and
-`contribute.ts` name no SDK type, because the service's tests
+`protocol.ts`, `client.ts`, `intake.ts`, `walk.ts`, `claims.ts`, `contribute.ts`
+and `heard.ts` name no SDK type, because the service's tests
 (`plugin-contract.test.ts` and `plugin-contribution.test.ts`) import them. The first also checks that
 `test/fixtures/` holds what the service answers; when the service's answers
 change, update the fixtures with it.
