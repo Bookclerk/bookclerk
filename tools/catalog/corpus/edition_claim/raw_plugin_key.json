@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "path:file:///home/reader/plugins/store",
+      "ids": [["libro", "9781501924200"]],
+      "data": {
+        "title": "Holes"
+      }
+    }
+  ]
+}

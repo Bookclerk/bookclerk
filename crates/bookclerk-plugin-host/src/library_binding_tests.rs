@@ -186,6 +186,7 @@ async fn a_binding_needs_a_scope_of_its_own() {
         ("library.downloads:write", true, false),
         ("library.holdings:read", true, false),
         ("library.fingerprints:read", true, false),
+        ("library.listings:read", true, false),
         ("discover.search:read", false, true),
         ("discover.shelves:read", false, true),
     ] {
@@ -234,6 +235,10 @@ async fn only_allows(approved: &str) -> Vec<&'static str> {
     });
     let missing = |err: &PluginError| err.code != PluginErrorCode::NotFound;
     note("fingerprint", read.await.err().filter(missing));
+    note(
+        "listings",
+        host.listings(ListingQuery::default()).await.err(),
+    );
     note("stores", Discover::search(&host, stores()).await.err());
     note("shelves", host.shelves(patron.to_string()).await.err());
     let shelf = ShelfQuery {
@@ -256,6 +261,7 @@ async fn each_call_needs_its_own_scope() {
             "library.fingerprints:read",
             vec!["fingerprints", "fingerprint"],
         ),
+        ("library.listings:read", vec!["listings"]),
         ("discover.search:read", vec!["stores"]),
         ("discover.shelves:read", vec!["shelves", "shelf"]),
     ] {
@@ -278,6 +284,25 @@ async fn one_patrons_holdings_need_the_scope_that_says_who() {
     let (patron, host) = bindings(&["library.holdings:read", HOLDING_IDENTITY_SCOPE]).await;
     let theirs = host.holdings(of_patron(patron)).await.expect("theirs");
     assert!(theirs.holdings.is_empty());
+}
+
+#[tokio::test]
+async fn a_listing_names_its_store_only_by_a_public_package() {
+    let (_, host) = bindings(&["library.listings:read"]).await;
+    let page = host.listings(ListingQuery::default()).await;
+    let page = page.expect("page");
+    let [listing] = page.listings.as_slice() else {
+        panic!("one listing: {page:?}");
+    };
+    assert_eq!(listing.title, "Held Book");
+    // The test's store has no plugin key anyone could look up.
+    assert_eq!(listing.source_package, None);
+    let shipped = "platform:bookclerk/bookclerk-plugin-source-audible";
+    assert_eq!(
+        public_package(shipped).as_deref(),
+        Some("bookclerk/bookclerk-plugin-source-audible")
+    );
+    assert_eq!(public_package("path:file:///home/me/shop"), None);
 }
 
 /// Stores `print` for a new file `key` of the held book, under `algorithm`,

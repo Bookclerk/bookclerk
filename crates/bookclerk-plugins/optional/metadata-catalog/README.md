@@ -14,7 +14,9 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 - `lookup`: one record by ISBN, ASIN, or Open Library, Hardcover, catalog or
   [source id](../../../../docs/plugins/abi.md#source-ids) of an edition or
   work, with its authors, series, genres, description and cover address. A
-  credit's `storeContributorId` is the person's catalog id.
+  credit's `storeContributorId` is the person's catalog id. A recording has
+  its narrators, length and whether it is abridged when LibriVox or enough
+  libraries' stores say so.
   A translated work names its own catalog id and the original's.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
   catalog id, with that work's audio editions. All of them share each
@@ -48,27 +50,43 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
 ## What it contributes
 
-The default export's `scheduled` runs once an hour (`src/contribute.ts`),
-unless the `contribute` setting is off. Once a day it walks
-`env.LIBRARY.fingerprints` and offers the fingerprints of every copy that
-came from a store and whose edition has an ISBN, ASIN or Open Library id.
-It uploads those the catalog answers `send` for.
+The default export's `scheduled` runs once an hour, unless the `contribute`
+setting is off. It makes two walks, each once a day (`src/walk.ts`), and each
+works when only its own part of `LIBRARY` is approved:
+
+- `src/claims.ts` walks `env.LIBRARY.listings` and states what each store
+  says about an edition, under the identifiers the store itself gives. A
+  store plugin without a public package name is left out. A fact the
+  service would not take is left out rather than cut.
+- `src/contribute.ts` walks `env.LIBRARY.fingerprints` and offers the
+  fingerprints of every copy that came from a store and whose edition has an
+  ISBN, ASIN or Open Library id. It uploads those the catalog answers `send`
+  for.
+
+How they send it:
 
 - `signing_key` is a [generated secret](../../../../docs/plugins/manifest.md#settings):
   the seed of an Ed25519 key that signs contributions and nothing else.
 - The key is registered, with about a minute of proof of work, when an
-  offer is answered `unregistered`. The search yields every second or so,
+  offer or a claim is answered `unregistered`. The search yields every second or so,
   so lookups go on.
-- `KV` holds the walk's place (`walk`) and one `settled:<hash>` entry per
-  copy the catalog has answered for, which lasts 90 days.
-- A run ends after five minutes or 64 MiB of uploads. A closed or
+- `KV` holds each walk's place (`walk`, `walk:listings`) and one
+  `settled:<hash>` entry per copy or edition the catalog has answered for,
+  which lasts 90 days. A copy's hash covers what was sent. An edition's
+  covers its source and first identifier, and the entry holds hashes of what
+  was said. Either way a change is sent at the next walk.
+- The catalog keeps the last thing a library says of an edition. Two listings
+  of one edition that disagree would replace each other every day, so
+  nothing said in the last week is said again.
+- A run ends after five minutes, both walks together, or 64 MiB of uploads. A closed or
   unreachable catalog is left alone for six hours.
 - A batch the catalog does not understand is offered again in halves, and
-  the copy at fault is passed over for a week. After three in a row the
+  the copy or listing at fault is passed over for a week. After three in a row the
   catalog is left alone for a day.
 
 The decisions are in the
-[contribution ADR](../../../../docs/adr/fingerprint-contribution.md).
+[contribution ADR](../../../../docs/adr/fingerprint-contribution.md) and
+under [Edition claims](../../../../docs/adr/global-catalog.md#edition-claims).
 
 ## Develop
 
@@ -85,8 +103,9 @@ npm run build
 npm test
 ```
 
-`protocol.ts`, `client.ts`, `intake.ts` and `contribute.ts` name no SDK type, because the service's
-`plugin-contract.test.ts` imports them. That test also checks that
+`protocol.ts`, `client.ts`, `intake.ts`, `walk.ts`, `claims.ts` and
+`contribute.ts` name no SDK type, because the service's tests
+(`plugin-contract.test.ts` and `plugin-contribution.test.ts`) import them. The first also checks that
 `test/fixtures/` holds what the service answers; when the service's answers
 change, update the fixtures with it.
 

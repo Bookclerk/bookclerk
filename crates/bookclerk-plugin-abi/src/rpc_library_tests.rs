@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use super::*;
 use crate::generated::{
     AudioFingerprint, BookRef, BookSummary, DownloadAskOutcome, DownloadEntry, DownloadFilter,
-    DownloadState, FingerprintedCopy, HoldingEntry, LibraryName, ShelfInfo, StoreBook,
-    StoreListing,
+    DownloadState, EditionListing, FingerprintedCopy, HoldingEntry, LibraryName, ShelfInfo,
+    StoreBook, StoreListing,
 };
 use crate::{ActivityFollowKind, PluginErrorCode};
 
@@ -127,6 +127,20 @@ impl Library for Recording {
         };
         Ok(FingerprintPage {
             copies: vec![copy; self.entries],
+            cursor: None,
+        })
+    }
+
+    async fn listings(&self, params: ListingQuery) -> Result<ListingPage> {
+        self.note(format!("listings {:?}", params.cursor));
+        let listing = EditionListing {
+            edition_id: "e1".into(),
+            title: "Tide".into(),
+            narrators: vec!["Ned".into()],
+            ..EditionListing::default()
+        };
+        Ok(ListingPage {
+            listings: vec![listing; self.entries],
             cursor: None,
         })
     }
@@ -274,6 +288,11 @@ async fn guest_calls_reach_the_host_binding() {
         .await
         .expect("a fingerprint's end");
     assert_eq!((print.bytes.len(), print.size), (2, 9));
+    let listings = library
+        .listings(ListingQuery::default())
+        .await
+        .expect("listings");
+    assert_eq!(listings.listings[0].narrators, ["Ned"]);
     let found = discover.search(stores(1)).await.expect("stores");
     assert_eq!(found.books[0].listings[0].product_id, "9780000000002");
     let shelves = discover.shelves("7".into()).await.expect("shelves");
@@ -290,6 +309,7 @@ async fn guest_calls_reach_the_host_binding() {
             "holdings None",
             "fingerprints None",
             "fingerprint 7",
+            "listings None",
             "stores tide",
             "shelves 7",
             "shelf new",
@@ -378,6 +398,13 @@ async fn a_page_over_its_limit_never_leaves_the_host() {
             .fingerprints(FingerprintQuery {
                 limit,
                 ..FingerprintQuery::default()
+            })
+            .await
+            .map(drop),
+        library
+            .listings(ListingQuery {
+                limit,
+                ..ListingQuery::default()
             })
             .await
             .map(drop),
