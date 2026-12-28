@@ -28,11 +28,17 @@ replace each other.
 A release lists the digest of each of its files in `SHA256SUMS`, and each file
 has a provenance attestation that says which commit it was built from.
 
-1. Put `SHA256SUMS` beside the file, and compare them:
+1. Put `SHA256SUMS` beside the file, and compare them. Keep the name the file
+   was downloaded with, since the list goes by it:
 
    ```sh
-   sha256sum --check --ignore-missing SHA256SUMS
+   grep -F "  <file>" SHA256SUMS | sha256sum --check
    ```
+
+   It must print the file's name and `OK`. On macOS, put `shasum -a 256` in
+   place of `sha256sum`. On Windows, compare the line for your file with what
+   `Get-FileHash <file>` prints in PowerShell; upper and lower case are the
+   same.
 
 2. Check where it was built, with the [GitHub CLI](https://cli.github.com/):
 
@@ -60,13 +66,16 @@ version you run now:
    uses.
 
 The desktop app brings the `bookclerk` command along. After the Windows
-installer or the `.deb`, type it as shown. The others don't put it where a
-terminal finds it, here and for the restore below:
+installer or the `.deb`, type it as shown. The other packages don't put it
+where a terminal finds it, here and for the restore below:
 
 - **macOS:** put `/Applications/Bookclerk.app/Contents/MacOS/bookclerk-desktop cli`
   in place of `bookclerk`.
 - **AppImage:** put `./Bookclerk_<version>_amd64.AppImage cli` in place of
   `bookclerk`.
+- **Platform archive:** put `BOOKCLERK_FILES_DIR=/srv/bookclerk ./bookclerk` in
+  place of `bookclerk`, with your own files folder, and run it in the folder
+  you unpacked. For Windows, see [Platform archive](#platform-archive).
 
 The server package needs `sudo bookclerk` and a path the `bookclerk` user can
 write, such as `/var/lib/bookclerk/before-update.tar.gz`. In Docker, run the
@@ -314,7 +323,9 @@ Replace the container the same way, with the image you noted
 (`sha256:…`) in place of `ghcr.io/bookclerk/bookclerk:edge`.
 
 If it stops at once and `docker logs bookclerk` says that the database is newer,
-set the database aside and restore the recovery point:
+set the database aside and restore the recovery point. Both commands below use
+the volume `bookclerk-config`. If your own `docker run` command has something
+else before `:/config`, such as `/srv/bookclerk`, put that in its place:
 
 1. Remove the stopped container, and move the database:
 
@@ -368,12 +379,27 @@ the library, its key and the books for good.
    BOOKCLERK_FILES_DIR=/srv/bookclerk ./bookclerk login
    ```
 
+On Windows, set the folder first in each PowerShell window. Every `bookclerk`
+command on this page then runs as `.\bookclerk.exe`:
+
+```powershell
+$env:BOOKCLERK_FILES_DIR = 'C:\Bookclerk'
+.\bookclerkd.exe
+```
+
+```powershell
+$env:BOOKCLERK_FILES_DIR = 'C:\Bookclerk'
+.\bookclerk.exe login
+```
+
 To run it as a service on Linux, see
 [Set up the service by hand](operations.md#set-up-the-service-by-hand).
 
-To update, stop `bookclerkd`, unpack the newer archive into a new folder, and
-start it from there with the same files folder. To go back, start the earlier
-one again. To remove it, delete the folder you unpacked.
+To update, [prepare](#before-you-update), stop `bookclerkd`, unpack the newer
+archive into a new folder, and start it from there with the same files folder.
+To go back, start the earlier one again. If it refuses to open the library, see
+[Going back to an earlier version](#going-back-to-an-earlier-version). To
+remove it, delete the folder you unpacked. The files folder stays.
 
 ## Next steps
 

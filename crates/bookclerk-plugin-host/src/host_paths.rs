@@ -524,10 +524,13 @@ mod tests {
             let path = HostPath::parse(path).expect("path");
             // Where this host has those folders, not under the test's home.
             let real = resolve_host_path(&path, None).expect("user folder");
-            // Root's home is a system folder of its own, which doesn't count.
+            let real = comparable(&real);
+            // Every path above is a file one folder below the user folder. A
+            // system folder that holds the user folder itself doesn't count.
+            let base = real.ancestors().nth(2).expect("user folder");
             let found = matches!(
-                p.rules.refuse_read(&comparable(&real)),
-                Some(FolderRefusal::Inside(folder)) if folder != Path::new("/root")
+                p.rules.refuse_read(&real),
+                Some(FolderRefusal::Inside(folder)) if !base.starts_with(folder)
             );
             assert_eq!(found, held, "{}", real.display());
         }
@@ -602,7 +605,9 @@ mod tests {
     fn books_may_be_kept_in_a_files_directory_under_a_system_folder() {
         let p = ProtectedPaths::for_host(Path::new("/var/lib/bookclerk"), None);
         for tree in ["/var/lib/bookclerk/Audiobooks", "/var/lib/bookclerk/a/b"] {
-            assert_eq!(p.check_tree(Path::new(tree)), Ok(PathBuf::from(tree)));
+            // macOS reaches `/var` through a link.
+            let real = resolve_existing(Path::new(tree));
+            assert_eq!(p.check_tree(Path::new(tree)), Ok(real));
             // A host value is still never read from under a system folder.
             assert!(p.check_read(Path::new(tree)).is_err(), "{tree}");
         }
