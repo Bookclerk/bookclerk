@@ -956,7 +956,7 @@ mod tests {
             .await
             .unwrap();
         let series = library
-            .series_of_works(&works)
+            .series_of_works(&works, None)
             .await
             .unwrap()
             .remove(0)

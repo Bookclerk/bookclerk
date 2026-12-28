@@ -673,6 +673,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.book_title]
+crate = "bookclerk-resolve"
+boundary = "A store's title and series position, read for which book of the series they name before two works are joined"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.library_resolve]
 crate = "bookclerk-resolve"
 boundary = "Store listings resolved into works, expressions and editions"
@@ -698,6 +705,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-intake"
 boundary = "A drop folder's listing: object keys, sizes and change signatures grouped into items and settled"
 input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.cookie_write]
+crate = "bookclerk-config"
+boundary = "The method, path and Cookie, Origin, Referer and Host headers that decide whether a state-changing request may use a session cookie"
+input_from = "anyone who can reach the library, and any site a signed-in person visits"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -1051,6 +1065,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.oidc_refresh_token]
+crate = "bookclerk-library"
+boundary = "The refresh token an app presents to POST /oidc/token and POST /oidc/revoke"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.provider_sign_in]
+crate = "bookclerk-library"
+boundary = "The ID token claims that show whether an Owner just signed in at an identity provider, from the callback of GET /api/auth/oidc/elevate"
+input_from = "a configured identity provider"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.passkey_claim]
 crate = "bookclerk-library"
 boundary = "The user handle and credential id of a passkey sign-in with no username, from POST /api/auth/passkeys/login/finish"
@@ -1310,5 +1338,12 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-fingerprint"
 boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
 input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.transcript_file]
+crate = "bookclerk-transcript"
+boundary = "A transcript file stored beside an audio file, as a storage destination hands it back (and, later, as a linked library sends it with the audio)"
+input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]

@@ -28,6 +28,7 @@ use super::person_records::split_change_markers;
 use super::{now_str, LibraryStore};
 use crate::entities::{editions, expressions, store_listings, works};
 use crate::error::{LibraryError, Result};
+use crate::sql_plan::EntityTable;
 use crate::store_support::batch;
 
 /// Most expressions one split moves: the batch's widest statement binds
@@ -422,8 +423,8 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
         ),
         copy(
             "INSERT OR IGNORE INTO series_entries \
-             (series_id, work_id, position, sort_position, created_at) \
-             SELECT series_id, ?, position, sort_position, ? FROM series_entries \
+             (series_id, work_id, language, position, sort_position, created_at) \
+             SELECT series_id, ?, language, position, sort_position, ? FROM series_entries \
              WHERE work_id = ?",
         ),
         copy(
@@ -537,6 +538,61 @@ pub(super) struct EditionUpdated<'a> {
     pub(super) revision: &'a str,
     /// RFC 3339 write time.
     pub(super) now: &'a str,
+}
+
+/// One `edition_updated` event for every work that names the row the merge
+/// `merge_id` takes away, so the indexes show the row that stays. It goes
+/// after that `entity_merges` row and before the moves of
+/// [`crate::sql_plan::entity_merge_statements`] in the batch.
+pub(super) fn entity_merge_events(
+    table: EntityTable,
+    merge_id: &str,
+    now: &str,
+) -> TypedDbStatement {
+    // Read from the credits, so a merge looks only at the books it touches.
+    let named = match table {
+        EntityTable::Contributor => {
+            "SELECT c.target_id AS work_id FROM entity_merges m \
+                JOIN credits c ON c.contributor_id = m.loser_id \
+                WHERE m.id = ? AND c.target_kind = 'work' \
+             UNION SELECT o.work_id AS work_id FROM entity_merges m \
+                JOIN credits c ON c.contributor_id = m.loser_id \
+                JOIN expressions o ON o.id = c.target_id \
+                WHERE m.id = ? AND c.target_kind = 'expression' \
+             UNION SELECT o.work_id AS work_id FROM entity_merges m \
+                JOIN credits c ON c.contributor_id = m.loser_id \
+                JOIN editions d ON d.id = c.target_id \
+                JOIN expressions o ON o.id = d.expression_id \
+                WHERE m.id = ? AND c.target_kind = 'edition'"
+        }
+        EntityTable::Series => {
+            "SELECT DISTINCT s.work_id AS work_id FROM entity_merges m \
+                JOIN series_entries s ON s.series_id = m.loser_id WHERE m.id = ?"
+        }
+    };
+    let mut binds = vec![
+        batch::text(merge_id),
+        batch::text(now),
+        batch::text(merge_id),
+        batch::text(now),
+        batch::text(&crate::store::current_trace_parent()),
+    ];
+    binds.extend(named.matches('?').map(|_| batch::text(merge_id)));
+    batch::exec(
+        &format!(
+            "INSERT OR IGNORE INTO domain_events (\
+                id, event_type, schema_version, occurred_at, account_id, source, \
+                correlation_id, causation_id, dedup_key, payload, ordering_key, \
+                dispatch_state, created_at, wake_pending, trace_parent) \
+             SELECT CAST(? AS TEXT) || '-' || w.work_id, 'edition_updated', 1, ?, '', 'host', \
+                w.work_id, '', 'edition_updated:' || w.edition_id || ':' || CAST(? AS TEXT), \
+                '{{\"editionId\":\"' || w.edition_id || '\"}}', w.edition_id, 'pending', ?, 1, ? \
+             FROM (SELECT x.work_id AS work_id, MIN(e.id) AS edition_id \
+                FROM ({named}) n JOIN expressions x ON x.work_id = n.work_id \
+                JOIN editions e ON e.expression_id = x.id GROUP BY x.work_id) w"
+        ),
+        binds,
+    )
 }
 
 /// The outbox insert of `event`, published only while the SQL condition

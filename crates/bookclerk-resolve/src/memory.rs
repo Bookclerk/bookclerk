@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identifiers::IdentifierKey;
 use crate::kinds::{HoldingAccess, Level};
-use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey, SeriesEntry};
+use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey};
 use crate::model::{
     Conflict, EditionIdentifierRow, EditionRow, ExpressionRow, HoldingRow, LinkReason, ListingRow,
-    Override, Plan, Snapshot, WorkIdentifierRow, WorkReason, WorkRow,
+    Override, Plan, SeriesWrite, Snapshot, WorkIdentifierRow, WorkReason, WorkRow,
 };
 use crate::resolve::{resolve, EntityKind, IdSource};
 
@@ -86,8 +86,8 @@ pub struct MemoryCatalog {
     pub holdings: BTreeMap<(String, Holder), HoldingRow>,
     /// Credits written: level, target id, credit and billing position.
     pub credits: Vec<(Level, String, Credit, u32)>,
-    /// Series entries: work id and entry.
-    pub series: Vec<(String, SeriesEntry)>,
+    /// Series entries written.
+    pub series: Vec<SeriesWrite>,
     /// Overrides.
     pub overrides: Vec<Override>,
     /// Conflicts recorded, de-duplicated.
@@ -211,11 +211,11 @@ impl MemoryCatalog {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let works_with_series = self
+        let series_languages = self
             .series
             .iter()
-            .filter(|(work_id, _)| work_ids.contains(work_id))
-            .map(|(work_id, _)| work_id.clone())
+            .filter(|write| work_ids.contains(&write.work_id))
+            .map(|write| (write.work_id.clone(), write.language.clone()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -245,7 +245,7 @@ impl MemoryCatalog {
             overrides,
             holding,
             credited,
-            works_with_series,
+            series_languages,
             works_with_episodes,
         }
     }
@@ -379,9 +379,8 @@ impl MemoryCatalog {
             }
         }
         for entry in &plan.series {
-            let row = (entry.work_id.clone(), entry.entry.clone());
-            if !self.series.contains(&row) {
-                self.series.push(row);
+            if !self.series.contains(entry) {
+                self.series.push(entry.clone());
             }
         }
         if !self.editions.contains_key(&plan.listing.edition_id) {

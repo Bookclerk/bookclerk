@@ -3360,6 +3360,7 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         track: "narration:full:en",
         entries,
         held: held.length,
+        books: entries.length,
         missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },
       },
     };
@@ -3897,8 +3898,8 @@ export const SCENARIOS = {
       json: {
         operator_token: true,
         oidc: [
-          { id: "google", name: "Google", preset: "google" },
-          { id: "work", name: "Example Co. sign-in", preset: null },
+          { id: "google", name: "Google", preset: "google", can_step_up: true },
+          { id: "work", name: "Example Co. sign-in", preset: null, can_step_up: true },
         ],
         integrations: [{ id: "echo", name: "Echo Books" }],
         require_second_factor: false,

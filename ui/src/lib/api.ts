@@ -1293,6 +1293,8 @@ export interface OidcProvider {
   name: string;
   /** Built-in social preset (`google`, `github`, `apple`, `discord`) when set. */
   preset?: string | null;
+  /** Whether an Owner can confirm operator access through it. */
+  can_step_up: boolean;
 }
 
 /** Linked portal identity (local or `oidc:{id}`). */
@@ -4370,8 +4372,8 @@ export async function saveDiagnosticsSharing(
 export async function portalRedeem(ticket: string, password?: string): Promise<void> {
   const nonce = claimRedeemNonce(ticket);
   const body: { ticket: string; nonce: string; password?: string } = { ticket, nonce };
-  if (password?.trim()) {
-    body.password = password.trim();
+  if (password) {
+    body.password = password;
   }
   const res = await fetch("/api/portal/redeem", {
     method: "POST",
@@ -7697,7 +7699,7 @@ export interface SeriesTrack {
   key: string;
   /** The kind of recording. */
   recording: RecordingTrack;
-  /** Entries with a recording of this kind. */
+  /** How many books the series has in this kind, counted as the page's `books`. */
   entries: number;
   /** How many of those the library holds in this kind. */
   held: number;
@@ -7721,8 +7723,16 @@ export interface SeriesPage {
   track?: string;
   /** The entries the caller may see in the shown track, in reading order. */
   entries: SeriesEntry[];
-  /** How many of `entries` the library holds (in the shown track). */
+  /** How many of `books` the library holds (in the shown track). */
   held: number;
+  /**
+   * How many books the series has in the shown track. Copies of one book
+   * count once, so it can be less than `entries` lists. A box set is none,
+   * unless the series is sold only in box sets; the books only a held one
+   * contains count. A book that is not out yet is none until the library
+   * holds it. The statistics count the same way.
+   */
+  books: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */

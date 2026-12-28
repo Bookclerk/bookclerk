@@ -37,7 +37,7 @@ export default class EchoPlugin extends BookclerkEntrypoint<Env> {
 `apiVersion`, `id`, and capabilities come from `plugin.toml`; the host merges
 that projection over `describe()`. `bookclerk-configuration.d.ts` is generated
 from the manifest with `npx bookclerk-plugin types .` and typed as
-`Env` (`CONFIG`, plus any granted `SECRETS` / `EVENTS` / `WORK_FS` / database
+`Env` (`CONFIG`, plus any granted `SECRETS` / `EVENTS` / database
 bindings).
 
 (`package.json` depends on `@bookclerk/plugin-sdk`; the isolate import is

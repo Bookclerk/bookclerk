@@ -2892,7 +2892,7 @@ when the pool knows a listing at one store only.
 - **Tracks.** A series whose books are sold as more than one kind of
   recording, such as a narration and a full-cast dramatisation, is split
   into [recording tracks](#recording-tracks). The page answers every
-  track in `tracks` (its key, recording, entries and held entries) and
+  track in `tracks` (its key, recording, books and held books) and
   shows one, named in `track`: the one `?track=` names, else the track
   the library holds most of, then the one with the most entries, then
   narration. A work is held on a track only when a holding of that
@@ -2900,12 +2900,37 @@ when the pool knows a listing at one store only.
   recording with no language joins the tracks of its kind that have
   one, and a recording neither held nor listed is left out. The web
   app shows the tracks as tabs when there is more than one.
-- **Rows.** A series page counts its held entries against the store's book
-  count, names its authors, and sums what is missing: the currency is the
-  one the most entries the library lacks have a price in, then each adds
-  its cheapest price in that currency, naming the store when every one is
-  from one store (an entry priced only in another currency, or not at
-  all, is counted apart). Cards link and price under the storefront id
+- **Languages of a series.** A `series_entries` row names the language of
+  the listings that carry it (empty when they name none). A series lists a
+  work only in the recordings of its entry's languages, and a work shows
+  only the series of the recordings the library holds of it: a publisher's
+  series of Spanish editions is not the English original's. Of a work the
+  library does not hold, a person page and a work's own page leave out the
+  series of other languages when it is sold in one the caller reads.
+- **Counts.** `held` and `books` count books, not entries, in the shown
+  track, and [the library's statistics](../guide/stats.md#library) list
+  series to finish by the same count (`SeriesBooks::count`), those that lack
+  the fewest books first. Entries at one place whose titles, subtitles
+  included, name one book are one book, unless their authors are known and
+  differ. A work has the titles of all its recordings, of every edition of
+  them and of every store's listing, and none may name another book. A held
+  copy whose title fits several books there counts for one of them, and only
+  when none is held otherwise. A box set (a place such as
+  `1-3`, or a title that says so) is none; one the library holds counts for
+  the books at the places it names, also where no store sells the book on its
+  own, but not for a story between two of them (`1.5` in `1-2`). Where
+  several books stand at one place it counts for one of them, and only when
+  none is held otherwise. Sets are counted only in a series sold no other way: once for all copies that name
+  the same places, or the same title without places, and not at all when the
+  held sets contain them. A book whose every edition comes out later counts
+  once it is held. A patron's count leaves out what their scope hides.
+- **Rows.** A series page counts its held books against the books it has,
+  names its authors, and sums what the books it lacks cost, by the same
+  count: a book inside a held box set is not missing. The currency is the
+  one the most of them have a price in, then each adds its cheapest price in
+  that currency from any store's copy, naming the store when every one is
+  from one store (a book priced only in another currency, or not at all, is
+  counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
   names the narrators they work with, then lists the series of their books

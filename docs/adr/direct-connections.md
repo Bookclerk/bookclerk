@@ -37,11 +37,20 @@ WebRTC brings limits of its own:
 
 ## Decision
 
-### 1. Direct first, then TURN, then the public address
+### 1. Direct over IPv6, then IPv4, then TURN, then the public address
 
 A page opened at the library's public address loads over that address, as
 today. Once the person is signed in, the page opens a WebRTC connection:
-direct where both networks allow it, through TURN where they do not.
+direct where both networks allow it, through TURN where they do not. IPv6
+is preferred to IPv4, because phones on mobile networks often have an IPv6
+address that nothing translates.
+
+That order ranks the paths. It is not a series of waits: every path is
+tried at the same time, and the page uses the first one that works, TURN
+included. While it uses TURN it keeps trying for a direct path in the
+background and moves new requests there when one opens. When a path dies,
+it goes back to TURN and starts again.
+[Tailscale works the same way](https://tailscale.com/blog/how-nat-traversal-works).
 
 | Path | Carries |
 | --- | --- |
@@ -63,9 +72,13 @@ with the install's. It is an ordinary route behind the ordinary session
 check, so it crosses any relay without a new message in the relay
 protocol, and the relay needs no signaling code.
 
-Each side sends all of its candidate addresses in that one exchange. A
-caller who is not signed in gets no answer, so knowing a library's address
-does not reveal where the home is.
+Each side sends the addresses it has at once. The page posts later ones to
+`/api/direct/sessions/{id}/candidates` as it finds them, and the answer
+carries any new ones the host found. Waiting for all of
+them first took about six seconds in the prototype, and the connection
+itself took 0.05. The same route lets a phone that changes networks repair
+its connection. A caller who is not signed in gets no answer, so knowing a
+library's address does not reveal where the home is.
 
 ### 3. A connection belongs to one session
 
@@ -151,11 +164,23 @@ The audio element keeps a plain address, so files need no repackaging and
 seeking still uses `Range`. The service worker answers only for the
 library's own origin and is removed when direct connections are turned off.
 
-### 7. The host owns the UDP socket
+### 7. The host owns the UDP sockets, and no port is opened
 
-The host opens one UDP socket for all direct connections, only while they
-are on and an ingress address is active. It drops packets that belong to
-no connection it agreed to. Plugins still have no UDP.
+The host opens one UDP socket for IPv4 and one for IPv6, for all direct
+connections, only while they are on and an ingress address is active. It
+drops packets that belong to no connection it agreed to. Plugins still
+have no UDP.
+
+Bookclerk never asks a router to open a port, with UPnP, NAT-PMP or PCP,
+and never tells people to forward one. An open port lets anyone on the
+internet reach the home, which is what these connections avoid. Instead,
+both sides send first, and each router lets in only answers.
+
+The host sends as soon as it has the phone's addresses, without waiting
+for a packet from the phone. Some home routers use a new outside port for
+every destination, so the port a STUN server sees is of no use to the
+phone. When the host sends first, the phone answers the port it sees. A
+test covers a host that has to send first.
 
 The endpoint is a new crate, `bookclerk-direct`, over
 [str0m](https://github.com/algesten/str0m): a Rust WebRTC implementation
@@ -199,10 +224,11 @@ cookie. That is a separate record, written after direct connections are measured
 
 A setting has three values: `off`, `prefer` (WebRTC, with the fallbacks
 in section 1) and `require`. With `require`, the public address serves
-only the web app's files, sign-in, sign-out and the two routes that open a
-connection (`GET /api/direct/servers` and `POST /api/direct/sessions`),
-and the page says when it cannot connect. Apps and branches that do not
-speak WebRTC cannot use the library from outside in that mode.
+only the web app's files, sign-in, sign-out and the routes that open a
+connection (`GET /api/direct/servers`, and `POST` to
+`/api/direct/sessions` and its `candidates`), and the page says when it
+cannot connect. Apps and branches that do not speak WebRTC cannot use the
+library from outside in that mode.
 
 ### 11. Measure before the rest is built
 
@@ -222,6 +248,32 @@ If the first two fail, this record is revised before anything is built.
 Sending a phone's audio through the hosted relay is not a silent way out,
 because the relay could read it.
 
+#### First results
+
+On 2026-12-27, one iPhone was tested with one home, whose router uses a
+new outside port for every destination on both IPv4 and IPv6. No port was
+open.
+
+| Phone's network | Host offers | Result |
+| --- | --- | --- |
+| Home Wi-Fi | IPv4 | Direct |
+| Mobile data (IPv6 network) | IPv4 | TURN, 2 of 2 |
+| Mobile data (IPv6 network) | IPv4 and IPv6 | Direct, 6 of 6; 5 confirmed over IPv6 |
+
+- **Locked screen.** Audio kept playing with nothing lost: 65 seconds from
+  saved audio, and about two minutes with the page hidden and nothing
+  saved ahead, though part of the book was already loaded. The hour in question 1 was not run.
+- **Saving ahead.** About 74 minutes of audio at 64 kbps were saved in 30
+  seconds through TURN.
+- **Seeking** worked in Safari on the phone and in Chromium on a computer.
+- **A path can die while it still looks connected.** The page now gives up
+  on a request after six seconds without data, and the old connection's
+  failure must not close a newer one.
+
+Still open: an hour with the screen locked, Android, Firefox, other
+carriers, direct over IPv4 from outside, a phone that changes networks
+while it plays, and what TURN bills.
+
 ## Alternatives considered
 
 - **Audio through the hosted relay when a direct connection fails.** It
@@ -233,6 +285,11 @@ because the relay could read it.
 - **Feeding the player from the page** (Media Source Extensions). It works
   without a service worker, but many book files need repackaging first and
   playback stops as soon as the page is paused.
+- **A forwarded port or UPnP.** It would make more connections direct, and
+  leave the home open to anyone. TURN covers those networks instead.
+- **Guessing ports.** Opening hundreds of ports on one side while the other
+  tries random ones can get through one difficult router, but a web page
+  cannot do its half well, and it fills the router's connection table.
 - **WebRTC inside the ingress plugin.** Each relay plugin would need UDP
   and its own copy.
 - **WebTransport.** A browser needs an address it can reach, which is the

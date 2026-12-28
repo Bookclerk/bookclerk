@@ -23,49 +23,6 @@ pub use bookclerkd_core::jobs::*;
 mod fill;
 pub use fill::{run_fill, FillScope};
 
-/// Opens the consented named database bindings for one plugin invocation.
-///
-/// These are plugin-owned units, not the host job queue. `jobs` stays on the
-/// library; guests never receive SQL against it. Reads the stored operator
-/// grant by the session's canonical PluginKey (`database:<NAME>` entries)
-/// and asks the active database adapter to open (provisioning on first use)
-/// one isolated session per binding. Fails closed: a missing PluginKey
-/// grant, or a granted binding that cannot be provisioned, fails the job
-/// rather than running without isolation or inheriting another plugin's grant.
-async fn open_granted_binding_databases(
-    state: &AppState,
-    library: &bookclerk_library::LibraryStore,
-    owner: &bookclerk_plugin_host::PluginSession,
-) -> anyhow::Result<Vec<(String, bookclerk_plugin_host::GuestDatabaseFactory)>> {
-    let plugin_key = owner.id();
-    let config = state.config.read().await.clone();
-    let files_dir = config.paths().files_dir.clone();
-    let names = {
-        let store = bookclerk_plugin_host::PluginGrantStore::load(&files_dir)
-            .map_err(|err| anyhow::anyhow!("plugin grant store could not be loaded: {err}"))?;
-        let grant = store.get_by_plugin_key(plugin_key).ok_or_else(|| {
-            anyhow::anyhow!(
-                "plugin `{plugin_key}` has no PluginKey grant; database bindings will not open"
-            )
-        })?;
-        bookclerk_plugin_host::granted_database_bindings(grant)
-    };
-    if names.is_empty() {
-        return Ok(Vec::new());
-    }
-    let registry = state.database_registry.read().await;
-    let Some(active) = registry.active() else {
-        anyhow::bail!(
-            "plugin `{plugin_key}` has granted database bindings {names:?} but no active \
-             database plugin is loaded"
-        );
-    };
-    active
-        .open_binding_databases(&config, library, plugin_key, &names, owner)
-        .await
-        .map_err(|err| anyhow::anyhow!(err.to_string()))
-}
-
 /// Runs one `plugin_scheduled` fire through the instance's
 /// `scheduled(controller)` trigger on this node.
 ///
@@ -193,7 +150,6 @@ pub async fn run_plugin_copy(
     let cancel = ctx
         .map(|c| std::sync::Arc::clone(&c.cancel))
         .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
-    let databases = open_granted_binding_databases(state, &library, session).await?;
     let outcome = tokio::select! {
         () = async {
             loop {
@@ -205,13 +161,12 @@ pub async fn run_plugin_copy(
         } => {
             anyhow::bail!("cancelled");
         }
-        outcome = session.stream_copy_with_databases(
+        outcome = session.stream_copy_with_cancel(
             lease,
             from,
             to,
             cancel,
             ctx.map(|c| (library.clone(), c.fence.clone())),
-            databases,
         ) => outcome?,
     };
     match outcome {
@@ -317,6 +272,13 @@ pub async fn run_scan(
         .await
         {
             warn!(error = %err, "Audible enrichment failed");
+        }
+    }
+    // New titles can show that people or books held in several rows are one.
+    // Maintenance looks hourly; after a scan nobody should have to wait.
+    if summary.books_upserted > 0 {
+        if let Err(err) = library.reconcile_entities().await {
+            warn!(error = %err, "people and books held twice could not be joined");
         }
     }
     let mut message = format!(

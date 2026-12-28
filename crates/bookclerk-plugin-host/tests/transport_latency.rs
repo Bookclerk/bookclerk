@@ -141,6 +141,7 @@ async fn measure(
         origin: None,
         webhooks: None,
         buckets: None,
+        databases: None,
     };
     let spawn_started = Instant::now();
     let ext = ExternalDatabase::spawn_with(&staged.plugin, config, services)
