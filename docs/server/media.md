@@ -542,6 +542,11 @@ in full. Decoding the audio adds to that.
 A transcript stays with its audio. It is deleted with the copy, and it
 never goes to the catalog or to any hosted service.
 
+A book transcribed in full can be read: its tracks play with captions,
+and a patron who may download can take it as an EPUB. Both are made
+from the transcript files on request; see
+[Captions and an ebook](playback.md#captions-and-an-ebook).
+
 #### Vectors of a transcript
 
 On a node that also serves the library's text-embedding model, the same

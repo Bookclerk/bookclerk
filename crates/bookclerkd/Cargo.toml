@@ -149,6 +149,8 @@ bookclerk-mp4 = { workspace = true, features = ["fixtures"] }
 bookclerk-tags = { workspace = true, features = ["fixtures"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 http-body-util = "0.1"
+# Opens the ebook the transcript route answers.
+zip.workspace = true
 # Builds a second test image for the cover cache's replace-on-change tests;
 # the version and features bookclerk-cover already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
