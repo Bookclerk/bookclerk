@@ -102,7 +102,9 @@ happens to the library depends on what the newer version did to it:
   2. Move the changed database out of the
      [files folder](#install-the-desktop-app): `library.db` and every file
      whose name starts with `library.db-`. Leave the rest, above all
-     `master.key`. With PostgreSQL, create a new empty database instead and
+     `master.key`. If you gave the database
+     [another path](database.md#configure-the-database), move that file and
+     its `-` files instead. With PostgreSQL, create a new empty database instead and
      [point Bookclerk at it](database.md).
   3. Restore the recovery point you made before the update, with the earlier
      version:
@@ -111,7 +113,12 @@ happens to the library depends on what the newer version did to it:
      bookclerk db restore --from ./before-update.tar.gz
      ```
 
-  4. Start Bookclerk. Once your books are there, delete the files you moved.
+  4. A restore also
+     [brings back old access](backups.md#a-restore-brings-back-old-access):
+     passwords, people and sign-ins you removed since. If others can reach
+     your server, keep them out, for example with your firewall or reverse
+     proxy, until you have gone through those steps.
+  5. Start Bookclerk. Once your books are there, delete the files you moved.
 
 A restore replaces the database, so what happened since the update is gone from
 it. Your book files stay. An earlier version leaves out a plugin that only the
@@ -241,8 +248,9 @@ steps on a server you reach over SSH.
    sudo systemctl start bookclerkd
    ```
 
-   See [Going back to an earlier version](#going-back-to-an-earlier-version)
-   for PostgreSQL and for what a restore changes.
+   Read [Going back to an earlier version](#going-back-to-an-earlier-version)
+   first: it says what to do about old access, a database at another path, and
+   PostgreSQL.
 
 ### Remove the server package
 
@@ -336,7 +344,10 @@ else before `:/config`, such as `/srv/bookclerk`, put that in its place:
    ```
 
 2. Restore with the earlier image. Add the password file and its variable if
-   your own command has them (leave both lines out if it does not):
+   your own command has them (leave both lines out if it does not). Also add
+   every `BOOKCLERK_DATABASE_…` variable, secret file and `--network` your own
+   command has. Without them, a library in PostgreSQL would be restored into a
+   new SQLite file:
 
    ```sh
    docker run --rm -v bookclerk-config:/config \
@@ -348,8 +359,9 @@ else before `:/config`, such as `/srv/bookclerk`, put that in its place:
 
 3. Run your own `docker run` command with the earlier image.
 
-See [Going back to an earlier version](#going-back-to-an-earlier-version) for
-PostgreSQL and for what a restore changes.
+Read [Going back to an earlier version](#going-back-to-an-earlier-version)
+first: it says what to do about old access, a database at another path, and
+PostgreSQL.
 
 ### Remove the container
 

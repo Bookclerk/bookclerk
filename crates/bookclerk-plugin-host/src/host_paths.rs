@@ -417,24 +417,35 @@ fn join_parts(base: &Path, relative: &str) -> PathBuf {
         .fold(base.to_path_buf(), |dir, part| dir.join(part))
 }
 
-/// `path` with every symlink followed for the longest part that exists,
-/// and the rest appended as written (`.` dropped, `..` refused by callers'
-/// parsers and here only lexically applied).
+/// `path` with every symlink followed, one part at a time as the system
+/// follows them, and the parts that do not exist kept as written.
+///
+/// `..` leaves the folder the parts before it lead to. After a part that does
+/// not exist it only drops that part, so a link behind it is still followed.
+/// Windows drops `..` before it looks at any link, and so does this there.
 fn resolve_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(real) = dunce::canonicalize(&existing) {
-            return rest.iter().rev().fold(real, |dir, part| dir.join(part));
-        }
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name.to_os_string());
-                existing = parent.to_path_buf();
+    let path = if cfg!(windows) {
+        lexical(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
             }
-            _ => return lexical(path),
+            Component::Normal(name) => {
+                out.push(name);
+                if let Ok(real) = dunce::canonicalize(&out) {
+                    out = real;
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
         }
     }
+    out
 }
 
 /// `path` with `.` dropped and `..` applied, without touching the disk.
@@ -639,7 +650,10 @@ mod tests {
         std::fs::create_dir(files.path().join("plugins")).expect("plugins");
         std::os::unix::fs::symlink(files.path().join("plugins"), &state).expect("link");
         let p = ProtectedPaths::for_host(files.path(), None);
-        for tree in [link.join("ssh"), link, state] {
+        // A part that does not exist must not hide the link behind it.
+        let hidden = files.path().join("missing/../Audiobooks");
+        assert!(p.check_read(&hidden).is_err());
+        for tree in [link.join("ssh"), link, state, hidden] {
             assert!(p.check_tree(&tree).is_err(), "{}", tree.display());
         }
     }
