@@ -391,13 +391,22 @@ impl LibraryStore {
         }
         // Series come last, so what goes ahead is people.
         let (ahead, pairs) = pairs.split_at(pairs.len().saturating_sub(PAIRS_PER_BATCH));
+        let join_id = Uuid::new_v4().to_string();
         for part in ahead.chunks(PAIRS_PER_BATCH) {
-            let statements = pairs_ahead_statements(survivor, loser, evidence, part, &now_str());
+            let statements = pairs_ahead_statements(&JoinWrite {
+                survivor,
+                loser,
+                loser_updated_at: &joined.updated_at,
+                evidence,
+                join_id: &join_id,
+                now: &now_str(),
+                pairs: part,
+                published: None,
+            });
             let operation_id = format!("join-works-people-{}", Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
         }
-        let join_id = Uuid::new_v4().to_string();
         let statements = join_statements(&JoinWrite {
             survivor,
             loser,
@@ -626,18 +635,30 @@ fn join_condition_binds<'a>(
     binds
 }
 
-/// The row that records the join, written only while [`JOIN_CONDITION`]
-/// holds and the joined work's row is the one whose texts were kept.
-fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
-    let mut binds = vec![p.join_id, p.loser, p.survivor, p.now];
-    binds.extend(join_condition_binds(p.survivor, p.loser, p.evidence));
+/// Everything that must hold for `p` to write, with what it binds: its
+/// evidence, [`JOIN_CONDITION`], and that the joined work's row is the one
+/// whose texts were kept.
+fn whole_condition<'a>(p: &JoinWrite<'a>) -> (String, Vec<&'a str>) {
+    let mut binds = join_condition_binds(p.survivor, p.loser, p.evidence);
     binds.extend([p.loser, p.loser_updated_at]);
+    let condition = format!(
+        "{} {JOIN_CONDITION} \
+         AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
+        p.evidence.condition()
+    );
+    (condition, binds)
+}
+
+/// The row that records the join, written only while [`whole_condition`]
+/// holds.
+fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
+    let (condition, holds) = whole_condition(p);
+    let mut binds = vec![p.join_id, p.loser, p.survivor, p.now];
+    binds.extend(holds);
     batch::exec(
         &format!(
             "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-             SELECT ?, 'work', ?, ?, ? WHERE {} {JOIN_CONDITION} \
-             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
-            p.evidence.condition()
+             SELECT ?, 'work', ?, ?, ? WHERE {condition}"
         ),
         binds.into_iter().map(batch::text).collect(),
     )
@@ -687,20 +708,15 @@ fn pair_merge(
     out
 }
 
-/// Merges `pairs` ahead of the join of the two works, under the join's own
-/// conditions, for a join with more pairs than its batch holds.
-fn pairs_ahead_statements(
-    survivor: &str,
-    loser: &str,
-    evidence: JoinEvidence<'_>,
-    pairs: &[EntityPair],
-    now: &str,
-) -> Vec<TypedDbStatement> {
-    let condition = format!("{} {JOIN_CONDITION}", evidence.condition());
-    let binds = join_condition_binds(survivor, loser, evidence);
-    let mut out = work_locks(survivor, loser);
-    for pair in pairs {
-        out.extend(pair_merge(pair, now, &condition, &binds));
+/// Merges the pairs of `p` ahead of its join, for a join with more pairs
+/// than its batch holds. They merge under the join's own conditions, so a
+/// joined work that changed since it was read, such as by the library
+/// confirming it, merges no one either.
+pub fn pairs_ahead_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
+    let (condition, binds) = whole_condition(p);
+    let mut out = work_locks(p.survivor, p.loser);
+    for pair in p.pairs {
+        out.extend(pair_merge(pair, p.now, &condition, &binds));
     }
     out
 }
@@ -970,7 +986,7 @@ mod tests {
             let evidence = comparing(&texts, &none);
             assert!(evidence.fits(), "{width}");
             let (survivor, loser, join_id) = (id(100), id(101), id(102));
-            let join = join_statements(&JoinWrite {
+            let write = JoinWrite {
                 survivor: &survivor,
                 loser: &loser,
                 loser_updated_at: "2026-12-26T00:00:00Z",
@@ -979,10 +995,8 @@ mod tests {
                 now: "2026-12-26T00:00:00Z",
                 pairs: &pairs,
                 published: Some((id(103), "test".into())),
-            });
-            let now = "2026-12-26T00:00:00Z";
-            let ahead = pairs_ahead_statements(&survivor, &loser, evidence, &pairs, now);
-            for statements in [join, ahead] {
+            };
+            for statements in [join_statements(&write), pairs_ahead_statements(&write)] {
                 let request = batch::request("join-works", statements);
                 crate::sql_plan::validate_execute_request(&request, &least)
                     .unwrap_or_else(|err| panic!("{width}: {err}"));

@@ -892,3 +892,84 @@ async fn outside_word_never_joins_a_vouched_work_under_every_profile() {
         }
     }
 }
+
+/// The library confirms two works while a join outside word led to merges
+/// their authors in several batches: the batches still to come merge no
+/// one, like the join itself.
+#[tokio::test]
+async fn a_join_of_works_confirmed_meanwhile_merges_no_authors_under_every_profile() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let (store, name) = (kit.store(), profile.name());
+        let authors = ["Writer".to_string()];
+        let own = [
+            listing_by("B0JOIN0001", "Tales", "en", &authors),
+            listing_by("B0JOIN0002", "Geschichten", "de", &authors),
+        ];
+        let mut ids = Vec::new();
+        for listing in &own {
+            let mut claim = listing.clone();
+            claim.reported_by = resolve::Reporter::Outside;
+            ids.push(stored(store, &claim).await);
+        }
+        let [survivor, loser] = [&ids[0], &ids[1]];
+        let row = || async {
+            works::Entity::find_by_id(loser.clone())
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let read = row().await;
+        assert_eq!(read.vouched, 0, "{name}");
+        for listing in &own {
+            stored(store, listing).await;
+        }
+        let confirmed = row().await;
+        assert_eq!(confirmed.vouched, 1, "{name}");
+
+        // One author's row on each work.
+        let mut rows = Vec::new();
+        for work in [survivor, loser] {
+            let credit = credits::Entity::find()
+                .filter(credits::Column::TargetKind.eq("work"))
+                .filter(credits::Column::TargetId.eq(work))
+                .filter(credits::Column::Role.eq("author"))
+                .filter(credits::Column::Position.eq(0))
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            rows.push(credit.contributor_id);
+        }
+        assert_ne!(rows[0], rows[1], "{name}: two rows for the author");
+        let pairs = [EntityPair {
+            table: crate::sql_plan::EntityTable::Contributor,
+            loser_id: rows[1].clone(),
+            survivor_id: rows[0].clone(),
+        }];
+        store
+            .add_work_identifier(survivor, WORK, ORIGINAL_ID)
+            .await
+            .unwrap();
+        let key = resolve::IdentifierKey::new(WORK, ORIGINAL_ID, None, "").unwrap();
+        for (updated_at, merged) in [(&read.updated_at, 0), (&confirmed.updated_at, 1)] {
+            let statements = pairs_ahead_statements(&JoinWrite {
+                survivor,
+                loser,
+                loser_updated_at: updated_at,
+                evidence: JoinEvidence::Identifier(&key),
+                join_id: "join",
+                now: "2026-12-28T00:00:00Z",
+                pairs: &pairs,
+                published: None,
+            });
+            store
+                .execute_host_batch(crate::store_support::batch::request("ahead", statements))
+                .await
+                .unwrap();
+            let merges = entity_merges::Entity::find().all(store.db()).await.unwrap();
+            assert_eq!(merges.len(), merged, "{name}");
+        }
+    }
+}
