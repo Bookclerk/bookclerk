@@ -10,7 +10,7 @@
 //! 2. The caller fetches each token's table row from the row packs
 //!    (`bookclerk-model-pack`), from disk or from a bucket.
 //! 3. [`engine`] runs the cut ONNX graph on those rows with `rten`, and
-//!    [`unit`] scales the result to length one.
+//!    [`unit()`] scales the result to length one.
 //!
 //! The layout of a model is described in `docs/internals/model-packs.md`.
 
