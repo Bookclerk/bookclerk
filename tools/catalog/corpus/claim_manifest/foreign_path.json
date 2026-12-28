@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "sequence": 18,
+  "records": [
+    {
+      "path": "manifest.json",
+      "first": "0a000000000000000000000000000000",
+      "size": 4096
+    },
+    {
+      "path": "contributed/r-ff-3.parquet",
+      "first": "ff000000000000000000000000000000",
+      "size": 900
+    }
+  ],
+  "index": [
+    {
+      "path": "contributed/i-12-17.parquet",
+      "first": "12",
+      "size": 700
+    }
+  ],
+  "retired": [
+    {
+      "path": "contributed/r-0a-16.parquet",
+      "at": 1796800000
+    }
+  ]
+}

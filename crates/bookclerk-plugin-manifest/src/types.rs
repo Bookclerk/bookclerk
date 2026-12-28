@@ -1718,7 +1718,14 @@ pub struct CapabilitiesManifest {
     /// once the operator approves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_files: Option<HostFilesCapability>,
+    /// Further hosts the plugin's cover, picture and sample addresses may
+    /// name (`[capabilities.media_hosts]`), once the operator approves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_hosts: Option<MediaHostsCapability>,
 }
+
+/// Most hosts one [`MediaHostsCapability`] may list.
+pub const MAX_MEDIA_HOSTS: usize = 32;
 
 /// Binding name of the approved host environment variables on `env`.
 pub const HOST_ENV_BINDING: &str = "HOST_ENV";
@@ -1813,6 +1820,25 @@ pub struct HostFilesCapability {
     /// One sentence for the operator on what the plugin reads them for.
     /// Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no
     /// control characters.
+    pub reason: String,
+}
+
+/// `[capabilities.media_hosts]`: hosts beyond the plugin's own network grant
+/// that serve the covers, pictures and samples its replies name.
+///
+/// The plugin itself never reaches these hosts. The host drops an address
+/// that neither the network grant nor an approved entry here covers
+/// ([`crate::MediaAddresses`]), and the consent form shows every entry and
+/// the reason; the operator approves or clears each one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MediaHostsCapability {
+    /// Exact hosts or `*.` wildcards (never `*`), between 1 and
+    /// [`MAX_MEDIA_HOSTS`] unique entries.
+    pub hosts: Vec<String>,
+    /// One sentence for the operator on what the hosts serve. Non-empty, at
+    /// most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no control
+    /// characters.
     pub reason: String,
 }
 
@@ -4266,6 +4292,9 @@ impl PluginManifest {
         if let Some(files) = &self.capabilities.host_files {
             validate_host_files(files)?;
         }
+        if let Some(media) = &self.capabilities.media_hosts {
+            validate_media_hosts(media)?;
+        }
         if self.entrypoints.is_empty()
             && !self.consumes_events()
             && !self.consumes_queues()
@@ -4802,6 +4831,36 @@ fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
         }
     }
     validate_consent_reason(FIELD, &files.reason)
+}
+
+/// Checks `[capabilities.media_hosts]`.
+///
+/// # Errors
+///
+/// Returns an error when the host list is empty, too long, repeats a host or
+/// holds an invalid pattern or `*`, or the reason is invalid.
+fn validate_media_hosts(media: &MediaHostsCapability) -> Result<()> {
+    const FIELD: &str = "plugin.toml: capabilities.media_hosts";
+    if media.hosts.is_empty() || media.hosts.len() > MAX_MEDIA_HOSTS {
+        return Err(Error::message(format!(
+            "{FIELD}.hosts must list between 1 and {MAX_MEDIA_HOSTS} hosts"
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for host in &media.hosts {
+        if host.contains(',') || crate::egress::normalize_media_host(host).is_none() {
+            return Err(Error::message(format!(
+                "{FIELD}.hosts entry `{host}` must be a hostname or `*.` wildcard \
+                 (`*` is not allowed)"
+            )));
+        }
+        if !seen.insert(host.as_str()) {
+            return Err(Error::message(format!(
+                "{FIELD}.hosts lists `{host}` more than once"
+            )));
+        }
+    }
+    validate_consent_reason(FIELD, &media.reason)
 }
 
 /// Rejects an invalid or host-reserved queue name at `field`.

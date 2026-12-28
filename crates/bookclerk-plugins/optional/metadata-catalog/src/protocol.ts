@@ -40,6 +40,9 @@ export const MAX_ITEMS = 64;
 /** Most characters of a genre, publisher or other short label. */
 export const MAX_LABEL = 200;
 
+/** Longest recording read, in seconds: about 69 days, as the service's claims allow. */
+const MAX_SECONDS = 6_000_000;
+
 /** The one licence plots and biographies come under. */
 export const ARTICLE_LICENCE = "CC-BY-SA-4.0";
 
@@ -587,6 +590,14 @@ export interface CatalogRecord {
   readonly original?: string;
   /** Authors, as catalog ids. */
   readonly authors: readonly string[];
+  /** An edition's authors by name, when only stores name them. */
+  readonly authorNames: readonly string[];
+  /** A recording's narrators by name. */
+  readonly narrators: readonly string[];
+  /** A recording's length in whole minutes. */
+  readonly minutes?: number;
+  /** Whether an edition's text is shortened, when it is known. */
+  readonly abridged?: boolean;
   /** Series and places. */
   readonly series: readonly SeriesPlace[];
   /** Genres, best source first. */
@@ -784,6 +795,12 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
     label(letter === "P" ? data.name : data.title) ??
     (letter === "E" ? undefined : label(wikidata.label));
   const subtitle = label(data.subtitle);
+  const names = (value: unknown): string[] =>
+    letter === "E" ? list(value, (name) => label(resolvedValue(name))) : [];
+  const seconds = letter === "E" ? resolvedValue(resolved.seconds) : undefined;
+  const minutes =
+    typeof seconds === "number" && seconds <= MAX_SECONDS ? Math.round(seconds / 60) : 0;
+  const abridged = letter === "E" ? resolvedValue(resolved.abridged) : undefined;
   const published = label(resolvedValue(resolved.published) ?? data.published);
   const work = id("W")(data.work);
   const translated = letter === "W" ? id("W")(object(r.translationOf)?.id) : undefined;
@@ -802,6 +819,10 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
     ...(work === undefined ? {} : { work }),
     ...(original === undefined ? {} : { original }),
     authors: list(data.authors, id("P")),
+    authorNames: names(resolved.authors),
+    narrators: names(resolved.narrators),
+    ...(minutes >= 1 ? { minutes } : {}),
+    ...(typeof abridged === "boolean" ? { abridged } : {}),
     series:
       series.length > 0
         ? series

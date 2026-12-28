@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["libro", "9781501924200"]],
+      "data": {
+        "title": "Holes",
+        "description": "A boy digs holes."
+      }
+    }
+  ]
+}

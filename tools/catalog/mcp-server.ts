@@ -12,13 +12,13 @@ import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
+import { lookupIdentifiers } from "./claim-files.ts";
 import type { NameFile } from "./name-files.ts";
 import { HASH_MICROS } from "./prints.ts";
 import { keyPrefix } from "./parquet-index.ts";
 import type { RecordAnswer } from "./records.ts";
 import {
   lookupNames,
-  lookupPrefixes,
   lookupRecords,
   type BlockReader,
   type FooterCache,
@@ -39,6 +39,8 @@ export interface McpContext {
   readonly fingerprints?: FingerprintManifest | undefined;
   /** Other sources' record files (storage.ts lookupRecords); none when omitted. */
   readonly layers?: readonly (readonly NameFile[])[];
+  /** The contributed identifier index files; none when omitted. */
+  readonly contributed?: readonly NameFile[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -161,7 +163,13 @@ async function runTool(
   switch (call.tool) {
     case "lookup_identifier": {
       const key = await indexKey(call.identifier);
-      const rows = await lookupPrefixes([keyPrefix(key)], manifest, ctx.readBlock, ctx.footers);
+      const rows = await lookupIdentifiers(
+        [keyPrefix(key)],
+        manifest,
+        ctx.contributed ?? [],
+        ctx.readBlock,
+        ctx.footers,
+      );
       const kind = levelOf(call.identifier);
       const code = rowCode(call.identifier);
       const ids = [...rows.values()]

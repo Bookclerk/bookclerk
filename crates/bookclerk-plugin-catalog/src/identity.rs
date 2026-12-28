@@ -40,6 +40,16 @@ pub const PLUGIN_KEY_FS_ID_HEX_CHARS: usize = 32;
 /// Default Cargo registry origin used in canonical `cargo:` PluginKeys.
 pub const CRATES_IO_INDEX: &str = "https://crates.io";
 
+/// The registries anyone can look a package up in, as a [`PluginKey`] writes
+/// their index.
+const PUBLIC_INDEXES: [(ProvenanceScheme, &str); 5] = [
+    (ProvenanceScheme::Cargo, CRATES_IO_INDEX),
+    (ProvenanceScheme::Cargo, "https://index.crates.io"),
+    (ProvenanceScheme::Npm, "https://registry.npmjs.org"),
+    (ProvenanceScheme::Pypi, "https://pypi.org"),
+    (ProvenanceScheme::Pypi, "https://pypi.org/simple"),
+];
+
 /// Known installer-shipped platform packages. Host-controlled; never read from
 /// plugin-authored manifest fields other than matching `id` after provenance
 /// is already established.
@@ -532,6 +542,29 @@ impl PluginKey {
     pub fn package(&self) -> String {
         parsed_package(&self.canonical).unwrap_or_default()
     }
+
+    /// The package's name as anyone may read it: `bookclerk/<package>` for
+    /// one Bookclerk ships, else the registry and the package's name there
+    /// (`npm/@author/foo`, `cargo/foo`, `pypi/foo`).
+    ///
+    /// # Returns
+    ///
+    /// `None` for a plugin from a folder, a static index or a private
+    /// registry: its key says something about the library it is installed in.
+    #[must_use]
+    pub fn public_package(&self) -> Option<String> {
+        let (scheme, rest) = self.canonical.split_once(':')?;
+        match ProvenanceScheme::parse(scheme)? {
+            ProvenanceScheme::Platform => Some(rest.to_owned()),
+            ProvenanceScheme::Path | ProvenanceScheme::Registry => None,
+            scheme @ (ProvenanceScheme::Cargo | ProvenanceScheme::Npm | ProvenanceScheme::Pypi) => {
+                let (index, package) = rest.split_once('#')?;
+                PUBLIC_INDEXES
+                    .contains(&(scheme, index))
+                    .then(|| format!("{}/{package}", scheme.as_str()))
+            }
+        }
+    }
 }
 
 impl fmt::Display for PluginKey {
@@ -882,6 +915,32 @@ mod tests {
             ("local:discord", "local:discord"),
         ] {
             assert_eq!(plugin_key_short_name(key), name, "{key}");
+        }
+    }
+
+    #[test]
+    fn only_a_public_registry_names_a_package_for_everyone() {
+        for (key, name) in [
+            (
+                "platform:bookclerk/bookclerk-plugin-destination-local",
+                Some("bookclerk/bookclerk-plugin-destination-local"),
+            ),
+            ("cargo:https://crates.io#shop", Some("cargo/shop")),
+            ("cargo:https://index.crates.io/#shop", Some("cargo/shop")),
+            (
+                "npm:https://registry.npmjs.org/#@me/shop",
+                Some("npm/@me/shop"),
+            ),
+            ("pypi:https://pypi.org/simple/#shop", Some("pypi/shop")),
+            ("cargo:https://crates.example#shop", None),
+            ("npm:http://registry.npmjs.org#shop", None),
+            ("npm:https://registry.npmjs.org/private#shop", None),
+            ("npm:https://crates.io#shop", None),
+            ("registry:https://plugins.example/index.json#me/shop", None),
+            ("path:file:///home/me/plugins/shop", None),
+        ] {
+            let key = PluginKey::parse(key).unwrap();
+            assert_eq!(key.public_package().as_deref(), name, "{key}");
         }
     }
 

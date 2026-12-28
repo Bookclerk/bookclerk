@@ -33,3 +33,7 @@ type = "book_acquired"
 [bindings.library.fingerprints]
 access = ["read"]
 reason = "Looks a recording up by its sound."
+
+[bindings.library.listings]
+access = ["read"]
+reason = "Compares what the stores say."

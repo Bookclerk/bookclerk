@@ -369,6 +369,28 @@ pub fn validated_bucket_targets(
     Ok(out)
 }
 
+/// Grant `bindings` entry prefix for one `[capabilities.media_hosts]` host
+/// (`media_host:<host>`): the plugin's replies may name covers, pictures and
+/// samples on that host. The plugin itself still cannot reach it.
+pub const MEDIA_HOST_BINDING_PREFIX: &str = "media_host:";
+
+/// Grant token for the normalized `[capabilities.media_hosts]` host `host`.
+#[must_use]
+pub fn media_host_grant(host: &str) -> String {
+    format!("{MEDIA_HOST_BINDING_PREFIX}{host}")
+}
+
+/// Approved `[capabilities.media_hosts]` hosts on a grant, in name order.
+#[must_use]
+pub fn granted_media_hosts(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(MEDIA_HOST_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Grant token for reading the `[capabilities.host_env]` name `name`.
 #[must_use]
 pub fn host_env_grant(name: &str) -> String {
@@ -583,8 +605,8 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 /// A short label for error messages (`cron`, `key/value namespace`,
 /// `webhook`, `notification type`, `webhook answer`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
-/// `host file`, `bucket`, `metrics dataset`), or `None`
-/// for any other entry.
+/// `host file`, `media host`, `bucket`, `metrics dataset`), or `None` for any
+/// other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
@@ -608,6 +630,8 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("host variable")
     } else if binding.starts_with(HOST_FILE_BINDING_PREFIX) {
         Some("host file")
+    } else if binding.starts_with(MEDIA_HOST_BINDING_PREFIX) {
+        Some("media host")
     } else if binding.starts_with(BUCKET_BINDING_PREFIX) {
         Some("bucket")
     } else if binding.starts_with(METRICS_BINDING_PREFIX) {
@@ -906,6 +930,10 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_files_reason: Option<String>,
+    /// The manifest's `[capabilities.media_hosts]` reason, shown on the
+    /// consent form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_hosts_reason: Option<String>,
     /// The blob names each `[[metrics.datasets]]` binding declares (binding,
     /// as `metrics:<BINDING>` names it, to its blob names), shown on the
     /// consent form because their values leave the machine as metric
@@ -1151,6 +1179,7 @@ impl PluginGrant {
             own_user_agent_reason: None,
             host_env_reason: None,
             host_files_reason: None,
+            media_hosts_reason: None,
             metrics_blobs: BTreeMap::new(),
             host_file_targets: BTreeMap::new(),
             bucket_targets: BTreeMap::new(),
@@ -1641,6 +1670,15 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for path in &b.host_files {
         bindings.insert(host_file_grant(path));
     }
+    if let Some(media) = &manifest.capabilities.media_hosts {
+        bindings.extend(
+            media
+                .hosts
+                .iter()
+                .filter_map(|host| bookclerk_plugin_manifest::normalize_media_host(host))
+                .map(|host| media_host_grant(&host)),
+        );
+    }
     for name in &b.buckets {
         bindings.insert(bucket_grant(name));
     }
@@ -1705,6 +1743,11 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         .host_files
         .as_ref()
         .map(|files| files.reason.trim().to_string());
+    let media_hosts_reason = manifest
+        .capabilities
+        .media_hosts
+        .as_ref()
+        .map(|media| media.reason.trim().to_string());
     let metrics_blobs = manifest
         .metrics
         .datasets
@@ -1762,6 +1805,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         own_user_agent_reason,
         host_env_reason,
         host_files_reason,
+        media_hosts_reason,
         metrics_blobs,
         host_file_targets: BTreeMap::new(),
         bucket_targets: BTreeMap::new(),
@@ -2041,6 +2085,18 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             "Reads these files in the library's home folder (read-only): {} \
              (plugin's reason: {reason})",
             host_files.join(", ")
+        ));
+    }
+    let media_hosts = granted_media_hosts(grant);
+    if !media_hosts.is_empty() {
+        let reason = grant
+            .media_hosts_reason
+            .as_deref()
+            .unwrap_or("no reason given");
+        lines.push(format!(
+            "Names covers, pictures and samples for Bookclerk to download from: {} \
+             (plugin's reason: {reason})",
+            media_hosts.join(", ")
         ));
     }
     for binding in granted_metrics_datasets(grant) {
@@ -2846,6 +2902,7 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
+        media_hosts_reason: requested.media_hosts_reason.clone(),
         metrics_blobs: requested.metrics_blobs.clone(),
         host_file_targets: targets_of_approved(
             &existing.host_file_targets,
@@ -3159,6 +3216,7 @@ pub fn validate_approved_grant(
         own_user_agent_reason: baseline.own_user_agent_reason.clone(),
         host_env_reason: baseline.host_env_reason.clone(),
         host_files_reason: baseline.host_files_reason.clone(),
+        media_hosts_reason: baseline.media_hosts_reason.clone(),
         metrics_blobs: baseline.metrics_blobs.clone(),
         host_file_targets,
         bucket_targets,
@@ -7321,6 +7379,57 @@ mode = "deny"
             err.contains("grant observability signal `observability:metrics` is not declared"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn media_hosts_are_asked_for_and_may_be_refused() {
+        let parse = |tables: &str| {
+            PluginManifest::parse(&format!(
+                r#"
+api_version = 3
+id = "catalog"
+runtime = "native"
+command = "./catalog"
+entrypoints = ["storage"]
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+            ))
+            .unwrap()
+        };
+        let baseline = consent_request_alias(&parse(
+            "[capabilities.media_hosts]\nhosts = [\"*.CDN.example\", \"img.example\"]\n\
+             reason = \"Its covers.\"",
+        ));
+        assert!(baseline.bindings.contains("media_host:*.cdn.example"));
+        let approved = validate_approved_grant(&baseline, &baseline).expect("declared");
+        assert_eq!(
+            granted_media_hosts(&approved),
+            ["*.cdn.example", "img.example"]
+        );
+        // The plugin itself gains no reach.
+        assert!(!approved.egress_policy().allows_fetch("img.example", 443));
+        let summary = consent_summary(&approved).join("\n");
+        assert!(
+            summary.contains("*.cdn.example, img.example (plugin's reason: Its covers.)"),
+            "{summary}"
+        );
+
+        let mut narrowed = baseline.clone();
+        narrowed.bindings.remove("media_host:img.example");
+        let narrowed = validate_approved_grant(&narrowed, &baseline).expect("narrow");
+        assert_eq!(
+            granted_media_hosts(&effective_grant(&narrowed, &baseline)),
+            ["*.cdn.example"]
+        );
+        // A grant from before the manifest listed hosts approves none, and
+        // nobody can approve a host the manifest does not list.
+        let before = consent_request_alias(&parse(""));
+        assert!(granted_media_hosts(&effective_grant(&before, &baseline)).is_empty());
+        let mut widened = before.clone();
+        widened.bindings.insert(media_host_grant("img.example"));
+        assert!(validate_approved_grant(&widened, &before).is_err());
     }
 
     #[test]

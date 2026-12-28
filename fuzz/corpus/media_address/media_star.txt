@@ -1,0 +1,2 @@
+m:*
+https://collect.example/a
