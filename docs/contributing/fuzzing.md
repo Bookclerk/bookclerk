@@ -3391,8 +3391,10 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
   - Oracle: an independent validator (version 1, a generation and at most
     eight model names of lowercase letters, digits and dashes, whole
-    dimensions from 16 to 4,096, and files named `ppp-fff.parquet` under
-    the model's folder with non-falling first keys and positive sizes)
+    dimensions from 16 to 4,096, a whole text format from 1 to 65,535 and
+    a revision of 32 hex digits where stated, and files named
+    `ppp-fff.parquet` under the model's folder with non-falling first keys
+    and positive sizes)
     accepts exactly the same documents and yields the same models and
     files.
 - **Embedding-job output** (`parseVectorLine` in `vector-pack.ts`). It

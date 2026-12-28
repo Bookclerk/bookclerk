@@ -611,7 +611,8 @@ async function facts(request: Request, env: Env, deps: Deps): Promise<Response> 
 /**
  * Answers a batch of vector reads: one model and the first 20 bits of
  * work ids. Each vector comes back as the work's id, its int8 bytes in
- * base64 and the scale that turns them back into floats.
+ * base64 and the scale that turns them back into floats. The answer states
+ * the text format and model revision the manifest gives, or null.
  *
  * @param request - The POST request.
  * @param env - Bindings.
@@ -647,6 +648,8 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
       generation: manifest.generation,
       model: parsed.request.model,
       dims: model.dims,
+      text_format: model.textFormat ?? null,
+      revision: model.revision ?? null,
       vectors: out,
       truncated,
     },
