@@ -169,7 +169,7 @@ class VerifyReleaseTests(unittest.TestCase):
         env = dict(os.environ, PATH=f"{self.work / 'bin'}:{os.environ['PATH']}", RELEASE=str(self.release),
                    BUILT=built, GITHUB_REPOSITORY="o/r")
         return subprocess.run(["bash", str(ROOT / "scripts/ci/verify-release.sh"), tag, "a" * 40, *more],
-                              env=env, text=True, capture_output=True)
+                              env=env, cwd=self.work, text=True, capture_output=True)
 
     def test_the_prepared_files_pass(self) -> None:
         result = self.verify()
@@ -179,6 +179,9 @@ class VerifyReleaseTests(unittest.TestCase):
         images = self.work / "images.json"
         result = self.verify("v1.2.3", "a" * 40, str(images))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(images.read_text()), json.loads(IMAGES))
+        images.unlink()
+        self.assertEqual(self.verify("v1.2.3", "a" * 40, images.name).returncode, 0)
         self.assertEqual(json.loads(images.read_text()), json.loads(IMAGES))
         for path in self.release.iterdir():
             path.unlink()

@@ -206,7 +206,7 @@ impl ProtectedPaths {
                 resolved_list(&system),
                 resolved_list(&holes),
                 resolved_list(&always),
-                resolved_list(std::slice::from_ref(&files_dir)),
+                vec![real_folder(&files_dir)],
             ),
             scratch: resolved_list(&[files_dir.join("cache")]),
         }
@@ -401,6 +401,13 @@ fn resolved_list(paths: &[PathBuf]) -> Vec<PathBuf> {
     out.sort();
     out.dedup();
     out
+}
+
+/// `path` in comparison form with its symlinks followed, and only that: what
+/// an exception is made for. As written, `..` after a link would name a
+/// folder other than the one it leads to.
+fn real_folder(path: &Path) -> PathBuf {
+    comparable(&resolve_existing(path))
 }
 
 /// `base` joined with the `/`-separated parts of `relative`.
@@ -629,6 +636,24 @@ mod tests {
         let p = ProtectedPaths::for_host(files.path(), None);
         for tree in [link.join("ssh"), link, state] {
             assert!(p.check_tree(&tree).is_err(), "{}", tree.display());
+        }
+    }
+
+    /// `..` after a link leads out of where the link points, not back to
+    /// the folder the link is in.
+    #[test]
+    fn a_files_directory_is_exempt_only_where_it_really_is() {
+        let dir = tempfile::tempdir().expect("dir");
+        let real = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(real.join("srv/child")).expect("srv");
+        std::fs::create_dir(real.join("other")).expect("other");
+        std::os::unix::fs::symlink(real.join("srv/child"), real.join("other/link")).expect("link");
+        let files_dir = real.join("other/link/..");
+        let p = ProtectedPaths::for_host(&files_dir, None);
+        assert_eq!(real_folder(&files_dir), comparable(&real.join("srv")));
+        // Its own folders stay protected under both names.
+        for tree in ["srv/plugins", "other/link/../plugins"] {
+            assert!(p.check_tree(&real.join(tree)).is_err(), "{tree}");
         }
     }
 

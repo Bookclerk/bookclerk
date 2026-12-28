@@ -14,6 +14,8 @@ set -euo pipefail
 tag=${1:?usage: verify-release.sh <tag> <commit>}
 sha=${2:?usage: verify-release.sh <tag> <commit>}
 images=${3:-}
+# The script changes folders, so a relative file is named from here.
+[[ -z "$images" || "$images" == /* ]] || images=$PWD/$images
 repo=${GITHUB_REPOSITORY:?}
 
 cd "$(dirname "$0")/../.."

@@ -40,8 +40,9 @@ impl FolderRules {
     /// * `system` - The protected system folders.
     /// * `holes` - Folders inside those that stay reachable.
     /// * `always` - Folders protected even inside a hole or `files_dir`.
-    /// * `files_dir` - Bookclerk's files directory, in each form it has (as
-    ///   written and resolved).
+    /// * `files_dir` - Bookclerk's files directory, where it really is: this
+    ///   lifts the protection of a system folder, so a name that may lead
+    ///   elsewhere doesn't belong here.
     #[must_use]
     pub fn new(
         system: Vec<PathBuf>,

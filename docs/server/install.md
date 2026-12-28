@@ -59,6 +59,15 @@ version you run now:
    [Before you update](backups.md#before-you-update) for the one your install
    uses.
 
+The desktop app brings the `bookclerk` command along. After the Windows
+installer or the `.deb`, type it as shown. The others don't put it where a
+terminal finds it, here and for the restore below:
+
+- **macOS:** put `/Applications/Bookclerk.app/Contents/MacOS/bookclerk-desktop cli`
+  in place of `bookclerk`.
+- **AppImage:** put `./Bookclerk_<version>_amd64.AppImage cli` in place of
+  `bookclerk`.
+
 The server package needs `sudo bookclerk` and a path the `bookclerk` user can
 write, such as `/var/lib/bookclerk/before-update.tar.gz`. In Docker, run the
 command in the container and write to `/config`:

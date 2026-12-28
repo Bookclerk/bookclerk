@@ -11,6 +11,8 @@
 set -euo pipefail
 
 target=${1:?usage: verify.sh <Bookclerk.app | folder>}
+# `Bookclerk.app/` is the app too.
+while [[ "$target" == ?*/ ]]; do target=${target%/}; done
 identity=${APPLE_SIGNING_IDENTITY:--}
 
 fail() {
