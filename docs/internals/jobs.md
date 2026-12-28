@@ -255,6 +255,7 @@ stateDiagram-v2
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
 | `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts), and, when the node also serves the text embedding model, embeds each stored transcript into `transcript` and `section` vectors); the walk is queued at priority -10, a job someone asked for at 0 |
+| `edition_match` | `edition_match`, or `edition_match:batch={id}` for one ingest batch's editions | `network` | `run_edition_match` on a node that holds the library database and prefers to run a metadata provider: finds the Audible ASIN of held editions without one, then fills missing details from the providers, 25 editions a turn (see [Edition matches](#edition-matches)) |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -381,6 +382,35 @@ which is a job of its own beside a scheduled walk.
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
+
+### Edition matches
+
+`edition_match` asks the metadata providers about held editions, whoever
+holds them, so a library with no store account is matched too. Three things
+queue it, each only when a metadata provider is installed:
+
+- the end of an `ingest_batch` that stored a book, for that batch's
+  editions (`payload.ingest_batch`);
+- the end of a `scan`, for the whole library. The scan has already searched
+  for the ASINs by then, so a download queued behind it knows them;
+- a sweep on each node with a provider, for the whole library: within ten
+  minutes of starting, when the providers deployed there change, and once a
+  day.
+
+A turn asks about 25 editions, 400 ms apart. Then the job is suspended for a
+minute with its place as its checkpoint, so other jobs run and the providers
+see a low, steady rate. The checkpoint names the providers asked, and the
+match starts over when they change. When three editions in a row get no
+answer the turn stops asking, and the job ends; the daily sweep asks again.
+A node that runs no provider passes the job on up to ten times.
+
+An edition whose ask left it unmatched is recorded in
+`edition_enrich_attempts` under the enricher and the providers asked (such
+as `audible@90:audnexus,catalog`), and waits 7 days for the Audible match and
+30 days for missing details. When some provider failed, the wait is 1 day and
+7 days; when all of them did, nothing is recorded. Deploying another provider
+or changing `library.enrich_min_confidence` (the `90`) changes the name, so
+the editions are asked about again.
 
 ## Search index
 
@@ -1061,6 +1091,7 @@ node that runs it needs. At admission the daemon records
   only, so it treats a preferred provider as a dropped requirement and
   removes it once the grace period ends, while claims accept the extra
   instances.
+- An edition match prefers the metadata providers in the same way.
 - Everything else (unpinned scans, listen sync, integration scans,
   `plugin_copy`) has no requirements and is claimable on any node.
 

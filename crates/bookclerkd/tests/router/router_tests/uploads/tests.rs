@@ -854,3 +854,269 @@ async fn books_in_parts_have_the_whole_running_time() {
         b"ten"
     );
 }
+
+/// The ASIN [`AsinProvider`] knows. A book titled with an ASIN is scored
+/// without a search of the public catalog.
+const KNOWN_ASIN: &str = "B00TEST001";
+
+/// A metadata provider that knows one audiobook by its ASIN.
+struct AsinProvider;
+
+#[async_trait::async_trait]
+impl bookclerk_integrations::Integration for AsinProvider {
+    fn id(&self) -> &str {
+        "catalog"
+    }
+
+    fn supports_metadata(&self) -> bool {
+        true
+    }
+
+    async fn metadata_lookup(
+        &self,
+        params: bookclerk_plugin_abi::MetadataLookupParams,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_plugin_abi::MetadataRecord>> {
+        let known = params.identifiers.iter().any(|id| id.value == KNOWN_ASIN);
+        Ok(known
+            .then(|| bookclerk_plugin_abi::MetadataRecord {
+                title: KNOWN_ASIN.into(),
+                description: Some("A blurb".into()),
+                length_minutes: Some(75),
+                media_kind: bookclerk_plugin_abi::MediaKind::Audio,
+                ..Default::default()
+            })
+            .into_iter()
+            .collect())
+    }
+
+    async fn metadata_search(
+        &self,
+        _params: bookclerk_plugin_abi::MetadataSearchParams,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_plugin_abi::MetadataRecord>> {
+        Ok(Vec::new())
+    }
+
+    async fn start(
+        &self,
+        _ctx: bookclerk_integrations::IntegrationContext,
+    ) -> bookclerk_integrations::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> bookclerk_integrations::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(
+        &self,
+    ) -> bookclerk_integrations::Result<bookclerk_integrations::IntegrationHealth> {
+        Ok(bookclerk_integrations::IntegrationHealth {
+            id: self.id().into(),
+            enabled: true,
+            ok: true,
+            detail: None,
+        })
+    }
+}
+
+/// Uploads one file per book of `titles`, the first `minutes` long and each
+/// next one a minute longer (the same bytes would be one book), and runs
+/// the batch.
+async fn upload_books(
+    state: &crate::api::AppState,
+    app: &axum::Router,
+    titles: &[String],
+    minutes: u32,
+) -> String {
+    let books: Vec<_> = (minutes..).map(untagged_m4b).zip(titles).collect();
+    let manifest = json!({ "files": books
+        .iter()
+        .map(|(bytes, title)| json!({ "path": format!("{title}/01.m4b"), "size": bytes.len() }))
+        .collect::<Vec<_>>() })
+    .to_string();
+    let (status, created) = send(
+        app,
+        operator("POST", "/api/uploads")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(manifest))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    for (member, (bytes, _)) in (0..).zip(books) {
+        let (_, body) = send(app, patch(&id, member, 0, bytes)).await;
+        assert_eq!(body["complete"], true, "{body}");
+    }
+    let (status, _) = send(
+        app,
+        operator("POST", &format!("/api/uploads/{id}/commit"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let payload = JobPayload {
+        ingest_batch: Some(id.clone()),
+        ..JobPayload::default()
+    };
+    run_ingest_batch(state, &payload, None).await.unwrap();
+    id
+}
+
+/// The library's jobs of `kind`, newest first.
+async fn jobs_of(
+    library: &bookclerk_library::LibraryStore,
+    kind: bookclerk_library::JobKind,
+) -> Vec<bookclerk_library::JobRecord> {
+    let mut jobs = library.list_jobs(50).await.unwrap();
+    jobs.retain(|job| job.kind == kind);
+    jobs
+}
+
+/// A library with no store account never scans; a finished upload still
+/// queues a match of its books, which finds the ASIN, the missing details
+/// and then the chapters.
+#[tokio::test]
+async fn an_upload_is_matched_with_no_store_account() {
+    use bookclerk_library::JobKind;
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
+    let (state, app, library) = phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        cfg.uploads.free_disk_floor_percent = 0;
+    }
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    assert!(library.list_accounts().await.unwrap().is_empty());
+
+    // With no metadata provider there is nobody to ask.
+    upload_books(&state, &app, &["Unasked".to_string()], 30).await;
+    assert!(jobs_of(&library, JobKind::EditionMatch).await.is_empty());
+    let summary = crate::edition_match::run_edition_match(&state, &JobPayload::default(), None)
+        .await
+        .unwrap();
+    assert!(
+        summary.ends_with("no metadata provider runs here"),
+        "{summary}"
+    );
+
+    state
+        .integrations
+        .write()
+        .await
+        .register(std::sync::Arc::new(AsinProvider));
+    let id = upload_books(&state, &app, &[KNOWN_ASIN.to_string()], 75).await;
+    let queued = jobs_of(&library, JobKind::EditionMatch).await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].payload.ingest_batch.as_deref(), Some(id.as_str()));
+    let summary = crate::edition_match::run_edition_match(&state, &queued[0].payload, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        summary,
+        "asked about 1 edition(s): 1 matched to Audible, 0 given missing details"
+    );
+    let page = library.enrich_candidates_page(None, 10).await.unwrap();
+    let book = page
+        .candidates
+        .iter()
+        .find(|book| book.title == KNOWN_ASIN)
+        .unwrap();
+    assert_eq!(book.asin.as_deref(), Some(KNOWN_ASIN));
+    assert_eq!(book.description.as_deref(), Some("A blurb"));
+    let align = jobs_of(&library, JobKind::ChapterAlign).await;
+    assert_eq!(align.len(), 1);
+    assert_eq!(
+        align[0].payload.title.as_deref(),
+        Some(book.edition_id.as_str())
+    );
+}
+
+/// The sweep matches the library once per set of providers and once a day,
+/// without a scan; its job steps aside after a turn and goes on where it
+/// stopped.
+#[tokio::test]
+async fn the_library_is_matched_a_turn_at_a_time_without_a_scan() {
+    use bookclerk_library::{JobKind, JobResourceClass, JobState};
+    use sea_orm::ConnectionTrait as _;
+    use std::time::{Duration, Instant};
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
+    let (state, app, library) = phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        cfg.uploads.free_disk_floor_percent = 0;
+    }
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    let titles: Vec<String> = (0..26).map(|n| format!("B00NONE0{n:02}")).collect();
+    upload_books(&state, &app, &titles, 30).await;
+
+    let mut sweep = crate::edition_match::MatchSweep::default();
+    let start = Instant::now();
+    assert!(!sweep.pass(&state, start).await.unwrap(), "no provider");
+    state
+        .integrations
+        .write()
+        .await
+        .register(std::sync::Arc::new(AsinProvider));
+    assert!(sweep.pass(&state, start).await.unwrap());
+    assert!(!sweep.pass(&state, start).await.unwrap(), "not again");
+    let day = Duration::from_secs(24 * 60 * 60);
+    assert!(sweep.pass(&state, start + day).await.unwrap());
+    assert_eq!(jobs_of(&library, JobKind::EditionMatch).await.len(), 1);
+
+    let mut asked = Vec::new();
+    loop {
+        let job = library
+            .claim_next_job(JobResourceClass::Network, "test", 600)
+            .await
+            .unwrap()
+            .expect("the match is claimable");
+        if job.kind != JobKind::EditionMatch {
+            continue;
+        }
+        let ctx = crate::job_handler::JobExecCtx {
+            fence: bookclerk_library::JobFence {
+                job_id: job.id.clone(),
+                owner: "test".into(),
+                generation: job.lease_generation,
+            },
+            cancel: Default::default(),
+            attempt_count: 1,
+            dedup_key: job.dedup_key.clone(),
+            lease_expires_at: None,
+            checkpoint: job.payload.checkpoint.clone(),
+            invocation_sequence: 0,
+            host: None,
+            host_bindings: None,
+        };
+        let summary = crate::edition_match::run_edition_match(&state, &job.payload, Some(&ctx))
+            .await
+            .unwrap();
+        asked.push(summary.contains("asked about 25 edition(s)"));
+        if !summary.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX) {
+            assert!(summary.contains("asked about 26 edition(s)"), "{summary}");
+            break;
+        }
+        let parked = library.get_job(&job.id).await.unwrap().unwrap();
+        assert_eq!(parked.state, JobState::Pending);
+        // Its minute is up.
+        library
+            .db()
+            .execute_unprepared(
+                "UPDATE jobs SET run_after = '2000-01-01T00:00:00+00:00' \
+                 WHERE kind = 'edition_match'",
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(asked, [true, false]);
+}

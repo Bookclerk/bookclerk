@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bookclerk_resolve as resolve;
 use sea_orm::{
     sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
 };
@@ -18,7 +19,7 @@ use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
+    contributors, credits, edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
     works,
 };
 use crate::error::{LibraryError, Result};
@@ -28,7 +29,7 @@ use crate::WorkEnrichment;
 
 /// One held edition, with what an enricher needs to look it up and the
 /// fields it may fill.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnrichCandidate {
     /// `editions.id`.
     pub edition_id: String,
@@ -38,11 +39,11 @@ pub struct EnrichCandidate {
     pub title: String,
     /// The edition's subtitle, else a listing's.
     pub subtitle: Option<String>,
-    /// The credited authors as the first listing of the edition prints
-    /// them, when it does.
+    /// The authors as the first listing of the edition that names any prints
+    /// them, else the credited ones (an upload's listing names none).
     pub authors: Option<String>,
-    /// The credited narrators as the first listing of the edition prints
-    /// them, when it does.
+    /// The narrators as the first listing of the edition that names any
+    /// prints them, else the credited ones.
     pub narrators: Option<String>,
     /// The edition's running time in whole minutes, else a listing's.
     pub duration_minutes: Option<i64>,
@@ -64,7 +65,16 @@ pub struct EnrichCandidate {
     pub language: Option<String>,
     /// Who already filled the edition (`editions.enrich_source`).
     pub enrich_source: Option<String>,
+    /// Whether an import listing sells it: a patron uploaded it or a drop
+    /// folder brought it in.
+    pub imported: bool,
 }
+
+/// The plugin key of the listings uploads and drop folders record.
+const IMPORT_PLUGIN_KEY: &str = "core.import";
+
+/// Credited names by target kind, target id and role.
+type CreditedNames = HashMap<(String, String, String), Vec<String>>;
 
 /// One page of [`LibraryStore::enrich_candidates_page`].
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +122,7 @@ pub struct EditionEnrichment {
 pub enum EnrichAttemptOutcome {
     /// A record filled some of the gaps, and others stay open.
     Partial,
-    /// Every enricher answered, and no record matched or filled a gap.
+    /// No record matched or filled a gap.
     Unmatched,
 }
 
@@ -179,11 +189,45 @@ impl LibraryStore {
         let page = query.all(self.db()).await.map_err(LibraryError::Orm)?;
         let full = u64::try_from(page.len()).unwrap_or(u64::MAX) >= want;
         let next = page.last().filter(|_| full).map(|e| e.id.clone());
+        let candidates = self.enrich_candidates_among(page).await?;
+        Ok(EnrichCandidatePage { candidates, next })
+    }
+
+    /// The held editions among `edition_ids`, as an enricher sees them, in
+    /// edition id order. An edition that is gone or that nobody holds is
+    /// left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_ids` - The editions to read (`editions.id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn enrich_candidates_of(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<Vec<EnrichCandidate>> {
+        let mut page = find_chunked::<editions::Entity, _>(self, edition_ids, |part| {
+            editions::Entity::find().filter(editions::Column::Id.is_in(part.to_vec()))
+        })
+        .await?;
+        page.sort_by(|a, b| a.id.cmp(&b.id));
+        self.enrich_candidates_among(page).await
+    }
+
+    /// The editions of `page` that a holding still holds, with what an
+    /// enricher needs, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn enrich_candidates_among(
+        &self,
+        page: Vec<editions::Model>,
+    ) -> Result<Vec<EnrichCandidate>> {
         if page.is_empty() {
-            return Ok(EnrichCandidatePage {
-                candidates: Vec::new(),
-                next,
-            });
+            return Ok(Vec::new());
         }
 
         let edition_ids: Vec<String> = page.iter().map(|e| e.id.clone()).collect();
@@ -283,6 +327,28 @@ impl LibraryStore {
                 .cloned()
         };
 
+        // An upload's listing prints no names; its credits hold them.
+        let mut credited = Vec::new();
+        for edition in &held_editions {
+            let listings = by_edition
+                .get(edition.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let printed = |field: fn(&store_listings::Model) -> Option<String>| {
+                listings.iter().any(|l| present(field(l)).is_some())
+            };
+            if printed(|l| l.authors.clone()) && printed(|l| l.narrators.clone()) {
+                continue;
+            }
+            credited.extend([edition.id.clone(), edition.expression_id.clone()]);
+            credited.extend(
+                expressions
+                    .get(&edition.expression_id)
+                    .map(|x| x.work_id.clone()),
+            );
+        }
+        let names = self.credited_names(credited).await?;
+
         let candidates = held_editions
             .into_iter()
             .map(|edition| {
@@ -295,14 +361,31 @@ impl LibraryStore {
                 };
                 let expression = expressions.get(&edition.expression_id);
                 let work = expression.and_then(|x| works.get(&x.work_id));
+                // The names credited in a role, from the first level that
+                // credits any.
+                let from_credits = |role: resolve::CreditRole| {
+                    [
+                        (resolve::Level::Work, work.map(|w| &w.id)),
+                        (resolve::Level::Expression, Some(&edition.expression_id)),
+                        (resolve::Level::Edition, Some(&edition.id)),
+                    ]
+                    .into_iter()
+                    .find_map(|(level, id)| {
+                        names
+                            .get(&(level.as_str().into(), id?.clone(), role.as_str().into()))
+                            .map(|names| names.join(", "))
+                    })
+                };
                 EnrichCandidate {
                     edition_id: edition.id.clone(),
                     work_id: work.map(|w| w.id.clone()),
                     title: edition.title.clone(),
                     subtitle: present(edition.subtitle.clone())
                         .or_else(|| from_listing(|l| l.subtitle.clone())),
-                    authors: from_listing(|l| l.authors.clone()),
-                    narrators: from_listing(|l| l.narrators.clone()),
+                    authors: from_listing(|l| l.authors.clone())
+                        .or_else(|| from_credits(resolve::CreditRole::Author)),
+                    narrators: from_listing(|l| l.narrators.clone())
+                        .or_else(|| from_credits(resolve::CreditRole::Narrator)),
                     duration_minutes: edition
                         .duration_minutes
                         .or_else(|| listings.iter().find_map(|l| l.length_minutes)),
@@ -320,10 +403,69 @@ impl LibraryStore {
                     language: present(expression.and_then(|x| x.language.clone()))
                         .or_else(|| from_listing(|l| l.language.clone())),
                     enrich_source: edition.enrich_source.clone(),
+                    imported: listings.iter().any(|l| l.plugin_key == IMPORT_PLUGIN_KEY),
                 }
             })
             .collect();
-        Ok(EnrichCandidatePage { candidates, next })
+        Ok(candidates)
+    }
+
+    /// The names of the authors and narrators credited on `targets` (works,
+    /// expressions and editions), in billing order.
+    ///
+    /// # Returns
+    ///
+    /// The names by target kind, target id and role, as `credits` spells
+    /// them; a target without a credit in a role has no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn credited_names(&self, mut targets: Vec<String>) -> Result<CreditedNames> {
+        targets.sort();
+        targets.dedup();
+        let roles = [
+            resolve::CreditRole::Author.as_str(),
+            resolve::CreditRole::Narrator.as_str(),
+        ];
+        let mut rows = find_chunked_paged::<credits::Entity, _>(
+            self,
+            &targets,
+            &[
+                credits::Column::TargetId,
+                credits::Column::TargetKind,
+                credits::Column::ContributorId,
+                credits::Column::Role,
+            ],
+            |part| {
+                credits::Entity::find()
+                    .filter(credits::Column::TargetId.is_in(part.to_vec()))
+                    .filter(credits::Column::Role.is_in(roles))
+            },
+        )
+        .await?;
+        rows.sort_by_key(|row| row.position);
+        let mut people: Vec<String> = rows.iter().map(|row| row.contributor_id.clone()).collect();
+        people.sort();
+        people.dedup();
+        let people: HashMap<String, String> =
+            find_chunked::<contributors::Entity, _>(self, &people, |part| {
+                contributors::Entity::find().filter(contributors::Column::Id.is_in(part.to_vec()))
+            })
+            .await?
+            .into_iter()
+            .map(|person| (person.id, person.name))
+            .collect();
+        let mut names = CreditedNames::new();
+        for row in rows {
+            if let Some(name) = people.get(&row.contributor_id) {
+                names
+                    .entry((row.target_kind, row.target_id, row.role))
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        Ok(names)
     }
 
     /// Fills what edition `edition_id` lacks from `fill` and records who

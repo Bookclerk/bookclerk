@@ -162,6 +162,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::Transcribe => {
                 crate::transcribe::run_transcribe(&self.state, &cmd.payload, Some(&ctx)).await
             }
+            JobKind::EditionMatch => {
+                crate::edition_match::run_edition_match(&self.state, &cmd.payload, Some(&ctx)).await
+            }
             JobKind::EditionLookup => {
                 crate::edition_lookup::run_edition_lookup(&self.state, Some(&ctx)).await
             }

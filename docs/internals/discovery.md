@@ -653,10 +653,11 @@ event crosses a link.
 
 ## Metadata gap-fill (Open Library compliance)
 
-`discover enrich-metadata` (and `discover recommend`) fill **low-volume
+The `edition_match` job (see [Edition matches](jobs.md#edition-matches)),
+`discover enrich-metadata` and `discover recommend` fill **low-volume
 metadata gaps** on held editions (subjects / description / cover /
 language) from the deployed metadata-provider plugins, such as
-`openlibrary`. It walks editions that some account or branch holds, a page
+`openlibrary`. It walks editions that some account, patron or branch holds, a page
 at a time by edition id, and writes what it finds to the edition's work
 (description and subjects), its expression (language) and the edition
 itself (cover). It is never a bulk catalog backend.
@@ -666,11 +667,13 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 - The `openlibrary` plugin identifies itself with its `contact_email`
   setting ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
 - The host spaces editions about 400 ms apart and stops after 25 per run.
+  The job then waits a minute before its next 25.
   It reads the library a page at a time and stops reading once the run's
   requests are spent
 - An edition with an ISBN is looked up by ISBN; one without is searched by title
   and author, and only a result with the same title (ignoring case and
-  punctuation) is used. The first record that fills a gap wins, and the
+  punctuation) and one of the book's authors, or no author at all, is used.
+  A book with neither an ISBN nor an author is not asked about. The first record that fills a gap wins, and the
   work only takes the fields it lacks
 - Only editions with a gap are asked. The work, expression and cover are
   written first, each taking only the fields it lacks, and the edition is
@@ -680,10 +683,11 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 - An ask that leaves gaps open is recorded in `edition_enrich_attempts`:
   `unmatched` when no record matched or filled a gap, `partial` when the
   record filled only some. Such an edition is not asked again for 30
-  days, so titles that never match do not spend every run's 25 requests
+  days, or until the deployed providers change, so titles that never match do not spend every run's 25 requests
   ahead of titles that would, and a partly filled title is asked again
-  later for the rest. An ask that a provider failed is not recorded, so
-  the next run asks again
+  later for the rest. After an ask that some provider failed the wait is 7
+  days. One that every provider failed is not recorded, so the next run
+  asks again
 - A record whose credits carry the provider's own author ids
   (`Credit.storeContributorId`; the `openlibrary` plugin reports Open
   Library author keys such as `OL26320A`) attaches each author's id to

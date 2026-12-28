@@ -1,0 +1,416 @@
+//! The `edition_match` job: matches held editions with the metadata
+//! providers ([`bookclerk_discover::match_editions`]), so an uploaded book
+//! gets its Audible ASIN and missing details without a store scan, and a
+//! library without a store account uses its providers at all.
+//!
+//! A finished ingest batch queues a match of the editions it stored. A
+//! store scan queues one of the whole library, and so does a sweep: once
+//! after the daemon starts, when the node's providers change, and once a
+//! day for the retries that came due.
+//!
+//! A job runs a turn at a time and gives its place to other jobs between
+//! turns, which also keeps the providers' request rate low.
+
+use std::time::{Duration, Instant};
+
+use bookclerk_control_plane::{batch_members, IngestBatchId, MemberOutcome};
+use bookclerk_discover::{match_editions, EditionMatchOptions, EditionMatchScope, MatchedEdition};
+use bookclerk_enrich::MetadataProviders as _;
+use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use crate::api::AppState;
+use crate::job_handler::JobExecCtx;
+use crate::jobs::{
+    admit, job_cancelled, metadata_provider_keys, queue_limits, AdmitJob,
+    JOB_SUSPENDED_DETAIL_PREFIX,
+};
+
+/// How often the sweep looks whether a match of the library is due.
+#[doc(hidden)]
+pub const MATCH_SWEEP: Duration = Duration::from_secs(10 * 60);
+
+/// Longest time between two matches of the library the sweep admits. One
+/// where nothing is due only reads the library.
+const MATCH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Editions asked about in one turn.
+const TURN_EDITIONS: usize = 25;
+
+/// How long a job steps aside between turns.
+const TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Most times a job steps aside on a node that runs no provider, so one
+/// that does can take it.
+const MAX_HANDOVERS: usize = 10;
+
+/// Version of [`MatchPlace`] as a job checkpoint.
+const MATCH_PLACE_VERSION: u32 = 1;
+
+/// How far a match got: its checkpoint between turns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MatchPlace {
+    /// The providers asked so far. Others may know the editions these did
+    /// not, so the match starts over when they change.
+    providers: Vec<String>,
+    /// The last edition dealt with; `None` before the first.
+    after: Option<String>,
+    /// Editions asked about so far.
+    asked: usize,
+    /// Editions that got their Audible ASIN.
+    matched: usize,
+    /// Editions that got a missing detail.
+    filled: usize,
+    /// Times in a row a node without providers passed the job on.
+    handovers: usize,
+}
+
+impl MatchPlace {
+    /// Where the job `ctx` belongs to left off; the start without one.
+    fn resumed(ctx: Option<&JobExecCtx>) -> Self {
+        ctx.and_then(|ctx| ctx.checkpoint.as_ref())
+            .filter(|checkpoint| checkpoint.schema_version == MATCH_PLACE_VERSION)
+            .and_then(|checkpoint| serde_json::from_str(&checkpoint.json).ok())
+            .unwrap_or_default()
+    }
+
+    /// The place as a job checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns the encoder's error.
+    fn checkpoint(&self) -> serde_json::Result<bookclerk_plugin_abi::JobCheckpoint> {
+        Ok(bookclerk_plugin_abi::JobCheckpoint {
+            schema_version: MATCH_PLACE_VERSION,
+            json: serde_json::to_string(self)?,
+        })
+    }
+
+    /// The one-line summary for the job row.
+    fn summary(&self) -> String {
+        format!(
+            "asked about {} edition(s): {} matched to Audible, {} given missing details",
+            self.asked, self.matched, self.filled
+        )
+    }
+}
+
+/// Whether a metadata provider is deployed here, or installed in the
+/// library for another node to run.
+async fn has_provider(state: &AppState) -> bool {
+    let here = !state.integrations.read().await.provider_keys().is_empty();
+    here || !metadata_provider_keys(state).await.is_empty()
+}
+
+/// Admits a match of the editions `batch` stored, or of the whole library.
+///
+/// # Errors
+///
+/// Returns the admission error.
+async fn enqueue_edition_match(
+    state: &AppState,
+    batch: Option<&IngestBatchId>,
+) -> anyhow::Result<AdmitJob> {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    admit(
+        state,
+        EnqueueJobSpec {
+            kind: JobKind::EditionMatch,
+            payload: JobPayload {
+                trigger: JobTrigger::Scheduler,
+                ingest_batch: batch.map(|id| id.as_str().to_owned()),
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts,
+            max_pending,
+            run_after: None,
+        },
+    )
+    .await
+}
+
+/// The editions `batch` stored.
+///
+/// # Errors
+///
+/// Returns an error when the batch's members cannot be read.
+async fn batch_editions(
+    library: &LibraryStore,
+    batch: &IngestBatchId,
+) -> bookclerk_library::Result<Vec<String>> {
+    let mut editions: Vec<String> = batch_members(library, batch)
+        .await?
+        .into_iter()
+        .filter(|member| {
+            matches!(
+                member.outcome,
+                MemberOutcome::Matched | MemberOutcome::NeedsReview
+            )
+        })
+        .filter_map(|member| member.edition_id)
+        .collect();
+    editions.sort();
+    editions.dedup();
+    Ok(editions)
+}
+
+/// Queues a match of the editions a finished ingest batch stored, when it
+/// stored any and a metadata provider is installed. Best effort: the books
+/// are stored either way, and the daily match covers them too.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library the batch lives in.
+/// * `batch` - The finished batch.
+pub(crate) async fn queue_batch_match(
+    state: &AppState,
+    library: &LibraryStore,
+    batch: &IngestBatchId,
+) {
+    if !has_provider(state).await {
+        return;
+    }
+    let queued = match batch_editions(library, batch).await {
+        Ok(editions) if editions.is_empty() => return,
+        Ok(_) => enqueue_edition_match(state, Some(batch)).await,
+        Err(err) => Err(err.into()),
+    };
+    log_unqueued(queued);
+}
+
+/// Queues a match of the whole library after a store scan, when a metadata
+/// provider is installed. Best effort: the daily match covers what this one
+/// would have.
+#[doc(hidden)]
+pub async fn queue_library_match(state: &AppState) {
+    if has_provider(state).await {
+        log_unqueued(enqueue_edition_match(state, None).await);
+    }
+}
+
+/// Logs a match that could not be queued.
+fn log_unqueued(queued: anyhow::Result<AdmitJob>) {
+    match queued {
+        Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => {}
+        Ok(AdmitJob::QueueFull) => warn!("job queue is full; edition match not queued"),
+        Err(err) => warn!(error = %err, "could not queue the edition match"),
+    }
+}
+
+/// When this node last admitted a match of the library, and for which
+/// providers.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct MatchSweep {
+    /// The providers deployed here and the time of the last admission.
+    last: Option<(Vec<String>, Instant)>,
+}
+
+impl MatchSweep {
+    /// Admits a match of the library when none was admitted yet, the
+    /// providers deployed on this node changed, or the last one is a day
+    /// old.
+    ///
+    /// # Arguments
+    ///
+    /// * `state` - The daemon.
+    /// * `now` - The time of the pass.
+    ///
+    /// # Returns
+    ///
+    /// Whether a match was admitted (or one was already waiting).
+    ///
+    /// # Errors
+    ///
+    /// Returns the admission error; the next pass tries again.
+    #[doc(hidden)]
+    pub async fn pass(&mut self, state: &AppState, now: Instant) -> anyhow::Result<bool> {
+        let mut providers = state.integrations.read().await.provider_keys();
+        providers.sort();
+        if providers.is_empty() {
+            self.last = None;
+            return Ok(false);
+        }
+        let current = self.last.as_ref().is_some_and(|(asked, at)| {
+            *asked == providers && now.saturating_duration_since(*at) < MATCH_INTERVAL
+        });
+        if current {
+            return Ok(false);
+        }
+        match enqueue_edition_match(state, None).await? {
+            AdmitJob::Created(_) | AdmitJob::Duplicate(_) => {
+                self.last = Some((providers, now));
+                Ok(true)
+            }
+            AdmitJob::QueueFull => Ok(false),
+        }
+    }
+}
+
+/// Runs an `edition_match` job until its editions are done, stepping aside
+/// between turns.
+///
+/// An uploaded edition that gets its ASIN also gets a `chapter_align` job,
+/// as an upload whose tags name the ASIN does.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `payload` - The job's payload; [`JobPayload::ingest_batch`] limits the
+///   match to one batch's editions.
+/// * `ctx` - The claim, for cancellation and the checkpoint. Without one
+///   every turn runs in this call.
+///
+/// # Returns
+///
+/// A one-line summary for the job row. A job whose turn found every
+/// provider down ends there; the daily match asks again. On a node that
+/// runs no provider while the library has one installed, the job steps aside
+/// a few times for another node to take it.
+///
+/// # Errors
+///
+/// Fails when the job is cancelled, the batch id is malformed, or the
+/// library cannot be read or written.
+#[doc(hidden)]
+pub async fn run_edition_match(
+    state: &AppState,
+    payload: &JobPayload,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    let library = state.library_snapshot().await;
+    let editions = match payload.ingest_batch.as_deref() {
+        Some(raw) => {
+            let batch = IngestBatchId::parse(raw)
+                .ok_or_else(|| anyhow::anyhow!("malformed ingest batch id"))?;
+            Some(batch_editions(&library, &batch).await?)
+        }
+        None => None,
+    };
+    let scope = match &editions {
+        Some(editions) => EditionMatchScope::Editions(editions),
+        None => EditionMatchScope::Library,
+    };
+    let opts = {
+        let settings = &state.config.read().await.library;
+        EditionMatchOptions::paced(
+            settings
+                .enrich_from_audible
+                .then_some(settings.enrich_min_confidence),
+            TURN_EDITIONS,
+        )
+    };
+    let mut place = MatchPlace::resumed(ctx);
+    loop {
+        if job_cancelled(ctx, &library).await {
+            anyhow::bail!("cancelled");
+        }
+        // Cloned so the lock is not held across provider calls.
+        let providers = state.integrations.read().await.clone();
+        let mut keys = providers.provider_keys();
+        keys.sort();
+        if keys.is_empty() {
+            place.handovers += 1;
+            let elsewhere = place.handovers <= MAX_HANDOVERS && has_provider(state).await;
+            return match ctx.filter(|_| elsewhere) {
+                Some(ctx) => step_aside(&library, ctx, &place).await,
+                None => Ok(format!(
+                    "{}; no metadata provider runs here",
+                    place.summary()
+                )),
+            };
+        }
+        place.handovers = 0;
+        if place.providers != keys {
+            place.providers = keys;
+            place.after = None;
+        }
+        let turn = match_editions(
+            &library,
+            &providers,
+            &opts,
+            scope,
+            place.after.as_deref(),
+            &|| ctx.is_some_and(JobExecCtx::is_cancelled),
+        )
+        .await;
+        place.asked += turn.asked;
+        place.matched += turn.matched.len();
+        place.filled += turn.filled;
+        align_matched(state, &turn.matched).await;
+        if let Some(err) = turn.failure {
+            return Err(err.into());
+        }
+        if ctx.is_some_and(JobExecCtx::is_cancelled) {
+            anyhow::bail!("cancelled");
+        }
+        let Some(next) = turn.next else {
+            return Ok(place.summary());
+        };
+        if turn.silent {
+            return Ok(format!("{}; no provider answers now", place.summary()));
+        }
+        place.after = Some(next);
+        if let Some(ctx) = ctx {
+            return step_aside(&library, ctx, &place).await;
+        }
+    }
+}
+
+/// Parks the job at `place` for [`TURN_PAUSE`].
+///
+/// # Returns
+///
+/// The detail for the job row.
+///
+/// # Errors
+///
+/// Fails when the claim is no longer this node's or the write fails.
+async fn step_aside(
+    library: &LibraryStore,
+    ctx: &JobExecCtx,
+    place: &MatchPlace,
+) -> anyhow::Result<String> {
+    let wake = Utc::now() + TURN_PAUSE;
+    anyhow::ensure!(
+        library
+            .suspend_job(&ctx.fence, &place.checkpoint()?, wake)
+            .await?,
+        "the edition match lost its lease fence"
+    );
+    Ok(format!(
+        "{JOB_SUSPENDED_DETAIL_PREFIX}{} ({} so far)",
+        wake.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        place.summary()
+    ))
+}
+
+/// Queues a chapter alignment for the uploaded ones among `matched`, as an
+/// upload whose tags name its ASIN gets one.
+#[doc(hidden)]
+pub async fn align_matched(state: &AppState, matched: &[MatchedEdition]) {
+    for matched in matched.iter().filter(|matched| matched.imported) {
+        align_chapters(state, &matched.edition_id).await;
+    }
+}
+
+/// Queues the alignment of a provider's chapters to the stored copy of an
+/// uploaded edition that just got its ASIN. Best effort: an Administrator
+/// can ask for it from the edition's chapters.
+async fn align_chapters(state: &AppState, edition_id: &str) {
+    let queued =
+        crate::chapter_align::enqueue_chapter_align(state, edition_id, JobTrigger::Scheduler).await;
+    match queued {
+        Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => {}
+        Ok(AdmitJob::QueueFull) => {
+            warn!(edition = %edition_id, "job queue is full; chapter alignment not queued");
+        }
+        Err(err) => {
+            warn!(edition = %edition_id, error = %err, "could not queue the chapter alignment");
+        }
+    }
+}

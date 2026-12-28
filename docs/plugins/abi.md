@@ -2706,8 +2706,8 @@ plugins under `crates/bookclerk-plugins/optional/` (`metadata-openlibrary`
 and `metadata-audnexus`).
 
 The host asks every deployed provider in turn: for Audible ASIN matching
-during scans, Discover title details, the acquire chapter overlay, and
-`bookclerk discover enrich-metadata`. Lookups and searches collect records
+and missing details after scans and uploads, Discover title details, the
+acquire chapter overlay, and `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
 ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
