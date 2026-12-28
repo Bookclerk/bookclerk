@@ -749,7 +749,9 @@ async fn execute_claimed(
     }
     let cmd = JobCommand::from_record(job)?;
     let transport = InProcessJobTransport::new(state);
-    let run = transport.execute(cmd, ctx);
+    // The future of a job is as large as the largest job's state. Boxed, it
+    // is not carried in the stack frame of every caller up to the worker.
+    let run = Box::pin(transport.execute(cmd, ctx));
     // Upkeep steps aside for page loads on a small server. The lease
     // heartbeat runs outside this, so a job that waits keeps its claim.
     if gives_way(job.kind, job.payload.trigger) {
