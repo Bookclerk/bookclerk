@@ -6,6 +6,7 @@ import { beforeEach, describe, it } from "vitest";
 
 import { parseRecord } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
 import { importSecret, signToken } from "./access.ts";
+import { findBooks } from "./book-reads.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import {
   CLAIMS_MANIFEST_KEY,
@@ -592,6 +593,22 @@ describe("claim fold", () => {
     const id = formatId(await own());
     assert.equal(without.includes(id), false);
     assert.equal(answer.includes(id), true, answer);
+  });
+
+  it("leads our own Workers from a contributed ASIN to its book", async () => {
+    for (const key of ["a", "b"])
+      await state(key, [claimOf({ media: "audio" }, [ASIN, PRINT_ISBN])]);
+    await fold();
+    const manifest = await readClaimManifest(bucket);
+    const footers = new FooterCache();
+    const files = { manifest: base, layers: [manifest.records], readBlock, footers };
+    assert.deepEqual(await findBooks(ASIN.value, files), { ok: true, value: [] });
+    const found = await findBooks(ASIN.value, { ...files, contributed: manifest.index });
+    assert.ok(found.ok);
+    assert.deepEqual(
+      found.value.map(({ id, audio }) => [id, audio]),
+      [[formatId(HOBBIT), true]],
+    );
   });
 
   it("keeps the base's id for an edition the base has", async () => {

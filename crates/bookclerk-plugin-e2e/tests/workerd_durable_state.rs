@@ -13,57 +13,22 @@
 
 #[path = "native_gateway/harness.rs"]
 mod ng_harness;
+#[path = "support/sqlite_guest.rs"]
+mod sqlite;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use bookclerk_config::{Config, Isolation, Paths};
-use bookclerk_plugin_e2e::skip_or_fail;
 use bookclerk_plugin_host::{
-    consent_request, discover_plugins, granted_database_bindings, open_host_control_plane,
-    JobInvocationLease, JobOutcome, PluginGrantStore, OPERATOR_ACCOUNT,
+    consent_request, discover_plugins, open_host_control_plane, JobInvocationLease, JobOutcome,
+    PluginGrantStore, OPERATOR_ACCOUNT,
 };
 use serde_json::{json, Value};
 
 /// The fixture's id in `plugin.toml`.
 const PLUGIN_ID: &str = "durable_state";
-
-/// The package and binary name of the platform's SQLite guest.
-const SQLITE: &str = "bookclerk-plugin-database-sqlite";
-
-/// The built SQLite guest, beside the other helpers or in the target
-/// directory.
-fn sqlite_guest() -> Option<PathBuf> {
-    let name = format!("{SQLITE}{}", std::env::consts::EXE_SUFFIX);
-    let exe = bookclerk_sandbox::current_host_exe().expect("test executable");
-    bookclerk_sandbox::helper_search_dirs(&exe)
-        .into_iter()
-        .map(|dir| dir.join(&name))
-        .find(|path| path.is_file())
-}
-
-/// Installs the SQLite guest as the platform package does: its manifest, its
-/// binary and the platform receipt.
-fn install_sqlite(files: &Path, guest: &Path) {
-    let root = files.join("plugins/sqlite");
-    std::fs::create_dir_all(&root).expect("install dir");
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../bookclerk-plugins/platform/database-sqlite/plugin.toml");
-    let name = guest.file_name().expect("guest name");
-    let manifest = std::fs::read_to_string(source)
-        .expect("sqlite manifest")
-        .replace(
-            &format!("\"./{SQLITE}\""),
-            &format!("\"./{}\"", name.to_string_lossy()),
-        );
-    std::fs::write(root.join("plugin.toml"), &manifest).expect("manifest copy");
-    std::fs::copy(guest, root.join(name)).expect("guest copy");
-    let manifest = bookclerk_plugin_manifest::parse(&manifest).expect("sqlite manifest");
-    let version = manifest.version.clone().unwrap_or_else(|| "0.0.0".into());
-    bookclerk_plugin_catalog::stamp_platform_receipt(&root, files, SQLITE, &manifest, &version)
-        .expect("platform receipt");
-}
 
 /// Installs the fixture and approves what its manifest asks for.
 fn install_fixture(config: &Config) {
@@ -106,15 +71,6 @@ async fn round(config: &Config, value: &str) -> Value {
     let held = handle.lend().await.expect("a session");
     let session = &held.session;
     let pid = session.guest_pid().expect("guest pid");
-    let names = granted_database_bindings(session.grant());
-    assert_eq!(names, ["DB"]);
-    let databases = cp
-        .database_registry
-        .active()
-        .expect("the sqlite guest")
-        .open_binding_databases(&cp.config, &cp.store, session.id(), &names, session)
-        .await
-        .expect("the plugin's database");
     let lease = JobInvocationLease {
         job_id: format!("durable-{value}"),
         attempt: 1,
@@ -126,13 +82,12 @@ async fn round(config: &Config, value: &str) -> Value {
     };
     let outcome = tokio::time::timeout(
         ng_harness::RPC_TIMEOUT,
-        session.stream_copy_with_databases(
+        session.stream_copy_with_cancel(
             lease,
             "unused",
             value,
             Arc::new(AtomicBool::new(false)),
             None,
-            databases,
         ),
     )
     .await
@@ -151,8 +106,7 @@ async fn round(config: &Config, value: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kv_namespace_and_a_database_outlive_the_plugin_and_the_host() {
-    let Some(guest) = sqlite_guest() else {
-        skip_or_fail(&format!("{SQLITE} is not built (cargo build -p {SQLITE})"));
+    let Some(guest) = sqlite::guest() else {
         return;
     };
     let files = tempfile::tempdir().expect("tempdir");
@@ -163,7 +117,7 @@ async fn a_kv_namespace_and_a_database_outlive_the_plugin_and_the_host() {
         ..Default::default()
     };
     config.plugins.isolation = Isolation::Required;
-    install_sqlite(&config.paths().files_dir, &guest);
+    sqlite::install(&config.paths().files_dir, &guest);
     install_fixture(&config);
 
     assert_eq!(

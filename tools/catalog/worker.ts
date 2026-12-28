@@ -6,7 +6,19 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
+import { WorkerEntrypoint } from "cloudflare:workers";
+
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
+import {
+  DEFAULT_SUGGESTIONS,
+  findBooks,
+  getBooks,
+  suggestBooks,
+  type Book,
+  type BookFiles,
+  type BookLine,
+  type BookReply,
+} from "./book-reads.ts";
 import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
@@ -1296,6 +1308,70 @@ export default {
     );
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Runs a book read over the live files.
+ *
+ * @param deps - Bucket, block reader and clock.
+ * @param read - The read.
+ * @returns Its answer, or `not_loaded` while no generation is published.
+ */
+export async function withBookFiles<T>(
+  deps: Deps,
+  read: (files: BookFiles) => Promise<BookReply<T>>,
+): Promise<BookReply<T>> {
+  const now = deps.now();
+  // Side by side: suggestions have to come back while someone types.
+  const [manifest, wikidata, librivox, contributed] = await Promise.all([
+    liveManifest(deps.bucket, now),
+    liveFactManifest(deps.bucket, now),
+    liveLibrivoxManifest(deps.bucket, now),
+    liveClaimManifest(deps.bucket, now),
+  ]);
+  if (manifest === undefined) return { ok: false, reason: "not_loaded" };
+  const layers = recordLayers(wikidata, librivox, contributed);
+  const index = contributed?.index ?? [];
+  return read({ manifest, layers, contributed: index, readBlock: deps.readBlock, footers });
+}
+
+/**
+ * Book reads for Bookclerk's own Workers, reached only through a service
+ * binding that names this entrypoint; no address leads here. It takes no
+ * token and counts against no limit, so a caller limits its own users
+ * before it calls (docs/adr/global-catalog.md#reads-by-our-own-workers).
+ */
+export class CatalogBooks extends WorkerEntrypoint<Env> {
+  /**
+   * Books whose title starts with the typed text.
+   *
+   * @param text - The text typed so far.
+   * @param limit - Most suggestions wanted, at most 25.
+   * @returns The suggestions, title and authors each.
+   */
+  suggest(text: string, limit: number = DEFAULT_SUGGESTIONS): Promise<BookReply<BookLine[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => suggestBooks(text, limit, files));
+  }
+
+  /**
+   * The books a pasted ISBN, ASIN or catalog id names.
+   *
+   * @param text - What was pasted.
+   * @returns The books, usually one.
+   */
+  find(text: string): Promise<BookReply<Book[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => findBooks(text, files));
+  }
+
+  /**
+   * Books by catalog id.
+   *
+   * @param ids - Work ids, at most 25.
+   * @returns The books found, in the order asked for.
+   */
+  books(ids: readonly string[]): Promise<BookReply<Book[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => getBooks(ids, files));
+  }
+}
 
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";

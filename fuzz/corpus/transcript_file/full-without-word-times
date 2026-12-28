@@ -1,0 +1,3 @@
+{"transcript":1,"model":"@transcriber/whisper-large-v3-turbo","revision":"r7","mode":"full","duration_ms":60000,"word_times":false,"covered":[[0,60000]]}
+{"s":0,"e":25000,"t":"Chapter one."}
+{"s":25000,"e":60000,"t":"Kapitel zwei — über den Fluß."}

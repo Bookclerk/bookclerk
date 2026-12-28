@@ -173,6 +173,11 @@ def test_check_rejects_custom_binding_collisions(name: str):
         check_plugin(FIXTURES / name)
 
 
+def test_check_rejects_work_fs_in_a_workerd_plugin():
+    with pytest.raises(ValueError, match=r"\[work_fs\] is not available"):
+        check_plugin(FIXTURES / "invalid-workerd-work-fs")
+
+
 def test_check_rejects_kv_oauth_binding():
     with pytest.raises(ValueError, match="collides"):
         check_plugin(FIXTURES / "invalid-kv-oauth")

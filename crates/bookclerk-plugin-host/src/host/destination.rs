@@ -664,11 +664,13 @@ pub(crate) async fn spawn_deployed_storage(
     store: Option<&bookclerk_library::LibraryStore>,
     instance_id: Option<&bookclerk_control_plane::PluginInstanceId>,
     buckets: Option<Arc<dyn crate::BucketBackends>>,
+    databases: Option<crate::PluginDatabases>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
     let services = crate::SessionServices {
         webhooks: instance_id.cloned(),
         buckets,
+        databases,
         ..crate::SessionServices::from_outbox(store)
     };
     spawn_deployed_storage_with(plugin, config, prepared, services).await
@@ -707,6 +709,7 @@ pub(crate) async fn spawn_deployed_storage_with(
                 sockets: services.sockets,
                 ai: services.ai,
                 buckets: services.buckets,
+                databases: services.databases,
                 ..crate::SessionServices::default()
             }
         };

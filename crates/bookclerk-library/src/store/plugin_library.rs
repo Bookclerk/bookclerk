@@ -397,7 +397,7 @@ impl LibraryStore {
     async fn names_of_work(&self, work: &WorkDetail) -> Result<Vec<LibraryName>> {
         let one = [work.id.clone()];
         let mut names = Vec::new();
-        let mut series = self.series_of_works(&one).await?;
+        let mut series = self.series_of_works(&one, None).await?;
         series.sort_by_key(|entry| Some(&entry.entity.name) != work.series.as_ref());
         let mut authors = self.people_of_works(&one, PersonRole::Author).await?;
         authors.sort_by_key(|entry| {

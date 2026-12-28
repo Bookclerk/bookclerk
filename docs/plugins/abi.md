@@ -4394,8 +4394,9 @@ Workers database binding):
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active
   adapter session (`DatabaseAdapterConfig` + `provision`), and doesn't
-  switch on sqlite or postgres crates. Adapters that don't advertise
-  support fail the job, rather than sharing a database.
+  switch on sqlite or postgres crates. With an adapter that doesn't
+  advertise support, a plugin with an approved binding doesn't start,
+  rather than sharing a database.
 
 **Consent.** Each binding appears as a `database:<NAME>` grant entry, and
 needs operator approval before enable, like other capabilities.
@@ -4503,6 +4504,23 @@ guest-denied.
 See the [SQL contract v1](sql-contract/v1.md).
 
 #### How bindings reach the guest
+
+The host opens a plugin's approved databases when its guest starts, creates
+them on first use and applies the pending migrations. Every later
+`PluginWorker.open` then carries them, so a scan, an event, a schedule, a
+webhook and a job all find the same `env.DB`. A guest that slept gets them
+again when it wakes.
+
+- An approved database that can't be opened stops the guest from starting.
+  Running without it would look to the plugin as if it remembered nothing.
+- A binding that isn't approved is absent from `env`, so check for it before
+  use.
+- A `stream_copy` job's statements also stop at the job's cancel and
+  deadline. In every other call they stop when the guest does.
+- Two starts have no database of their own, because the library that owns it
+  is not at hand or no work is done: a branch running a scan or acquire for
+  another library, and the check of a plugin's settings before they are
+  saved.
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.

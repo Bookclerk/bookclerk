@@ -138,7 +138,7 @@ pub enum Override {
 /// - the pins on the listing and the isolations of included works;
 /// - the holder's holding of the listing;
 /// - which included works, expressions and editions already have credits,
-///   and which included works already have series entries.
+///   and the languages in which included works already have series entries.
 ///
 /// [`Snapshot::is_closed`] checks the references are complete.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -168,8 +168,9 @@ pub struct Snapshot {
     /// targets that have it, so a partial write is finished on the next
     /// scan rather than taken as complete.
     pub credited: Vec<(Level, String)>,
-    /// Included works that have at least one series entry.
-    pub works_with_series: Vec<String>,
+    /// Each language in which an included work has a series entry, as
+    /// `(work id, language)`; an entry of no known language is `""`.
+    pub series_languages: Vec<(String, String)>,
     /// Included works that are another work's parent: shows with episodes.
     ///
     /// Read only for an episode listing, which never moves such a work under
@@ -402,11 +403,15 @@ pub struct WorkMatchKey {
     pub match_key: String,
 }
 
-/// A series entry to write on a new work.
+/// A series entry to write on a work.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeriesWrite {
     /// The work.
     pub work_id: String,
+    /// The language of the recording whose store gave the series, which it
+    /// belongs to: a publisher's series of translations is not one of the
+    /// original's. `""` when the language is not known.
+    pub language: String,
     /// The entry.
     pub entry: SeriesEntry,
 }
@@ -444,7 +449,8 @@ pub struct Plan {
     /// Credits for the work, expression and edition the listing reached,
     /// for each of them that has none yet.
     pub credits: Vec<CreditWrite>,
-    /// Series entries for the work, when it has none yet.
+    /// Series entries for the work, when it has none in the listing's
+    /// language yet.
     pub series: Vec<SeriesWrite>,
     /// The holding to insert or refresh; `None` for a catalog listing
     /// nobody holds ([`crate::resolve_catalog`]).

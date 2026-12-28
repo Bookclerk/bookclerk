@@ -301,11 +301,14 @@ paths = [
     "crates/bookclerk-plugins/optional/observability-otlp/modules/**",
 ]
 
-# The storefront settings test spawns GraphicAudio's committed bundle, and
-# the durable state test opens its databases through the sqlite guest.
+# The storefront settings test spawns GraphicAudio's committed bundle and the
+# remote library test Audiobookshelf's; both, and the durable state test, open
+# their databases through the sqlite guest.
 [[test_input]]
 package = "bookclerk-plugin-e2e"
 paths = [
+    "crates/bookclerk-plugins/optional/integration-audiobookshelf/plugin.toml",
+    "crates/bookclerk-plugins/optional/integration-audiobookshelf/modules/**",
     "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
     "crates/bookclerk-plugins/optional/source-graphicaudio/modules/**",
     "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
@@ -325,6 +328,7 @@ paths = [
     "crates/bookclerk-plugin-e2e/tests/workerd_listening_history.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_otlp_destination.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_python_storefront.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_remote_library_state.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_storefront_settings.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_tail_consumer.rs",
     "crates/bookclerk-plugin-host/src/activity_binding_tests.rs",
@@ -643,6 +647,14 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-transcript"
+# The transcript file oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/transcript_file/**",
+    "fuzz/oracles/transcript_file.rs",
+]
+
+[[test_input]]
 package = "bookclerk-fingerprint"
 # The segment oracle is shared with the replay test through `#[path]`.
 paths = [
@@ -806,7 +818,12 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-resolve"
-paths = ["fuzz/corpus/library_resolve/**"]
+# The book_title oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/library_resolve/**",
+    "fuzz/corpus/book_title/**",
+    "fuzz/oracles/book_title.rs",
+]
 
 [[test_input]]
 package = "bookclerk-audible-catalog"
@@ -1352,7 +1369,7 @@ reason = "PluginSession::spawn_with launches bookclerk-jail; the native_gateway 
 [[reviewed]]
 package = "bookclerk-plugin-e2e"
 reference = "bookclerk-plugin-database-sqlite"
-reason = "workerd_durable_state opens its databases through the sqlite guest; the staged suite's platform prerequisites build it, and this crate is excluded from rust_test"
+reason = "workerd_durable_state, workerd_remote_library_state and workerd_storefront_settings open databases through the sqlite guest (tests/support/sqlite_guest.rs); the staged suite's platform prerequisites build it, and this crate is excluded from rust_test"
 
 # The player API's oracles are shared by the fuzz targets and the
 # bookclerk-player-api replay test through `#[path]`.
