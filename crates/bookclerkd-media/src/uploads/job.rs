@@ -9,7 +9,7 @@
 //! naming. Each member ends with an outcome the uploader can read back;
 //! nothing is retried member by member.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +34,7 @@ use chrono::Utc;
 use serde::Serialize;
 use tracing::warn;
 
-use super::identify::{self, BookGroup, Candidate, FileKind};
+use super::identify::{self, BookGroup, BookKey, Candidate, FileKind};
 use super::intake_copy::{self, CopyFailure};
 use super::staging;
 use crate::api::AppState;
@@ -225,7 +225,7 @@ impl Run<'_> {
         let members = batch_members(self.library, &self.batch.id).await?;
         let mut updates = Vec::new();
         let mut ready = Vec::new();
-        let mut lost = Vec::new();
+        let mut lost = BTreeSet::new();
         for member in members
             .into_iter()
             .filter(|member| member.outcome == MemberOutcome::Pending && member.parent_no.is_none())
@@ -235,12 +235,12 @@ impl Run<'_> {
                 Ok(()) => ready.push(member),
                 Err(update) => {
                     updates.push(update);
-                    lost.push(member.path.to_string());
+                    lost.extend(lost_book(&member.path));
                 }
             }
         }
         self.record(&mut summary, &updates).await?;
-        let candidates = self.expand_archives(&mut summary, ready).await?;
+        let candidates = self.expand_archives(&mut summary, ready, &mut lost).await?;
         let candidates = self.refuse_silent(&mut summary, candidates).await?;
         let (groups, refusals) = identify::group(&candidates, &lost);
         let updates: Vec<_> = refusals
@@ -373,11 +373,13 @@ impl Run<'_> {
     }
 
     /// Expands the archives among `ready` and returns every file left to
-    /// group: the plain members and the archives' entries.
+    /// group: the plain members and the archives' entries. The books of the
+    /// audio that could not be expanded are added to `lost`.
     async fn expand_archives(
         &self,
         summary: &mut IngestSummary,
         ready: Vec<IngestMember>,
+        lost: &mut BTreeSet<BookKey>,
     ) -> anyhow::Result<Vec<Candidate>> {
         let mut candidates = Vec::new();
         for member in ready {
@@ -392,6 +394,7 @@ impl Run<'_> {
                         "unsupported_archive",
                     );
                     self.record(summary, &[refused]).await?;
+                    lost.extend(lost_book(&member.path));
                 } else {
                     candidates.push(Candidate {
                         member_no: member.member_no,
@@ -400,12 +403,15 @@ impl Run<'_> {
                 }
                 continue;
             }
-            match self.expand(&member, &path).await? {
+            match self.expand(&member, &path, lost).await? {
                 Ok(children) => {
                     summary.expanded += 1;
                     candidates.extend(children);
                 }
-                Err(failed) => self.record(summary, &failed).await?,
+                Err(failed) => {
+                    self.record(summary, &failed).await?;
+                    lost.extend(lost_book(&member.path));
+                }
             }
         }
         Ok(candidates)
@@ -445,7 +451,8 @@ impl Run<'_> {
     }
 
     /// Expands archive `member` in the media worker, records its entries
-    /// as new members and moves their bytes into staging.
+    /// as new members and moves their bytes into staging. The books of
+    /// refused audio entries are added to `lost`.
     ///
     /// # Returns
     ///
@@ -455,6 +462,7 @@ impl Run<'_> {
         &self,
         member: &IngestMember,
         path: &Path,
+        lost: &mut BTreeSet<BookKey>,
     ) -> anyhow::Result<Result<Vec<Candidate>, Vec<OutcomeUpdate>>> {
         let uploads = &self.cfg.uploads;
         // One archive at a time, so two never spend the same room.
@@ -528,6 +536,7 @@ impl Run<'_> {
                     sources.push(Some(written.path.clone()));
                 }
                 Err(_) => {
+                    lost.extend(lost_book(&format!("{stem}/{}", written.path)));
                     entries.push(ExpandedEntry {
                         path: written.path.as_str().to_string(),
                         size: 0,
@@ -539,6 +548,10 @@ impl Run<'_> {
             }
         }
         for refused in &report.refused {
+            // A system file such as `._01.mp3` is not a part of the book.
+            if refused.reason != RefusalReason::SystemFile {
+                lost.extend(lost_book(&format!("{stem}/{}", refused.name)));
+            }
             entries.push(ExpandedEntry {
                 path: refused.name.clone(),
                 size: 0,
@@ -1235,6 +1248,18 @@ fn extra_names(path: &str, nth: u32) -> impl Iterator<Item = String> {
         .chain((nth.max(2)..).map(move |n| format!("{stem} ({n}){ext}")))
 }
 
+/// The book that lacks audio when the file at `path` cannot be used: an
+/// audio file's own book, or the one an archive's files would have joined
+/// (`Dune/CD2.zip` is a disc of `Dune`); `None` for a cover, an ebook or a
+/// sidecar.
+fn lost_book(path: &str) -> Option<BookKey> {
+    match FileKind::of(path) {
+        FileKind::Audio => Some(BookKey::of_file(path)),
+        FileKind::Other => Some(BookKey::of_folder(&archive_stem(path))),
+        FileKind::Epub | FileKind::Pdf | FileKind::Image | FileKind::Sidecar => None,
+    }
+}
+
 /// The folder an archive's entries go under: its path without the
 /// extension (`Books/Dune.zip` becomes `Books/Dune`; `x.tar.gz` becomes
 /// `x`).
@@ -1424,6 +1449,19 @@ mod tests {
         assert_eq!(extension("Book/none"), "bin");
         assert_eq!(content_type("m4b"), "audio/mp4");
         assert_eq!(content_type("exe"), "application/octet-stream");
+    }
+
+    #[test]
+    fn lost_audio_and_archives_name_the_book_that_lacks_them() {
+        let book = Some(BookKey::of_folder("Dune"));
+        assert_eq!(lost_book("Dune/02.mp3"), book);
+        assert_eq!(lost_book("Dune/CD2/01.mp3"), book);
+        assert_eq!(lost_book("Dune/CD2.zip"), book);
+        assert_eq!(lost_book("Dune.tar.gz"), book);
+        assert_ne!(lost_book("Dune/notes.exe"), book);
+        for path in ["Dune/cover.jpg", "Dune/a.pdf", "Dune/a.epub", "Dune/a.cue"] {
+            assert_eq!(lost_book(path), None, "{path}");
+        }
     }
 
     #[test]

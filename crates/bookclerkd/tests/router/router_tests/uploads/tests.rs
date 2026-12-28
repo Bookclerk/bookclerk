@@ -723,6 +723,23 @@ fn untagged_m4b(minutes: u32) -> &'static [u8] {
     Box::leak(bookclerk_tags::fixtures::multitrack_m4b(&[track]).into_boxed_slice())
 }
 
+/// One tar entry: `kind` is `0` for a file and `2` for a symbolic link.
+fn tar_entry(name: &str, kind: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", bytes.len()).as_bytes());
+    header[148..156].fill(b' ');
+    header[156] = kind;
+    header[157] = b'x';
+    header[257..265].copy_from_slice(b"ustar\x0000");
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut entry = [header.as_slice(), bytes].concat();
+    entry.resize(entry.len().next_multiple_of(512), 0);
+    entry
+}
+
 /// A book ripped into disc folders is one edition: its parts play in disc
 /// order and every disc's own cover is kept. Its parts' running times, like
 /// those of a book in one folder, add up to the running time the Audible
@@ -739,7 +756,19 @@ async fn books_in_parts_have_the_whole_running_time() {
         cfg.uploads.free_disk_floor_percent = 0;
     }
     crate::node_api::uploads::set_test_destination(files.path(), storage.path());
-    let members: [(&str, &'static [u8]); 7] = [
+    // The archive's second part is a link, which is refused, so its book is
+    // not whole and must not pass for a 25-minute one.
+    let archive: &'static [u8] = Box::leak(
+        [
+            tar_entry("01.m4b", b'0', untagged_m4b(25)),
+            tar_entry("02.m4b", b'2', b""),
+            vec![0; 1024],
+        ]
+        .concat()
+        .into_boxed_slice(),
+    );
+    let members: [(&str, &'static [u8]); 8] = [
+        ("Torn Book.tar", archive),
         ("Long Book/CD10/01.m4b", untagged_m4b(10)),
         ("Long Book/CD10/cover.jpg", b"ten"),
         ("Long Book/Disc 2/01.m4b", untagged_m4b(20)),
@@ -791,7 +820,11 @@ async fn books_in_parts_have_the_whole_running_time() {
     books.sort_unstable();
     assert_eq!(
         books,
-        vec![("Flat Book", Some(75)), ("Long Book", Some(90))]
+        vec![
+            ("Flat Book", Some(75)),
+            ("Long Book", Some(90)),
+            ("Torn Book", None)
+        ]
     );
 
     let discs = page

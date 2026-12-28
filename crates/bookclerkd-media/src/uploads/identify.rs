@@ -211,16 +211,38 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// The book the file at `path` belongs to: its folder, or the one above a
-/// disc folder, and whether that is a disc folder at the top level, where
-/// the discs must not mix with the loose files.
-fn book_of(path: &str) -> (&str, bool) {
-    let folder = folder_of(path);
-    if disc_of(path).is_some() {
-        let book = folder_of(folder);
-        (book, book.is_empty())
-    } else {
-        (folder, false)
+/// The book a file belongs to: its folder, or the folder above a disc
+/// folder.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BookKey {
+    /// The book's folder; empty at the top level.
+    folder: String,
+    /// Whether the book is made of disc folders at the top level, where
+    /// they must not mix with the loose files.
+    top_discs: bool,
+}
+
+impl BookKey {
+    /// The book of the files directly in `folder`.
+    pub(crate) fn of_folder(folder: &str) -> Self {
+        let name = folder.rsplit('/').next().unwrap_or(folder);
+        if disc_number(name).is_some() {
+            let book = folder_of(folder);
+            Self {
+                folder: book.to_string(),
+                top_discs: book.is_empty(),
+            }
+        } else {
+            Self {
+                folder: folder.to_string(),
+                top_discs: false,
+            }
+        }
+    }
+
+    /// The book of the file at `path`.
+    pub(crate) fn of_file(path: &str) -> Self {
+        Self::of_folder(folder_of(path))
     }
 }
 
@@ -234,15 +256,13 @@ fn book_of(path: &str) -> (&str, bool) {
 /// # Arguments
 ///
 /// * `candidates` - The members that arrived intact.
-/// * `lost` - The paths of those that did not; a lost audio file makes its
-///   book [`BookGroup::incomplete`].
-pub(crate) fn group(candidates: &[Candidate], lost: &[String]) -> (Vec<BookGroup>, Vec<Refusal>) {
-    let short: BTreeSet<(&str, bool)> = lost
-        .iter()
-        .filter(|path| FileKind::of(path) == FileKind::Audio)
-        .map(|path| book_of(path))
-        .collect();
-    let mut folders: BTreeMap<(&str, bool), Vec<(Candidate, FileKind)>> = BTreeMap::new();
+/// * `lost` - The books of the audio that did not, which are
+///   [`BookGroup::incomplete`].
+pub(crate) fn group(
+    candidates: &[Candidate],
+    lost: &BTreeSet<BookKey>,
+) -> (Vec<BookGroup>, Vec<Refusal>) {
+    let mut folders: BTreeMap<BookKey, Vec<(Candidate, FileKind)>> = BTreeMap::new();
     let mut refused = Vec::new();
     for candidate in candidates {
         let kind = FileKind::of(&candidate.path);
@@ -254,13 +274,13 @@ pub(crate) fn group(candidates: &[Candidate], lost: &[String]) -> (Vec<BookGroup
             continue;
         }
         folders
-            .entry(book_of(&candidate.path))
+            .entry(BookKey::of_file(&candidate.path))
             .or_default()
             .push((candidate.clone(), kind));
     }
     let mut groups = Vec::new();
-    for ((folder, top_discs), mut files) in folders {
-        let incomplete = short.contains(&(folder, top_discs));
+    for (key, mut files) in folders {
+        let incomplete = lost.contains(&key);
         // The book folder's own files, which have no disc, sort first.
         files.sort_by(|(a, _), (b, _)| {
             let disc = |c: &Candidate| disc_of(&c.path).map(|(_, number)| number);
@@ -279,8 +299,8 @@ pub(crate) fn group(candidates: &[Candidate], lost: &[String]) -> (Vec<BookGroup
             continue;
         }
         let folder = match audio.first() {
-            Some((first, _)) if top_discs => folder_of(&first.path).to_string(),
-            _ => folder.to_string(),
+            Some((first, _)) if key.top_discs => folder_of(&first.path).to_string(),
+            _ => key.folder,
         };
         if folder.is_empty() {
             // Loose files at the top: each audio file is a book, and the
@@ -647,7 +667,7 @@ mod tests {
                 candidate(5, "readme.txt"),
                 candidate(6, "Art/cover.png"),
             ],
-            &[],
+            &BTreeSet::new(),
         );
         assert_eq!(groups.len(), 2);
         let book = groups.iter().find(|g| g.folder == "Book").unwrap();
@@ -711,7 +731,7 @@ mod tests {
                 candidate(7, "Author/Other/01.mp3"),
                 candidate(8, "Author/Silent/CD1/cover.jpg"),
             ],
-            &[],
+            &BTreeSet::new(),
         );
         let numbers = |group: &BookGroup| {
             let extras = group.extras.iter().map(|(c, _)| c.member_no).collect();
@@ -743,7 +763,7 @@ mod tests {
                 candidate(1, "CD1/01.mp3"),
                 candidate(2, "loose.m4b"),
             ],
-            &[],
+            &BTreeSet::new(),
         );
         assert!(refused.is_empty(), "{refused:?}");
         let books: Vec<(&str, Vec<u32>)> = groups
@@ -759,7 +779,7 @@ mod tests {
     #[test]
     fn a_lost_audio_file_leaves_its_book_incomplete() {
         let lost = |paths: &[&str]| {
-            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            let paths = paths.iter().map(|path| BookKey::of_file(path)).collect();
             let (groups, _) = group(
                 &[
                     candidate(0, "Book/CD1/01.mp3"),
@@ -777,7 +797,7 @@ mod tests {
         };
         assert_eq!(lost(&["Book/CD2/01.mp3"]), ["Book"]);
         assert_eq!(lost(&["Other/02.mp3"]), ["Other"]);
-        assert!(lost(&["Book/cover.jpg", "gone.mp3"]).is_empty());
+        assert!(lost(&["gone.mp3"]).is_empty());
     }
 
     #[test]
