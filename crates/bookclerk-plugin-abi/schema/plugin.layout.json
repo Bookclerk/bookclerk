@@ -17823,7 +17823,7 @@
       "name": "NotifySent",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 1,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -17835,6 +17835,15 @@
             "kind": "text"
           },
           "offset": 0
+        },
+        {
+          "name": "place",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
         }
       ]
     },

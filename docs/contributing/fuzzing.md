@@ -4724,6 +4724,39 @@ Standard Webhooks reference secret is joined from two parts).
   unchanged (IMF-fixdate with the right weekday). The wait is capped at
   one hour and never negative.
 
+### Discord webhook notifier guest
+
+The `discord_webhook` notifier reads the link an administrator or a patron
+pasted, Discord's answer, and the text of a notification, which may quote a
+store or a plugin, in
+`crates/bookclerk-plugins/optional/notifier-discord-webhook/src/discord.ts`.
+Its `test/fuzz.test.ts` replays `fuzz/webhook_url/`, `fuzz/address/`,
+`fuzz/reply/` and `fuzz/message/` and runs seeded text mutations in
+`npm test` (the `workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+Seeds and tests use `not-a-real-webhook-token` as the token. A real one is
+68 characters, and a fixture of that shape looks like a live secret to GitHub
+secret scanning.
+
+- **Webhook links** (`parseWebhookUrl`). Oracle: the WHATWG parser's origin
+  is one of Discord's four, there are no credentials and no `#`, the path
+  split at `/` is `api`, an optional version, `webhooks`, an id of 15 to 20
+  digits and a token of 20 to 128 URL-safe characters, and the query is
+  empty or one `thread_id`. An accepted link posts to `discord.com` with its
+  own id, token and thread; an error never quotes the link.
+- **Address documents** (`parseAddress`). Oracle: at most 4,096 characters
+  of a JSON object whose only key is `webhook_url`, holding a link the oracle
+  above accepts. Storing it again changes nothing, and its label is the last
+  four digits of the id.
+- **Answers** (`readReply`). Oracle: a table of status codes, and
+  `JSON.parse` for the message id, the channel id and `retry_after`. The wait is the longer
+  of the header's and the body's, never sooner than asked and at most one
+  hour.
+- **Message text** (`webhookBody`). Oracle: every ASCII mark in the embed is
+  escaped, and undoing the escapes gives the source's visible characters in
+  order, up to a cut that ends in `…`. No character is split, and each
+  part and the total stay within Discord's limits.
+
 ### Cloud observability guests
 
 The `cloudwatch`, `google_cloud` and `azure_monitor` observability

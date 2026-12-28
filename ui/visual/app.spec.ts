@@ -286,6 +286,42 @@ const PAGES: AppPage[] = [
       await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
     },
   },
+  // A patron's own webhook and mail address, the one paused, and the form
+  // that adds another.
+  {
+    name: "settings-your-notifications",
+    viewer: "owner",
+    path: "/settings/notifications",
+    scenario: "notifications",
+    prepare: async (page) => {
+      for (const row of ["robin@example.com", "Add a place", "New books in the library"]) {
+        await settingsRow(row)(page);
+      }
+    },
+  },
+  {
+    name: "settings-your-notifications-none",
+    viewer: "owner",
+    path: "/settings/notifications",
+    scenario: "notifications-none",
+  },
+  // The library's channels, what goes to each, and what patrons may have sent.
+  {
+    name: "settings-library-notifications",
+    viewer: "owner",
+    path: "/settings/channels",
+    scenario: "notifications",
+    prepare: async (page) => {
+      for (const row of [
+        "Staff mail",
+        "Add a channel",
+        "A job failed",
+        "New books in the library(?!,)",
+      ]) {
+        await settingsRow(row)(page);
+      }
+    },
+  },
   // A branch patron's linked libraries: one linked, one not.
   {
     name: "settings-linked",
@@ -3376,6 +3412,133 @@ test("a removed outside account leaves the list", async ({ page }) => {
     plugin_key: "platform:bookclerk/discord-bot",
     external_id: "80351110224678912",
   });
+});
+
+test("a patron adds a webhook and picks what it gets", async ({ page }) => {
+  await serveSamples(page, "owner", "notifications");
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  await page.route("**/api/me/notifications/**", (route) => {
+    const request = route.request();
+    sent.push({
+      method: request.method(),
+      path: new URL(request.url()).pathname,
+      body: request.postDataJSON(),
+    });
+    return request.method() === "POST"
+      ? route.fulfill({ status: 201, json: {} })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/notifications");
+  await settingsRow("Add a place")(page);
+  const add = page.getByRole("form", { name: "Add a place" });
+  const link = add.getByLabel("Webhook link");
+  await expect(link).toHaveAttribute("type", "password");
+  // The browser asks for the link before anything is sent.
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  expect(sent).toEqual([]);
+  await link.fill("https://discord.com/api/webhooks/1/not-a-real-webhook-token");
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Added. Choose below what it gets.")).toBeVisible();
+  await expect(link).toHaveValue("");
+
+  await settingsRow("New books in the library")(page);
+  const books = page.getByRole("form", { name: "New books in the library" });
+  await expect(books.getByRole("button", { name: "Save" })).toBeDisabled();
+  await books.getByLabel("Discord webhook …5512").uncheck();
+  await books.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await books.getByRole("button", { name: "Use the library's choice" }).click();
+  await expect(page.getByText("The library's own choice applies again.")).toBeVisible();
+  await settingsRow("Discord webhook …5512")(page);
+  await page.getByRole("button", { name: "Remove Discord webhook …5512" }).click();
+  await expect(page.getByText("Discord webhook …5512 was removed.")).toBeVisible();
+  expect(sent).toEqual([
+    {
+      method: "POST",
+      path: "/api/me/notifications/destinations",
+      body: {
+        plugin_instance_id: "discord-1",
+        address: { webhook_url: "https://discord.com/api/webhooks/1/not-a-real-webhook-token" },
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/me/notifications/choices/new_books",
+      body: { enabled: false, destination_ids: [] },
+    },
+    { method: "DELETE", path: "/api/me/notifications/choices/new_books", body: null },
+    { method: "DELETE", path: "/api/me/notifications/destinations/own-discord", body: null },
+  ]);
+});
+
+test("an administrator tests a channel, routes to it and limits an offer by role", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner", "notifications");
+  const sent: { path: string; body: unknown }[] = [];
+  let looked = 0;
+  await page.route("**/api/notifications/deliveries?*destination_id=*", (route) => {
+    looked += 1;
+    const state = looked < 2 ? "pending" : "failed";
+    return route.fulfill({
+      json: { deliveries: [{ id: "test-1", state, reason: "the webhook was deleted." }] },
+    });
+  });
+  await page.route("**/api/notifications/**", (route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fallback();
+    const path = new URL(request.url()).pathname;
+    sent.push({ path, body: request.postDataJSON() });
+    return path.endsWith("/test")
+      ? route.fulfill({ status: 202, json: { notification_id: "n", delivery_id: "test-1" } })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/channels");
+  await expect(page.getByText("Treasure Island was added")).toBeVisible();
+
+  await settingsRow("Book club")(page);
+  await page.getByRole("button", { name: "Send a test" }).filter({ visible: true }).click();
+  await expect(page.getByText("Test on its way to Book club.")).toBeVisible();
+  await expect(
+    page.getByText("The test did not reach Book club. The webhook was deleted."),
+  ).toBeVisible({ timeout: 15_000 });
+
+  await settingsRow("A job failed")(page);
+  const job = page.getByRole("form", { name: "A job failed for good" });
+  await job.getByLabel("Book club").check();
+  await job.getByLabel("How urgent, for Book club").selectOption("critical");
+  await job.getByLabel("Staff mail", { exact: true }).uncheck();
+  await job.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+
+  await settingsRow("Failed jobs and expired")(page);
+  const staff = page.getByRole("form", { name: "Failed jobs and expired store sign-ins" });
+  await staff.getByLabel("Discord webhook", { exact: true }).check();
+  const who = staff.getByLabel("Who may, for Discord webhook");
+  // Alerts about the server are never offered to Members.
+  await expect(who.getByRole("option")).toHaveText(["Administrators and Owners", "Owners only"]);
+  await who.selectOption("owner");
+  await staff.getByLabel("On from the start").check();
+  await staff.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent).toEqual([
+    { path: "/api/notifications/channels/channel-books/test", body: {} },
+    {
+      path: "/api/notifications/routes/job_failed",
+      body: {
+        routes: [
+          { destination_id: "in-app", min_severity: "warning" },
+          { destination_id: "channel-books", min_severity: "critical" },
+        ],
+      },
+    },
+    {
+      path: "/api/notifications/offers/staff_alerts",
+      body: {
+        offers: [{ plugin_instance_id: "discord-1", default_on: true, min_role: "owner" }],
+      },
+    },
+  ]);
 });
 
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {

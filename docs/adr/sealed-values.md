@@ -36,6 +36,7 @@ shares it.
 | --- | --- |
 | A row of `encrypted_secrets` | The table, `kind`, `provider`, `account_type`, `account_id` and `name` |
 | A webhook's URL token | The table, the plugin instance and the webhook's name |
+| A patron's own notification address | The table, the destination, the notifier instance and the patron |
 | The database credential | A fixed purpose; the sealed payload names the plugin |
 
 Each field carries its length, and an absent field differs from an empty

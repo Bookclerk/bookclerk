@@ -840,6 +840,9 @@ pub enum SendOutcome {
         /// Service message id, at most [`MAX_NOTIFICATION_FIELD_BYTES`] of
         /// printable text; dropped when malformed.
         provider_id: Option<String>,
+        /// Where the message landed (`discord:channel:1234`), under the
+        /// same rules as `provider_id`.
+        place: Option<String>,
     },
     /// Try again later.
     Retry {
@@ -856,13 +859,24 @@ pub enum SendOutcome {
     },
 }
 
+/// `id` when it can be kept: 1 to [`MAX_NOTIFICATION_FIELD_BYTES`] bytes of
+/// printable text.
+fn usable_id(id: Option<&str>) -> Option<String> {
+    id.filter(|id| {
+        !id.is_empty()
+            && id.len() <= cap(MAX_NOTIFICATION_FIELD_BYTES)
+            && !id.chars().any(|c| c.is_control() || is_layout_char(c))
+    })
+    .map(str::to_string)
+}
+
 /// Turns a `Notifier.send` reply into what the host does next.
 ///
 /// `rate_limited`, `unavailable`, `deadline_exceeded` and `cancelled` are
 /// retried, `rate_limited` after the
 /// service's `retryAfterMs` when it gave one; every other error is a
 /// permanent failure for this destination. A delivered reply with a
-/// malformed provider id is still delivered, without the id.
+/// malformed provider id or place is still delivered, without it.
 ///
 /// # Arguments
 ///
@@ -875,15 +889,8 @@ pub enum SendOutcome {
 pub fn classify_send_reply(reply: &Result<NotifySent, PluginError>) -> SendOutcome {
     match reply {
         Ok(sent) => SendOutcome::Delivered {
-            provider_id: sent
-                .provider_id
-                .as_deref()
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= cap(MAX_NOTIFICATION_FIELD_BYTES)
-                        && !id.chars().any(|c| c.is_control() || is_layout_char(c))
-                })
-                .map(str::to_string),
+            provider_id: usable_id(sent.provider_id.as_deref()),
+            place: usable_id(sent.place.as_deref()),
         },
         Err(err) => {
             let reason = sanitize_reason(&format!("{}: {}", err.code, err.message));
@@ -1504,17 +1511,23 @@ mod tests {
     fn replies_classify_into_outcomes() {
         assert_eq!(
             classify_send_reply(&Ok(NotifySent {
-                provider_id: Some("abc".into())
+                provider_id: Some("abc".into()),
+                place: Some("discord:channel:1".into()),
             })),
             SendOutcome::Delivered {
-                provider_id: Some("abc".into())
+                provider_id: Some("abc".into()),
+                place: Some("discord:channel:1".into()),
             }
         );
         assert_eq!(
             classify_send_reply(&Ok(NotifySent {
-                provider_id: Some("a\nb".into())
+                provider_id: Some("a\nb".into()),
+                place: Some("x".repeat(cap(MAX_NOTIFICATION_FIELD_BYTES) + 1)),
             })),
-            SendOutcome::Delivered { provider_id: None }
+            SendOutcome::Delivered {
+                provider_id: None,
+                place: None,
+            }
         );
         let limited = PluginError::rate_limited("slow down", Some(Duration::from_secs(7200)));
         assert!(matches!(

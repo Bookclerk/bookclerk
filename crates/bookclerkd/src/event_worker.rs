@@ -192,8 +192,8 @@ fn dispatcher_wait(since_reconcile: Duration, failed: bool) -> Duration {
 }
 
 /// The host's own consumers this node claims deliveries for, beside the
-/// loaded plugins: the node queue, Discover, this node's search index and
-/// the library's page index.
+/// loaded plugins: the node queue, Discover, this node's search index, the
+/// library's page index, the new-book notices and store sync.
 ///
 /// # Arguments
 ///
@@ -206,6 +206,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
     ids.push(crate::discover_events::DISCOVER_CONSUMER_ID.to_string());
     ids.push(crate::search_index::consumer_id(node_id));
     ids.push(crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string());
+    ids.push(crate::new_books::NEW_BOOKS_CONSUMER_ID.to_string());
     ids.push(crate::store_sync::STORE_SYNC_CONSUMER_ID.to_string());
     ids
 }
@@ -312,6 +313,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     crate::discover_events::upsert_catalog_row(&library, &node_id).await;
     crate::search_index::upsert_catalog_row(&library, &node_id).await;
     crate::library_index::upsert_catalog_row(&library, &node_id).await;
+    crate::new_books::upsert_catalog_row(&library, &node_id).await;
     crate::store_sync::upsert_catalog_row(&library, &node_id).await;
     members.extend(host_consumer_ids(&cfg.paths().files_dir, &node_id));
     let loaded_instances: std::collections::HashSet<String> = loaded
@@ -1345,6 +1347,10 @@ async fn run_delivery(
     }
     if crate::library_index::is_library_index_consumer_id(&delivery.plugin_id) {
         crate::library_index::run_library_index_deliveries(library, node_id, event, delivery).await;
+        return;
+    }
+    if crate::new_books::is_new_books_consumer_id(&delivery.plugin_id) {
+        crate::new_books::run_new_book_deliveries(state, library, node_id, event, delivery).await;
         return;
     }
     if crate::search_index::is_search_consumer_id(&delivery.plugin_id) {
@@ -3409,6 +3415,7 @@ hint = "Type /link and the code."
         assert!(crate::discover_events::DISCOVER_CONSUMER_ID.starts_with(prefix));
         assert!(crate::search_index::consumer_id("n1").starts_with(prefix));
         assert!(crate::library_index::LIBRARY_INDEX_CONSUMER_ID.starts_with(prefix));
+        assert!(crate::new_books::NEW_BOOKS_CONSUMER_ID.starts_with(prefix));
     }
 
     #[test]
@@ -3419,6 +3426,7 @@ hint = "Type /link and the code."
             crate::discover_events::DISCOVER_CONSUMER_ID.to_string(),
             crate::search_index::consumer_id("n1"),
             crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string(),
+            crate::new_books::NEW_BOOKS_CONSUMER_ID.to_string(),
         ] {
             assert!(ids.contains(&wanted), "{wanted} is not claimed");
         }

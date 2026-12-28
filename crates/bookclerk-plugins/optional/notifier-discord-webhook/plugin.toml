@@ -1,0 +1,61 @@
+api_version = 3
+id = "discord_webhook"
+name = "Discord webhook"
+description = "Posts Bookclerk's notifications to Discord through a webhook link, for the library or for each patron. Needs no bot."
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["notifier"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+# One POST per send; checking a patron's link makes no request.
+subrequests = 2
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "discord.js"
+path = "discord.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+[notifier]
+destinations = ["channel", "personal"]
+formats = ["text"]
+
+# A patron's own webhook. The link holds a token, so it is sealed.
+[[notifier.address_fields]]
+key = "webhook_url"
+label = "Webhook link"
+required = true
+secret = true
+
+[capabilities.network]
+mode = "outbound"
+domains = ["discord.com"]
+
+[vars]
+
+[secrets]
+
+# The link holds a token: anyone who has it can post in the channel.
+[[settings]]
+key = "webhook_url"
+label = "Webhook link"
+type = "secret"
+description = "In Discord, open the channel's settings, then Integrations, Webhooks, New Webhook, and Copy Webhook URL. Add ?thread_id= and a thread's id to post in one thread. Leave it empty when only patrons' own webhooks are used. Anyone who has this link can post in the channel."

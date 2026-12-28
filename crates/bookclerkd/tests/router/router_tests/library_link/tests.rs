@@ -3848,6 +3848,7 @@ mod results_and_uploads {
         )
         .await
         .unwrap()
+        .claimed()
         .expect("the member's host may claim the acquire");
         assert_eq!(claim.job.id, job_id);
         let payload = vec![7u8; 4 << 20];
@@ -4135,6 +4136,7 @@ mod results_and_uploads {
         )
         .await
         .unwrap()
+        .claimed()
         .expect("the member's host may claim the acquire")
         .job
         .lease_generation
