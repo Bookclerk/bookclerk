@@ -5,7 +5,7 @@
  *
  * @module
  */
-import type { Edition, WorkDetail, WorkFormat } from "@/lib/api";
+import type { Edition, StoreEdition, WorkDetail, WorkFormat } from "@/lib/api";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { WORK_FORMATS, isAudioFormat } from "@/lib/formats";
 import { languageName } from "@/lib/recording";
@@ -48,6 +48,22 @@ export function workIn(work: WorkDetail, format: WorkFormat | null): WorkDetail 
 }
 
 /**
+ * Whether an edition is the one a store sells as a product. A product id
+ * means something only at its store: another may use it for something else.
+ *
+ * @param edition - The edition.
+ * @param product - The store and its product id.
+ * @returns True when a listing of the edition is that product.
+ */
+function soldAs(edition: Edition, product: StoreEdition): boolean {
+  return edition.listings.some(
+    (l) =>
+      (l.store ?? l.plugin_key) === product.source.trim() &&
+      l.product_id.trim() === product.product_id.trim(),
+  );
+}
+
+/**
  * The format a store's title of a work is in: that of the edition it names,
  * else what the stores mostly sell, an audiobook.
  *
@@ -59,10 +75,10 @@ export function formatOfTitle(
   work: WorkDetail,
   title: Pick<CatalogTitle, "asin" | "isbn" | "store_editions"> | null,
 ): WorkFormat | null {
-  const products = new Set(title?.store_editions.map((e) => e.product_id.trim()));
+  const products = title?.store_editions ?? [];
   const ids = [title?.asin?.trim(), title?.isbn?.trim()].filter(Boolean);
   const named =
-    work.editions.find((e) => e.listings.some((l) => products.has(l.product_id.trim()))) ??
+    work.editions.find((e) => products.some((product) => soldAs(e, product))) ??
     work.editions.find((e) => e.identifiers?.some((id) => ids.includes(id.value)));
   if (named) return named.format;
   const formats = WORK_FORMATS.filter((f) => work.editions.some((e) => e.format === f));
@@ -118,13 +134,11 @@ export function bookFormats(work: WorkDetail): BookFormat[] {
 export function openingFormat(
   work: WorkDetail,
   asked: WorkFormat | null,
-  product?: string | null,
+  product?: StoreEdition | null,
 ): WorkFormat | null {
   const formats = bookFormats(work);
   if (asked && formats.some((f) => f.format === asked)) return asked;
-  const named = product
-    ? work.editions.find((e) => e.listings.some((l) => l.product_id === product))
-    : undefined;
+  const named = product ? work.editions.find((e) => soldAs(e, product)) : undefined;
   return named?.format ?? (formats.find((f) => f.held) ?? formats[0])?.format ?? null;
 }
 

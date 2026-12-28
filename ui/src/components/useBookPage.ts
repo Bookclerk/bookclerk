@@ -347,8 +347,15 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   const record = work ?? known;
   const [asked, setAsked] = useState(() => formatFromSearch(window.location.search));
   const format = useMemo(
-    () => (record ? openingFormat(record, asked, recording ? route.product : null) : null),
-    [record, asked, recording, route],
+    () =>
+      record
+        ? openingFormat(
+            record,
+            asked,
+            "store" in route ? { source: route.store, product_id: route.product } : null,
+          )
+        : null,
+    [record, asked, route],
   );
   // Whether the page is about another format than the stores' title.
   const otherFormat = record !== null && format !== formatOfTitle(record, found.title);

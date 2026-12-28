@@ -130,7 +130,7 @@ describe("a book's formats", () => {
     const w = work(edition("a"), ebook("e", { acquire_status: "acquired" }));
     expect(openingFormat(w, "audiobook")).toBe("audiobook");
     expect(openingFormat(w, "comic")).toBe("ebook");
-    expect(openingFormat(w, null, "p-a")).toBe("audiobook");
+    expect(openingFormat(w, null, { source: "echo", product_id: "p-a" })).toBe("audiobook");
     expect(openingFormat(w, null)).toBe("ebook");
     expect(openingFormat(work(edition("a"), ebook("e")), null)).toBe("audiobook");
     expect(openingFormat(work(), null)).toBeNull();
@@ -148,6 +148,21 @@ describe("a book's formats", () => {
     expect(formatOfTitle(w, titleOf("gone"))).toBe("audiobook");
     expect(formatOfTitle(w, null)).toBe("audiobook");
     expect(formatOfTitle(work(), null)).toBeNull();
+  });
+
+  it("tells apart two stores' products with the same id", () => {
+    const at = (id: string, over: Partial<Edition["listings"][number]>) =>
+      edition(id).listings.map((l) => ({ ...l, product_id: "42", ...over }));
+    const w = work(
+      ebook("e", { listings: at("e", { plugin_key: "path:/pages", store: "pages" }) }),
+      edition("a", { listings: at("a", {}) }),
+    );
+    const sold = (source: string) => ({ source, product_id: "42" });
+    const titled = (source: string) => ({ asin: null, isbn: null, store_editions: [sold(source)] });
+    expect(formatOfTitle(w, titled("echo"))).toBe("audiobook");
+    expect(formatOfTitle(w, titled("pages"))).toBe("ebook");
+    expect(openingFormat(w, null, sold("echo"))).toBe("audiobook");
+    expect(openingFormat(w, null, sold("pages"))).toBe("ebook");
   });
 });
 
