@@ -3273,6 +3273,9 @@ impl LibraryStore {
             }
         }
         found.sort();
+        // Many editions may carry one weak identifier. Each is named once,
+        // so a confirmation never binds more than its listing carries.
+        found.dedup();
         Ok(found)
     }
 

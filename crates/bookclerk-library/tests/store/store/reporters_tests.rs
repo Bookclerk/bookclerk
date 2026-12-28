@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_resolve::fuzzing::reported_listings;
 use bookclerk_resolve::memory::MemoryCatalog;
-use sea_orm::{ActiveValue::Set, PaginatorTrait};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, PaginatorTrait};
 
 use super::*;
 use crate::store::library_index::{facet_key, WorkFacet, WorkPageQuery, WorkScope};
@@ -437,6 +437,70 @@ async fn a_confirmation_keeps_the_credits_of_the_librarys_other_recording() {
             ],
             "{profile:?}"
         );
+    }
+}
+
+/// Editions of unknown language may share an ISBN. A work of more of them
+/// than one statement could name is confirmed by a scan with that ISBN.
+#[tokio::test]
+async fn a_work_of_many_editions_under_one_isbn_is_confirmed() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let edition = editions::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        edition_identifiers::Entity::update_many()
+            .col_expr(
+                edition_identifiers::Column::StrongKey,
+                sea_orm::sea_query::Expr::value(None::<String>),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+        let named = edition_identifiers::Entity::find()
+            .filter(edition_identifiers::Column::Scheme.eq("isbn"))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let copies: Vec<String> = (0..340).map(|n| format!("copy-{n}")).collect();
+        for part in copies.chunks(10) {
+            let copy = part.iter().map(|id| {
+                let mut copy = edition.clone();
+                copy.id.clone_from(id);
+                editions::ActiveModel::from(copy).reset_all()
+            });
+            editions::Entity::insert_many(copy)
+                .exec_without_returning(store.db())
+                .await
+                .unwrap();
+            let names = part.iter().map(|id| {
+                let mut name = named.clone();
+                name.edition_id.clone_from(id);
+                edition_identifiers::ActiveModel::from(name).reset_all()
+            });
+            edition_identifiers::Entity::insert_many(names)
+                .exec_without_returning(store.db())
+                .await
+                .unwrap();
+        }
+        store.upsert_scanned_title(&hidden()).await.unwrap();
+        let work = works::Entity::find().one(store.db()).await.unwrap();
+        assert_eq!(work.unwrap().vouched, 1, "{profile:?}");
+        let doubtful = edition_identifiers::Entity::find()
+            .filter(edition_identifiers::Column::Vouched.eq(0))
+            .count(store.db())
+            .await
+            .unwrap();
+        assert_eq!(doubtful, 0, "{profile:?}");
     }
 }
 
