@@ -51,7 +51,8 @@ pub enum WordsError {
     /// The segment ends inside a word or its count.
     #[error("a segment of spoken words is cut off")]
     CutOff,
-    /// A word is empty, too long, no text, or not after the one before it.
+    /// A word is empty, too long, no text, holds a space or a control
+    /// character, or is not after the one before it.
     #[error("a segment of spoken words holds a malformed word")]
     Word,
     /// A count is zero or no 32-bit number.
@@ -66,30 +67,45 @@ pub struct SpokenWords {
     counts: BTreeMap<String, u32>,
 }
 
+/// Whether `c` is an accent written as a character of its own.
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36F}').contains(&c)
+}
+
 /// Whether `c` is part of a word: a letter, a digit, an accent written as
 /// a character of its own, or one of [`INSIDE_MARKS`].
 fn in_word(c: char) -> bool {
-    c.is_alphanumeric() || ('\u{300}'..='\u{36F}').contains(&c) || INSIDE_MARKS.contains(&c)
+    c.is_alphanumeric() || is_accent(c) || INSIDE_MARKS.contains(&c)
 }
 
-/// Whether `next` goes on the entry `run` ends, when `between` is all that
-/// stands between them ([`SpokenWords::add_text`]). An entry that would grow
-/// past [`MAX_WORD_BYTES`] ends instead.
-fn joins(run: &str, between: &str, next: &str) -> bool {
+/// What parts `next` from the entry `run` when it goes on that entry, and
+/// `between` is all that stands between them in the text
+/// ([`SpokenWords::add_text`]); `None` when `next` starts an entry of its
+/// own. An entry that would grow past [`MAX_WORD_BYTES`] ends instead.
+fn joined_by(run: &str, between: &str, next: &str) -> Option<char> {
     if run.len() + 1 + next.len() > MAX_WORD_BYTES {
-        return false;
+        return None;
     }
     let letter = |word: &str| {
-        let mut chars = word.chars();
+        let mut chars = word.chars().filter(|c| !is_accent(*c));
         chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
     };
-    if matches!(between, "." | ",") {
-        let digit = |c: Option<char>| c.is_some_and(char::is_numeric);
-        if digit(run.chars().next_back()) && digit(next.chars().next()) {
-            return true;
-        }
+    let digit = |c: Option<char>| c.is_some_and(char::is_numeric);
+    if digit(run.chars().next_back()) && digit(next.chars().next()) {
+        return match between {
+            "." => Some('.'),
+            "," => Some(','),
+            _ => None,
+        };
     }
-    matches!(between, "." | " " | ". ") && letter(next) && run.split('.').all(letter)
+    // A mark with space on both sides (`X & Y`) parts two letters, as it
+    // does in what a person types.
+    let stands_alone = |between: &str| {
+        let mut marks = between.split(char::is_whitespace).skip(1).peekable();
+        std::iter::from_fn(|| marks.next().filter(|_| marks.peek().is_some()))
+            .any(|mark| !mark.is_empty())
+    };
+    (letter(next) && run.split('.').all(letter) && !stands_alone(between)).then_some('.')
 }
 
 /// How many bytes `a` and `b` start with in common, at most 255.
@@ -159,9 +175,9 @@ impl SpokenWords {
     }
 
     /// Counts the words of `text`. Letters that stand alone one after
-    /// another, with a period or a space between them, are the initials of
-    /// one name and count as one word; so do digits with a period or a comma
-    /// between them.
+    /// another are the initials of one name and count as one word, unless a
+    /// mark stands alone between them (`X & Y`); so do digits with a period
+    /// or a comma between them.
     pub fn add_text(&mut self, text: &str) {
         let mut run = String::new();
         // What stands between the last word and this one.
@@ -178,8 +194,8 @@ impl SpokenWords {
             let trimmed = word.trim_end_matches(INSIDE_MARKS);
             if !trimmed.is_empty() {
                 let next = trimmed.to_lowercase();
-                if joins(&run, &between, &next) {
-                    run.push(if between == "," { ',' } else { '.' });
+                if let Some(mark) = joined_by(&run, &between, &next) {
+                    run.push(mark);
                 } else if !run.is_empty() {
                     self.add(std::mem::take(&mut run), 1);
                 }
@@ -284,7 +300,10 @@ impl SpokenWords {
             rest = after;
             let start = before.as_bytes().get(..shared).ok_or(WordsError::Word)?;
             let word = String::from_utf8([start, own].concat()).map_err(|_| WordsError::Word)?;
-            if word.is_empty() || word.len() > MAX_WORD_BYTES || word.as_str() <= before {
+            // The search index keeps a word to a line, so a space or a line
+            // break in one would be read as more than the word.
+            let parted = word.contains(|c: char| c.is_whitespace() || c.is_control());
+            if word.is_empty() || word.len() > MAX_WORD_BYTES || parted || word.as_str() <= before {
                 return Err(WordsError::Word);
             }
             read.push((word, read_count(&mut rest)?));
@@ -356,10 +375,21 @@ mod tests {
                 "or 1"
             ]
         );
-        // Neither other marks nor other words join.
+        // However they are spaced or accented.
         assert_eq!(
-            counted("X & Y - Z, a\nb end.Next v2.a"),
-            ["a 2", "b 1", "end 1", "next 1", "v2 1", "x 1", "y 1", "z 1"]
+            counted("J.  R.\u{a0} R.\nTolkien; \u{130} A or e\u{301} a, J, R/R."),
+            [
+                "e\u{301}.a.j.r.r 1",
+                "i\u{307}.a 1",
+                "j.r.r 1",
+                "or 1",
+                "tolkien 1"
+            ]
+        );
+        // Neither a mark that stands alone nor another word joins.
+        assert_eq!(
+            counted("X & Y - Z\n-- b end.Next v2.a"),
+            ["a 1", "b 1", "end 1", "next 1", "v2 1", "x 1", "y 1", "z 1"]
         );
     }
 
@@ -426,6 +456,13 @@ mod tests {
             refused(&[FORMAT, 0, 1, b'a', 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]),
             WordsError::Count
         );
+        // A line of its own in the search index, with a count nobody wrote.
+        for parted in ["a\n4294967295 b", "a b", "a\u{a0}b", "a\r", "\0"] {
+            let mut segment = vec![FORMAT, 0, u8::try_from(parted.len()).unwrap()];
+            segment.extend_from_slice(parted.as_bytes());
+            segment.push(1);
+            assert_eq!(refused(&segment), WordsError::Word, "{parted:?}");
+        }
         // An empty word, one that is no text, one that shares more than
         // the word before it has, and one out of order.
         assert_eq!(refused(&[FORMAT, 0, 0, 1]), WordsError::Word);

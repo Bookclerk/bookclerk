@@ -7,7 +7,8 @@
 //!
 //! - reading never panics, and a refused segment leaves no word behind;
 //! - an accepted one holds words of 1 to [`words::MAX_WORD_BYTES`] bytes,
-//!   each once, in byte order, each said at least once;
+//!   each once, in byte order, each said at least once, none with a space
+//!   or a control character;
 //! - its words, written again, read back the same and are no longer than
 //!   the input, unless that is so near the limit that they take a second
 //!   segment, whose first word is then spelled in full;
@@ -40,6 +41,7 @@ pub fn check(data: &[u8]) {
         for (word, count) in read.iter() {
             assert!((1..=words::MAX_WORD_BYTES).contains(&word.len()));
             assert!(before < word && count > 0);
+            assert!(!word.contains(|c: char| c.is_whitespace() || c.is_control()));
             before = word;
         }
         let segments = round_trip(&read);
@@ -85,8 +87,10 @@ pub fn check(data: &[u8]) {
             .checked_sub(1)
             .map_or("", |before| &text[entries[before].1..*start]);
         let alone = |word: &str| word.len() == 1 && word.as_bytes()[0].is_ascii_alphabetic();
-        let initials =
-            [".", " ", ". "].contains(&gap) && alone(&word) && open.split('.').all(alone);
+        // The pieces of the gap with space on both sides.
+        let pieces: Vec<&str> = gap.split(char::is_whitespace).collect();
+        let marked = (1..pieces.len().saturating_sub(1)).any(|n| !pieces[n].is_empty());
+        let initials = !marked && alone(&word) && open.split('.').all(alone);
         let digits = [".", ","].contains(&gap)
             && bytes[start - 2].is_ascii_digit()
             && bytes[*start].is_ascii_digit();

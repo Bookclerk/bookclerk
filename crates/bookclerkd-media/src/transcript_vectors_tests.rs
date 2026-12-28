@@ -901,11 +901,16 @@ async fn a_new_transcript_is_embedded_at_once() {
             &[NewVector {
                 target_id: &book,
                 vector: &bookclerk_discover::vector_to_bytes(&own),
-                text_hash: "a write that is gone",
+                text_hash: &write_id,
             }],
         )
         .await
         .expect("store");
+    index.changed().await;
+    let changed = index.current(&library, &space).await.expect("read");
+    assert_eq!(changed.heard_works(), 1);
+    assert!(!Arc::ptr_eq(&changed, &heard));
+    library.forget_copy_transcript(&book).await.expect("forget");
     index.changed().await;
     let unheard = index.current(&library, &space).await.expect("read");
     assert_eq!(unheard.heard_works(), 0);

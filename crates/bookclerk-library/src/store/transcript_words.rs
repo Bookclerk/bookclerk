@@ -8,14 +8,14 @@
 //! with an `edition_updated` event. Words whose transcript is gone are not
 //! read, and [`LibraryStore::prune_orphan_transcript_words`] removes them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bookclerk_transcript::words::SpokenWords;
 use sea_orm::sea_query::Query;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::chapters::edition_field_event;
-use super::library_model::find_chunked_paged;
+use super::library_model::{find_chunked_columns, find_chunked_paged};
 use super::transcripts::standing_writes;
 use super::{now_str, LibraryStore};
 use crate::column_read::SelectColumnExt;
@@ -168,7 +168,9 @@ impl LibraryStore {
 
     /// The words of the standing transcripts of `edition_ids`, by edition.
     /// An edition with no transcript, or whose words are not stored yet or
-    /// cannot be read, is absent.
+    /// cannot be read, is absent. So is one whose transcript is made again or
+    /// leaves while its words are read; the event of that change has the
+    /// index read the edition again.
     ///
     /// # Errors
     ///
@@ -177,7 +179,20 @@ impl LibraryStore {
         &self,
         edition_ids: &[String],
     ) -> Result<HashMap<String, SpokenWords>> {
-        let rows = find_chunked_paged::<words::Entity, _>(
+        let segments = self.word_segments(edition_ids).await?;
+        self.whole_words(edition_ids, segments).await
+    }
+
+    /// The stored segments of the standing transcripts of `edition_ids`, in
+    /// order within each transcript. Read in pages: a transcript that
+    /// leaves meanwhile may be cut short.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    #[doc(hidden)]
+    pub async fn word_segments(&self, edition_ids: &[String]) -> Result<Vec<words::Model>> {
+        find_chunked_paged::<words::Entity, _>(
             self,
             edition_ids,
             &[
@@ -191,7 +206,50 @@ impl LibraryStore {
                     .filter(words::Column::WriteId.in_subquery(standing_writes()))
             },
         )
-        .await?;
+        .await
+    }
+
+    /// The words `rows` hold ([`Self::word_segments`] of `edition_ids`),
+    /// for each transcript that still stands. Its first segment is stored
+    /// last and all of them go at once, so one that stands after the read
+    /// was read whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    #[doc(hidden)]
+    pub async fn whole_words(
+        &self,
+        edition_ids: &[String],
+        rows: Vec<words::Model>,
+    ) -> Result<HashMap<String, SpokenWords>> {
+        /// One transcript whose words are stored, decoded by column name.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Standing {
+            /// `edition_transcript_words.write_id`.
+            write_id: String,
+        }
+        if rows.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let standing: HashSet<String> = find_chunked_columns::<words::Entity, Standing, _>(
+            self,
+            edition_ids,
+            words::Column::WriteId,
+            |row| &row.write_id,
+            |part| {
+                words::Entity::find()
+                    .select_only()
+                    .column(words::Column::WriteId)
+                    .filter(words::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(words::Column::Seq.eq(0))
+                    .filter(words::Column::WriteId.in_subquery(standing_writes()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.write_id)
+        .collect();
         let mut writes: BTreeMap<_, Vec<words::Model>> = BTreeMap::new();
         for row in rows {
             writes
@@ -200,9 +258,9 @@ impl LibraryStore {
                 .push(row);
         }
         let mut found = HashMap::with_capacity(writes.len());
-        for ((edition_id, _), segments) in writes {
+        for ((edition_id, write_id), segments) in writes {
             // Not whole until its first segment is there.
-            if segments.first().is_none_or(|row| row.seq != 0) {
+            if segments.first().is_none_or(|row| row.seq != 0) || !standing.contains(&write_id) {
                 continue;
             }
             let mut spoken = SpokenWords::default();

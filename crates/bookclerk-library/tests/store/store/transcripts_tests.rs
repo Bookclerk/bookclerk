@@ -734,11 +734,19 @@ async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibrarySt
     let said = store.transcript_vectors_in(&space).await.unwrap();
     assert_eq!(said.len(), 1, "{on}");
     assert_eq!(said[0].0, work, "{on}");
-    let (count, newest) = store.transcript_vector_coverage(&space).await.unwrap();
-    assert!(count == 1 && newest.is_some(), "{on}");
+    let (count, stored) = store.transcript_vector_coverage(&space).await.unwrap();
+    assert_eq!(count, 1, "{on}");
     assert_eq!(
         store.transcript_vector_coverage(&next).await.unwrap(),
-        (0, None),
+        (0, stored),
+        "{on}"
+    );
+    // A vector that takes the place of another is told by its own count,
+    // since the clock of the node that wrote it may be behind.
+    embed(&store, &space, emma).await;
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (1, stored + 1),
         "{on}"
     );
 
@@ -750,6 +758,11 @@ async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibrarySt
             .await
             .unwrap()
             .is_empty(),
+        "{on}"
+    );
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (0, stored + 1),
         "{on}"
     );
     assert_eq!(

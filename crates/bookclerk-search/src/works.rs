@@ -1104,10 +1104,78 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_as_rare_as_the_books_that_hold_it_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        // 32 words that ten books describe and ten others say, and one that
+        // eleven describe: more than either ten, fewer than the twenty.
+        let common: Vec<String> = (b'a'..=b'z')
+            .chain(b'a'..=b'f')
+            .enumerate()
+            .map(|(n, letter)| {
+                format!(
+                    "{0}{0}{1}k",
+                    char::from(letter),
+                    if n < 26 { "o" } else { "u" }
+                )
+            })
+            .collect();
+        let common = common.join(" ");
+        let mut works: Vec<_> = (0..11)
+            .map(|n| described(&format!("Rare {n}"), "A. Writer", "zyzzyva"))
+            .collect();
+        for n in 0..10 {
+            works.push(described(&format!("Told {n}"), "B. Writer", &common));
+            works.push(heard(
+                described(&format!("Said {n}"), "B. Writer", ""),
+                &common,
+            ));
+        }
+        index.replace_with(&works).unwrap();
+        let read = |asked: &str| index.ranking(&SearchText::parse(asked)).unwrap().in_text;
+        assert_eq!(read(&common).len(), 20);
+        let found = read(&format!("{common} zyzzyva"));
+        assert!(found.iter().any(|found| found.work_id == "rare 0"));
+
+        // Copies of a book not merged away yet count alike for a word in one
+        // place and for one in both.
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let both = heard(
+            described("Both", "A. Writer", "harpooner lantern"),
+            "harpooner",
+        );
+        let other = described("Other", "B. Writer", "garden");
+        index.replace_with(&[both.clone(), other]).unwrap();
+        let mut writer: IndexWriter = index
+            .index
+            .writer_with_num_threads(1, REFRESH_WRITER_HEAP)
+            .unwrap();
+        writer.set_merge_policy(Box::new(tantivy::indexer::NoMergePolicy));
+        for _ in 0..3 {
+            writer.delete_term(Term::from_field_text(index.work_id, "both"));
+            index.add(&mut writer, &both).unwrap();
+            writer.commit().unwrap();
+        }
+        drop(writer);
+        let share = |asked: &str| {
+            index
+                .ranking(&SearchText::parse(asked))
+                .unwrap()
+                .in_text
+                .iter()
+                .find(|found| found.work_id == "both")
+                .map_or(0.0, |found| found.score)
+        };
+        let (one, two) = (share("lantern garden"), share("harpooner garden"));
+        assert!(one > 0.0 && (one - two).abs() < 1e-6, "{one} {two}");
+    }
+
+    #[test]
     fn initials_and_numbers_said_in_a_book_are_found_as_they_are_typed() {
         let dir = tempfile::tempdir().unwrap();
         let index = WorkSearchIndex::open(dir.path()).unwrap();
-        let said = "He read J. R. R. Tolkien to the U.S. Navy for 2,000 days, or 3.5 years.";
+        let said = "He read J.  R. R. Tolkien to the U.S. Navy for 2,000 days, or 3.5 years.";
         index
             .replace_with(&[
                 heard(described("Told", "A. Reader", ""), said),
@@ -1121,6 +1189,7 @@ mod tests {
             "2,000 days",
             "2000 days",
             "3.5 years",
+            "J.  R. R. Tolkien",
         ] {
             let found = index.ranking(&SearchText::parse(asked)).unwrap().in_text;
             assert_eq!(found.len(), 2, "{asked}");

@@ -175,6 +175,15 @@ async fn the_words_follow_their_transcript_on(store: LibraryStore, on: &str) {
     assert_eq!(stored(&store, persuasion).await, None, "{on}");
     assert_eq!(uncounted(&store).await, vec![persuasion.clone()], "{on}");
     assert_eq!(announced(&store, emma).await, 1, "{on}");
+    // The first page of segments of a transcript that leaves before the
+    // next one is read.
+    let ids = [emma.clone()];
+    let mut read = store.word_segments(&ids).await.unwrap();
+    read.truncate(1);
+    assert_eq!(
+        store.whole_words(&ids, read.clone()).await.unwrap().len(),
+        1
+    );
     assert_eq!(store.prune_orphan_transcript_words().await.unwrap(), 0);
 
     // Words that lack their first segment, or that nobody wrote, are not
@@ -197,8 +206,12 @@ async fn the_words_follow_their_transcript_on(store: LibraryStore, on: &str) {
     assert_eq!(stored(&store, emma).await, None, "{on}");
 
     // A transcript made again: the words of the one before are not read,
-    // and cannot be stored any more.
+    // not even those a reader had begun with, and cannot be stored any more.
     let second = transcribe(&store, emma, "Emma").await;
+    assert!(
+        store.whole_words(&ids, read).await.unwrap().is_empty(),
+        "{on}"
+    );
     assert_eq!(stored(&store, emma).await, None, "{on}");
     assert_eq!(uncounted(&store).await, both, "{on}");
     assert!(!store

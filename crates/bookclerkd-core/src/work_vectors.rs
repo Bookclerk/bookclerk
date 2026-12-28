@@ -11,7 +11,8 @@
 //! works' recordings; nothing else here does.
 //!
 //! The matrix is rebuilt from the table when the space's row count or its
-//! newest write changed ([`WorkVectors::current`] looks at most every
+//! newest write changed, or a transcript came or went
+//! ([`WorkVectors::current`] looks at most every
 //! `REVALIDATE_EVERY`; the `discover_embed` job of this node asks for a
 //! look at once when it ends). The Library's search and "more like this" in
 //! `crate::library_works` read it. See `docs/internals/discovery.md`,
@@ -538,8 +539,9 @@ struct Stamp {
     works: u64,
     /// When the newest of them was written.
     newest: Option<DateTime<Utc>>,
-    /// Transcript vectors the space held and when the newest was written.
-    transcripts: (u64, Option<DateTime<Utc>>),
+    /// Transcript vectors the space held and how many had been stored
+    /// ([`LibraryStore::transcript_vector_coverage`]).
+    transcripts: (u64, i64),
 }
 
 /// The matrix in memory and when the table was last looked at.

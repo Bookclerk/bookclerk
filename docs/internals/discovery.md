@@ -1542,6 +1542,11 @@ reads and moves the same rows.
 | `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
 | `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
 
+The same table holds `*transcripts`, which moves when the vector of a book's
+transcript is stored or made again. No taste reads those vectors. It tells the
+[Library's search](library-search.md) on every node to read them again,
+whatever the clock of the node that wrote them says.
+
 A builder reads the five before it reads anything else, so whatever it
 then reads is at least that new. The generation records the five it was
 activated at (`input_fence`), and a ranking takes a stored taste as

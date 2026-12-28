@@ -9,10 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use tantivy::collector::Count;
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, FuzzyTermQuery,
-    Occur, PhraseQuery, Query, TermQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EnableScoring,
+    FuzzyTermQuery, Occur, PhraseQuery, Query, TermQuery,
 };
 use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{Searcher, Term};
@@ -236,50 +235,44 @@ impl<'a> Matcher<'a> {
             let in_spoken = self.count(self.fields.spoken, &stem)?;
             weighed.push((in_text.max(in_spoken), stem, in_text, in_spoken));
         }
-        // Rarest first; equally rare ones in the order of their letters.
         weighed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        weighed.truncate(MAX_TEXT_WORDS);
+        // Rarest first; equally rare ones in the order of their letters.
+        // A name a book's text gives is as rare as the books that hold it,
+        // whichever way. Those are at least as many as either place has, so
+        // the counting ends at the first stem that cannot be rare enough.
+        let mut rarest: Vec<(u64, String, u64, u64)> = Vec::with_capacity(MAX_TEXT_WORDS + 1);
+        for (least, stem, in_text, in_spoken) in weighed {
+            if rarest.len() == MAX_TEXT_WORDS && rarest.last().is_some_and(|last| last.0 < least) {
+                break;
+            }
+            let holding = if in_text > 0 && in_spoken > 0 {
+                self.in_either(&stem)?
+            } else {
+                least
+            };
+            let place = rarest.partition_point(|kept| (kept.0, &kept.1) < (holding, &stem));
+            rarest.insert(place, (holding, stem, in_text, in_spoken));
+            rarest.truncate(MAX_TEXT_WORDS);
+        }
         let mut most = 0.0;
-        let mut held: Vec<BoxQuery> = Vec::with_capacity(weighed.len());
-        for (_, stem, in_text, in_spoken) in weighed {
-            let places = [
+        let mut held: Vec<BoxQuery> = Vec::with_capacity(rarest.len());
+        for (holding, stem, in_text, in_spoken) in rarest {
+            let rarity = self.bm25_rarity(holding);
+            most += rarity * BM25_MOST;
+            // The index scores a term by its rarity in its own field.
+            let mut ways: Vec<BoxQuery> = [
                 (self.fields.text, in_text, 1.0),
                 (self.fields.spoken, in_spoken, SPOKEN_WORTH),
             ]
             .into_iter()
-            .filter(|(_, holding, _)| *holding > 0)
-            .map(|(field, holding, worth)| {
+            .filter(|(_, own, _)| *own > 0)
+            .map(|(field, own, worth)| {
                 let term = Term::from_field_text(field, &stem);
                 let query = TermQuery::new(term, IndexRecordOption::WithFreqs);
-                (query, holding, worth)
-            });
-            let places: Vec<_> = places.collect();
-            let holding = match places.as_slice() {
-                [] => 0,
-                [(_, holding, _)] => *holding,
-                // How many books say it anywhere: a name a book's text
-                // gives is as rare as the books that hold it, whichever way.
-                _ => {
-                    let either = places
-                        .iter()
-                        .map(|(query, ..)| Box::new(query.clone()) as BoxQuery)
-                        .collect();
-                    self.searcher
-                        .search(&BooleanQuery::union(either), &Count)
-                        .map_err(index_error)
-                        .and_then(|n| u64::try_from(n).map_err(index_error))?
-                }
-            };
-            let rarity = self.bm25_rarity(holding);
-            most += rarity * BM25_MOST;
-            // The index scores a term by its rarity in its own field.
-            let mut ways: Vec<BoxQuery> = places
-                .into_iter()
-                .map(|(query, own, worth)| {
-                    let scale = worth * rarity / self.bm25_rarity(own);
-                    Box::new(BoostQuery::new(Box::new(query), scale)) as BoxQuery
-                })
-                .collect();
+                let scale = worth * rarity / self.bm25_rarity(own);
+                Box::new(BoostQuery::new(Box::new(query), scale)) as BoxQuery
+            })
+            .collect();
             if ways.len() > 1 {
                 held.push(Box::new(DisjunctionMaxQuery::new(ways)));
             } else {
@@ -293,6 +286,31 @@ impl<'a> Matcher<'a> {
             Box::new(BooleanQuery::union(held)),
             most.max(f32::MIN_POSITIVE).recip(),
         ))))
+    }
+
+    /// How many documents hold `stem` in their text, their recordings or
+    /// both. Counted as the index counts one field's: documents deleted but
+    /// not merged away yet are in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    fn in_either(&self, stem: &str) -> Result<u64> {
+        let places = [self.fields.text, self.fields.spoken]
+            .map(|field| {
+                let term = Term::from_field_text(field, stem);
+                Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as BoxQuery
+            })
+            .into();
+        let weight = BooleanQuery::union(places)
+            .weight(EnableScoring::disabled_from_searcher(self.searcher))
+            .map_err(index_error)?;
+        let mut holding = 0;
+        for segment in self.searcher.segment_readers() {
+            let mut documents = weight.scorer(segment, 1.0).map_err(index_error)?;
+            holding += u64::from(documents.count_including_deleted());
+        }
+        Ok(holding)
     }
 
     /// The inverse document frequency BM25 gives a term `holding` documents
