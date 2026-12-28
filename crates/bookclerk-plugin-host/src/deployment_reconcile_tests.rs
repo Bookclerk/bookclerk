@@ -1462,31 +1462,7 @@ fn stage_audible_tree(files: &Path) -> PathBuf {
     install
 }
 
-/// Dates back every file under `dir` that changed in the last seconds, so a
-/// tree a test has just staged counts as settled and its describe answer is
-/// kept. Older files, such as a linked build output, are left alone.
-fn date_back(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-    for entry in entries.map(Result::unwrap) {
-        let meta = entry.metadata().unwrap();
-        if meta.is_dir() {
-            date_back(&entry.path());
-        } else if meta.is_file() && meta.modified().unwrap() > past {
-            std::fs::File::options()
-                .append(true)
-                .open(entry.path())
-                .unwrap()
-                .set_modified(past)
-                .unwrap();
-        }
-    }
-}
-
 fn live_runtime(store: &LibraryStore, config: &Config) -> LiveDeploymentRuntime {
-    date_back(&config.paths().files_dir.join("plugins"));
     LiveDeploymentRuntime::new(
         Arc::new(tokio::sync::RwLock::new(config.clone())),
         Arc::new(tokio::sync::RwLock::new(store.clone())),

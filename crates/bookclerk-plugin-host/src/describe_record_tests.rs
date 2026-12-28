@@ -1,5 +1,7 @@
 //! Tests for [`DescribeRecord`](super::DescribeRecord).
 
+use std::path::Path;
+
 use super::*;
 
 /// A record at `path` with the stamp `stamp`.
@@ -7,7 +9,6 @@ fn record(dir: &Path, stamp: &str) -> DescribeRecord {
     DescribeRecord {
         path: dir.join(RECORD_DIR).join("one.json"),
         stamp: stamp.to_string(),
-        settled: true,
     }
 }
 
@@ -20,10 +21,28 @@ fn describe(name: &str) -> PluginDescribe {
     }
 }
 
-/// The stamp part of the install at `root`.
+/// A minimal `plugin.toml`.
+const MANIFEST: &str = r#"
+api_version = 3
+id = "shop"
+runtime = "native"
+command = "./shop"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+"#;
+
+/// [`MANIFEST`], parsed.
+fn manifest() -> crate::PluginManifest {
+    crate::PluginManifest::parse(MANIFEST).unwrap()
+}
+
+/// The stamp part of the install at `root`, as discovery finds it now.
 fn install(root: &Path) -> String {
+    let plugin = DiscoveredPlugin::new(manifest(), root.into(), root.join("dist/main.js"));
     let mut hasher = Sha256::new();
-    hash_install(&mut hasher, root).unwrap().unwrap();
+    hash_install(&mut hasher, &plugin).unwrap();
     hex::encode(hasher.finalize())
 }
 
@@ -63,66 +82,39 @@ async fn a_damaged_record_is_a_miss_and_is_replaced() {
     assert_eq!(kept.read().await, Some(describe("Shop")));
 }
 
-#[tokio::test]
-async fn an_install_changed_this_second_is_not_recorded() {
-    let now = UNIX_EPOCH + std::time::Duration::from_millis(90_500);
-    assert!(settled(89, now));
-    assert!(!settled(90, now), "a rebuild could still look the same");
-    assert!(!settled(91, now));
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut fresh = record(dir.path(), "a");
-    fresh.settled = false;
-    fresh.keep(&describe("Shop")).await;
-    assert_eq!(fresh.read().await, None);
-}
-
+/// A build that keeps every path, size and time is still told apart from
+/// the one it replaced in the same folder.
 #[test]
-fn the_stamp_tells_two_folders_apart() {
+fn the_stamp_follows_what_the_files_hold() {
     let dir = tempfile::tempdir().unwrap();
-    let stamp_of = |digest: &str| {
-        let root = dir.path().join(digest);
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("plugin.toml"), "id = \"shop\"").unwrap();
+    let root = dir.path();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, text).unwrap();
         std::fs::File::options()
-            .write(true)
-            .open(root.join("plugin.toml"))
+            .append(true)
+            .open(path)
             .unwrap()
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
             .unwrap();
-        install(&root)
     };
-    assert_ne!(stamp_of("aa"), stamp_of("bb"));
-}
-
-#[test]
-fn the_stamp_follows_every_file_of_the_install() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::write(root.join("plugin.toml"), "id = \"shop\"").unwrap();
+    write("plugin.toml", "id = \"shop\"");
     std::fs::create_dir(root.join("dist")).unwrap();
-    std::fs::write(root.join("dist/main.js"), "one").unwrap();
+    write("dist/main.js", "one");
     let first = install(root);
     assert_eq!(first, install(root));
 
-    // The same length, so only the manifest's text differs.
-    std::fs::write(root.join("plugin.toml"), "id = \"ship\"").unwrap();
-    let renamed = install(root);
-    assert_ne!(first, renamed);
-
-    std::fs::write(root.join("dist/main.js"), "longer").unwrap();
+    write("dist/main.js", "two");
     let rebuilt = install(root);
-    assert_ne!(renamed, rebuilt);
+    assert_ne!(first, rebuilt);
 
-    std::fs::write(root.join("dist/extra.js"), "").unwrap();
-    let grown = install(root);
-    assert_ne!(rebuilt, grown);
+    write("dist/extra.js", "");
+    assert_ne!(rebuilt, install(root));
+}
 
-    std::fs::File::options()
-        .write(true)
-        .open(root.join("dist/main.js"))
-        .unwrap()
-        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
-        .unwrap();
-    assert_ne!(grown, install(root));
+#[test]
+fn an_install_that_was_not_hashed_is_not_stamped() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = DiscoveredPlugin::for_test(manifest(), dir.path().into(), dir.path().into());
+    assert_eq!(hash_install(&mut Sha256::new(), &plugin), None);
 }
