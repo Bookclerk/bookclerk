@@ -7,7 +7,7 @@
 //! of it on the same ordering key. The methods here do the same work per
 //! batch, so a backlog costs a few requests however long it is.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sea_orm::FromQueryResult;
 
@@ -72,25 +72,32 @@ impl FifoBarriers {
         candidates: &[event_deliveries::Model],
         only: Option<Condition>,
     ) -> Result<Self> {
-        let keys: HashSet<&str> = candidates
-            .iter()
-            .map(|row| row.ordering_key.as_str())
-            .filter(|key| !key.is_empty())
-            .collect();
-        if keys.is_empty() {
+        // Only the pairs that occur: every subscriber with every key could be
+        // many times as many rows as the page has.
+        let mut keys_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for row in candidates.iter().filter(|row| !row.ordering_key.is_empty()) {
+            keys_of
+                .entry(&row.plugin_id)
+                .or_default()
+                .insert(&row.ordering_key);
+        }
+        if keys_of.is_empty() {
             return Ok(Self::default());
         }
-        let plugins: HashSet<&str> = candidates
-            .iter()
-            .map(|row| row.plugin_id.as_str())
-            .collect();
+        let mut lanes = Condition::any();
+        for (plugin, keys) in keys_of {
+            lanes = lanes.add(
+                Condition::all()
+                    .add(event_deliveries::Column::PluginId.eq(plugin))
+                    .add(event_deliveries::Column::OrderingKey.is_in(keys)),
+            );
+        }
         let mut query = event_deliveries::Entity::find()
             .select_only()
             .column(event_deliveries::Column::PluginId)
             .column(event_deliveries::Column::OrderingKey)
             .column_as(event_deliveries::Column::CreatedAt.min(), "oldest")
-            .filter(event_deliveries::Column::PluginId.is_in(plugins))
-            .filter(event_deliveries::Column::OrderingKey.is_in(keys))
+            .filter(lanes)
             .filter(event_deliveries::Column::State.is_in([STATE_PENDING, STATE_RUNNING]));
         if let Some(only) = only {
             query = query.filter(only);

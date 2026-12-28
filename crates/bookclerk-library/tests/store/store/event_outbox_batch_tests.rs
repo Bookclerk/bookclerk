@@ -366,6 +366,58 @@ async fn a_backlog_costs_a_few_requests() {
     assert!(batches <= 5, "{batches} batches");
 }
 
+/// A claim page that names many subscribers and many lanes looks up only the
+/// lanes it names, not every lane of every subscriber.
+#[tokio::test]
+async fn a_claim_across_many_subscribers_reads_only_its_own_lanes() {
+    const EACH: usize = 32;
+    let subscribers: Vec<String> = (0..EACH).map(|n| format!("host:sub-{n}")).collect();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let library = library(profile).await;
+        let store = library.store();
+        // The first page: each lane once for two of the subscribers. Behind
+        // it, every lane again for all of them.
+        for round in ["first", "behind"] {
+            for lane in 0..EACH {
+                let dedup = format!("{round}-{lane}");
+                publish(store, "edition_updated", &format!("lane-{lane}"), &dedup).await;
+            }
+            let (events, _) = store.undispatched_events(64).await.unwrap();
+            assert_eq!(events.len(), EACH, "{name}");
+            let events: Vec<_> = events
+                .into_iter()
+                .enumerate()
+                .map(|(lane, pending)| {
+                    let subs = subscribers.iter().enumerate().filter(|(n, _)| {
+                        round == "behind" || *n == lane || *n == (lane + 1) % EACH
+                    });
+                    let subs = subs.map(|(_, id)| EventSubscriber::plugin(id)).collect();
+                    (pending, subs)
+                })
+                .collect();
+            store.dispatch_events(&events).await.unwrap();
+        }
+        let before = library.read_tally();
+        let claimed = store
+            .lease_next_event_delivery(
+                "wide",
+                60,
+                &uuid::Uuid::new_v4().to_string(),
+                &subscribers,
+                8,
+                "",
+            )
+            .await
+            .unwrap()
+            .expect("a ready delivery");
+        assert_eq!(claimed.ordering_key, "lane-0", "{name}");
+        // The page, one row for each of its lanes, and the claim itself.
+        let rows = library.read_tally().since(&before).rows;
+        assert!(rows <= 160, "{name}: {rows} rows for a page of 64");
+    }
+}
+
 /// The batch statements on PostgreSQL: dispatched once, leased in order,
 /// acked together and settled by one wake pass.
 #[tokio::test]
