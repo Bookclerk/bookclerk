@@ -55,10 +55,8 @@ filter: a work the library has in two formats is in both tabs and once in
 are no tabs while there is only one. The tab is part of the page's address.
 
 A card marks the formats of its work with the tabs' own icons, shaded for a
-held one and outlined for one that exists but is not held. The marks show only
-where they say what the tab doesn't: on a work in several formats and, in
-**All**, on one that isn't listened to. A library of one format looks as it
-did before formats.
+held one and outlined for one that exists but is not held. A library of one
+format has neither tabs nor, on a work of that format alone, marks.
 
 ### 4. A book page has versions, and versions have editions
 

@@ -48,7 +48,7 @@ or **Dark** in the same menu; your choice follows you to your other devices.
 
 ### Pick a format
 
-When the library has titles in more than one format, a row of tabs under the
+When the library has titles in more than one format, a row of tabs beside the
 name sorts them: **All**, then **Audiobooks**, **Podcasts**, **eBooks**,
 **Comics** and **Print**, for the formats it has. Dramatized recordings are
 among the audiobooks. A book the library has both as an audiobook and as an
@@ -57,10 +57,9 @@ eBook is in both tabs, and once in **All**.
 A tab narrows everything on the page: the shelves, the search, the count, and
 the series and people you can browse. The page's address keeps it.
 
-A book that comes in more than one format has small icons under it, the same
+Small icons under each title show the formats the book comes in, the same
 icons as on the tabs. A shaded icon is a format the library has; an outlined
-one exists but isn't here. In **All**, an eBook, a comic or a print book has
-its icon too.
+one exists but isn't here.
 
 ### Choose how it looks
 
@@ -81,8 +80,8 @@ Bookclerk remembers your choice on every device you sign in on.
 the format you picked, by each of those; a tile opens its
 [page](discover.md#series-author-and-narrator-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
-have only **Shows** and **Hosts**. With format tabs, these are at the end of the
-same row, or on a phone in one menu beside **Filters**.
+have only **Shows** and **Hosts**. When the page has format tabs, these are one
+menu beside **Filters**.
 
 ### Find a book
 

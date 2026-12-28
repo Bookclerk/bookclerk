@@ -57,7 +57,7 @@ export function FormatTabs({
           aria-pressed={format === tab}
           onClick={() => onFormat(tab)}
           className={cn(
-            "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 border-b-3 px-0.5 pt-1.5 pb-1 text-xs transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal sm:min-h-11 sm:flex-none sm:flex-row sm:gap-2 sm:px-3.5 sm:py-2 sm:text-base",
+            "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 border-b-3 px-0.5 pt-1.5 pb-1 text-xs transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal sm:min-h-11 sm:flex-none sm:flex-row sm:gap-2 sm:px-3 sm:py-2 sm:text-base",
             format === tab
               ? "border-teal font-semibold text-ink"
               : "border-transparent text-ink/70 hover:text-ink",
@@ -98,7 +98,7 @@ export function FormatMarks({
           key={format}
           className={cn(
             "grid h-5.5 w-6 place-items-center rounded border",
-            held ? "border-transparent bg-ink/10 text-ink" : "border-ink/25 text-ink/65",
+            held ? "border-transparent bg-ink/8 text-ink/75" : "border-ink/20 text-ink/60",
           )}
         >
           <FormatIcon format={format} className="h-3.5 w-3.5" />

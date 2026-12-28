@@ -93,11 +93,11 @@ export function WorkTile({
           </button>
         ) : null}
       </div>
-      <h3 className="mt-2 truncate font-semibold leading-snug text-ink">
+      <h3 className="mt-2 font-semibold leading-snug text-ink">
         <button
           type="button"
           tabIndex={-1}
-          className="max-w-full truncate text-left hover:underline"
+          className="line-clamp-2 max-w-full break-words text-left hover:underline"
           onClick={() => onOpen(work)}
           title={work.title}
         >

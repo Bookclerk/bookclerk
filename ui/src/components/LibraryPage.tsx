@@ -65,14 +65,7 @@ import {
   type WindowBooks,
   type WindowEntryView,
 } from "@/lib/join";
-import {
-  browseChoices,
-  formatTab,
-  formatTabs,
-  isAudioFormat,
-  needsMarks,
-  titlesNoun,
-} from "@/lib/formats";
+import { browseChoices, formatTab, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
 import {
   comparePageEnds,
   mergeLibraryList,
@@ -897,7 +890,8 @@ export function LibraryPage({
     onPlay: canPlay ? (work: WorkSummary) => void onPlayWork(work) : undefined,
     onAcquire: acquires ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
-  const marked = (work: WorkSummary) => needsMarks(work, format);
+  // With one format in the library, and one for the book, a mark says nothing.
+  const marked = (work: WorkSummary) => formats.length > 0 || work.formats.length > 1;
   // Nor does the recording's length.
   const shown = (work: WorkSummary) => (isRead ? { ...work, length_minutes: null } : work);
   const tile = (work: WorkSummary) => (
@@ -976,7 +970,7 @@ export function LibraryPage({
           {browse !== "titles" ? (
             <>
               {formats.length > 0 ? (
-                <div className="md:hidden">
+                <div>
                   <BrowseSelect format={format} browse={browse} onBrowse={setBrowse} />
                 </div>
               ) : null}

@@ -58,40 +58,35 @@ const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
 ];
 
 /**
- * What a tab lists: its titles, or the series and people of them.
+ * What a library of one format lists: its titles, or the series and people
+ * of them. Beside the tabs of several, {@link BrowseSelect} has them.
  *
- * @param props - The tab's format (`null` for every one), the list shown,
- *   what picks another, and classes for the row and for each choice: the
- *   one chosen and the others.
+ * @param props - The list shown and what picks another.
  */
-export function BrowseTabs({
-  format,
+function BrowseTabs({
   browse,
   onBrowse,
-  className,
-  chosenClass,
-  otherClass,
 }: {
-  format: WorkFormat | null;
   browse: BrowseMode;
   onBrowse: (mode: BrowseMode) => void;
-  className: string;
-  chosenClass: string;
-  otherClass: string;
 }) {
   return (
-    <div role="group" aria-label="Show" className={className}>
-      {browseChoices(format).map((choice) => (
+    <div
+      role="group"
+      aria-label="Show"
+      className="order-last -mx-1 flex w-full overflow-x-auto border-b border-ink/10 lg:order-none lg:mx-0 lg:w-auto lg:border-0"
+    >
+      {browseChoices(null).map((choice) => (
         <button
           key={choice.value}
           type="button"
           aria-pressed={browse === choice.value}
           onClick={() => onBrowse(choice.value)}
           className={cn(
-            "shrink-0 px-3 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
+            "shrink-0 border-b-2 px-3 py-2 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
             browse === choice.value
-              ? `font-semibold text-ink ${chosenClass}`
-              : `text-ink/70 hover:text-ink ${otherClass}`,
+              ? "border-teal font-semibold text-ink"
+              : "border-transparent text-ink/70 hover:text-ink",
           )}
         >
           {choice.label}
@@ -106,8 +101,7 @@ const selectClass =
   "rounded-md border border-ink/15 bg-card-strong px-2 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
 /**
- * As {@link BrowseTabs}, as the menu of a phone whose row of tabs has the
- * formats.
+ * What a format's tab lists, as a menu: the row of tabs has the formats.
  *
  * @param props - The tab's format (`null` for every one), the list shown,
  *   and what picks another.
@@ -125,7 +119,7 @@ export function BrowseSelect({
     <select
       value={browse}
       onChange={(e) => onBrowse(e.target.value as BrowseMode)}
-      className={cn(selectClass, "min-h-10 shrink-0 md:hidden")}
+      className={cn(selectClass, "min-h-10 shrink-0")}
       aria-label="Show"
     >
       {browseChoices(format).map((choice) => (
@@ -180,9 +174,10 @@ export function SortSelect({
 
 /**
  * The Library's name, its tabs, what can be done to the whole library, and
- * the layout switch. The formats have a row of tabs when there are several,
- * with what a tab lists at its end; a phone has that in a menu
- * ({@link BrowseSelect}). A phone shows the buttons' icons alone.
+ * the layout switch. The tabs are the formats when there are several, else
+ * the lists of the only one. They stand beside the name where there is room,
+ * for which several formats leave the layouts their icons alone; else under
+ * it. A phone shows the icons of every button alone.
  *
  * @param props - The formats with a tab and the one chosen (`null` for
  *   all), the list and layout shown with what changes them, and the
@@ -221,20 +216,18 @@ export function LibraryHeading({
   onRefresh: () => void;
 }) {
   const acquireLabel = pending > 0 ? `Acquire ${pending} pending` : "Acquire pending";
-  const tabs = { format, browse, onBrowse };
-  const heading = (
+  return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
       <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl short:text-xl">
         Library
       </h1>
       {formats.length === 0 ? (
-        <BrowseTabs
-          {...tabs}
-          className="order-last -mx-1 flex w-full overflow-x-auto border-b border-ink/10 lg:order-none lg:mx-0 lg:w-auto lg:border-0"
-          chosenClass="border-b-2 border-teal py-2"
-          otherClass="border-b-2 border-transparent py-2"
-        />
-      ) : null}
+        <BrowseTabs browse={browse} onBrowse={onBrowse} />
+      ) : (
+        <div className="order-last -mx-3 w-[calc(100%+1.5rem)] border-b border-ink/10 px-1 sm:mx-0 sm:w-full sm:px-0 xl:order-none xl:w-auto xl:border-0">
+          <FormatTabs formats={formats} format={format} onFormat={onFormat} />
+        </div>
+      )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {canScan ? (
           <>
@@ -252,25 +245,15 @@ export function LibraryHeading({
           <HeadingAction icon={RefreshCw} label="Refresh" disabled={busy} onClick={onRefresh} />
         )}
         {browse === "titles" ? (
-          <LayoutSwitch options={LAYOUTS} layout={layout} onLayout={onLayout} />
+          <LayoutSwitch
+            options={LAYOUTS}
+            layout={layout}
+            onLayout={onLayout}
+            compact={formats.length > 0}
+          />
         ) : null}
       </div>
     </div>
-  );
-  if (formats.length === 0) return heading;
-  return (
-    <>
-      {heading}
-      <div className="-mx-3 flex flex-wrap items-center justify-between gap-x-6 border-b border-ink/10 px-1 sm:mx-0 sm:px-0">
-        <FormatTabs formats={formats} format={format} onFormat={onFormat} />
-        <BrowseTabs
-          {...tabs}
-          className="hidden gap-1 py-1.5 text-sm md:flex"
-          chosenClass="rounded-full bg-ink/10 py-1"
-          otherClass="rounded-full py-1"
-        />
-      </div>
-    </>
   );
 }
 
@@ -309,7 +292,7 @@ function HeadingAction({
 export type LibraryToolbarProps = {
   /** The format of the tab; `null` for every one. */
   format: WorkFormat | null;
-  /** Whether the formats have tabs, which take a phone's room for others. */
+  /** Whether the formats have the tabs, so what one lists is a menu here. */
   tabbed: boolean;
   /** Lists the series or people instead of the titles. */
   onBrowse: (mode: BrowseMode) => void;
@@ -348,8 +331,8 @@ export type LibraryToolbarProps = {
 /**
  * The row over the Library's books: search, filters, order, the quick
  * progress choices, the count, and how large covers are. Under the tabs of
- * several formats a phone has what the tab lists, the filters and the count
- * here, and finds the order and the progress among the filters.
+ * several formats it also has the menu of what the tab lists, and a phone
+ * finds the order and the progress among the filters.
  *
  * @param props - What it shows and changes.
  */
@@ -375,7 +358,12 @@ export function LibraryToolbar({
 }: LibraryToolbarProps) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <div className="flex w-full gap-2 md:w-auto md:min-w-[26rem] md:flex-1 xl:max-w-md">
+      <div
+        className={cn(
+          "flex w-full gap-2 md:w-auto md:flex-1 xl:max-w-md",
+          tabbed ? "md:min-w-[18rem]" : "md:min-w-[26rem]",
+        )}
+      >
         <div className="relative min-w-0 flex-1">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/70"
