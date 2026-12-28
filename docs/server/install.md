@@ -32,7 +32,7 @@ has a provenance attestation that says which commit it was built from.
    was downloaded with, since the list goes by it:
 
    ```sh
-   grep -F "  <file>" SHA256SUMS | sha256sum --check
+   grep '  <file>$' SHA256SUMS | sha256sum --check
    ```
 
    It must print the file's name and `OK`. On macOS, put `shasum -a 256` in
