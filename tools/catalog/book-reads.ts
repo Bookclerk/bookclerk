@@ -15,6 +15,7 @@ import {
   rowCode,
   type Identifier,
 } from "./identifiers.ts";
+import { lookupIdentifiers } from "./claim-files.ts";
 import { formatId, parseId, type CatalogId } from "./ids.ts";
 import { MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameFile } from "./name-files.ts";
@@ -28,7 +29,6 @@ import {
 } from "./records.ts";
 import {
   lookupNames,
-  lookupPrefixes,
   readRecord,
   type BlockReader,
   type FooterCache,
@@ -100,6 +100,8 @@ export interface BookFiles {
   readonly manifest: Manifest;
   /** Other sources' record files (storage.ts lookupRecords). */
   readonly layers: readonly (readonly NameFile[])[];
+  /** The contributed identifier index files (claim-files.ts); none when omitted. */
+  readonly contributed?: readonly NameFile[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -301,9 +303,10 @@ async function worksOf(identifier: Identifier, files: BookFiles): Promise<Catalo
   const key = await indexKey(identifier);
   const kind = levelOf(identifier);
   const code = rowCode(identifier);
-  const rows = await lookupPrefixes(
+  const rows = await lookupIdentifiers(
     [keyPrefix(key)],
     files.manifest,
+    files.contributed ?? [],
     files.readBlock,
     files.footers,
   );

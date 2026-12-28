@@ -2983,6 +2983,8 @@ export interface PluginGrant {
   hostEnvReason?: string;
   /** The plugin's `[capabilities.host_files]` reason, from `plugin.toml`. */
   hostFilesReason?: string;
+  /** The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`. */
+  mediaHostsReason?: string;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]>;
   /**
@@ -4044,6 +4046,8 @@ export interface RemoteGrantView {
   hostEnvReason?: string | null;
   /** The plugin's `[capabilities.host_files]` reason. */
   hostFilesReason?: string | null;
+  /** The plugin's `[capabilities.media_hosts]` reason. */
+  mediaHostsReason?: string | null;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]> | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */

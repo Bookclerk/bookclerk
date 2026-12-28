@@ -1,20 +1,29 @@
 // The `catalog` plugin's contributions against this Worker
-// (docs/adr/global-catalog.md#fingerprint-intake).
+// (docs/adr/global-catalog.md#fingerprint-intake and #edition-claims).
 //
-// The plugin signs, offers and uploads with code of its own, so this test
-// runs its hourly run against the Worker's real routes and database.
+// The plugin signs, offers, uploads and states with code of its own, so this
+// test runs its hourly runs against the Worker's real routes and database,
+// and reads what it states of mutated listings with the Worker's parser.
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "vitest";
 
 import {
+  CLAIM_LIMITS,
+  LABEL_SOURCES as LISTED_LABELS,
+  claimListings,
+  claimOf,
+  type ClaimResult,
+  type StoredListing,
+} from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/claims.ts";
+import {
   contribute,
   type RunResult,
   type StoredCopy,
-  WALK_MS,
 } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/contribute.ts";
 import * as plugin from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/intake.ts";
 import { ORIGIN } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
+import { WALK_MS } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/walk.ts";
 import {
   KEY_HEADER,
   REGISTRATION_WORK_BITS,
@@ -23,13 +32,38 @@ import {
   SIGNATURE_HEADER,
   TIME_HEADER,
 } from "./contributor.ts";
+import {
+  MAX_CLAIM_AUTHORS,
+  MAX_CLAIM_IDS,
+  MAX_CLAIM_MINUTES,
+  MAX_CLAIM_NAME,
+  MAX_CLAIM_NARRATORS,
+  MAX_CLAIM_POSITION,
+  MAX_CLAIM_SERIES,
+  MAX_CLAIM_TITLE,
+  LABEL_SOURCES,
+  MAX_CLAIMS,
+  MAX_FACTS_JSON,
+  parseClaimRequest,
+  statementJson,
+} from "./edition-claim.ts";
 import { MAX_OFFER_IDS, MAX_OFFERS } from "./fingerprint-offer.ts";
+import { MAX_SOURCE_ID } from "./identifiers.ts";
 import { inboxKey } from "./intake.ts";
 import { HASH_MICROS, MAX_PRINT_BODY, PRINT_ALGORITHM, printBytes } from "./prints.ts";
 import { base64Url } from "./session.ts";
+import { choose, rng } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
-import { handle, KEYS_PATH, OFFER_PATH, PRINTS_PATH, type Deps, type Env } from "./worker.ts";
+import {
+  CLAIMS_PATH,
+  handle,
+  KEYS_PATH,
+  OFFER_PATH,
+  PRINTS_PATH,
+  type Deps,
+  type Env,
+} from "./worker.ts";
 
 /** When the test starts, whole seconds. */
 const NOW = 1_796_800_000;
@@ -101,6 +135,44 @@ async function print(
   };
 }
 
+/**
+ * Registers a key.
+ *
+ * @param signer - The key.
+ * @param nonce - The nonce it proves its work with.
+ * @returns The Worker's answer.
+ */
+async function register(signer: plugin.Signer, nonce: number): Promise<Response> {
+  const url = `${ORIGIN}${KEYS_PATH}`;
+  const text = new TextEncoder().encode(plugin.registrationText(url, signer.key, NOW, nonce));
+  return send(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ v: 1, key: signer.key, at: NOW, nonce, sig: await signer.sign(text) }),
+  });
+}
+
+/** An Audible listing with every fact. */
+const LISTING: StoredListing = {
+  identifiers: [
+    { scheme: "asin", value: "B0036I54I6" },
+    { scheme: "isbn", value: "9780593135204" },
+    { scheme: "sourceEdition", value: "shop:12" },
+  ],
+  sourcePackage: "bookclerk/bookclerk-plugin-source-audible",
+  mediaKind: "audio",
+  title: "The Hobbit",
+  subtitle: "Or There and Back Again",
+  authors: ["J. R. R. Tolkien"],
+  narrators: ["Rob Inglis", "Andy Serkis"],
+  series: [{ name: "Middle-earth", position: "1" }],
+  publisher: "Recorded Books",
+  publishedAt: "2012-10-08",
+  lengthMinutes: 666,
+  language: "en",
+  abridgement: "unabridged",
+};
+
 beforeEach(async () => {
   objects = new Map();
   clock = NOW * 1000;
@@ -123,6 +195,21 @@ describe("the catalog plugin's contributions", () => {
       keys: KEYS_PATH,
       offer: OFFER_PATH,
       prints: PRINTS_PATH,
+      claims: CLAIMS_PATH,
+    });
+    assert.equal(plugin.MAX_CLAIMS, MAX_CLAIMS);
+    assert.deepEqual(LISTED_LABELS, LABEL_SOURCES);
+    assert.deepEqual(CLAIM_LIMITS, {
+      ids: MAX_CLAIM_IDS,
+      title: MAX_CLAIM_TITLE,
+      name: MAX_CLAIM_NAME,
+      authors: MAX_CLAIM_AUTHORS,
+      narrators: MAX_CLAIM_NARRATORS,
+      series: MAX_CLAIM_SERIES,
+      position: MAX_CLAIM_POSITION,
+      minutes: MAX_CLAIM_MINUTES,
+      json: MAX_FACTS_JSON,
+      sourceId: MAX_SOURCE_ID,
     });
     assert.equal(plugin.REGISTRATION_WORK_BITS, REGISTRATION_WORK_BITS);
     assert.equal(plugin.MAX_OFFERS, MAX_OFFERS);
@@ -182,26 +269,12 @@ describe("the catalog plugin's contributions", () => {
         stopped: () => false,
       });
 
-    const url = `${ORIGIN}${KEYS_PATH}`;
-    const text = new TextEncoder().encode(plugin.registrationText(url, signer.key, NOW, NONCE));
-    const register = async (nonce: number): Promise<Response> =>
-      send(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          v: 1,
-          key: signer.key,
-          at: NOW,
-          nonce,
-          sig: await signer.sign(text),
-        }),
-      });
     await assert.rejects(
       new plugin.Intake({ fetch: send, signer, now: () => clock, sleep }).offer([]),
       (err) => err instanceof plugin.IntakeFailure && err.reason === "unregistered",
     );
-    assert.equal((await register(NONCE + 1)).status, 403);
-    assert.equal((await register(NONCE)).status, 200);
+    assert.equal((await register(signer, NONCE + 1)).status, 403);
+    assert.equal((await register(signer, NONCE)).status, 200);
 
     const notes = new Map<string, string>();
     assert.deepEqual(await run(notes), { end: "walked", offered: 2, uploaded: 2 });
@@ -216,6 +289,125 @@ describe("the catalog plugin's contributions", () => {
     // A library that lost its notes offers again and is told `counted`.
     clock += WALK_MS;
     assert.deepEqual(await run(new Map()), { end: "walked", offered: 2, uploaded: 0 });
+  });
+
+  it("state what stores say once, and again only what changed", async () => {
+    const signer = await plugin.signerOf(SEED);
+    assert.equal((await register(signer, NONCE)).status, 200);
+    const listings = [LISTING, { ...LISTING, identifiers: [], title: "Nameless" }];
+    const notes = new Map<string, string>();
+    const run = (): Promise<ClaimResult> =>
+      claimListings({
+        intake: new plugin.Intake({ fetch: send, signer, now: () => clock, sleep }),
+        key: signer.key,
+        listings: { list: async () => ({ listings }) },
+        language: (raw) => raw,
+        notes: {
+          get: async (key) => notes.get(key) ?? null,
+          put: async (key, value) => void notes.set(key, value),
+        },
+        now: () => clock,
+        sleep,
+        stopped: () => false,
+      });
+    const kept = async (): Promise<{ facts: { minutes: number } }[]> => {
+      assert.ok(env.INTAKE !== undefined);
+      const { results } = await env.INTAKE.prepare("SELECT statement FROM edition_claims").all<{
+        statement: string;
+      }>();
+      return results.map(
+        ({ statement }) => JSON.parse(statement) as { facts: { minutes: number } },
+      );
+    };
+    assert.deepEqual(await run(), { end: "walked", stated: 1 });
+    const claim = claimOf(LISTING, (raw) => raw);
+    assert.deepEqual(await kept(), [{ ids: claim?.ids, facts: claim?.data }]);
+    clock += WALK_MS;
+    assert.deepEqual(await run(), { end: "walked", stated: 0 });
+    listings[0] = { ...LISTING, lengthMinutes: 667 };
+    clock += WALK_MS;
+    assert.deepEqual(await run(), { end: "walked", stated: 1 });
+    assert.deepEqual(
+      (await kept()).map(({ facts }) => facts.minutes),
+      [667],
+    );
+  });
+
+  it("state only what the Worker takes, and reads the same", () => {
+    const odd = [
+      "",
+      " ",
+      " A\u00a0 B\u200b ",
+      "e\u0301",
+      "\ud800",
+      "\u0000x",
+      "\u200d",
+      '"'.repeat(200),
+      "x".repeat(201),
+      "\ufdfa".repeat(120),
+      "x".repeat(501),
+      "x".repeat(3000),
+      "2012",
+      "2012-02-31T00:00:00Z",
+      "0000-13",
+      "0-593-13520-2",
+      "b0036i54i6",
+      "librivox:12",
+      "bookclerk/bookclerk-plugin-source-librivox",
+      "goodreads:012",
+      "librarything:5",
+      "isbn:9780593135204",
+      "openlibrary:OL1M",
+      "-shop:1",
+      "shop:e\u0301",
+      `shop:${"\u00e9".repeat(65)}`,
+      "npm/@scope/name",
+      "npm/@scope/",
+      "path:/home/me",
+      "bookclerk/",
+      "eng",
+      "en-US",
+    ];
+    const numbers = [0, -1, 1, 1.5, 1e6, NaN, Infinity];
+    const schemes = ["asin", "isbn", "sourceEdition", "sourceWork", "openLibraryEdition"];
+    const seed = Number(process.env["FUZZ_SEED"] ?? 0x5eed);
+    let taken = 0;
+    for (let i = 0; i < 5000; i++) {
+      const rand = rng(seed + i);
+      const text = (): string => choose(rand, odd);
+      const texts = (): string[] => Array.from({ length: Math.floor(rand() * 70) }, text);
+      const changes: Partial<StoredListing>[] = [
+        { title: text() },
+        { subtitle: text() },
+        { authors: rand() < 0.5 ? texts().slice(0, 3) : texts() },
+        { narrators: rand() < 0.5 ? texts().slice(0, 3) : texts() },
+        { narrators: Array<string>(60).fill('"'.repeat(100)) },
+        { publisher: text() },
+        { publishedAt: text() },
+        { lengthMinutes: choose(rand, numbers) },
+        { language: text() },
+        { abridgement: choose(rand, ["abridged", "unknown", "?"]) },
+        { mediaKind: choose(rand, ["ebook", "print", "unspecified"]) },
+        { sourcePackage: text() },
+        { series: texts().map((name) => ({ name, position: text() })) },
+        { identifiers: texts().map((value) => ({ scheme: choose(rand, schemes), value })) },
+      ];
+      const listing = { ...LISTING };
+      for (let k = Math.floor(rand() * 5); k > 0; k--)
+        Object.assign(listing, choose(rand, changes));
+      const claim = claimOf(listing, (raw) => raw);
+      if (claim === undefined) continue;
+      taken += 1;
+      const parsed = parseClaimRequest(JSON.stringify({ v: 1, claims: [claim] }));
+      const where = `seed ${seed} iteration ${i}: ${JSON.stringify(claim).slice(0, 3000)}`;
+      assert.ok(parsed.ok, where);
+      const [read] = parsed.claims;
+      assert.ok(read !== undefined && !("fault" in read), where);
+      assert.equal(read.source, claim.source);
+      const { ids, facts } = JSON.parse(statementJson(read)) as Record<string, unknown>;
+      assert.deepEqual({ ids, facts }, { ids: claim.ids, facts: claim.data }, where);
+    }
+    assert.ok(taken > 1000, `${taken} listings were stated`);
   });
 
   it("wait while the Worker takes none", async () => {

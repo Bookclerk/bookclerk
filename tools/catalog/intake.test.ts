@@ -296,6 +296,119 @@ describe("intake store", () => {
     assert.equal((await rows(db, "SELECT * FROM fingerprint_comparisons")).length, 6);
   });
 
+  it("gives a full subject's youngest print's place to an older key", async () => {
+    const bucket = memoryBucket();
+    const DAY = 86_400;
+    /**
+     * The prints the subject holds, with their keys.
+     *
+     * @param book - The subject's ISBN ending.
+     * @returns `digest key` lines, sorted.
+     */
+    const seated = async (book: string): Promise<string[]> =>
+      (
+        await rows(
+          db,
+          `SELECT digest, key_id FROM fingerprint_witnesses WHERE subject LIKE '%${book}#%' ORDER BY digest, key_id`,
+        )
+      ).map((row) => `${String(row["digest"])} ${String(row["key_id"])}`);
+    /**
+     * Offers a print and uploads it when asked.
+     *
+     * @param key - The key.
+     * @param print - The print.
+     * @param book - The subject's ISBN ending.
+     * @returns The answer to the offer.
+     */
+    const give = async (key: string, print: TestPrint, book: string): Promise<string> => {
+      const [answer] = await answerOffers(db, bucket, key, [offerOf(print, book)], NOW);
+      if (answer === "send")
+        await takePrint(db, bucket, key, print.digest, print.body, print.hashes, NOW);
+      return answer ?? "";
+    };
+    // Four keys made today fill an edition's file.
+    const young = await Promise.all([30, 31, 32, 33].map((s) => randomPrint(s)));
+    for (const [i, print] of young.entries()) {
+      await registerKey(db, `y${i}`, `y${i}`, NOW);
+      assert.equal(await give(`y${i}`, print, "88"), "send");
+    }
+    await registerKey(db, "peer", "peer", NOW);
+    await registerKey(db, "old", "old", NOW - 10 * DAY);
+    await registerKey(db, "older", "older", NOW - 20 * DAY);
+    // A key of the same day finds it full; an older one takes a place.
+    assert.equal(await give("peer", await randomPrint(34), "88"), "full");
+    const mine = await randomPrint(35);
+    assert.equal(await give("old", mine, "88"), "send");
+    const ordered = [...young].sort((a, b) => (a.digest < b.digest ? -1 : 1));
+    const first = ordered[0] as TestPrint;
+    const after = await seated("88");
+    assert.equal(after.length, MAX_SUBJECT_PRINTS);
+    assert.ok(after.includes(`${mine.digest} old`));
+    assert.ok(!after.some((line) => line.startsWith(first.digest)));
+    // A print the catalog holds takes a place the same way, without an upload.
+    const elsewhere = await randomPrint(36);
+    assert.equal(await give("older", elsewhere, "89"), "send");
+    assert.equal(await give("older", elsewhere, "88"), "counted");
+    assert.equal((await seated("88")).length, MAX_SUBJECT_PRINTS);
+    assert.ok((await seated("88")).includes(`${elsewhere.digest} older`));
+    // A young print an older key also witnessed keeps its place, and so
+    // does a published one: only the last young print alone gives way.
+    const [shared, published] = ordered.slice(2) as [TestPrint, TestPrint];
+    assert.equal(await give("older", shared, "88"), "counted");
+    const subject = String(
+      (await rows(db, "SELECT subject FROM fingerprint_witnesses WHERE key_id = 'old'"))[0]?.[
+        "subject"
+      ],
+    );
+    await db
+      .prepare("INSERT INTO fingerprint_folded (subject, digest, layer) VALUES (?, ?, 'l00000000')")
+      .bind(subject, published.digest)
+      .run();
+    await registerKey(db, "oldest", "oldest", NOW - 30 * DAY);
+    assert.equal(await give("oldest", await randomPrint(37), "88"), "send");
+    const last = await seated("88");
+    assert.ok(last.some((line) => line.startsWith(shared.digest)));
+    assert.ok(last.some((line) => line.startsWith(published.digest)));
+    assert.ok(!last.includes(`${mine.digest} old`));
+    // Now every place is an older key's or published: nobody else gets in.
+    await registerKey(db, "mid", "mid", NOW - 15 * DAY);
+    assert.equal(await give("mid", await randomPrint(38), "88"), "full");
+    // A subject the key's own first offer fills gives way to its second
+    // offer of the same request.
+    const three = await Promise.all([50, 51, 52].map((s) => randomPrint(s)));
+    for (const [i, print] of three.entries())
+      assert.equal(await give(`y${i}`, print, "91"), "send");
+    const fresh = await randomPrint(53);
+    assert.deepEqual(
+      await answerOffers(
+        db,
+        bucket,
+        "oldest",
+        [offerOf(elsewhere, "91"), offerOf(fresh, "91")],
+        NOW,
+      ),
+      ["counted", "send"],
+    );
+    // A print whose keys' weights add up to one can vest, and keeps its
+    // place: the fold may be publishing it.
+    const halves = await Promise.all([60, 61, 62, 63].map((s) => randomPrint(s)));
+    for (const [i, print] of halves.entries()) {
+      for (const half of [`h${i}a`, `h${i}b`]) {
+        await registerKey(db, half, half, NOW - (RAMP_DAYS / 2) * DAY);
+        assert.notEqual(await give(half, print, "92"), "full");
+      }
+    }
+    assert.equal(await give("oldest", await randomPrint(64), "92"), "full");
+    // A key at its full weight keeps its place whoever asks.
+    const grown = await Promise.all([40, 41, 42, 43].map((s) => randomPrint(s)));
+    for (const [i, print] of grown.entries()) {
+      await registerKey(db, `g${i}`, `g${i}`, NOW - RAMP_DAYS * DAY);
+      assert.equal(await give(`g${i}`, print, "90"), "send");
+    }
+    await registerKey(db, "ancient", "ancient", NOW - 300 * DAY);
+    assert.equal(await give("ancient", await randomPrint(44), "90"), "full");
+  });
+
   it("bounds the prints of one subject, of one key, and a key's open asks", async () => {
     const bucket = memoryBucket();
     const prints = await Promise.all([10, 11, 12, 13, 14].map((s) => randomPrint(s)));

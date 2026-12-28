@@ -1,0 +1,2 @@
+d:*.store.example
+https://collect.example\@store.example/a

@@ -55,8 +55,13 @@ type = "js"
 [capabilities.network]
 mode = "outbound"
 # The IndieBound list page and Apple's chart feeds and lookups; covers
-# are linked, not fetched.
+# are linked, not fetched, and their host is under
+# `[capabilities.media_hosts]`.
 domains = ["www.indiebound.org", "itunes.apple.com"]
+
+[capabilities.media_hosts]
+hosts = ["*.mzstatic.com"]
+reason = "Apple serves the chart's covers from this host."
 
 [vars]
 

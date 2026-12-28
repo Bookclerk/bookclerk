@@ -18,6 +18,7 @@ _METHODS: dict[str, frozenset[str]] = {
     "library.downloads": frozenset({"list", "request"}),
     "library.holdings": frozenset({"list"}),
     "library.fingerprints": frozenset({"list", "get"}),
+    "library.listings": frozenset({"list"}),
     "activity.wishlist": frozenset({"list", "add", "remove"}),
     "activity.follows": frozenset({"list", "add", "remove"}),
     "activity.progress": frozenset(

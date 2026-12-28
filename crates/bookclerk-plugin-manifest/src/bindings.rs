@@ -54,6 +54,10 @@ pub struct LibraryBindings {
     /// `env.LIBRARY.fingerprints`; `read` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprints: Option<BindingRow>,
+    /// What the stores say about the editions held, through
+    /// `env.LIBRARY.listings`; `read` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listings: Option<BindingRow>,
 }
 
 /// `[bindings.activity.*]`: one row for each part of `env.ACTIVITY` the
@@ -221,6 +225,7 @@ impl BindingsManifest {
             BindingAsk::plain(ScopeArea::LibraryDownloads, &library.downloads),
             BindingAsk::with_identity(ScopeArea::LibraryHoldings, &library.holdings),
             BindingAsk::plain(ScopeArea::LibraryFingerprints, &library.fingerprints),
+            BindingAsk::plain(ScopeArea::LibraryListings, &library.listings),
             BindingAsk::with_identity(ScopeArea::ActivityWishlist, &activity.wishlist),
             BindingAsk::with_identity(ScopeArea::ActivityFollows, &activity.follows),
             BindingAsk::with_identity(ScopeArea::ActivityProgress, &activity.progress),
@@ -398,6 +403,8 @@ access = ["read"]
 access = ["read"]
 [bindings.library.fingerprints]
 access = ["read"]
+[bindings.library.listings]
+access = ["read"]
 [bindings.library.holdings]
 access = ["read"]
 identity = {}
@@ -422,6 +429,7 @@ access = ["read"]
                 ("library.holdings:read".to_owned(), false),
                 ("library.holdings.identity:read".to_owned(), true),
                 ("library.fingerprints:read".to_owned(), false),
+                ("library.listings:read".to_owned(), false),
                 ("discover.search:read".to_owned(), false),
                 ("discover.shelves:read".to_owned(), true),
             ]
@@ -445,6 +453,7 @@ access = ["read"]
             "[bindings.library.books]\naccess = [\"read\"]\nidentity = {}",
             "[bindings.library.holdings]\naccess = [\"read\", \"write\"]",
             "[bindings.library.fingerprints]\naccess = [\"write\"]",
+            "[bindings.library.listings]\naccess = [\"write\"]",
             "[bindings.library.fingerprints]\naccess = [\"read\"]\nidentity = {}",
             "[bindings.discover.search]\naccess = [\"write\"]",
             "[bindings.discover.shelves]\naccess = [\"read\", \"write\"]",

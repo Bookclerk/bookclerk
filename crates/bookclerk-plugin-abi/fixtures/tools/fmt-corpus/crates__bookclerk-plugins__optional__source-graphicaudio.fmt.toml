@@ -163,3 +163,7 @@ hosts = [
     "*.cloudfront.net",
 ]
 reason = "GraphicAudio's app API expects its Android app, and its web player sign-in and streams are only tested with a browser agent."
+
+[capabilities.media_hosts]
+hosts = ["graphicaudiosamples.s3.amazonaws.com"]
+reason = "GraphicAudio serves the audio samples on its product pages from this host."

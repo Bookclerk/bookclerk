@@ -280,6 +280,16 @@ function hostIdentifiers(ids) {
     });
 }
 /**
+ * A person's credit in their usual part.
+ *
+ * @param name - Their name.
+ * @param role - What they did.
+ * @returns The credit.
+ */
+function credit(name, role) {
+    return { name, role, level: "roleDefault" };
+}
+/**
  * Maps a book to a metadata record. The edition's own statements come
  * first; the work stands in for a description, and leads for genres and
  * series, which describe the work.
@@ -318,23 +328,26 @@ export function recordOf(book, ask) {
     }
     const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
     const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
+    const known = book.authors.flatMap((a) => a.name === undefined
+        ? []
+        : [
+            {
+                ...credit(a.name, "author"),
+                ...(ask === undefined ? {} : { storeContributorId: a.id }),
+            },
+        ]);
+    // An edition only stores describe has names, and no people of the catalog's.
+    const authors = known.length > 0
+        ? known
+        : (edition?.authorNames ?? []).slice(0, MAX_AUTHORS).map((name) => credit(name, "author"));
     const record = {
         title,
-        abridgement: "unknown",
+        abridgement: edition?.abridged === undefined ? "unknown" : edition.abridged ? "abridged" : "unabridged",
         workKind: "book",
         expressionKind: media === "audio" ? "narration" : "text",
         mediaKind: media,
         identifiers,
-        credits: book.authors.flatMap((a) => a.name === undefined
-            ? []
-            : [
-                {
-                    name: a.name,
-                    role: "author",
-                    level: "roleDefault",
-                    ...(ask === undefined ? {} : { storeContributorId: a.id }),
-                },
-            ]),
+        credits: [...authors, ...(edition?.narrators ?? []).map((name) => credit(name, "narrator"))],
         seriesEntries: (series ?? []).map((s) => s.place === undefined ? { name: s.name } : { name: s.name, position: s.place }),
         genres: (genres ?? []).map((name) => ({ path: [{ name }] })),
     };
@@ -352,6 +365,8 @@ export function recordOf(book, ask) {
     const published = edition === undefined ? work?.published : edition.published;
     if (published !== undefined)
         record.publishedAt = published;
+    if (edition?.minutes !== undefined)
+        record.lengthMinutes = edition.minutes;
     const language = edition?.languages[0];
     if (language !== undefined)
         record.language = language;

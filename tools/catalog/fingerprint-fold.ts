@@ -42,8 +42,7 @@ import {
   RAMP_DAYS,
   dayOf,
   inboxKey,
-  keyTrust,
-  keyWeight,
+  keyWeights,
   marks,
   runs,
   standing,
@@ -280,34 +279,7 @@ async function examine(
   const keys = new Set<string>();
   for (const { subject } of contested)
     for (const { keyId } of witnesses.get(subject) ?? []) keys.add(keyId);
-  const weights = new Map<string, number>();
-  // What each key keeps of its weight, by how often it was contradicted.
-  for (const run of runs([...keys].filter((key) => !found.trust.has(key)))) {
-    const { results } = await db
-      .prepare(
-        // An edition with one part upheld and another contradicted is one
-        // edition, and a contradicted one.
-        `SELECT key_id, COUNT(DISTINCT edition) AS editions,
-                COUNT(DISTINCT CASE WHEN contradicted = 1 THEN edition END) AS against
-           FROM fingerprint_key_marks WHERE key_id IN (${marks(run.length)})
-          GROUP BY key_id`,
-      )
-      .bind(...run)
-      .all<{ key_id: string; editions: number; against: number }>();
-    for (const key of run) found.trust.set(key, 1);
-    for (const row of results)
-      found.trust.set(row.key_id, keyTrust(row.editions - row.against, row.against));
-  }
-  for (const run of runs([...keys])) {
-    const { results } = await db
-      .prepare(
-        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
-      )
-      .bind(...run)
-      .all<{ key_id: string; registered_day: number }>();
-    for (const row of results)
-      weights.set(row.key_id, keyWeight(row.registered_day, today, found.trust.get(row.key_id)));
-  }
+  const weights = await keyWeights(db, keys, today, found.trust);
 
   // Verdicts between the prints of subjects that hold more than one.
   const compared = new Set<string>();

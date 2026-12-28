@@ -87,7 +87,7 @@ as immutable generations plus hourly delta files:
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
 below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/`,
-`librivox/`, and `fingerprints/` with its `postings/`), these
+`librivox/`, `fingerprints/` with its `postings/`, and `contributed/`), these
 names are reserved for sets that are designed and not built: `sketches/` and
 `sketch-postings/` (hashed transcript sketches and their index),
 `content-vectors/` and `window-vectors/` (vectors made from a
@@ -418,8 +418,10 @@ edition are Wikidata's, and so are the links between a translated work and
 its original (37 and 38); a work's or edition's plot and a person's bio are
 Wikipedia's; a recording, its chapters, a work's links to its recordings
 and a person only LibriVox names (31 to 35) are
-[LibriVox's](#librivox-import). Three more codes (22 to 24) are kept for vested
-contributed claims, and four (26 to 29) for what audio fingerprints show
+[LibriVox's](#librivox-import). What libraries' stores say about an edition,
+and a work's link to such an edition (23 and 22), are
+[contributed](#edition-claims), and 24 is kept for vested claims about a
+person. Four more codes (26 to 29) are kept for what audio fingerprints show
 about recordings: two editions holding the same recording, the map of
 positions between them, a segment that recurs across recordings, and a
 partial overlap, which is kept apart so it never counts as merge
@@ -435,9 +437,10 @@ catalog id.
   node) agrees. Wikidata leads for what it curates per book: genres, series and their
   order, the first publication date, and an edition's format. Open
   Library's subjects follow Wikidata's genres, and its series statements
-  and dates are used where Wikidata has none. Each resolved value names
+  and dates are used where Wikidata has none. What libraries' stores say
+  fills what no other source gives. Each resolved value names
   its source, and the answer still carries every source's statement
-  (`data`, `wikidata`, `plot`), so a node's own claim resolver can rank
+  (`data`, `wikidata`, `contributed`, `plot`), so a node's own claim resolver can rank
   them its own way.
 - A work's audio editions are listed twice: as links like every edition,
   and as entries of their own under the work with the edition's
@@ -497,8 +500,9 @@ catalog id.
   may want, not which one. It reads the same prefix from Wikidata's
   record files when that import has published any, joins their entries
   onto the records (`wikidata`, `plot`, a series' `works`) and adds
-  `resolved`. LibriVox's record files are read the same way. The answer's
-  `sources` names the Wikidata and LibriVox generations read, and a
+  `resolved`. LibriVox's and the contributed record files are read the
+  same way. The answer's
+  `sources` names the Wikidata, LibriVox and contributed sets read, and a
   record whose `data` is not Open Library's names its `source`.
   Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
@@ -1110,14 +1114,14 @@ includes (375 vCPU-minutes and 25 GiB-hours a month).
 
 ### Contributions, trust and access
 
-Nodes send signed batches of typed claims (allowlisted fields, first-party
-store sources only). A claim becomes a published value once independent
+Nodes send signed batches of typed claims (allowlisted fields, from stores
+read through a published package). A claim becomes a published value once independent
 accounts corroborate it, and a node's weight ramps up over 30 days and is
 cut when its claims are contradicted. A claim of one source's own id
 (`librivox:47`) also names the plugin's public package, because the label
-says what a plugin claims and not who it is: only plugins a
-maintainer-kept table lists for the label count as witnesses, and any
-other plugin's claim only suggests a match. A plugin installed from a
+says what a plugin claims and not who it is. An id leads to an edition once
+two libraries state it, whichever package they read it through, and never
+joins two editions by itself. A plugin installed from a
 path or a private registry sends no such claim. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
@@ -1188,7 +1192,7 @@ answer to an upload offers the print again and is told `counted`.
 - The answer is `{"answers": [...]}`, one per offer: `send` (upload it
   within the hour), `counted` (the catalog holds that print and now has
   this key as a witness, without an upload), `full` (the file has the
-  prints the catalog keeps), `later` (the key has 400 uploads
+  prints the catalog keeps, and none gives up its place to this key), `later` (the key has 400 uploads
   outstanding) or `refused`.
 
 **Uploads.** `POST /catalog/v1/fingerprints` takes one print as
@@ -1212,6 +1216,28 @@ slots and stop. Both bounds are conditions of the statement that records
 a witness, not only of the answer to the offer, so two uploads that arrive
 together cannot both take the last place. A print is one object however
 many keys or subjects name it.
+
+Four slots that belonged to whoever came first would let four keys made
+for the purpose keep every honest print of a book out. So a key that finds
+a subject full takes the place of one print: the one whose first witness
+registered last, if that was on a later day than the key itself, the
+weights of the print's keys do not yet add up to one, and the print is not
+published. That print's witnesses for the subject are removed in the batch
+that records the new one, and the choice is made again inside that
+statement.
+
+A print whose keys' weights add up to one keeps its place. That covers the
+print of a library at full weight, so an old key cannot clear out what
+established libraries hold, and every print that can vest, so the fold
+never publishes a print whose witnesses were removed while it worked. The
+weights are counted before any cut, which only protects more. A print an
+older key also witnessed keeps its place too.
+
+Holding a place against a library therefore takes keys older than the
+library's or thirty key-days a print, four times; that much is not
+prevented, and it is what vesting a junk print costs as well. A new library
+that loses its place this way is not told; its print counts again when it
+next offers it and finds room.
 
 **Same recording.** When a print arrives, or a print the catalog holds is
 offered for a subject it was not filed under, the Worker compares it with
@@ -1281,6 +1307,123 @@ next offers anything, or until the fold removes it an hour after it
 lapsed. No IP address is stored, and a print is never published with its
 witnesses. The binding is left out of `wrangler.toml` until the database
 exists; without it the three routes answer 503.
+
+### Edition claims
+
+Open Library describes few audiobooks: narrators, runtimes and store numbers
+are mostly missing. The stores a library's accounts buy from know them, so a
+library may tell the catalog what each of its stores says about an edition.
+It signs the claims with the same key, headers and rate limit as its
+[fingerprints](#fingerprint-intake).
+
+`POST /catalog/v1/claims` takes up to 100 claims in a body of at most 1 MiB:
+
+```json
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-audible",
+      "ids": [["asin", "B0036I54I6"], ["isbn", "9780261102217"]],
+      "data": {
+        "title": "The Hobbit",
+        "authors": ["J. R. R. Tolkien"],
+        "narrators": ["Rob Inglis"],
+        "publisher": "Recorded Books",
+        "published": "2012-10-02",
+        "minutes": 683,
+        "language": "en",
+        "abridged": false,
+        "media": "audio",
+        "series": [{ "name": "Middle-earth", "position": "0.5" }]
+      }
+    }
+  ]
+}
+```
+
+- `source` is the public name of the package the store was read through:
+  `bookclerk/<package>` for a plugin Bookclerk ships, else
+  `npm/<package>`, `cargo/<package>` or `pypi/<package>`. It is taken by its
+  form, not from a table, so a new store plugin needs no change here. A
+  plugin installed from a folder or another registry has no public name and
+  sends nothing: its name could say whose library it is.
+- `ids` are one to eight ASINs, ISBNs and ids of the store's own
+  (`["librivox", "47"]`). OCLC, LCCN and Open Library numbers are refused,
+  because no store gives them: a library can only have looked them up, and
+  a catalog that took them back would confirm its own guesses. LibraryThing
+  numbers are refused because they name works. LibriVox numbers are taken
+  only from the plugin that reads LibriVox, because the facts join the
+  record of the catalog's own import; `source` is the sender's word, so this
+  stops mistakes, not lies. Every other label is open to every package.
+- `data` holds a title and any of the fields above and `subtitle`. A field
+  the store does not give is absent. There is no price, description,
+  cover, account or patron, and a field the catalog does not know is
+  refused. Texts are composed (NFC) with their white space collapsed, so
+  that two libraries can state the same.
+- The answer is `{"answers": [...]}`, one per claim: `accepted`, `known`
+  (16 other keys, none younger, have stated the edition, which is enough;
+  an older key replaces the youngest, so sixteen new keys cannot shut out
+  the rest), `later` (this
+  key has 50,000 claims, or four stores' word about this edition) or
+  `refused`. A claim that breaks a rule is refused by itself, and only a
+  body malformed as a whole answers 400.
+
+**One edition, one leading identifier.** A claim is filed under its first
+ASIN, else its first ISBN, else its first store id, and never under several:
+an abridged and an unabridged edition can share an ISBN, and their facts must
+not mix. The database keeps one claim for each edition, key and package, and a
+later one replaces it, so there is no time in the body: the day it arrived is
+kept. The plugin sends a claim when it differs from the last one it sent for
+the edition and store, but nothing it said in the last week: two listings of
+one edition that disagree would otherwise replace each other every day.
+
+**Vesting, fact by fact.** Each fact, and each identifier, vests by itself
+under the fingerprints' rule: at least two keys state the same value and their
+weights add up to one. The two may have read different stores. A key counts
+once however many stores it read. Of two values that vest, the one most keys
+state is published. An edition is published once its title has vested. A fact
+stays published until two libraries say otherwise, and what one library alone
+said is in no file. A key whose prints were contradicted keeps as much of its
+weight here as there, and one that lost all of it is not heard. Claims do not
+change the weight of a key themselves yet.
+
+**The fold.** An hourly cron of its own, at 47 past, weighs the editions whose
+claims changed, under a lease of its own (`leases/claim-fold`). It reads at
+most 4 million characters of claims at once. An edition whose leading identifier
+Open Library already has keeps that id, and the facts join its record. Any
+other gets an id derived from its leading identifier: a LibriVox recording
+the one its import gives it, the rest one of their own (`claim:asin:…`). It is
+linked to a work when an edition with one of its identifiers _and_ the same
+title belongs to exactly one, so an ISBN printed on two books links nothing.
+The link goes again when a corrected title or a new base undoes that match.
+An identifier the base has goes on leading to the base's edition.
+
+When a new Open Library base goes live, the fold places the published
+editions again with what time is left after the changed ones: the base may
+now have an identifier or the work. An edition keeps its id. If the base got
+its leading identifier meanwhile, the facts are published under both ids,
+because libraries may already hold the first.
+
+The rows of the published files are kept in D1 with the version of the file
+each belongs to. The set has 256 shards of records and 256 of identifiers
+under `contributed/`. A shard whose rows changed is written whole under a new
+name, at most 128 a run, and `contributed/manifest.json` is replaced last, so
+a run that stops anywhere is finished by the next. The shards that have waited
+longest are written first, records before identifiers, so shards that change
+every hour hold up no other. A replaced file is deleted
+once no reader can still hold the old manifest.
+
+Lookups read the contributed index after the base's, and a record's answer
+carries what the stores say as `contributed`: the facts, the identifiers and
+the packages behind them. An edition only stores describe answers with
+`"source": "contributed"`. `resolved` takes a contributed value where no other
+source gives one, and adds `authors` (names, for an edition whose authors have
+no records) and `abridged`.
+
+A claim nobody has stated for 400 days is deleted from the database; what it
+helped publish stays.
 
 ### Fingerprint files
 
@@ -1510,9 +1653,7 @@ sends over MCP. It is used for the one request and never logged or
 stored.
 
 Not measured yet, and so not promised: clips recorded through a
-microphone, and copies of one title from two stores. Source ids beyond
-the identifier index's schemes, and the route for edition claims, are
-later steps.
+microphone, and copies of one title from two stores.
 
 ### Contributed taste
 
@@ -1675,7 +1816,16 @@ normalization, id and sign-in rules, and
 The plugin also contributes the fingerprints of store copies
 ([Contributing audio fingerprints](fingerprint-contribution.md)), which
 `tools/catalog/plugin-contribution.test.ts` checks against the intake
-routes. Contributing store editions comes later.
+routes. In the same hourly run it states what the library's stores say about
+their editions ([Edition claims](#edition-claims)). It reads them from
+`env.LIBRARY.listings`, which leaves out every identifier the store itself
+may not have given: the library keeps one set of identifiers for an edition,
+and a lookup may have added an ASIN it found by the title. The same test
+reads what the plugin states of thousands of altered listings with the
+Worker's own parser.
+
+`lookup` answers a recording's narrators, its length and whether it is
+abridged, from LibriVox or from what stores say.
 
 ## Consequences
 

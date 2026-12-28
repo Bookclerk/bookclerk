@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-librivox",
+      "ids": [["librivox", "47"]],
+      "data": {
+        "title": "Holes"
+      }
+    }
+  ]
+}

@@ -616,8 +616,8 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-manifest"
-# The cron, setting destination and host file target oracles are shared
-# with the replay test through `#[path]`.
+# The cron, setting destination, media address and host file target oracles
+# are shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/egress_policy/**",
     "fuzz/corpus/plugin_manifest/**",
@@ -626,6 +626,8 @@ paths = [
     "fuzz/corpus/setting_destination/**",
     "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
+    "fuzz/corpus/media_address/**",
+    "fuzz/oracles/media_address.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",
 ]

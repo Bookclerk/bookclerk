@@ -16,6 +16,10 @@ describe("host value grants", () => {
       label: "Read this file or folder (read-only)",
       detail: "~/.aws",
     });
+    expect(bindingLabel("media_host:*.cdn.example", "libro")).toEqual({
+      label: "Let Bookclerk download covers, pictures and samples from this site",
+      detail: "*.cdn.example",
+    });
     expect(bindingLabel("secrets", "s3")).toEqual({ label: "secrets" });
     expect(bindingLabel("metrics:DOWNLOADS", "libro", { DOWNLOADS: ["store", "format"] })).toEqual({
       label: "Send custom metrics to your observability destinations, labelled by store, format",
@@ -56,10 +60,19 @@ describe("host value grants", () => {
   });
 
   it("lists a reason only for the kinds requested", () => {
-    expect(hostValueReasons(["secrets"], "a", "b")).toEqual([]);
-    expect(hostValueReasons(["host_env:A", "host_file:~/x"], " AWS chain. ", null)).toEqual([
+    expect(hostValueReasons(["secrets"], { hostEnvReason: "a", mediaHostsReason: "b" })).toEqual(
+      [],
+    );
+    expect(
+      hostValueReasons(["host_env:A", "host_file:~/x", "media_host:*.cdn.example"], {
+        hostEnvReason: " AWS chain. ",
+        hostFilesReason: null,
+        mediaHostsReason: "Its covers.",
+      }),
+    ).toEqual([
       "Values you set: AWS chain.",
       "Files: no reason given",
+      "Covers and samples: Its covers.",
     ]);
   });
 });
