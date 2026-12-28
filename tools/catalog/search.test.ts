@@ -158,6 +158,9 @@ describe("searchBooks", () => {
       { n: 3, title: `${long.toUpperCase()}Volume 2!`, authors: ["Ann Ito"], near: { 0: 1 } },
       { n: 4, title: `${huge}1`, near: { 0: 1 } },
       { n: 5, title: `${huge}2`, near: { 0: 1 } },
+      // The first half of these two hashes is the same.
+      { n: 8, title: "harbor mystery 50295", authors: ["Ann Ito"], near: { 0: 1 } },
+      { n: 9, title: "harbor mystery 142828", authors: ["Ann Ito"], near: { 0: 1 } },
       { n: 6, title: "Report", authors: [`${by}One`], near: { 0: 1 } },
       { n: 7, title: "Report", authors: [`${by}Two`], near: { 0: 1 } },
       ...Array.from({ length: 60 }, (_, i) => ({ n: 10 + i, title: `V ${i}`, near: { 5: 1 } })),
@@ -165,7 +168,7 @@ describe("searchBooks", () => {
     const set = { manifest, readRange: memoryRanges(files), centers: new CenterCache() };
     const got = await find("sorrow", { 0: 1 }, set);
     const ids = got.books.map((b) => b.id);
-    assert.deepEqual(new Set(ids), new Set([1, 2, 4, 5, 6, 7].map(idOf)));
+    assert.deepEqual(new Set(ids), new Set([1, 2, 4, 5, 6, 7, 8, 9].map(idOf)));
   });
 
   it("answers no more than asked, and holds a limit to its bounds", async () => {
@@ -248,7 +251,7 @@ describe("search files", () => {
     );
     const rows = new SearchRows(3, bytes, DIMS);
     const { copyKey, ...work } = rows.work(0) ?? {};
-    assert.equal(typeof copyKey, "number");
+    assert.equal(typeof copyKey, "bigint");
     assert.deepEqual(work, { id: idOf(7), title: "é".repeat(80), authors: ["Line Break"] });
     assert.equal(rows.work(1), undefined);
     assert.equal(rows.work(-1), undefined);

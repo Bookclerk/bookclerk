@@ -13,7 +13,7 @@ import { describe, it } from "vitest";
 
 import { parseId } from "./ids.ts";
 import { CenterCache, searchBooks } from "./search.ts";
-import { addPostings, SEARCH_FILES, searchFilePath } from "./search-files.ts";
+import { addPostings, ROW_TEXT, SEARCH_FILES, searchFilePath } from "./search-files.ts";
 import { choose, rng, seeds } from "./test-support/fuzz.ts";
 import { memoryRanges } from "./test-support/memory-bucket.ts";
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
@@ -114,7 +114,7 @@ describe("search files fuzz", () => {
       assert.ok(found.books.length <= 20, `seed ${s}`);
       for (const book of found.books) {
         assert.equal(parseId(book.id)?.kind, "work", `seed ${s}`);
-        assert.ok(book.title.length > 0 && book.title.length <= 232, `seed ${s}`);
+        assert.ok(book.title.length > 0 && book.title.length <= ROW_TEXT, `seed ${s}`);
         assert.ok(book.score >= 0 && book.score <= 1, `seed ${s}: ${book.score}`);
       }
     }

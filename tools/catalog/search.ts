@@ -339,7 +339,7 @@ export async function searchBooks(
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const books = new Map<number, FoundBook>();
+  const books = new Map<bigint, FoundBook>();
   for (const { rows, at, score } of candidates) {
     if (books.size === wanted) break;
     const work = rows.work(at);

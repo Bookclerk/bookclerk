@@ -76,10 +76,10 @@ export function searchFilePath(generation: string, file: SearchFile): string {
 }
 
 /** Bytes of a row before its vector: id, norm, two text lengths, two of padding, copy key. */
-const ROW_HEAD = 28;
+const ROW_HEAD = 32;
 
 /** Bytes of a row for its title and authors. */
-export const ROW_TEXT = 228;
+export const ROW_TEXT = 224;
 
 /** Most bytes of a title in a row; the authors get at least the rest. */
 const ROW_TITLE = 160;
@@ -221,14 +221,15 @@ function cut(text: string, most: number): Uint8Array {
  *
  * @param title - The whole title.
  * @param author - The first author's name, or "".
- * @returns The key, 32 bits.
+ * @returns The key, 64 bits.
  */
-function copyKey(title: string, author: string): number {
+function copyKey(title: string, author: string): bigint {
   // normalizeName cuts past MAX_NAME, so a longer name is compared as it is.
   const folded = [title, author].map((name) =>
     name.length > MAX_NAME ? name : (normalizeName(name) ?? name),
   );
-  return termHash(JSON.stringify(folded))[0];
+  const [high, low] = termHash(JSON.stringify(folded));
+  return (BigInt(high) << 32n) | BigInt(low);
 }
 
 /** Parts the authors of a row. */
@@ -258,7 +259,7 @@ export function writeSearchRow(row: SearchRow, into: Uint8Array): void {
   const authors = cut(names, room);
   into[ID_BYTES + 4] = title.length;
   into[ID_BYTES + 5] = authors.length;
-  view.setUint32(COPY_KEY, copyKey(row.title, row.authors[0] ?? ""), true);
+  view.setBigUint64(COPY_KEY, copyKey(row.title, row.authors[0] ?? ""), true);
   into.set(new Uint8Array(row.vector.buffer, row.vector.byteOffset, dims), ROW_HEAD);
   into.set(title, ROW_HEAD + dims);
   into.set(authors, ROW_HEAD + dims + title.length);
@@ -320,7 +321,7 @@ export class SearchRows {
    * @returns The work, or undefined when there is no such row or its text
    *   lengths are more than a row holds.
    */
-  work(row: number): { id: string; title: string; authors: string[]; copyKey: number } | undefined {
+  work(row: number): { id: string; title: string; authors: string[]; copyKey: bigint } | undefined {
     if (row < 0 || row >= this.count) return undefined;
     const bytes = this.bytes.subarray(row * this.size, (row + 1) * this.size);
     const titleBytes = bytes[ID_BYTES + 4] ?? 0;
@@ -334,7 +335,10 @@ export class SearchRows {
       id: formatId({ kind: "work", bytes: bytes.slice(0, ID_BYTES) }),
       title: decode(text, titleBytes),
       authors: authors === "" ? [] : authors.split(AUTHOR_MARK),
-      copyKey: new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getUint32(COPY_KEY, true),
+      copyKey: new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getBigUint64(
+        COPY_KEY,
+        true,
+      ),
     };
   }
 }
