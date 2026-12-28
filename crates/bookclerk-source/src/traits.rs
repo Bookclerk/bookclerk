@@ -352,7 +352,8 @@ pub trait ContentSource: Send + Sync {
     }
 
     /// [`Self::purchase_hints`] with each query's title-search records
-    /// ([`PricedAnswer::records`]), one answer per query in order.
+    /// ([`PricedAnswer::records`]) and whether the store finished looking it
+    /// up ([`PricedAnswer::incomplete`]), one answer per query in order.
     ///
     /// Default: [`Self::purchase_hints`] with no records, so a caller falls
     /// back to the store's own pick. External guests override this to pass

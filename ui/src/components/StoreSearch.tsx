@@ -27,6 +27,7 @@ import {
   sortHasDirection,
   STORE_SORT_OPTIONS,
   storeFilterCount,
+  unansweredText,
   type NamedPage,
   type StoreSearchDefaults,
 } from "@/lib/storeSearch";
@@ -155,6 +156,7 @@ export function StoreSearch({
     <StoreFilters search={search} onChange={onSearch} pool={results.pool} stores={stores} />
   );
   const count = resultCountText(titles, more);
+  const missing = searching || results.failure ? null : unansweredText(results.unanswered);
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -236,6 +238,18 @@ export function StoreSearch({
         <p className="text-sm text-ink/70" role="status">
           {searching ? "Searching the stores…" : results.failure ? null : count}
         </p>
+        {missing ? (
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-ink" role="status">
+            {missing}
+            <button
+              type="button"
+              onClick={results.retry}
+              className="min-h-8 rounded-sm font-semibold text-teal-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-teal"
+            >
+              Try again
+            </button>
+          </p>
+        ) : null}
         {pages.length > 0 ? (
           <nav aria-label="Series and authors in these results" className="flex flex-wrap gap-x-4">
             {pages.map((page) => (

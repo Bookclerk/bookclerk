@@ -37,6 +37,8 @@ pub mod cover_fingerprints;
 pub mod destination_objects;
 /// The library's `entity_pages` module, re-exported with its tests beside it.
 pub mod entity_pages;
+/// Joining rows that are one person, series or book.
+pub mod entity_reconcile;
 /// The library's `event_outbox` module, re-exported with its tests beside it.
 pub mod event_outbox;
 /// The library's `evidence_checks` module, re-exported with its tests beside it.
@@ -67,6 +69,8 @@ pub mod playback_queue;
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.
 pub mod player_catalog;
+/// The books of a series.
+pub mod series_books;
 /// The library's `series_siblings` module, re-exported with its tests beside it.
 pub mod series_siblings;
 /// The library's `store_entities` module, re-exported with its tests beside it.

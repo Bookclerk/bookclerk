@@ -1,4 +1,4 @@
-//! Joining two works an identifier says are one
+//! Joining two works that turn out to be one
 //! (`docs/adr/library-data-model.md`, decision 4).
 //!
 //! A new listing joins the work that already holds one of its work
@@ -8,14 +8,19 @@
 //! translation whose record names the original's work. The join moves the
 //! second work's expressions, with their editions, listings and holdings,
 //! under the work that holds the identifier, in one atomic batch, and
-//! deletes the emptied work. `entity_merges` keeps the retired id, so an
+//! deletes the emptied work. The rows both works have for one author are
+//! merged with it; an anthology with more of them than a batch holds has the
+//! first ones merged before, under the same conditions, so a pass that stops
+//! between leaves nothing lost and the next goes on. `entity_merges` keeps the retired id, so an
 //! address handed out before still opens the book.
 //!
-//! An identifier is the only reason to join; a title never is. The works
-//! stay apart when:
+//! Two stores' copies of one book of a series, titled differently, are
+//! found by the maintenance pass (`entity_reconcile.rs`): one author, one
+//! series, one place in it, and titles that name one book. A title alone is
+//! never a reason. The works stay apart when:
 //!
-//! - they have no author in common, so one wrong identifier in a
-//!   provider's data cannot join two books by different people;
+//! - they have no author in common, so one wrong identifier or
+//!   number in a store's data cannot join two books by different people;
 //! - an Administrator split either of them off (an `isolate` override);
 //! - either is a podcast or an episode;
 //! - one person has said something about both (a shelf, a rating, a
@@ -32,9 +37,10 @@ use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
+use super::recording_tracks::EVIDENCE_TEXT;
 use super::taste_rows::{mark_time, taste_mark_of_work, taste_row_of_joined};
 use super::vectors::{VECTOR_KIND_NARRATIVE, VECTOR_KIND_WORK};
-use super::work_split::{edition_updated_when, EditionUpdated};
+use super::work_split::{edition_updated_when, entity_merge_events, EditionUpdated};
 use super::work_texts::WorkTexts;
 use super::{now_str, LibraryStore};
 use crate::entities::{
@@ -48,6 +54,20 @@ use crate::store_support::batch;
 /// The condition every write of a join carries: its `entity_merges` row was
 /// written, so the join was allowed. Binds the join's id.
 const JOINED: &str = "EXISTS (SELECT 1 FROM entity_merges WHERE id = ?)";
+
+/// How many people or series one batch of a join merges. Each takes seven
+/// statements beside the join's own, and every database runs at least
+/// [`bookclerk_plugin_abi::HOST_MIN_STATEMENTS`] in a batch.
+pub const PAIRS_PER_BATCH: usize = 6;
+
+/// The most bytes, as a request encodes them, that the texts of two works
+/// joined by their place in a series may take. Each text is bound twice in
+/// a condition, and a batch of [`PAIRS_PER_BATCH`] people carries the
+/// condition once for each, so this keeps every statement and batch of a
+/// join under the least a database may take
+/// ([`bookclerk_plugin_abi::DbCapabilities::host_minimum`]). It is room for
+/// about a hundred titles; a book has a handful.
+const MOST_TEXT_BYTES: usize = 12 * 1024;
 
 /// The person-record kinds whose local row is a work.
 const WORK_KINDS: [PersonKind; 6] = [
@@ -68,7 +88,7 @@ const KEYED_BY_WORK: [(&str, &[&str]); 10] = [
     ("removed_reviews", &["user_id"]),
     ("user_work_tags", &["user_id", "tag_key"]),
     ("work_tags", &["source", "key"]),
-    ("series_entries", &["series_id"]),
+    ("series_entries", &["series_id", "language"]),
     ("playback_queue", &["user_id"]),
     ("discover_taste_exclusions", &["subject_key"]),
     ("person_held_works", &["user_id"]),
@@ -96,17 +116,133 @@ pub struct EntityPair {
     pub survivor_id: String,
 }
 
+/// Why two works are one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinEvidence<'a> {
+    /// Both have this identifier, which the surviving work owns.
+    Identifier(&'a resolve::IdentifierKey),
+    /// Both stand at one place in this series; the caller compared their
+    /// titles ([`resolve::BookTitle::same_book`]).
+    SeriesPlace {
+        /// The series (`series.id`).
+        series_id: &'a str,
+        /// Every text of the surviving work's recordings that was compared
+        /// ([`super::recording_tracks::WorkRecording::evidence`]). A join
+        /// writes nothing when one of them has any other by then: it may
+        /// name another book. The texts themselves are compared, as the
+        /// time a row says it changed can be before the time it did.
+        survivor_texts: &'a BTreeSet<String>,
+        /// The same of the work joined into it. Each work is held to its
+        /// own: two texts of one work are never compared with each other.
+        loser_texts: &'a BTreeSet<String>,
+    },
+}
+
+impl<'a> JoinEvidence<'a> {
+    /// What it is, for the log.
+    fn label(self) -> &'a str {
+        match self {
+            Self::Identifier(identifier) => identifier.scheme.as_str(),
+            Self::SeriesPlace { .. } => "series-place",
+        }
+    }
+
+    /// Whether every database takes the statements that check it: one that
+    /// is too large joins nothing.
+    fn fits(self) -> bool {
+        match self {
+            Self::Identifier(_) => true,
+            Self::SeriesPlace {
+                survivor_texts,
+                loser_texts,
+                ..
+            } => {
+                let mut left = MOST_TEXT_BYTES;
+                survivor_texts.iter().chain(loser_texts).all(|text| {
+                    bookclerk_plugin_abi::encoded_db_value_len(&batch::text(text))
+                        .ok()
+                        .and_then(|size| left.checked_sub(size))
+                        .map(|rest| left = rest)
+                        .is_some()
+                })
+            }
+        }
+    }
+
+    /// The condition that it still holds. Binds [`Self::binds`].
+    fn condition(self) -> String {
+        match self {
+            Self::Identifier(_) => "EXISTS (SELECT 1 FROM work_identifiers \
+                 WHERE scheme = ? AND value = ? AND work_id = ?)"
+                .to_string(),
+            Self::SeriesPlace {
+                survivor_texts,
+                loser_texts,
+                ..
+            } => {
+                let mut condition = "EXISTS (SELECT 1 FROM series_entries x \
+                     JOIN series_entries y ON y.series_id = x.series_id \
+                        AND y.sort_position = x.sort_position \
+                        AND (y.language = x.language OR x.language = '' OR y.language = '') \
+                     WHERE x.series_id = ? AND x.work_id = ? AND y.work_id = ?)"
+                    .to_string();
+                for texts in [survivor_texts, loser_texts] {
+                    let known = vec!["?"; texts.len().max(1)].join(", ");
+                    for named in [
+                        "editions n ON n.expression_id = x.id",
+                        "editions e ON e.expression_id = x.id \
+                         JOIN store_listings n ON n.edition_id = e.id",
+                    ] {
+                        condition.push_str(&format!(
+                            " AND NOT EXISTS (SELECT 1 FROM expressions x JOIN {named} \
+                             WHERE x.work_id = ? AND {EVIDENCE_TEXT} NOT IN ({known}))"
+                        ));
+                    }
+                }
+                condition
+            }
+        }
+    }
+
+    /// The values [`Self::condition`] binds, in order.
+    fn binds(self, survivor: &'a str, loser: &'a str) -> Vec<&'a str> {
+        match self {
+            Self::Identifier(identifier) => vec![
+                identifier.scheme.as_str(),
+                identifier.value.as_str(),
+                survivor,
+            ],
+            Self::SeriesPlace {
+                series_id,
+                survivor_texts,
+                loser_texts,
+            } => {
+                let mut binds = vec![series_id, survivor, loser];
+                for (work, texts) in [(survivor, survivor_texts), (loser, loser_texts)] {
+                    for _table in ["editions", "store_listings"] {
+                        binds.push(work);
+                        binds.extend(texts.iter().map(String::as_str));
+                        // A list needs one; no text is empty.
+                        binds.extend(texts.is_empty().then_some(""));
+                    }
+                }
+                binds
+            }
+        }
+    }
+}
+
 /// Everything one join writes.
 pub struct JoinWrite<'a> {
-    /// The work that keeps its id: the identifier's owner.
+    /// The work that keeps its id.
     pub survivor: &'a str,
     /// The work joined into it, deleted at the end.
     pub loser: &'a str,
     /// `works.updated_at` of `loser` when its texts were read. A join over a
     /// row changed since writes nothing, so no newer text is lost with it.
     pub loser_updated_at: &'a str,
-    /// The identifier both works have, which `survivor` must still own.
-    pub identifier: &'a resolve::IdentifierKey,
+    /// What says the two are one, which must still hold.
+    pub evidence: JoinEvidence<'a>,
     /// The join's `entity_merges` id (a fresh UUID), also the revision in
     /// the events' dedup keys.
     pub join_id: &'a str,
@@ -172,8 +308,9 @@ impl LibraryStore {
         )
     }
 
-    /// Joins `loser` into `survivor`, the work that owns `identifier`, when
-    /// nothing keeps them apart (see the module docs), as one atomic batch.
+    /// Joins `loser` into `survivor`, which `evidence` says is the same
+    /// work, when nothing keeps them apart (see the module docs), as one
+    /// atomic batch.
     ///
     /// The batch checks every condition itself, so a change made since this
     /// call read the works writes nothing rather than half a join. The
@@ -188,11 +325,12 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error of a failed read or write.
-    pub(super) async fn join_works(
+    #[doc(hidden)]
+    pub async fn join_works(
         &self,
         survivor: &str,
         loser: &str,
-        identifier: &resolve::IdentifierKey,
+        evidence: JoinEvidence<'_>,
     ) -> Result<bool> {
         let Some(joined) = works::Entity::find_by_id(loser.to_string())
             .one(&self.db)
@@ -201,12 +339,12 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
-        if !self.may_join(survivor, loser, identifier).await? {
+        if !self.may_join(survivor, loser, evidence).await? {
             tracing::debug!(
                 survivor,
                 loser,
-                scheme = identifier.scheme.as_str(),
-                "two works share an identifier and stay apart"
+                evidence = evidence.label(),
+                "two works look like one and stay apart"
             );
             return Ok(false);
         }
@@ -237,15 +375,23 @@ impl LibraryStore {
                 published = self.edition_to_publish(&own).await?;
             }
         }
+        // Series come last, so what goes ahead is people.
+        let (ahead, pairs) = pairs.split_at(pairs.len().saturating_sub(PAIRS_PER_BATCH));
+        for part in ahead.chunks(PAIRS_PER_BATCH) {
+            let statements = pairs_ahead_statements(survivor, loser, evidence, part, &now_str());
+            let operation_id = format!("join-works-people-{}", Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
         let join_id = Uuid::new_v4().to_string();
         let statements = join_statements(&JoinWrite {
             survivor,
             loser,
             loser_updated_at: &joined.updated_at,
-            identifier,
+            evidence,
             join_id: &join_id,
             now: &now_str(),
-            pairs: &pairs,
+            pairs,
             published,
         });
         let operation_id = format!("join-works-{join_id}");
@@ -260,7 +406,7 @@ impl LibraryStore {
             tracing::debug!(
                 survivor,
                 loser,
-                scheme = identifier.scheme.as_str(),
+                evidence = evidence.label(),
                 "two works changed while they were joined and stay apart for now"
             );
             return Ok(false);
@@ -268,14 +414,15 @@ impl LibraryStore {
         tracing::info!(
             survivor,
             loser,
-            scheme = identifier.scheme.as_str(),
-            "joined two works that share an identifier"
+            evidence = evidence.label(),
+            "joined two works that are one"
         );
         Ok(true)
     }
 
     /// Whether every condition of the module docs holds for the two works
-    /// now. The join's batch checks them again.
+    /// now. The join's batch checks them again. Evidence too large to check
+    /// ([`JoinEvidence::fits`]) allows nothing.
     ///
     /// # Errors
     ///
@@ -284,12 +431,18 @@ impl LibraryStore {
         &self,
         survivor: &str,
         loser: &str,
-        identifier: &resolve::IdentifierKey,
+        evidence: JoinEvidence<'_>,
     ) -> Result<bool> {
-        let binds = join_condition_binds(survivor, loser, identifier);
+        if !evidence.fits() {
+            return Ok(false);
+        }
+        let binds = join_condition_binds(survivor, loser, evidence);
         let rows = bookclerk_db_exec::query_canonical(
             &self.db,
-            &format!("SELECT 1 AS allowed WHERE {JOIN_CONDITION}"),
+            &format!(
+                "SELECT 1 AS allowed WHERE {} {JOIN_CONDITION}",
+                evidence.condition()
+            ),
             binds.into_iter().map(sea_orm::Value::from),
         )
         .await
@@ -380,8 +533,7 @@ impl LibraryStore {
                     .collect();
                 let ids: Vec<String> = ids.into_iter().collect();
                 super::library_model::find_chunked::<series::Entity, _>(self, &ids, |part| {
-                    series::Entity::find()
-                        .filter(series::Column::Id.is_in(part.iter().cloned()))
+                    series::Entity::find().filter(series::Column::Id.is_in(part.iter().cloned()))
                 })
                 .await?
                 .into_iter()
@@ -419,11 +571,10 @@ impl LibraryStore {
     }
 }
 
-/// When two works may be joined (see the module docs). Binds
-/// [`join_condition_binds`].
-const JOIN_CONDITION: &str = "EXISTS (SELECT 1 FROM work_identifiers \
-    WHERE scheme = ? AND value = ? AND work_id = ?) \
- AND (SELECT COUNT(*) FROM works \
+/// What two works that are one must also meet to be joined (see the module
+/// docs), after [`JoinEvidence::condition`]; [`join_condition_binds`] binds
+/// both.
+const JOIN_CONDITION: &str = "AND (SELECT COUNT(*) FROM works \
     WHERE id IN (?, ?) AND kind = 'book' AND parent_work_id IS NULL) = 2 \
  AND NOT EXISTS (SELECT 1 FROM resolution_overrides \
     WHERE subject_kind = 'work' AND action = 'isolate' AND subject_id IN (?, ?)) \
@@ -444,17 +595,14 @@ const JOIN_CONDITION: &str = "EXISTS (SELECT 1 FROM work_identifiers \
     JOIN title_requests b ON COALESCE(b.identity_id, 0) = COALESCE(a.identity_id, 0) \
     WHERE a.status = 'open' AND b.status = 'open' AND a.work_id = ? AND b.work_id = ?)";
 
-/// The values [`JOIN_CONDITION`] binds, in order.
+/// The values the evidence's condition and [`JOIN_CONDITION`] bind, in
+/// order.
 fn join_condition_binds<'a>(
     survivor: &'a str,
     loser: &'a str,
-    identifier: &'a resolve::IdentifierKey,
+    evidence: JoinEvidence<'a>,
 ) -> Vec<&'a str> {
-    let mut binds = vec![
-        identifier.scheme.as_str(),
-        identifier.value.as_str(),
-        survivor,
-    ];
+    let mut binds = evidence.binds(survivor, loser);
     // One pair for each condition that names the two works.
     for _ in 0..6 {
         binds.extend([survivor, loser]);
@@ -466,26 +614,26 @@ fn join_condition_binds<'a>(
 /// holds and the joined work's row is the one whose texts were kept.
 fn join_row(p: &JoinWrite<'_>) -> TypedDbStatement {
     let mut binds = vec![p.join_id, p.loser, p.survivor, p.now];
-    binds.extend(join_condition_binds(p.survivor, p.loser, p.identifier));
+    binds.extend(join_condition_binds(p.survivor, p.loser, p.evidence));
     binds.extend([p.loser, p.loser_updated_at]);
     batch::exec(
         &format!(
             "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-             SELECT ?, 'work', ?, ?, ? WHERE {JOIN_CONDITION} \
-             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)"
+             SELECT ?, 'work', ?, ?, ? WHERE {} {JOIN_CONDITION} \
+             AND EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
+            p.evidence.condition()
         ),
         binds.into_iter().map(batch::text).collect(),
     )
 }
 
-/// The statements of one join; see [`LibraryStore::add_work_identifier`].
-pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
-    let mut locked = [p.survivor, p.loser];
+/// Takes both works' row locks, in one order, so on an engine whose batch
+/// runs at READ COMMITTED (native Postgres) a concurrent split or join of
+/// either waits here and is seen by the conditions after it.
+fn work_locks(survivor: &str, loser: &str) -> Vec<TypedDbStatement> {
+    let mut locked = [survivor, loser];
     locked.sort_unstable();
-    // Takes both works' row locks first, in one order, so on an engine
-    // whose batch runs at READ COMMITTED (native Postgres) a concurrent
-    // split or join of either waits here and is seen by the conditions.
-    let mut out: Vec<TypedDbStatement> = locked
+    locked
         .into_iter()
         .map(|id| {
             batch::exec(
@@ -493,29 +641,60 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
                 vec![batch::text(id)],
             )
         })
-        .collect();
+        .collect()
+}
+
+/// Merges the rows of one pair while `condition`, which binds `binds`,
+/// holds and both rows exist.
+fn pair_merge(
+    pair: &EntityPair,
+    now: &str,
+    condition: &str,
+    binds: &[&str],
+) -> Vec<TypedDbStatement> {
+    let merge_id = Uuid::new_v4().to_string();
+    let table = pair.table.table();
+    let (loser, survivor) = (pair.loser_id.as_str(), pair.survivor_id.as_str());
+    let mut values = vec![merge_id.as_str(), pair.table.kind(), loser, survivor, now];
+    values.extend(binds);
+    values.extend([loser, survivor]);
+    let mut out = vec![batch::exec(
+        &format!(
+            "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
+             SELECT ?, ?, ?, ?, ? WHERE {condition} \
+             AND (SELECT COUNT(*) FROM {table} WHERE id IN (?, ?)) = 2"
+        ),
+        values.into_iter().map(batch::text).collect(),
+    )];
+    out.push(entity_merge_events(pair.table, &merge_id, now));
+    out.extend(entity_merge_statements(pair.table, &merge_id));
+    out
+}
+
+/// Merges `pairs` ahead of the join of the two works, under the join's own
+/// conditions, for a join with more pairs than its batch holds.
+fn pairs_ahead_statements(
+    survivor: &str,
+    loser: &str,
+    evidence: JoinEvidence<'_>,
+    pairs: &[EntityPair],
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    let condition = format!("{} {JOIN_CONDITION}", evidence.condition());
+    let binds = join_condition_binds(survivor, loser, evidence);
+    let mut out = work_locks(survivor, loser);
+    for pair in pairs {
+        out.extend(pair_merge(pair, now, &condition, &binds));
+    }
+    out
+}
+
+/// The statements of one join; see [`LibraryStore::add_work_identifier`].
+pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
+    let mut out = work_locks(p.survivor, p.loser);
     out.push(join_row(p));
     for pair in p.pairs {
-        let merge_id = Uuid::new_v4().to_string();
-        let table = pair.table.table();
-        out.push(batch::exec(
-            &format!(
-                "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
-                 SELECT ?, ?, ?, ?, ? WHERE {JOINED} \
-                 AND (SELECT COUNT(*) FROM {table} WHERE id IN (?, ?)) = 2"
-            ),
-            vec![
-                batch::text(&merge_id),
-                batch::text(pair.table.kind()),
-                batch::text(&pair.loser_id),
-                batch::text(&pair.survivor_id),
-                batch::text(p.now),
-                batch::text(p.join_id),
-                batch::text(&pair.loser_id),
-                batch::text(&pair.survivor_id),
-            ],
-        ));
-        out.extend(entity_merge_statements(pair.table, &merge_id));
+        out.extend(pair_merge(pair, p.now, JOINED, &[p.join_id]));
     }
     let moved = |sql: String| {
         batch::exec(
@@ -547,6 +726,21 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             ],
         ));
     }
+    // Of two removals the later counts: an older one would let a review
+    // changed between them come back.
+    out.push(batch::exec(
+        &format!(
+            "DELETE FROM removed_reviews WHERE work_id = ? AND {JOINED} \
+             AND EXISTS (SELECT 1 FROM removed_reviews o WHERE o.work_id = ? \
+                AND o.user_id = removed_reviews.user_id \
+                AND o.removed_at > removed_reviews.removed_at)"
+        ),
+        vec![
+            batch::text(p.survivor),
+            batch::text(p.join_id),
+            batch::text(p.loser),
+        ],
+    ));
     for (table, key) in KEYED_BY_WORK {
         out.push(keyed_move(p, table, key));
         out.push(delete_of_loser(p, table, "work_id = ?"));
@@ -567,7 +761,32 @@ pub fn join_statements(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             batch::text(p.survivor),
         ],
     ));
-    // The survivor's own credits stand: the works share their author.
+    // Two stores' copies of one book in one language: an author only one of
+    // them names is an author of the book. An identifier can join a
+    // translation, whose store may name the translator as an author, so
+    // there the survivor's own credits stand.
+    if matches!(p.evidence, JoinEvidence::SeriesPlace { .. }) {
+        out.push(batch::exec(
+            &format!(
+                "INSERT INTO credits \
+                 (target_kind, target_id, contributor_id, role, position, created_at) \
+                 SELECT 'work', ?, l.contributor_id, l.role, \
+                    l.position + (SELECT COALESCE(MAX(m.position), -1) + 1 FROM credits m \
+                       WHERE m.target_kind = 'work' AND m.target_id = ?), l.created_at \
+                 FROM credits l WHERE l.target_kind = 'work' AND l.target_id = ? AND {JOINED} \
+                 AND NOT EXISTS (SELECT 1 FROM credits o WHERE o.target_kind = 'work' \
+                    AND o.target_id = ? AND o.contributor_id = l.contributor_id \
+                    AND o.role = l.role)"
+            ),
+            vec![
+                batch::text(p.survivor),
+                batch::text(p.survivor),
+                batch::text(p.loser),
+                batch::text(p.join_id),
+                batch::text(p.survivor),
+            ],
+        ));
+    }
     for table in ["credits", "entity_catalog_ids"] {
         out.push(delete_of_loser(
             p,
@@ -692,4 +911,66 @@ fn person_record_moves(p: &JoinWrite<'_>) -> Vec<TypedDbStatement> {
             left,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A place both works stand at, with the texts compared.
+    fn comparing<'a>(
+        survivor_texts: &'a BTreeSet<String>,
+        loser_texts: &'a BTreeSet<String>,
+    ) -> JoinEvidence<'a> {
+        JoinEvidence::SeriesPlace {
+            series_id: "x",
+            survivor_texts,
+            loser_texts,
+        }
+    }
+
+    /// The largest join fits the statements and batches every database takes,
+    /// with a few long texts to compare or with many short ones.
+    #[test]
+    fn a_full_join_fits_one_batch() {
+        let id = |n: usize| format!("{n:036}");
+        let pairs: Vec<EntityPair> = (0..PAIRS_PER_BATCH)
+            .map(|n| EntityPair {
+                table: EntityTable::Contributor,
+                loser_id: id(n),
+                survivor_id: id(n + PAIRS_PER_BATCH),
+            })
+            .collect();
+        let none = BTreeSet::new();
+        let least = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+        for width in [0, 100, 2_000] {
+            // As many texts as are compared, and one more.
+            let mut texts = BTreeSet::new();
+            while comparing(&texts, &none).fits() {
+                texts.insert(format!("{:04}{}", texts.len(), "\u{e9}".repeat(width)));
+            }
+            assert!(texts.len() > 3, "{width}");
+            texts.pop_last();
+            let evidence = comparing(&texts, &none);
+            assert!(evidence.fits(), "{width}");
+            let (survivor, loser, join_id) = (id(100), id(101), id(102));
+            let join = join_statements(&JoinWrite {
+                survivor: &survivor,
+                loser: &loser,
+                loser_updated_at: "2026-12-26T00:00:00Z",
+                evidence,
+                join_id: &join_id,
+                now: "2026-12-26T00:00:00Z",
+                pairs: &pairs,
+                published: Some((id(103), "test".into())),
+            });
+            let now = "2026-12-26T00:00:00Z";
+            let ahead = pairs_ahead_statements(&survivor, &loser, evidence, &pairs, now);
+            for statements in [join, ahead] {
+                let request = batch::request("join-works", statements);
+                crate::sql_plan::validate_execute_request(&request, &least)
+                    .unwrap_or_else(|err| panic!("{width}: {err}"));
+            }
+        }
+    }
 }

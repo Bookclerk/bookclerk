@@ -150,7 +150,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # `workerd_tail_consumer` a fixture tail consumer, and
 # `workerd_listening_history` a fixture remote library,
 # `workerd_storefront_settings` the GraphicAudio plugin against loopback
-# stores, `workerd_durable_state` a fixture with a KV namespace and a
+# stores, `workerd_remote_library_state` the Audiobookshelf plugin against a
+# loopback server, `workerd_durable_state` a fixture with a KV namespace and a
 # database, and `workerd_python_storefront` a fixture Python storefront.
 E2E_STAGED_TARGETS = (
     "--lib",
@@ -174,6 +175,8 @@ E2E_STAGED_TARGETS = (
     "workerd_listening_history",
     "--test",
     "workerd_storefront_settings",
+    "--test",
+    "workerd_remote_library_state",
     "--test",
     "workerd_durable_state",
     "--test",

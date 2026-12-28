@@ -68,7 +68,7 @@ impl ProvisionToken {
         if token.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err("the token holds a space or a control character".into());
         }
-        bookclerk_config::register_secret(token);
+        bookclerk_config::register_temporary_secret(token);
         Ok(Self(token.to_string()))
     }
 

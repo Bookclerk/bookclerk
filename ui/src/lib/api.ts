@@ -5833,11 +5833,12 @@ export interface PurchaseHintsResponse {
    */
   member_stores?: string[];
   /**
-   * True when the server's batch deadline cut the lookup short: the hints are
-   * links without prices, so the answer is not cached and should be asked
-   * for again later.
+   * True while some store has not answered: the hints are good to show, but
+   * a cheaper one may be missing. Asking again asks only those stores.
    */
   incomplete?: boolean;
+  /** The ids of those stores. Absent when every store answered. */
+  unanswered?: string[];
 }
 
 /**
@@ -6401,6 +6402,11 @@ export interface CatalogSearchPage {
   next_cursor?: string | null;
   sort: string;
   sort_dir?: string;
+  /**
+   * The ids of the stores that did not answer, so the page may lack their
+   * books. Absent when every store did.
+   */
+  unanswered?: string[];
 }
 
 /** Stored state of the caller's Discover shelves (`GET /api/discover/status`). */
@@ -7623,7 +7629,7 @@ export interface SeriesTrack {
   key: string;
   /** The kind of recording. */
   recording: RecordingTrack;
-  /** Entries with a recording of this kind. */
+  /** How many books the series has in this kind, counted as the page's `books`. */
   entries: number;
   /** How many of those the library holds in this kind. */
   held: number;
@@ -7647,8 +7653,16 @@ export interface SeriesPage {
   track?: string;
   /** The entries the caller may see in the shown track, in reading order. */
   entries: SeriesEntry[];
-  /** How many of `entries` the library holds (in the shown track). */
+  /** How many of `books` the library holds (in the shown track). */
   held: number;
+  /**
+   * How many books the series has in the shown track. Copies of one book
+   * count once, so it can be less than `entries` lists. A box set is none,
+   * unless the series is sold only in box sets; the books only a held one
+   * contains count. A book that is not out yet is none until the library
+   * holds it. The statistics count the same way.
+   */
+  books: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */

@@ -117,6 +117,7 @@ mod tests {
             best: Some(priced("libro")),
             member_stores: Vec::new(),
             incomplete: false,
+            unanswered: Vec::new(),
         };
         response.hide_prices_and_links();
         assert_eq!(response.hints, vec![bare("libro"), bare("audible")]);
@@ -141,6 +142,7 @@ mod tests {
             next_cursor: None,
             sort: "relevance".into(),
             sort_dir: "desc".into(),
+            unanswered: Vec::new(),
         };
         page.hide_prices_and_links();
         assert_eq!(page.items[0].price_cents, None);

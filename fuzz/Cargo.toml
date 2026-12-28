@@ -58,6 +58,8 @@ bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
 bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
+# libation_db reads each input as an import reads a LibationContext.db.
+bookclerk-migrate = { path = "../crates/bookclerk-migrate" }
 # media_decode drives the media worker's demux and decode path.
 bookclerk-codecs = { path = "../crates/bookclerk-codecs" }
 bookclerk-media = { path = "../crates/bookclerk-media" }
@@ -558,6 +560,13 @@ bench = false
 [[bin]]
 name = "abi_roundtrip"
 path = "fuzz_targets/abi_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "book_title"
+path = "fuzz_targets/book_title.rs"
 test = false
 doc = false
 bench = false
@@ -1132,6 +1141,20 @@ bench = false
 [[bin]]
 name = "archive_extract"
 path = "fuzz_targets/archive_extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "native_backup"
+path = "fuzz_targets/native_backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "libation_db"
+path = "fuzz_targets/libation_db.rs"
 test = false
 doc = false
 bench = false

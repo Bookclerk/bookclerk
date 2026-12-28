@@ -10,16 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
+use super::entity_pages::held_recordings;
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
 use super::playback::PlaybackMs;
+use super::series_books::of_held_recordings;
 use super::{parse_dt, LibraryStore};
 use crate::entities::{
     editions, expressions, library_work_facets, library_work_rows, playback_furthest,
     edition_progress,
-    playback_sessions, series, series_entries, user_reviews, user_title_state,
+    playback_sessions, series_entries, user_reviews, user_title_state,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::paging::{in_chunk, read_shrinking_with_tail, result_page};
@@ -47,21 +49,6 @@ pub struct WorkFacetValue {
     pub key: String,
     /// The value as shown.
     pub value: String,
-}
-
-/// A series the library holds part of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeriesShelf {
-    /// The series.
-    pub series_id: String,
-    /// Its name.
-    pub name: String,
-    /// A held work of it.
-    pub work_id: String,
-    /// How many of its works the library holds.
-    pub held: u64,
-    /// How many works it is known to have.
-    pub known: u64,
 }
 
 /// The stars one patron gave one work. They are the patron's own: a reader
@@ -139,19 +126,17 @@ struct PublishedRow {
     published_at: String,
 }
 
-/// How many works of one series a read counted.
+/// How many entries of one series a read counted.
 #[derive(Debug, sea_orm::FromQueryResult)]
-struct SeriesCount {
+struct EntryCount {
     /// The series.
     key: String,
-    /// The first of the counted works, by id.
-    work_id: String,
     /// How many there are.
-    works: i64,
+    entries: i64,
 }
 
 /// A row that is read in the order of one text column.
-trait Keyed: sea_orm::FromQueryResult + Send + Sync {
+pub(super) trait Keyed: sea_orm::FromQueryResult + Send + Sync {
     /// The column's value.
     fn key(&self) -> &str;
 }
@@ -168,7 +153,7 @@ impl Keyed for PublishedRow {
     }
 }
 
-impl Keyed for SeriesCount {
+impl Keyed for EntryCount {
     fn key(&self) -> &str {
         &self.key
     }
@@ -186,7 +171,11 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the read error.
-    async fn read_by_key<E, T>(&self, select: sea_orm::Select<E>, key: E::Column) -> Result<Vec<T>>
+    pub(super) async fn read_by_key<E, T>(
+        &self,
+        select: sea_orm::Select<E>,
+        key: E::Column,
+    ) -> Result<Vec<T>>
     where
         E: EntityTrait,
         T: Keyed,
@@ -307,83 +296,109 @@ impl LibraryStore {
         )
     }
 
-    /// The series the library holds some works of but not all, the most
-    /// nearly complete first.
+    /// The series the library may hold some books of but not all, those that
+    /// lack fewest entries first: it holds only some of the entries, or all
+    /// of them in more than one kind of recording, so that no one kind need
+    /// be whole.
+    ///
+    /// Entries are not books: two of them can be one book
+    /// ([`super::SeriesBooks::count`]), so a series here may prove complete.
     ///
     /// # Arguments
     ///
     /// * `scope` - What the reader may see; `None` for all of it. Only
     ///   works inside it count as held.
-    /// * `most` - How many to return.
+    ///
+    /// # Returns
+    ///
+    /// The series' ids.
     ///
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn series_to_finish(
-        &self,
-        scope: Option<&WorkScope>,
-        most: usize,
-    ) -> Result<Vec<SeriesShelf>> {
+    pub async fn series_begun(&self, scope: Option<&WorkScope>) -> Result<Vec<String>> {
         use series_entries::Column as S;
         self.ensure_scope_keys(scope).await?;
         let counted = || {
             series_entries::Entity::find()
                 .select_only()
                 .column_as(S::SeriesId, "key")
-                .column_as(S::WorkId.min(), "work_id")
-                .column_as(S::WorkId.count(), "works")
+                .column_as(S::WorkId.count(), "entries")
                 .group_by(S::SeriesId)
         };
-        let held: Vec<SeriesCount> = self
+        let held: Vec<EntryCount> = self
             .read_by_key(
-                counted().filter(S::WorkId.in_subquery(held_works_in_scope(scope))),
+                counted()
+                    .filter(S::WorkId.in_subquery(held_works_in_scope(scope)))
+                    .filter(of_held_recordings()),
                 S::SeriesId,
             )
             .await?;
         let known: BTreeMap<String, i64> = self
-            .read_by_key::<_, SeriesCount>(
+            .read_by_key::<_, EntryCount>(
                 counted().having(Expr::col(S::WorkId).count().gt(1)),
                 S::SeriesId,
             )
             .await?
             .into_iter()
-            .map(|row| (row.key, row.works))
+            .map(|row| (row.key, row.entries))
             .collect();
-        let count = |works: i64| u64::try_from(works).unwrap_or(0);
-        let mut open: Vec<SeriesShelf> = held
+        let mixed: BTreeSet<String> = self
+            .series_held_in_several_kinds()
+            .await?
+            .into_iter()
+            .collect();
+        let mut begun: Vec<(i64, i64, String)> = held
             .into_iter()
             .filter_map(|row| {
                 let known = *known.get(&row.key)?;
-                (row.works < known).then(|| SeriesShelf {
-                    series_id: row.key,
-                    name: String::new(),
-                    work_id: row.work_id,
-                    held: count(row.works),
-                    known: count(known),
-                })
+                // One held in several kinds may lack a book in each of them.
+                let lacks =
+                    std::cmp::max(known - row.entries, i64::from(mixed.contains(&row.key)));
+                (lacks > 0).then_some((lacks, -row.entries, row.key))
             })
             .collect();
-        open.sort_by(|a, b| {
-            (a.known - a.held, b.held, &a.series_id).cmp(&(b.known - b.held, a.held, &b.series_id))
-        });
-        open.truncate(most);
-        let ids: Vec<String> = open.iter().map(|series| series.series_id.clone()).collect();
-        let names: BTreeMap<String, String> =
-            find_chunked_paged(self, &ids, &[series::Column::Id], |chunk| {
-                series::Entity::find().filter(series::Column::Id.is_in(chunk.iter().cloned()))
-            })
+        begun.sort();
+        Ok(begun.into_iter().map(|(_, _, id)| id).collect())
+    }
+
+    /// The series whose held recordings are not all of one kind, length and
+    /// language, the parts of a [`super::RecordingTrack`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn series_held_in_several_kinds(&self) -> Result<Vec<String>> {
+        use expressions::Column as X;
+        use series_entries::Column as S;
+        let column = |column: X| Expr::col((expressions::Entity, column));
+        let abridged =
+            || Expr::expr(Expr::case(column(X::Abridgement).eq("abridged"), 1).finally(0));
+        let differs = Condition::any()
+            .add(column(X::Kind).min().ne(column(X::Kind).max()))
+            .add(column(X::Language).min().ne(column(X::Language).max()))
+            .add(abridged().min().ne(abridged().max()));
+        Ok(self
+            .read_by_key::<_, EntryCount>(
+                series_entries::Entity::find()
+                    .select_only()
+                    .column_as(S::SeriesId, "key")
+                    .column_as(S::WorkId.count(), "entries")
+                    .join(
+                        sea_orm::JoinType::InnerJoin,
+                        series_entries::Entity::belongs_to(expressions::Entity)
+                            .from(S::WorkId)
+                            .to(X::WorkId)
+                            .into(),
+                    )
+                    .filter(X::Id.in_subquery(held_recordings()))
+                    .group_by(S::SeriesId)
+                    .having(differs),
+                S::SeriesId,
+            )
             .await?
             .into_iter()
-            .map(|row| (row.id, row.name))
-            .collect();
-        Ok(open
-            .into_iter()
-            .filter_map(|shelf| {
-                Some(SeriesShelf {
-                    name: names.get(&shelf.series_id)?.clone(),
-                    ..shelf
-                })
-            })
+            .map(|row| row.key)
             .collect())
     }
 

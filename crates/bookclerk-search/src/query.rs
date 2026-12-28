@@ -10,6 +10,10 @@
 //! - `-abridged` or `NOT abridged` leaves matches out;
 //! - `tolkien OR herbert` finds either side.
 //!
+//! A text of more words than a query has ([`MAX_QUERY_WORDS`]) is a pasted
+//! description, and in one of those they mean nothing: the quotes around a
+//! review or a phrase would otherwise hide every book that lacks it.
+//!
 //! See `docs/internals/library-search.md`, *What a query may say*.
 
 use crate::text::Folder;
@@ -207,6 +211,30 @@ impl Reader {
         }
     }
 
+    /// Adds one run of free text, which is read as words later.
+    fn push_free(&mut self, run: &str) {
+        self.free.push(' ');
+        if is_hyphened_code(run) {
+            self.free.push_str(&self.folder.code(run));
+        } else {
+            self.free.push_str(run);
+        }
+    }
+
+    /// Reads a pasted text: all of it is words, and all of it says what is
+    /// asked for.
+    fn pasted(mut self, text: &str) -> SearchText {
+        for run in text.split_whitespace() {
+            self.push_free(run);
+        }
+        self.end_side();
+        let says_something = !self.done.is_empty() && text.chars().any(char::is_alphabetic);
+        SearchText {
+            meaning: says_something.then(|| text.trim().to_string()),
+            alternatives: self.done,
+        }
+    }
+
     /// Ends the side being read.
     fn end_side(&mut self) {
         self.flush();
@@ -251,6 +279,9 @@ impl SearchText {
             free: String::new(),
             words: 0,
         };
+        if query.split_whitespace().nth(MAX_QUERY_WORDS).is_some() {
+            return reader.pasted(query);
+        }
         let mut meaning = String::new();
         let mut sides = false;
         let mut not = false;
@@ -284,14 +315,7 @@ impl SearchText {
                         meaning.push_str(text);
                     }
                     if field.is_none() && !quoted {
-                        if is_hyphened_code(text) {
-                            let code = reader.folder.code(text);
-                            reader.free.push(' ');
-                            reader.free.push_str(&code);
-                        } else {
-                            reader.free.push(' ');
-                            reader.free.push_str(text);
-                        }
+                        reader.push_free(text);
                     } else if let Some(term) = reader.term(field, text, quoted) {
                         reader.current.required.push(term);
                     }
@@ -426,7 +450,23 @@ mod tests {
         let many: Vec<String> = (0..100).map(|n| format!("word{n}")).collect();
         let read = SearchText::parse(&many.join(" "));
         assert_eq!(read.alternatives[0].words.len(), MAX_QUERY_WORDS);
-        let read = SearchText::parse(&many.join(" OR "));
+        let read = SearchText::parse(&many[..12].join(" OR "));
         assert_eq!(read.alternatives.len(), MAX_ALTERNATIVES);
+    }
+
+    #[test]
+    fn a_pasted_description_is_only_words() {
+        let text = "\"A triumph\" - The Times. title: DARE you, OR will you NOT, \
+             enter -the- maze? "
+            .to_string()
+            + &"A boy wakes in a lift. ".repeat(8);
+        let read = SearchText::parse(&text);
+        assert!(!read.has_conditions(), "{read:?}");
+        assert_eq!(read.alternatives.len(), 1);
+        assert_eq!(read.alternatives[0].words[..2], ["a", "triumph"]);
+        assert_eq!(read.meaning.as_deref(), Some(text.trim()));
+        assert!(SearchText::parse(&"! ".repeat(100)).is_empty());
+        let numbers = SearchText::parse(&"9 ".repeat(100));
+        assert!(numbers.meaning.is_none() && !numbers.is_empty());
     }
 }
