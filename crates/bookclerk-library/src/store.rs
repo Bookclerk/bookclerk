@@ -4389,14 +4389,37 @@ impl LibraryStore {
     /// a holding a scan or a revoke removed: the listing is linked as a
     /// catalog listing when it is not stored yet.
     ///
+    /// Such metadata was found by what the title already said, so it is no
+    /// better than that: outside word when that led to it (`led_by`) or when
+    /// the stored listing is outside word, and it then confirms nothing.
+    ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Invalid`] when `book` has no plugin key or
     /// fails listing validation, or the database error.
-    pub async fn update_book_metadata(&self, book: &NewBook) -> Result<()> {
+    pub async fn update_book_metadata(
+        &self,
+        book: &NewBook,
+        led_by: bookclerk_resolve::Reporter,
+    ) -> Result<()> {
         let book = decoded_book(book);
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
+        let doubtful = crate::entities::store_listings::Entity::find()
+            .filter(crate::entities::store_listings::Column::PluginKey.eq(&listing.key.plugin_key))
+            .filter(
+                crate::entities::store_listings::Column::Marketplace.eq(&listing.key.marketplace),
+            )
+            .filter(crate::entities::store_listings::Column::ProductId.eq(&listing.key.product_id))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some_and(|row| row.vouched == 0);
+        let listing = listing.said_by(if doubtful {
+            bookclerk_resolve::Reporter::Outside
+        } else {
+            led_by
+        });
         let plan = self.record_catalog_listing(&listing).await?;
         self.record_listing_detail(
             &plan.listing.id,

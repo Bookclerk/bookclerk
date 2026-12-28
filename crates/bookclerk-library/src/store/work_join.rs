@@ -320,6 +320,10 @@ impl LibraryStore {
     /// joined work's: a call that stops in between leaves both works, and the
     /// next one joins them.
     ///
+    /// Evidence that outside word led to (`led_by`) joins no work the library
+    /// vouches for: the batch writes nothing when `loser` changed since it
+    /// was read here.
+    ///
     /// # Returns
     ///
     /// Whether the works are one now.
@@ -333,6 +337,7 @@ impl LibraryStore {
         survivor: &str,
         loser: &str,
         evidence: JoinEvidence<'_>,
+        led_by: resolve::Reporter,
     ) -> Result<bool> {
         let Some(joined) = works::Entity::find_by_id(loser.to_string())
             .one(&self.db)
@@ -341,7 +346,8 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
-        if !self.may_join(survivor, loser, evidence).await? {
+        let settled = led_by == resolve::Reporter::Outside && joined.vouched != 0;
+        if settled || !self.may_join(survivor, loser, evidence).await? {
             tracing::debug!(
                 survivor,
                 loser,

@@ -69,6 +69,20 @@ pub struct EnrichCandidate {
     pub work_vouched: bool,
 }
 
+impl EnrichCandidate {
+    /// Whose word a search for this edition follows: outside word unless
+    /// the library vouched for the work, since only then do its values come
+    /// from the library's listings alone.
+    #[must_use]
+    pub fn led_by(&self) -> bookclerk_resolve::Reporter {
+        if self.work_vouched {
+            bookclerk_resolve::Reporter::Library
+        } else {
+            bookclerk_resolve::Reporter::Outside
+        }
+    }
+}
+
 /// One page of [`LibraryStore::enrich_candidates_page`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnrichCandidatePage {
@@ -367,11 +381,16 @@ impl LibraryStore {
     /// * `edition_id` - The edition filled.
     /// * `fill` - The values offered and who offers them.
     ///
+    /// # Returns
+    ///
+    /// Whether the edition is marked filled; `false` when the vouching
+    /// changed.
+    ///
     /// # Errors
     ///
     /// Returns [`LibraryError::NotFound`] when the edition is gone, or
     /// [`LibraryError::Orm`] when a read or write fails.
-    pub async fn enrich_edition(&self, edition_id: &str, fill: &EditionEnrichment) -> Result<()> {
+    pub async fn enrich_edition(&self, edition_id: &str, fill: &EditionEnrichment) -> Result<bool> {
         let Some(edition) = editions::Entity::find_by_id(edition_id.to_string())
             .one(self.db())
             .await
@@ -391,7 +410,7 @@ impl LibraryStore {
             None => false,
         };
         if fill.work_vouched.is_some_and(|then| then != vouched) {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(expression) = &expression {
             // Only a new description publishes an event, so the work's taste row is
@@ -423,7 +442,7 @@ impl LibraryStore {
             })
             .await?;
             if self.work_vouched(&expression.work_id).await? != vouched {
-                return Ok(());
+                return Ok(false);
             }
             if let Some(language) = lacking(expression.language.as_deref(), fill.language.as_ref())
             {
@@ -447,7 +466,8 @@ impl LibraryStore {
         }
 
         if let Some(asin) = &fill.asin {
-            self.add_edition_asin(edition_id, asin, i64::from(vouched))
+            let work_id = expression.as_ref().map(|x| x.work_id.as_str());
+            self.add_edition_asin(edition_id, asin, work_id, vouched)
                 .await?;
         }
 
@@ -492,7 +512,7 @@ impl LibraryStore {
                 self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                     .await?;
             }
-            return Ok(());
+            return Ok(true);
         };
         // Keep a cover another writer supplied after the read. Publish this
         // write and its browse revision in one transaction on every adapter.
@@ -546,7 +566,7 @@ impl LibraryStore {
             self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                 .await?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// What a fill whose write changed no row answers: nothing went wrong
@@ -557,12 +577,12 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::NotFound`] when the edition is gone, or
     /// [`LibraryError::Orm`] when the read fails.
-    async fn unfilled(&self, edition_id: &str) -> Result<()> {
+    async fn unfilled(&self, edition_id: &str) -> Result<bool> {
         editions::Entity::find_by_id(edition_id.to_string())
             .one(self.db())
             .await
             .map_err(LibraryError::Orm)?
-            .map(|_| ())
+            .map(|_| false)
             .ok_or_else(|| LibraryError::not_found(crate::EntityKind::Edition, edition_id))
     }
 
@@ -674,7 +694,8 @@ impl LibraryStore {
 
     /// Records `asin` as an identifier of edition `edition_id`; an ASIN
     /// another edition already holds in that marketplace stays there. It is
-    /// vouched for when the edition's work is (`vouched`).
+    /// vouched for when the edition's work is (`vouched`), and not recorded
+    /// when the library's vouching for `work_id` is no longer that.
     ///
     /// # Errors
     ///
@@ -683,9 +704,9 @@ impl LibraryStore {
         &self,
         edition_id: &str,
         asin: &EditionAsin,
-        vouched: i64,
+        work_id: Option<&str>,
+        vouched: bool,
     ) -> Result<()> {
-        use sea_orm::sea_query::OnConflict;
         let Some(key) = bookclerk_resolve::IdentifierKey::new(
             bookclerk_resolve::IdentifierScheme::Asin,
             &asin.value,
@@ -694,24 +715,40 @@ impl LibraryStore {
         ) else {
             return Ok(());
         };
-        let am = edition_identifiers::ActiveModel {
-            edition_id: Set(edition_id.to_string()),
-            scheme: Set(key.scheme.as_str().to_string()),
-            value: Set(key.value.clone()),
-            marketplace: Set(key.marketplace.clone()),
-            strength: Set(key.strength().as_str().to_string()),
-            strong_key: Set(key.strong_key()),
-            vouched: Set(vouched),
-            created_at: Set(now_str()),
+        let mut binds = vec![
+            batch::text(edition_id),
+            batch::text(key.scheme.as_str()),
+            batch::text(&key.value),
+            batch::text(&key.marketplace),
+            batch::text(key.strength().as_str()),
+            batch::text_opt(key.strong_key().as_deref()),
+            batch::int(i64::from(vouched)),
+            batch::text(&now_str()),
+        ];
+        let still_vouched = match work_id {
+            Some(work_id) => {
+                binds.extend([batch::text(work_id), batch::int(i64::from(vouched))]);
+                " WHERE EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = ?)"
+            }
+            None => "",
         };
         // The first edition to hold a strong identifier keeps it: either
         // conflict (the same row, or the strong key on another edition)
         // leaves the table as it is.
-        edition_identifiers::Entity::insert(am)
-            .on_conflict(OnConflict::new().do_nothing().to_owned())
-            .exec_without_returning(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
+        let insert = batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO edition_identifiers \
+                 (edition_id, scheme, value, marketplace, strength, strong_key, vouched, \
+                  created_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?{still_vouched}"
+            ),
+            binds,
+        );
+        self.execute_host_batch(batch::request(
+            &format!("enrich-asin-{}", uuid::Uuid::new_v4()),
+            vec![insert],
+        ))
+        .await?;
         Ok(())
     }
 }

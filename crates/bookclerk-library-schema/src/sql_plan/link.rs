@@ -1192,7 +1192,9 @@ impl EntityLookup {
     /// id's when the two differ, under `merge_id`: record the merge, move
     /// the loser's credits (or entries) and store ids, re-point earlier
     /// merges into the loser, and delete the loser.
-    fn merge(&self, merge_id: &str, now: &str) -> Vec<SqlStmt> {
+    ///
+    /// Nothing merges unless `gate`, a condition with its binds, holds.
+    fn merge(&self, merge_id: &str, now: &str, gate: &(&str, Vec<DbValue>)) -> Vec<SqlStmt> {
         let Some(identified) = &self.identified else {
             return Vec::new();
         };
@@ -1206,13 +1208,15 @@ impl EntityLookup {
         binds.extend(id_binds.iter().cloned());
         binds.extend(work_binds.iter().cloned());
         binds.extend(id_binds.iter().cloned());
+        let (gate, gate_binds) = gate;
+        binds.extend(gate_binds.iter().cloned());
         let mut out = vec![sql(
             &format!(
                 "INSERT OR IGNORE INTO entity_merges \
                  (id, kind, loser_id, survivor_id, merged_at) \
                  SELECT ?, ?, {work_sql}, {id_sql}, ? \
                  WHERE {work_sql} IS NOT NULL AND {id_sql} IS NOT NULL \
-                   AND {work_sql} <> {id_sql}"
+                   AND {work_sql} <> {id_sql}{gate}"
             ),
             binds,
         )];
@@ -1234,8 +1238,14 @@ impl EntityLookup {
         (parts.join(" AND "), binds)
     }
 
-    /// Attaches `store_id` to [`Self::attached`] when that exists.
-    fn attach(&self, store_id: &crate::library_link::EntityStoreIdRow, now: &str) -> SqlStmt {
+    /// Attaches `store_id` to [`Self::attached`] when that exists and
+    /// `gate`, a condition with its binds, holds.
+    fn attach(
+        &self,
+        store_id: &crate::library_link::EntityStoreIdRow,
+        now: &str,
+        gate: &(&str, Vec<DbValue>),
+    ) -> SqlStmt {
         let (entity, entity_binds) = self.attached();
         let mut binds = entity_binds.clone();
         binds.extend([
@@ -1245,11 +1255,13 @@ impl EntityLookup {
             j_str(now),
         ]);
         binds.extend(entity_binds);
+        let (gate, gate_binds) = gate;
+        binds.extend(gate_binds.iter().cloned());
         sql(
             &format!(
                 "INSERT OR IGNORE INTO {ids} \
                  ({column}, scheme, marketplace, value, created_at) \
-                 SELECT {entity}, ?, ?, ?, ? WHERE {entity} IS NOT NULL",
+                 SELECT {entity}, ?, ?, ?, ? WHERE {entity} IS NOT NULL{gate}",
                 ids = self.table.identifiers(),
                 column = self.table.column(),
             ),
@@ -1270,13 +1282,14 @@ impl EntityLookup {
 /// [`ContributorRow`]: crate::library_link::ContributorRow
 pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStmt> {
     let mut out = Vec::new();
-    let (unvouched, unvouched_binds) = match &p.unless_vouched {
+    let gate = match &p.unless_vouched {
         Some(work) => (
             " AND EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 0)",
             vec![j_str(work)],
         ),
         None => ("", Vec::new()),
     };
+    let (unvouched, unvouched_binds) = &gate;
     let contributor = |id: &str| p.contributors.iter().find(|c| c.id == id);
     let contributor_lookup = |c: &crate::library_link::ContributorRow| {
         EntityLookup::new(
@@ -1291,7 +1304,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
     for c in &p.contributors {
         let lookup = contributor_lookup(c);
         if let Some(merge_id) = &c.merge_id {
-            out.extend(lookup.merge(merge_id, now));
+            out.extend(lookup.merge(merge_id, now, &gate));
         }
         let (unfound, unfound_binds) = lookup.unfound();
         let mut binds = vec![
@@ -1337,7 +1350,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
     }
     for c in p.contributors.iter().filter(|c| c.attach) {
         if let Some(store_id) = &c.store_id {
-            out.push(contributor_lookup(c).attach(store_id, now));
+            out.push(contributor_lookup(c).attach(store_id, now, &gate));
         }
     }
     let one_series = |id: &str| p.series.iter().find(|s| s.id == id);
@@ -1354,7 +1367,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
     for s in &p.series {
         let lookup = series_lookup(s);
         if let Some(merge_id) = &s.merge_id {
-            out.extend(lookup.merge(merge_id, now));
+            out.extend(lookup.merge(merge_id, now, &gate));
         }
         if p.series_entries.iter().any(|e| e.series_id == s.id) {
             let (unfound, unfound_binds) = lookup.unfound();
@@ -1401,7 +1414,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
     }
     for s in p.series.iter().filter(|s| s.attach) {
         if let Some(store_id) = &s.store_id {
-            out.push(series_lookup(s).attach(store_id, now));
+            out.push(series_lookup(s).attach(store_id, now, &gate));
         }
     }
     for event in &p.events {

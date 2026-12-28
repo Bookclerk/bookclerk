@@ -469,8 +469,9 @@ pub const MERGE_STATEMENTS: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreditBatchParams {
-    /// Set for outside word: the credits and series entries are written only
-    /// while the library does not vouch for this work.
+    /// Set for outside word: the credits and series entries are written, and
+    /// store ids attached and merged by, only while the library does not
+    /// vouch for this work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_vouched: Option<String>,
     /// Contributors to insert when missing.

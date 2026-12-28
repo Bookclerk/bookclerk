@@ -840,7 +840,8 @@ async fn a_join_by_place_holds_only_for_what_was_read() {
                     survivor_texts: &survivor_texts,
                     loser_texts: &loser_texts,
                 };
-                let joined = store.join_works(&found[0], &found[1], evidence);
+                let joined =
+                    store.join_works(&found[0], &found[1], evidence, crate::Reporter::Library);
                 joined.await.unwrap()
             }
         };

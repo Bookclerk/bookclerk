@@ -1091,6 +1091,9 @@ impl LibraryStore {
     /// * `scheme` - The catalog's scheme (its plugin key, such as
     ///   `openlibrary`); its ids are not scoped by marketplace.
     /// * `people` - Credited names with the catalog's id for each.
+    /// * `led_by` - Whose word about the work led to the catalog's record.
+    ///   After outside word nothing is attached to a work the library
+    ///   vouches for by the time of the write.
     ///
     /// # Errors
     ///
@@ -1100,6 +1103,7 @@ impl LibraryStore {
         work_id: &str,
         scheme: &str,
         people: &[(String, String)],
+        led_by: resolve::Reporter,
     ) -> Result<()> {
         let mut pairs: Vec<(String, String, String)> = Vec::new();
         for (name, value) in people {
@@ -1153,6 +1157,8 @@ impl LibraryStore {
                 },
             ] {
                 self.run_write_credits(CreditBatchParams {
+                    unless_vouched: (led_by == resolve::Reporter::Outside)
+                        .then(|| work_id.to_string()),
                     contributors: vec![step],
                     ..CreditBatchParams::default()
                 })
@@ -3745,6 +3751,26 @@ impl LibraryStore {
         scheme: resolve::IdentifierScheme,
         raw: &str,
     ) -> Result<String> {
+        self.add_work_identifier_led_by(work_id, scheme, raw, resolve::Reporter::Library)
+            .await
+    }
+
+    /// [`Self::add_work_identifier`] for a value that `led_by`'s word about
+    /// the work led to: one that followed outside word is attached to, and
+    /// joins, only a work the library does not vouch for by the time of the
+    /// write.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error of a failed read or write.
+    pub async fn add_work_identifier_led_by(
+        &self,
+        work_id: &str,
+        scheme: resolve::IdentifierScheme,
+        raw: &str,
+        led_by: resolve::Reporter,
+    ) -> Result<String> {
+        let outside = led_by == resolve::Reporter::Outside;
         let given = work_id.to_string();
         if scheme.level() != resolve::Level::Work {
             return Ok(given);
@@ -3766,6 +3792,9 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?
             .map_or(1, |work| work.vouched);
+        if outside && vouched != 0 {
+            return Ok(work_id);
+        }
         let taken = vouched != 0 && owner.as_ref().is_some_and(|row| row.vouched == 0);
         if owner.is_none() || taken {
             use crate::store_support::batch;
@@ -3788,12 +3817,14 @@ impl LibraryStore {
                 batch::exec(
                     "INSERT OR IGNORE INTO work_identifiers \
                      (scheme, value, work_id, vouched, created_at) \
-                     SELECT ?, ?, id, vouched, ? FROM works WHERE id = ?",
+                     SELECT ?, ?, id, vouched, ? FROM works \
+                     WHERE id = ? AND (vouched = 0 OR ? = 0)",
                     vec![
                         batch::text(key.scheme.as_str()),
                         batch::text(&key.value),
                         batch::text(&now_str()),
                         batch::text(&work_id),
+                        batch::int(i64::from(outside)),
                     ],
                 ),
             ];
@@ -3810,6 +3841,7 @@ impl LibraryStore {
                             &owner,
                             &work_id,
                             super::work_join::JoinEvidence::Identifier(&key),
+                            led_by,
                         )
                         .await? =>
             {

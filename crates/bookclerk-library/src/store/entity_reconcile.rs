@@ -1231,7 +1231,7 @@ impl LibraryStore {
                     loser_texts: &loser_texts,
                 };
                 pass.hold().await?;
-                if self.join_works(kept.id, work.id, evidence).await? {
+                if self.join_works(kept.id, work.id, evidence, bookclerk_resolve::Reporter::Library).await? {
                     gone.insert(work.id.to_string());
                     joins.push((kept.id.to_string(), work.id.to_string()));
                     book.push(work);
