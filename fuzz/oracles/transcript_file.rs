@@ -16,11 +16,17 @@
 //!   says so) are in order inside the stretch with no white space;
 //! - an accepted file writes back to bytes that read to the same
 //!   transcript, and its text has one line per stretch and never covers
-//!   more audio than the file is long.
+//!   more audio than the file is long;
+//! - the windows an accepted file is embedded in
+//!   (`bookclerk_transcript::passages::windows`) are in order and apart,
+//!   each inside what was listened to, their pieces are never empty nor
+//!   longer than a model reads, and together they hold every word of the
+//!   text in order.
 
 use bookclerk_transcript::file::{
     Transcript, TranscriptError, MAX_COVERED_SPANS, MAX_FILE_BYTES, MAX_LINE_BYTES, MAX_STRETCHES,
 };
+use bookclerk_transcript::passages::{self, CopyFile, MIN_WINDOW_MS, PIECE_CHARS, WINDOW_MS};
 use serde_json::Value;
 
 /// Longest audio a transcript describes, in milliseconds: 1,000 hours.
@@ -126,4 +132,46 @@ pub fn check(data: &[u8]) {
         transcript.stretches.len()
     );
     assert!(transcript.covered_ms() <= transcript.header.duration_ms);
+    check_windows(&transcript);
+}
+
+/// Checks the windows an accepted file is embedded in.
+fn check_windows(transcript: &Transcript) {
+    let windows = passages::windows(&[CopyFile {
+        offset_ms: 0,
+        transcript,
+    }]);
+    let mut after_ms = 0;
+    for window in &windows {
+        assert!(after_ms <= window.start_ms && window.start_ms < window.end_ms);
+        assert!(window.end_ms - window.start_ms < WINDOW_MS + MIN_WINDOW_MS);
+        assert!(
+            transcript
+                .header
+                .covered
+                .iter()
+                .any(|(from, to)| *from <= window.start_ms && window.end_ms <= *to),
+            "a window outside what was listened to"
+        );
+        after_ms = window.end_ms;
+        assert!(!window.pieces.is_empty());
+        for piece in &window.pieces {
+            assert!(!piece.is_empty() && piece.chars().count() <= PIECE_CHARS);
+        }
+    }
+    // A piece is cut only at white space or inside a word longer than a
+    // piece, so the text without its white space is the same.
+    let squeezed = |texts: &mut dyn Iterator<Item = &str>| -> String {
+        texts
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let said = squeezed(&mut transcript.stretches.iter().map(|s| s.text.as_str()));
+    let embedded = squeezed(
+        &mut windows
+            .iter()
+            .flat_map(|window| window.pieces.iter().map(String::as_str)),
+    );
+    assert_eq!(said, embedded);
 }

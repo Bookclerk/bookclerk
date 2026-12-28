@@ -9,11 +9,14 @@ pub struct Model {
     /// Surrogate primary key assigned by the database.
     #[sea_orm(primary_key)]
     pub id: i64,
-    /// What was embedded: `work` (a `works.id`) or `text` (a text shared
-    /// by every candidate that has it).
+    /// What was embedded: `work` (a `works.id`), `narrative` (the plot
+    /// summary of a `works.id`), `text` (a text shared by every candidate
+    /// that has it), `transcript` (what an edition's stored transcript
+    /// says) or `section` (one two-minute window of it).
     pub target_kind: String,
-    /// Id of the embedded target within `target_kind`: the work id, or the
-    /// SHA-256 hex of the text.
+    /// Id of the embedded target within `target_kind`: the work id, the
+    /// SHA-256 hex of the text, the edition id, or the edition id, `:`
+    /// and the window's start in milliseconds.
     pub target_id: String,
     /// What made `vector`: `@<plugin id>/<model id>`, or `local-hash-v1`
     /// for the stand-in.

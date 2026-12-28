@@ -3,9 +3,10 @@
 - **Status:** Accepted; the `speechToText` task, the `transcriber`
   plugin with its Parakeet pack
   ([Speech model packs](../internals/speech-model-packs.md)) and the
-  `transcribe` job ([Transcripts](../server/media.md#transcripts)) are
-  built; the Whisper pack, the GPU path and what a transcript feeds
-  (captions, ebooks, vectors) are not yet
+  `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
+  also makes the transcript's vectors, are built; the Whisper pack, the
+  GPU path, captions, ebooks and sending vectors to the catalog are not
+  yet
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), which this adds a
   task to, [The embedder in Rust](rust-embedder.md),
@@ -150,14 +151,43 @@ acquire a copy may take the transcript with it, because it could make the
 same text from the audio. A transcript never goes to the catalog or to
 any hosted service.
 
-**Vectors may leave.** Vectors of the text are always made by the
-library's text-embedding model, whichever speech model wrote the text, so
-vectors from different speech models are comparable: in the measurement
-the same passage transcribed by both models gave vectors with a cosine of
-0.91 to 0.93 and matched each other first 99.6 % of the time or more. A
-library that contributes to the catalog sends, for books acquired from a
-store, one vector for the book and one for each two-minute window, keyed
-by the recording's audio fingerprint.
+**Vectors may leave.** A library that contributes to the catalog sends,
+for books acquired from a store, one vector for the book and one for each
+two-minute window, keyed by the recording's audio fingerprint.
+
+### Vectors
+
+The `transcribe` job makes the vectors of every transcript that stands,
+on a node that serves the library's text-embedding model and holds the
+transcript files.
+
+- **The library's text-embedding model makes them**, whichever speech
+  model wrote the text, so they compare with each other and with every
+  other vector of the library. In the measurement the same passage
+  transcribed by both speech models gave vectors with a cosine of 0.91
+  to 0.93 and matched each other first 99.6 % of the time or more.
+- **A window is two minutes of what was listened to.** Each span the
+  transcript covers is cut into windows from its start, so a sampled
+  book has a window for each of its samples and a book heard whole has
+  one for every two minutes. An end shorter than 30 seconds joins the
+  window before it. A window in which nothing was said has no vector.
+- **A window's text is read whole.** The model reads at most 512 tokens
+  of a text, and two minutes of speech can be more, so the text is cut
+  between stretches into pieces of at most 1,600 characters. The
+  window's vector is its pieces' vectors, each at length 1, added and
+  made length 1.
+- **The book's vector is its windows' vectors as one**, made the same
+  way, so every window counts the same. The number of windows that went
+  into it is the number of window vectors stored.
+- **The text stays.** The vectors are made from the transcript files, so
+  they are made again from the same text when the library changes its
+  embedding model, and nothing is listened to twice.
+
+Both are rows of `embeddings` stamped with the transcript's write, so a
+transcript made again (a full one after a sample) is embedded again and
+the earlier vectors are removed. How they are made has a version number
+(`VECTOR_FORMAT` in `bookclerk-transcript`), which the catalog
+contribution will send with them.
 
 ## Consequences
 

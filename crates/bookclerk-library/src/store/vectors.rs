@@ -2,12 +2,14 @@
 //!
 //! A vector belongs to a [`VectorSpace`]: the model that made it and that
 //! model's revision. Vectors are compared only inside one space, so every
-//! read here names the space it wants. Three kinds of target are stored:
+//! read here names the space it wants. Five kinds of target are stored:
 //! works ([`VECTOR_KIND_WORK`], keyed by `works.id`), the plot summaries
 //! of works ([`VECTOR_KIND_NARRATIVE`], also keyed by `works.id`, folded
-//! into the work's vector) and plain texts ([`VECTOR_KIND_TEXT`], keyed by
+//! into the work's vector), plain texts ([`VECTOR_KIND_TEXT`], keyed by
 //! the SHA-256 of the text, so every candidate with the same text shares
-//! one vector).
+//! one vector), and what a stored transcript says: the book
+//! ([`VECTOR_KIND_TRANSCRIPT`], keyed by `editions.id`) and each
+//! two-minute window of it ([`VECTOR_KIND_SECTION`]).
 //!
 //! See `docs/adr/ai-models.md`, *Vectors are stored once and searched in
 //! memory*, and `docs/internals/discovery.md`, *Embeddings*.
@@ -35,6 +37,26 @@ pub const VECTOR_KIND_NARRATIVE: &str = "narrative";
 /// `embeddings.target_kind` of a plain text's vector; the target id is the
 /// SHA-256 hex of the text.
 pub const VECTOR_KIND_TEXT: &str = "text";
+
+/// `embeddings.target_kind` of the vector of what an edition's stored
+/// transcript says: its windows' vectors as one. The target id is
+/// `editions.id` and the text hash is the transcript's write id
+/// (`edition_file_transcripts.write_id`), so a transcript made again has
+/// no vector until it is embedded again (`docs/adr/transcripts.md`).
+pub const VECTOR_KIND_TRANSCRIPT: &str = "transcript";
+
+/// `embeddings.target_kind` of the vector of one two-minute window of an
+/// edition's stored transcript. The target id is [`section_target`] and
+/// the text hash is the transcript's write id.
+pub const VECTOR_KIND_SECTION: &str = "section";
+
+/// The target id of the [`VECTOR_KIND_SECTION`] vector of the window of
+/// `edition_id` that starts `start_ms` milliseconds into the copy's
+/// running time.
+#[must_use]
+pub fn section_target(edition_id: &str, start_ms: u64) -> String {
+    format!("{edition_id}:{start_ms}")
+}
 
 /// What made a set of vectors. Vectors of two different spaces are never
 /// compared.
@@ -105,8 +127,9 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `target_kind` - [`VECTOR_KIND_WORK`], [`VECTOR_KIND_NARRATIVE`] or
-    ///   [`VECTOR_KIND_TEXT`].
+    /// * `target_kind` - [`VECTOR_KIND_WORK`], [`VECTOR_KIND_NARRATIVE`],
+    ///   [`VECTOR_KIND_TEXT`], [`VECTOR_KIND_TRANSCRIPT`] or
+    ///   [`VECTOR_KIND_SECTION`].
     /// * `space` - The space the vectors belong to.
     /// * `dims` - Numbers in each vector.
     /// * `vectors` - The vectors, one statement each.
