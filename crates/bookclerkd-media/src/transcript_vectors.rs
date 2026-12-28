@@ -86,7 +86,7 @@ async fn read_files(
 async fn embed(
     embedder: &mut dyn Embedder,
     texts: &[String],
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<Vec<Vec<f32>>>, String> {
     let mut vectors = Vec::with_capacity(texts.len());
     for batch in texts.chunks(embedder.max_batch().max(1)) {
@@ -130,7 +130,7 @@ pub(crate) async fn embed_edition(
     destinations: &[OwnerDestination],
     embedder: &mut dyn Embedder,
     edition_id: &str,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> bookclerk_library::Result<Embedded> {
     let rows = library.edition_transcript(edition_id).await?;
     let Some(first) = rows.first() else {
