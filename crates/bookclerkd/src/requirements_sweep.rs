@@ -167,6 +167,8 @@ pub async fn run_requirements_sweep(state: &AppState) -> Option<RequirementsSwee
                 // A rewritten job may now be claimable on this node.
                 state.job_notify.notify_one();
             }
+            bookclerkd_core::job_alerts::alert_lost_jobs(state, &library, &report.failed_jobs)
+                .await;
             Some(report)
         }
         Err(err) => {

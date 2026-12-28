@@ -455,9 +455,10 @@ contribute the fingerprints of store audiobooks to the shared catalog.
 ### Transcripts
 
 A node that runs a speech-to-text model writes down what is said in the
-books on its destinations. The text is for captions, ebooks made from
-audiobooks and vectors of what a book says, which later releases build;
-the [transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
+books on its destinations. The text is for captions and ebooks made
+from audiobooks, which later releases build, and for
+[vectors of what a book says](#vectors-of-a-transcript); the
+[transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
 transcribed until a plugin serves the model: install and deploy the
 optional `transcriber` plugin and choose its model (see
 [Speech model packs](../internals/speech-model-packs.md)).
@@ -540,6 +541,38 @@ in full. Decoding the audio adds to that.
 
 A transcript stays with its audio. It is deleted with the copy, and it
 never goes to the catalog or to any hosted service.
+
+#### Vectors of a transcript
+
+On a node that also serves the library's text-embedding model, the same
+job turns each transcript into vectors: one for every two minutes that
+were listened to and one for the book. They are stored in the library's
+database beside the vectors of its works, in the same vector space, and
+nothing uses them yet: they are there for search by what a book says and
+for the catalog, which later releases build.
+
+- A transcript is embedded as soon as the job has stored it. A walk then
+  looks for transcripts without vectors, which is how books transcribed
+  before the embedding model was deployed, or by another node, get
+  theirs.
+- A node with the embedding model and no speech model makes vectors
+  only. It needs a destination that holds the transcript files.
+- The job gives way in the middle of a long book as it does while
+  listening, and continues with the windows it had not reached.
+- A transcript made again gets new vectors, and so does every transcript
+  when the library changes its embedding model. The text is read from
+  the transcript files; no audio is heard again.
+- `media.transcripts = "off"` stops this with the rest of the scheduled
+  walk. A transcript someone asks for is still embedded when it is
+  stored, and a walk someone asks for still makes the vectors that are
+  missing.
+- A node that cannot decode audio (no media worker) still makes the
+  vectors of the transcripts that stand.
+- When a book's audio is removed, the vectors of its transcript are
+  removed within the hour, with any setting.
+
+Making them is quick next to listening: a sampled book is about twenty
+short texts for the model.
 
 > [!NOTE]
 > A library's first walk downloads and decodes 32 minutes of every
@@ -704,8 +737,8 @@ or off. Prints already stored are kept when it is turned off.
 `transcripts` says when the [transcript](#transcripts) walk runs: only
 while the node has little else to do (`idle`), whenever a book lacks a
 transcript (`always`) or never (`off`). It does nothing on a node with
-no speech-to-text model, and a transcript someone asks for is made in
-every mode. Transcripts already stored are kept when it is turned off.
+neither a speech-to-text model nor a text-embedding model, and a
+transcript someone asks for is made in every mode. Transcripts already stored are kept when it is turned off.
 
 ### Isolation modes
 

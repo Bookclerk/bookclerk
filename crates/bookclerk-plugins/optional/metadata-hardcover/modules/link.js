@@ -2,18 +2,20 @@
  * Linking a Hardcover account through the sign-in relay, and keeping the
  * link fresh.
  *
- * `start` registers a sign-in with the relay: redirect mode when the host
- * pinned the library's public origin (the browser comes back to the host's
- * sign-in route, which hands the request to `request`), pickup mode
- * otherwise (the relay seals the code to a key only this isolate holds, and
- * `complete` polls for it). `complete` then trades the code for tokens with
- * the PKCE verifier, which never leaves the isolate, and asks Hardcover who
- * signed in. `refresh` renews the access token with the rotating refresh
- * token.
+ * `start` registers a sign-in with the relay, with a key only this isolate
+ * holds, and sends the browser to a page of its own under the host's
+ * sign-in path. `request` serves that page: a link to the relay, which
+ * leads on to Hardcover, and a box for the finish code the relay shows
+ * afterwards. The relay gives the sealed authorization code only for the
+ * right finish code, so an approval links an account to the library its
+ * owner typed the code into, and to no other. `complete` then trades the
+ * authorization code for tokens with the PKCE verifier, which never leaves
+ * the isolate, and asks Hardcover who signed in. `refresh` renews the
+ * access token with the rotating refresh token.
  */
 import { MAX_BODY_BYTES, readCapped } from "./client.js";
 import { GRAPHQL_URL, ProviderFailure, userAgent } from "./hardcover.js";
-import { CALLBACK_SEGMENT, PICKUP_POLL_MS, PICKUP_WAIT_MS, RELAY_ORIGIN, SCOPES, TOKEN_URL, base64Url, parseCallbackTarget, parseMe, parseRelaySession, parseTokenReply, openPickup, pickupKey, pkce, } from "./signin.js";
+import { RELAY_ORIGIN, SCOPES, SIGN_IN_WAIT_MS, TOKEN_URL, base64Url, openPickup, parseFinishForm, parseMe, parsePickupReply, parseRelaySession, parseTokenReply, pickupKey, pkce, } from "./signin.js";
 /** Longest one relay or token request may take, in milliseconds. */
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Sign-ins in progress in this isolate, by relay session id. */
@@ -59,122 +61,187 @@ async function call(options, url, init) {
  * Registers a sign-in with the relay and returns where the browser goes.
  *
  * @param options - How to reach the network.
- * @param signIn - The host's sign-in path, and the library's pinned public
- *   origin when it has one.
- * @returns The session id and the relay's start URL.
- * @throws {ProviderFailure} `unavailable` when the relay refuses or answers
- *   something that is not a session.
+ * @param path - The host's sign-in path, which this plugin's page is served
+ *   on.
+ * @returns The session id and the path.
+ * @throws {ProviderFailure} `invalid_params` without a path, since the
+ *   finish code has to be typed somewhere; `unavailable` when the relay
+ *   refuses or answers something that is not a session.
  */
-export async function start(options, signIn) {
-    const code = await pkce();
-    const origin = (signIn.origin ?? "").replace(/\/+$/, "");
-    const redirect = origin !== "" && signIn.path !== "";
-    const key = redirect ? undefined : await pickupKey();
-    const registration = redirect
-        ? {
-            provider: "hardcover",
-            challenge: code.challenge,
-            scopes: SCOPES,
-            mode: "redirect",
-            returnUrl: origin + signIn.path + CALLBACK_SEGMENT,
-        }
-        : {
-            provider: "hardcover",
-            challenge: code.challenge,
-            scopes: SCOPES,
-            mode: "pickup",
-            pickupKey: base64Url(key.publicKey),
-        };
+export async function start(options, path) {
+    if (path === "") {
+        throw new ProviderFailure("invalid_params", "Hardcover accounts are linked from Accounts in the web app");
+    }
+    const proof = await pkce();
+    const key = await pickupKey();
     const answer = await call(options, `${RELAY_ORIGIN}/v1/sessions`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(registration),
+        body: JSON.stringify({
+            provider: "hardcover",
+            challenge: proof.challenge,
+            scopes: SCOPES,
+            pickupKey: base64Url(key.publicKey),
+        }),
     });
-    const relay = answer.status === 201 ? parseRelaySession(answer.body, !redirect) : undefined;
+    const relay = answer.status === 201 ? parseRelaySession(answer.body) : undefined;
     if (relay === undefined) {
         throw new ProviderFailure("unavailable", `the sign-in relay refused the sign-in (HTTP ${answer.status})`);
     }
-    let arrive = () => { };
-    const arrived = new Promise((resolve) => {
+    let arrive = () => undefined;
+    let fail = () => undefined;
+    const code = new Promise((resolve, reject) => {
         arrive = resolve;
+        fail = reject;
     });
-    pending.set(relay.session, {
-        relay,
-        verifier: code.verifier,
-        path: signIn.path,
-        ...(key === undefined ? {} : { key }),
-        arrived,
-        arrive,
-    });
-    return { sessionId: relay.session, url: relay.startUrl };
+    // `complete` reports a failure; one before it is called must not count as
+    // unhandled.
+    code.catch(() => undefined);
+    pending.set(relay.session, { relay, verifier: proof.verifier, path, key, code, arrive, fail });
+    return { sessionId: relay.session, url: path };
 }
-/** A small page that tells the person they are done. */
-function donePage(message) {
-    return new TextEncoder().encode(`<!doctype html><meta charset="utf-8"><title>Hardcover</title><p>${message}</p>`);
-}
+/** The style of the plugin's page: readable on a phone, light and dark. */
+const PAGE_STYLE = "body{font:17px/1.5 system-ui,sans-serif;max-width:30rem;margin:2rem auto;padding:0 1rem;" +
+    "color-scheme:light dark}li{margin:0 0 1.2rem}" +
+    "a,button{display:inline-block;margin-top:.5rem;padding:.6rem 1.2rem;border:0;" +
+    "border-radius:.5rem;background:#6366f1;color:#fff;font:inherit;text-decoration:none}" +
+    "input{font:600 1.4rem/1.2 ui-monospace,monospace;letter-spacing:.1em;width:11em;" +
+    "padding:.5rem;margin-right:.5rem}.note{border-left:3px solid #c2410c;padding-left:.8rem}";
 /**
- * Answers one browser request under the host's sign-in path: the relay's
- * redirect back with the code (redirect mode).
+ * Builds a page.
  *
- * @param sessionId - The session `start` returned.
- * @param target - Path and query.
- * @returns HTTP status, an HTML body, and whether the code arrived, which
- *   ends the browser's part.
+ * @param body - Body HTML.
+ * @param status - HTTP status.
+ * @param finished - Whether the browser's part is over.
+ * @returns The page.
  */
-export function request(sessionId, target) {
-    const session = pending.get(sessionId);
-    const callback = session === undefined || session.key !== undefined
-        ? undefined
-        : parseCallbackTarget(target, session.path, session.relay.session);
-    if (session === undefined || callback === undefined) {
-        return {
-            status: 404,
-            body: donePage("This sign-in link is not known here."),
-            finished: false,
-        };
-    }
-    session.arrive(callback);
+function page(body, status = 200, finished = false) {
     return {
-        status: 200,
-        body: donePage(callback.kind === "code"
-            ? "Hardcover is linked. You can close this tab."
-            : "The sign-in was not finished. You can close this tab."),
-        finished: callback.kind === "code",
+        status,
+        body: new TextEncoder().encode('<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+            '<meta name="viewport" content="width=device-width">' +
+            `<title>Link Hardcover</title><style>${PAGE_STYLE}</style></head><body>` +
+            `<h1>Link Hardcover</h1>${body}</body></html>`),
+        finished,
     };
 }
 /**
- * Waits for the pickup of one sign-in.
+ * The page with the two steps of a sign-in.
+ *
+ * @param session - The sign-in. Its start URL passed the relay session
+ *   parser: an address on the relay's origin.
+ * @param note - What to say above the steps, if anything (safe HTML).
+ * @returns The page.
+ */
+function stepsPage(session, note = "") {
+    const href = new URL(session.relay.startUrl).href.replaceAll("&", "&amp;");
+    return page(`${note === "" ? "" : `<p class="note" role="alert">${note}</p>`}<ol>` +
+        "<li>Open Hardcover and allow Bookclerk. It opens in a new tab.<br>" +
+        `<a href="${href}" target="_blank" rel="noopener">Open Hardcover</a></li>` +
+        '<li><form method="post"><label for="code">Type the code you get at the end:</label><br>' +
+        '<input id="code" name="code" required maxlength="20" autocomplete="one-time-code" ' +
+        'autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX"> ' +
+        "<button>Link account</button></form></li></ol>");
+}
+/** The page of a sign-in that cannot go on. */
+function endedPage() {
+    return page("<p>This sign-in has ended. Start again from Accounts in Bookclerk.</p>", 410);
+}
+/**
+ * Trades a finish code for the authorization code.
  *
  * @param options - How to reach the network.
  * @param session - The sign-in.
- * @returns The callback.
- * @throws {ProviderFailure} `unavailable` when the relay forgets the sign-in
- *   or the wait runs out.
+ * @param code - The finish code's letters.
+ * @returns The page that says how it went.
  */
-async function pickUp(options, session) {
-    const pickup = session.relay.pickup;
-    const key = session.key;
-    if (pickup === undefined || key === undefined) {
-        throw new ProviderFailure("unavailable", "this sign-in has no pickup");
+async function finish(options, session, code) {
+    const { url, secret } = session.relay.pickup;
+    const answer = await call(options, url, {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${secret}`,
+            "content-type": "application/json",
+            accept: "application/json",
+        },
+        body: JSON.stringify({ code }),
+    }).catch(() => ({ status: 0, body: undefined }));
+    const reply = parsePickupReply(answer.status, answer.body);
+    switch (reply.kind) {
+        case "sealed": {
+            const authorization = await openPickup(session.key, reply.sealed);
+            if (authorization === undefined) {
+                session.fail(new ProviderFailure("unavailable", "the sign-in relay's answer could not be opened"));
+                return endedPage();
+            }
+            session.arrive(authorization);
+            return page("<p>Hardcover is linked. You can close this tab.</p>", 200, true);
+        }
+        case "wrong":
+            if (reply.left > 0) {
+                const tries = reply.left === 1 ? "1 try" : `${reply.left} tries`;
+                return stepsPage(session, `That code was not right. ${tries} left.`);
+            }
+            session.fail(new ProviderFailure("unauthorized", "too many wrong finish codes"));
+            return endedPage();
+        case "pending":
+            return stepsPage(session, "Hardcover has not answered yet. Finish step 1 first.");
+        case "gone":
+            session.fail(new ProviderFailure("unauthorized", "the sign-in was declined, or took too long"));
+            return endedPage();
+        case "busy":
+            return stepsPage(session, "The code could not be checked just now. Try again in a moment.");
     }
-    const deadline = options.now() + PICKUP_WAIT_MS;
-    while (options.now() < deadline) {
-        await options.sleep(PICKUP_POLL_MS);
-        const answer = await call(options, pickup.url, {
-            method: "GET",
-            headers: { authorization: `Bearer ${pickup.secret}`, accept: "application/json" },
-        });
-        if (answer.status === 202 || answer.status === 429)
-            continue;
-        const sealed = answer.status === 200 && typeof answer.body === "object" && answer.body !== null
-            ? answer.body["sealed"]
-            : undefined;
-        const callback = typeof sealed === "string" ? await openPickup(key, sealed) : undefined;
-        if (callback !== undefined)
-            return callback;
-        throw new ProviderFailure("unavailable", `the sign-in relay could not hand the sign-in back (HTTP ${answer.status})`);
+}
+/**
+ * Answers one browser request under the host's sign-in path: the page with
+ * the two steps, and the form that brings the finish code.
+ *
+ * @param options - How to reach the network.
+ * @param sessionId - The session `start` returned.
+ * @param asked - The request's method, target (path and query) and body.
+ * @returns HTTP status, an HTML body, and whether the code was right, which
+ *   ends the browser's part.
+ */
+export async function request(options, sessionId, asked) {
+    const session = pending.get(sessionId);
+    if (session === undefined || asked.target !== session.path) {
+        return page("<p>This sign-in link is not known here.</p>", 404);
     }
-    throw new ProviderFailure("unavailable", "the sign-in was not finished within ten minutes");
+    if (asked.method !== "POST")
+        return stepsPage(session);
+    if (session.checking !== undefined)
+        return session.checking;
+    const code = parseFinishForm(asked.body);
+    if (code === undefined) {
+        return stepsPage(session, "That is not a code. It has eight letters, like BCDF-GHJK.");
+    }
+    session.checking = finish(options, session, code);
+    try {
+        return await session.checking;
+    }
+    finally {
+        delete session.checking;
+    }
+}
+/**
+ * Waits for the authorization code of one sign-in.
+ *
+ * @param options - Where the timer comes from.
+ * @param session - The sign-in.
+ * @returns The code.
+ * @throws {ProviderFailure} When the sign-in failed or took too long.
+ */
+async function arrival(options, session) {
+    const cancel = options.timer(SIGN_IN_WAIT_MS, () => {
+        session.fail(new ProviderFailure("unavailable", "the sign-in was not finished within ten minutes"));
+    });
+    try {
+        return await session.code;
+    }
+    finally {
+        cancel();
+    }
 }
 /**
  * Asks Hardcover who a token belongs to.
@@ -246,13 +313,10 @@ export async function complete(options, sessionId) {
     if (session === undefined)
         throw new ProviderFailure("invalid_params", "unknown sign-in");
     try {
-        const callback = session.key === undefined ? await session.arrived : await pickUp(options, session);
-        if (callback.kind === "error") {
-            throw new ProviderFailure("unauthorized", `Hardcover did not link the account (${callback.error})`);
-        }
+        const code = await arrival(options, session);
         const credentials = await token(options, {
             grant_type: "authorization_code",
-            code: callback.code,
+            code,
             redirect_uri: session.relay.redirectUri,
             code_verifier: session.verifier,
         }, session.relay.clientId);

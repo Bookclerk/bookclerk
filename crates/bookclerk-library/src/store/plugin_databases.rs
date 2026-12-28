@@ -146,7 +146,6 @@ impl LibraryStore {
         backend_kind: &str,
         unit_ref: &str,
     ) -> Result<PluginDatabaseRecord> {
-        let now = now_str();
         bookclerk_db_exec::execute_canonical(
             self.db(),
             "UPDATE plugin_databases SET adapter_plugin_key = ?, backend_kind = ?, unit_ref = ? \
@@ -164,22 +163,15 @@ impl LibraryStore {
         if let Some(existing) = self.get_plugin_database(plugin_id, binding).await? {
             return Ok(existing);
         }
-        bookclerk_db_exec::execute_canonical(
-            self.db(),
-            "INSERT INTO plugin_databases \
-             (plugin_id, binding, adapter_plugin_key, backend_kind, unit_ref, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                plugin_id.into(),
-                binding.into(),
-                adapter_plugin_key.into(),
-                backend_kind.into(),
-                unit_ref.into(),
-                now.into(),
-            ],
-        )
-        .await
-        .map_err(LibraryError::Orm)?;
+        self.insert_plugin_database(&PluginDatabaseRecord {
+            plugin_id: plugin_id.into(),
+            binding: binding.into(),
+            adapter_plugin_key: adapter_plugin_key.into(),
+            backend_kind: backend_kind.into(),
+            unit_ref: unit_ref.into(),
+            created_at: now_str(),
+        })
+        .await?;
         self.get_plugin_database(plugin_id, binding)
             .await?
             .ok_or_else(|| {
@@ -187,6 +179,32 @@ impl LibraryStore {
                     "plugin database `{plugin_id}/{binding}` was not recorded after rebind"
                 ))
             })
+    }
+
+    /// Inserts `row` as it is, with the time it was first provisioned, into a
+    /// registry that has no row for its owner and binding.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the insert fails, or when such a row exists.
+    pub async fn insert_plugin_database(&self, row: &PluginDatabaseRecord) -> Result<()> {
+        bookclerk_db_exec::execute_canonical(
+            self.db(),
+            "INSERT INTO plugin_databases \
+             (plugin_id, binding, adapter_plugin_key, backend_kind, unit_ref, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                row.plugin_id.as_str().into(),
+                row.binding.as_str().into(),
+                row.adapter_plugin_key.as_str().into(),
+                row.backend_kind.as_str().into(),
+                row.unit_ref.as_str().into(),
+                row.created_at.as_str().into(),
+            ],
+        )
+        .await
+        .map_err(LibraryError::Orm)?;
+        Ok(())
     }
 }
 

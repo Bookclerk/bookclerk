@@ -21,13 +21,15 @@ use crate::models::{
 use crate::store_support::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
 /// What [`LibraryStore::sweep_job_leases`] did and found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseSweep {
     /// Jobs moved out of `running` because their lease had run out.
     pub reclaimed: u32,
     /// When the earliest lease still held runs out unless its worker renews
     /// it; `None` when no job is running.
     pub next_expiry: Option<chrono::DateTime<Utc>>,
+    /// Ids of the reclaimed jobs that had no try left, so they failed.
+    pub failed: Vec<String>,
 }
 
 impl LibraryStore {
@@ -1305,6 +1307,7 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
         let mut n = 0u32;
         let mut next_expiry: Option<chrono::DateTime<Utc>> = None;
+        let mut failed = Vec::new();
         for model in running {
             let expires = model.lease_expires_at.as_deref().map(parse_dt);
             if let Some(live) = expires.filter(|at| *at > now) {
@@ -1388,11 +1391,15 @@ impl LibraryStore {
                 .await?;
             if res == 1 {
                 n += 1;
+                if terminal {
+                    failed.push(model.id);
+                }
             }
         }
         Ok(LeaseSweep {
             reclaimed: n,
             next_expiry,
+            failed,
         })
     }
 

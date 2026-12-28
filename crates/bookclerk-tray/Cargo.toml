@@ -21,12 +21,12 @@ bookclerk-config.workspace = true
 futures.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["proxy", "service", "tokio"] }
 
 # The tests stand in for the panel over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-zbus = { version = "6", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
 
 # tray-icon/muda default features enable Linux GTK — keep them off so the root
 # Cargo.lock stays free of the advisory-pinned gtk-rs 0.18 stack. Linux serves its own.

@@ -736,9 +736,9 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`4:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one. A work whose vector folds in a [plot summary](#plot-summaries) adds `+n` and the hash of the summary's stamp. A `narrative` row holds the summary's provider, language and revision instead (`wikipedia en:1234`) |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`4:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one. A work whose vector folds in a [plot summary](#plot-summaries) adds `+n` and the hash of the summary's stamp. A `narrative` row holds the summary's provider, language and revision instead (`wikipedia en:1234`), and a `transcript` or `section` row the write id of the transcript it was made from |
 
-A row is one of three kinds:
+A row is one of five kinds:
 
 - `work`: the vector of a library work, keyed by the work's id.
 - `text`: the vector of a text that is not a work (a store candidate or a
@@ -748,6 +748,12 @@ A row is one of three kinds:
 - `narrative`: the vector of a work's plot summary, keyed by the work's
   id. It is folded into the work's own vector (see
   [Plot summaries](#plot-summaries)).
+- `transcript`: the vector of what an edition's stored transcript says,
+  keyed by the edition's id, and `section`: the vector of one two-minute
+  window of it, keyed by `<edition id>:<write id>:<start in milliseconds>`. The
+  `transcribe` job writes both (see
+  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript));
+  no ranking reads them yet.
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -1783,7 +1789,7 @@ serve.
 The node that answers must run the model plugin; the model has 15
 seconds, which covers a sleeping plugin loading it. The vectors of the
 last 32 queries are kept, so the pages of one search run the model once.
-A text over 1,024 bytes is not embedded: the search goes by its words.
+Only the start of a longer text is embedded, up to 1,600 characters.
 
 **What matches.** A model's cosines sit in a narrow band, so no fixed
 cosine separates a match from the rest. A work matches when its
@@ -3006,7 +3012,10 @@ picture, each from the first source that has one, with its credit.
    one.
 2. What a store says ([store text](#series-author-and-narrator-pages)):
    Audible, for an author. Its page is linked only for a patron who may
-   see store links.
+   see store links. Audible lists some authors under two ids and keeps the
+   biography and photo with one of them. When the id a book names has
+   neither, the Audible plugin reads the author's other id: the same name on
+   a book of a series that both ids are credited in.
 3. What the metadata providers answered `MetadataProvider.person` with
    (`person_profiles`), in plugin key order: `audnexus` for authors,
    `wikipedia` for both.

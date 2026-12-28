@@ -236,6 +236,8 @@ struct Identity {
     supports_ai: bool,
     /// Whether the guest exports `notifier`.
     supports_notifier: bool,
+    /// Keys of the notifier's address fields that are not secrets.
+    plain_address_fields: Vec<String>,
     /// The granted `[observability]` table of a destination.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
     /// Whether the guest offers credential login.
@@ -263,6 +265,7 @@ impl Identity {
             supports_media_download: guest.supports_media_download(),
             supports_ai: guest.supports_ai(),
             supports_notifier: guest.supports_notifier(),
+            plain_address_fields: guest.plain_address_fields(),
             observability: guest.observability_destination(),
             supports_credential_login: guest.supports_credential_login(),
             supports_library_scan: guest.supports_library_scan(),
@@ -711,6 +714,10 @@ impl Integration for OnDemandIntegration {
 
     fn supports_notifier(&self) -> bool {
         self.identity.supports_notifier
+    }
+
+    fn plain_address_fields(&self) -> Vec<String> {
+        self.identity.plain_address_fields.clone()
     }
 
     fn observability_destination(

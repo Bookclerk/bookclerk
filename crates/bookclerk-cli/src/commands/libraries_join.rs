@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use bookclerk_node_client::{
     apply_shared_branch_bootstrap, authorize_join, bootstrap_database_kind,
     database_guest_installed, inspect_library, install_problem, keep_brought_connections,
-    redeem_branch_code, redeem_shared_branch_code, AppliedSharedBranch, BranchRedeem,
-    BroughtConnections, InspectedLibrary, JoinError,
+    redeem_branch_code, redeem_shared_branch_code, refuse_changed_library_key, AppliedSharedBranch,
+    BranchRedeem, BroughtConnections, InspectedLibrary, JoinError,
 };
 use bookclerk_node_proto::{ConnectionType, JOIN_CALLBACK_PATH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -332,6 +332,10 @@ pub async fn join_with_sign_in(
         anyhow::bail!("This library isn't accepting new branches");
     }
     confirm_fingerprint(&library, fingerprint)?;
+    refuse_changed_library_key(store, &library.info.library_id, &library.info.library_key)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}; not joining"))?;
+    eprintln!("Library key: {}", library.info.library_key);
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}{JOIN_CALLBACK_PATH}");
@@ -376,6 +380,7 @@ pub async fn join_with_sign_in(
         origin: &library.origin,
         spki_pin: library.spki_pin.as_deref(),
         library_id: &library.info.library_id,
+        library_key: library.info.library_key,
         code: &callback.code,
         verifier: &authorization.verifier,
         redirect_uri: &authorization.redirect_uri,

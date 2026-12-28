@@ -935,6 +935,21 @@ pub async fn work_scope_for_user(
     }))
 }
 
+/// True when a reading limit hides anything from user `user_id`, so what
+/// their own branch reports about their store accounts or shares does not
+/// count as true for the library. A user who no longer exists reads as
+/// limited.
+///
+/// # Errors
+///
+/// Returns a read or parse error; callers fail closed on it.
+pub async fn patron_is_limited(store: &LibraryStore, user_id: i64) -> Result<bool> {
+    let Some(user) = store.get_user(user_id).await? else {
+        return Ok(true);
+    };
+    Ok(work_scope_for_user(store, &user).await?.is_some())
+}
+
 /// The page index filter for a caller who is not a library user, such as a
 /// session whose identity is linked to nobody: the library default, with
 /// no store accounts of their own. `None` when the default hides nothing.

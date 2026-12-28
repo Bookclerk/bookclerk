@@ -14,7 +14,11 @@ destination: acquired books are not written into it.
 
 1. You copy files into the folder. Each top-level entry is one **item**: a
    single file (`Dune.m4b`) or a folder of files (`Dune/01.mp3`,
-   `Dune/02.mp3`, `Dune/cover.jpg`).
+   `Dune/02.mp3`, `Dune/cover.jpg`). Disc folders inside it, such as
+   `Dune/CD1` and `Dune/CD2`, are one book (see
+   [Disc folders](uploads.md#disc-folders)). Keep them in a folder for the
+   book: `CD1` and `CD2` at the top of the drop folder are two items, so
+   they become two books.
 2. Bookclerk lists the folder every `scan_interval_seconds` (5 minutes by
    default), and sooner when the storage plugin reports a change (the
    local plugin's watcher, or the S3 plugin's queue feed).

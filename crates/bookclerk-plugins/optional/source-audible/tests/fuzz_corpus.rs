@@ -1,4 +1,4 @@
-//! Replays the checked-in `audible_decrypt`, `audible_price` and
+//! Replays the checked-in `audible_decrypt`, `audible_library_item`, `audible_price` and
 //! `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
 //! fuzz targets.
 
@@ -10,11 +10,32 @@ use bookclerk_plugin_source_audible::{check_wvd, OwnDevice, OWN_DEVICE_SETTING};
 #[path = "../../../../../fuzz/oracles/audible_decrypt.rs"]
 mod oracle;
 
+#[path = "../../../../../fuzz/oracles/audible_library_item.rs"]
+mod library_item;
+
 #[path = "../../../../../fuzz/oracles/audible_price.rs"]
 mod audible_price;
 
 #[path = "../../../../../fuzz/oracles/widevine_device.rs"]
 mod widevine_device;
+
+#[test]
+fn fuzz_corpus_audible_library_item_holds_its_invariants() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../fuzz/corpus/audible_library_item")
+        .canonicalize()
+        .expect("canonicalize fuzz corpus");
+    let mut ids = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let bytes = std::fs::read(entry.expect("entry").path()).expect("read");
+        assert!(
+            bytes.len() <= library_item::MAX_INPUT_BYTES,
+            "a seed the fuzz target skips"
+        );
+        ids += library_item::check(&bytes);
+    }
+    assert!(ids > 0, "no seed carried an author's id");
+}
 
 #[test]
 fn fuzz_corpus_audible_price_holds_its_invariants() {

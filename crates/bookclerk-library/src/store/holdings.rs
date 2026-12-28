@@ -30,7 +30,8 @@ use uuid::Uuid;
 use super::listing_ids::ListingIds;
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
-use crate::entities::{holdings, store_listings};
+use crate::column_read::SelectColumnExt as _;
+use crate::entities::{account_links, holdings, portal_identities, store_listings};
 use crate::error::{LibraryError, Result};
 use crate::store_support::{batch, LiveTopic};
 use crate::{HOLDING_ADDED, HOLDING_REMOVED};
@@ -69,6 +70,18 @@ pub fn fitting_chunks<T>(ids: &[T], width: usize, fits: impl Fn(&[T]) -> bool) -
         rest = tail;
     }
     out
+}
+
+/// Who read a scan page from the store, which decides whether the account's
+/// holdings on it count as confirmed ownership (`holdings.vouched`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanReporter {
+    /// This library, or a node it trusts with every patron's work.
+    Library,
+    /// A branch trusted only with its owner's work: the page is that
+    /// patron's word for what they own, also for a holding the library
+    /// listed before.
+    MemberBranch,
 }
 
 /// Which holdings of one account a removal takes.
@@ -316,6 +329,7 @@ impl LibraryStore {
     /// * `account_id` - The scanned account.
     /// * `pass_id` - The pass in progress (`account_scan_state.pass_id`).
     /// * `product_ids` - The product ids the page listed.
+    /// * `reporter` - Who read the page from the store.
     ///
     /// # Errors
     ///
@@ -326,10 +340,23 @@ impl LibraryStore {
         account_id: &str,
         pass_id: &str,
         product_ids: &[String],
+        reporter: ScanReporter,
     ) -> Result<()> {
         if product_ids.is_empty() || pass_id.is_empty() {
             return Ok(());
         }
+        // Whoever listed a holding last decides whether it is confirmed: a
+        // Member's branch may just have rewritten the listing behind one the
+        // library saw itself. No reading limit applies to a patron whose
+        // branch may report (`trust.rs`), so no Library page changes then.
+        let (vouch, vouching) = match reporter {
+            ScanReporter::Library => (
+                ", vouched = 1",
+                self.account_has_unvouched_holdings(plugin_key, account_id)
+                    .await?,
+            ),
+            ScanReporter::MemberBranch => (", vouched = 0", false),
+        };
         let product_ids = stored_ids(product_ids);
         let stamp = |chunk: &[String]| {
             let marks = vec!["?"; chunk.len()].join(", ");
@@ -342,7 +369,7 @@ impl LibraryStore {
             params.extend(chunk.iter().map(|id| batch::text(id)));
             batch::exec(
                 &format!(
-                    "UPDATE holdings SET seen_pass = ? \
+                    "UPDATE holdings SET seen_pass = ?{vouch} \
                      WHERE plugin_key = ? AND account_id = ? AND listing_id IN \
                      (SELECT id FROM store_listings WHERE plugin_key = ? AND product_id IN ({marks}))"
                 ),
@@ -350,6 +377,11 @@ impl LibraryStore {
             )
         };
         let mut batches = WriteBatches::new(self.db_capabilities(), "holding stamp");
+        if vouching {
+            // A holding that starts to count opens its book to a patron
+            // with a reading limit, so conditional Library reads start over.
+            batches = batches.with_trailer(crate::store_support::bump(LiveTopic::Library))?;
+        }
         for chunk in fitting_chunks(&product_ids, self.wide_lookup_chunk(), |part| {
             self.admits_statement(&stamp(part))
         }) {
@@ -361,6 +393,78 @@ impl LibraryStore {
             self.run_holdings_batch("holdings-seen", last).await?;
         }
         Ok(())
+    }
+
+    /// True when a holding of the account was not last listed by a scan the
+    /// library trusts for everyone (`holdings.vouched`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    async fn account_has_unvouched_holdings(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<bool> {
+        Ok(holdings::Entity::find()
+            .filter(holdings::Column::PluginKey.eq(plugin_key))
+            .filter(holdings::Column::AccountId.eq(account_id))
+            .filter(holdings::Column::Vouched.eq(0))
+            .limit(1)
+            .into_column::<String, _>(holdings::Column::Id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some())
+    }
+
+    /// True when the account's next scan must read it whole, whatever sync
+    /// token is stored: it belongs to a patron with a reading limit, and some
+    /// of its holdings were last listed by that patron's own branch
+    /// ([`ScanReporter::MemberBranch`]), so they do not open their books yet.
+    /// A delta would never list them again.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The account's plugin.
+    /// * `account_id` - The account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn account_needs_full_scan(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<bool> {
+        if !self
+            .account_has_unvouched_holdings(plugin_key, account_id)
+            .await?
+        {
+            return Ok(false);
+        }
+        let owners: Vec<Option<i64>> = portal_identities::Entity::find()
+            .filter(
+                portal_identities::Column::Id.in_subquery(
+                    Query::select()
+                        .column(account_links::Column::IdentityId)
+                        .from(account_links::Entity)
+                        .and_where(account_links::Column::PluginKey.eq(plugin_key))
+                        .and_where(account_links::Column::AccountId.eq(account_id))
+                        .to_owned(),
+                ),
+            )
+            .distinct()
+            .into_column(portal_identities::Column::UserId)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        for owner in owners.into_iter().flatten() {
+            if crate::config_documents::patron_is_limited(self, owner).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Removes the account's holdings that `selection` names, publishing

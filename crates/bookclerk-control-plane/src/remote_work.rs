@@ -200,6 +200,32 @@ pub struct RemoteJobClaim {
     pub for_node_owner: bool,
 }
 
+/// Outcome of [`claim_remote_job`].
+#[derive(Debug)]
+pub enum RemoteClaim {
+    /// Nothing the node may run is waiting.
+    Nothing,
+    /// A job was claimed, but its secrets did not unseal, so the attempt was
+    /// failed with [`SECRETS_UNAVAILABLE`] and nothing is handed out.
+    Failed {
+        /// The job. It has failed for good only if that was its last attempt.
+        job_id: String,
+    },
+    /// A job to hand out.
+    Claimed(Box<RemoteJobClaim>),
+}
+
+impl RemoteClaim {
+    /// The job to hand out, if there is one.
+    #[must_use]
+    pub fn claimed(self) -> Option<RemoteJobClaim> {
+        match self {
+            Self::Claimed(claim) => Some(*claim),
+            Self::Nothing | Self::Failed { .. } => None,
+        }
+    }
+}
+
 /// Outcome of [`renew_remote_job`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteRenew {
@@ -264,7 +290,7 @@ pub enum WriteBack {
 /// only ones [`write_back_job_secret`] accepts under that fence. A job whose
 /// secrets cannot be unsealed is failed with [`SECRETS_UNAVAILABLE`] (so it
 /// retries with backoff and any node holding the database may take it) and
-/// `None` is returned.
+/// [`RemoteClaim::Failed`] is returned.
 ///
 /// `filter` is the Host's own narrowing ([`JobClaimFilter`]): only jobs of
 /// its kinds whose every plugin it consented to, and whose one source
@@ -282,7 +308,7 @@ pub async fn claim_remote_job(
     resource_class: JobResourceClass,
     settings: RemoteClaimSettings,
     filter: Option<&JobClaimFilter>,
-) -> Result<Option<RemoteJobClaim>> {
+) -> Result<RemoteClaim> {
     let owner = remote_lease_owner(node_id);
     let request = JobClaimRequest {
         resource_class,
@@ -295,10 +321,10 @@ pub async fn claim_remote_job(
         node_bound: settings.node_bound,
     };
     let Some(claim) = claim_routed_job(store, &request).await? else {
-        return Ok(None);
+        return Ok(RemoteClaim::Nothing);
     };
     let Some(claim) = handoff_routed_job(store, &request, claim).await? else {
-        return Ok(None);
+        return Ok(RemoteClaim::Nothing);
     };
     let RoutedJobClaim {
         job,
@@ -308,7 +334,7 @@ pub async fn claim_remote_job(
     } = claim;
     let Some(fence) = job.fence() else {
         let _ = release_permits(store, &permits).await;
-        return Ok(None);
+        return Ok(RemoteClaim::Nothing);
     };
     let plugin_keys = match job_plugin_keys(store, &job).await {
         Ok(keys) => keys
@@ -360,24 +386,24 @@ pub async fn claim_remote_job(
             .await;
             if !matches!(still_trusted, Ok(true)) {
                 give_back_claim(store, &fence, &permits).await;
-                return still_trusted.map(|_| None);
+                return still_trusted.map(|_| RemoteClaim::Nothing);
             }
             match record_handoff(store, node_id, &fence, &secrets).await {
-                Ok(true) => Ok(Some(RemoteJobClaim {
+                Ok(true) => Ok(RemoteClaim::Claimed(Box::new(RemoteJobClaim {
                     job: with_account(job, canonical),
                     secrets,
                     plugin_keys,
                     source_plugin_key,
                     resumed,
                     for_node_owner,
-                })),
+                }))),
                 Ok(false) => {
                     // The lease ran out or was lost while the secrets were
                     // read, and nothing went out. A fence that still holds
                     // the row gives it back unspent; the release is fenced,
                     // so a job already claimed again is left alone.
                     give_back_claim(store, &fence, &permits).await;
-                    Ok(None)
+                    Ok(RemoteClaim::Nothing)
                 }
                 Err(err) => {
                     // Nothing went out; give the claim back unspent.
@@ -402,7 +428,7 @@ pub async fn claim_remote_job(
                 .await;
             let _ = release_permits(store, &permits).await;
             failed?;
-            Ok(None)
+            Ok(RemoteClaim::Failed { job_id: job.id })
         }
     }
 }
@@ -1128,7 +1154,8 @@ async fn store_guarded_write_back(
                                        SELECT 1 FROM users
                                         WHERE users.id = nodes.owner_user_id
                                           AND users.status = ?
-                                          AND (users.role = ? OR users.role = ?
+                                          AND ((nodes.owner_confirmed = 1
+                                                AND (users.role = ? OR users.role = ?))
                                                OR EXISTS (
                                                    SELECT 1 FROM account_links
                                                     WHERE account_links.plugin_key = ?

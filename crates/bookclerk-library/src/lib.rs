@@ -276,7 +276,7 @@ pub use store::work_detail::{
     genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,
     HoldingHolder, ListingHolding, Readership, StoreGenres, WorkDetail, WorkGenre,
 };
-pub use store::work_search::WorkSearchDoc;
+pub use store::work_search::{plain_description, WorkSearchDoc};
 pub use store::work_tags::{
     normalize_work_tags, parse_work_tags_request, WorkTag, WorkTagSource, WorkTagsBody,
     WorkTagsRequest, MAX_WORK_TAGS, MAX_WORK_TAG_BYTES,
@@ -461,9 +461,10 @@ pub use store::{
     WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
-    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
-    VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
-    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+    passage_backoff, section_target, NewVector, PassageWork, SpaceCoverage, StampedVector,
+    StoredPassage, VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF,
+    PASSAGE_REFRESH, VECTOR_KIND_NARRATIVE, VECTOR_KIND_SECTION, VECTOR_KIND_TEXT,
+    VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use store::{series_tracks, sort_entries};
 pub use store::{
@@ -482,3 +483,6 @@ pub use token_hash::{
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
+
+// Who reports a scan's titles, which decides what the library believes.
+pub use store::ScanReporter;

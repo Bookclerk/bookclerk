@@ -859,8 +859,10 @@ file names. `master.key` has one of three formats:
 
 When a password is set and the key is a raw `BCK1` (in `master.key` or in
 its keychain item), Bookclerk re-wraps it as `BCK2` in the same place.
-That happens at startup, on `bookclerk config master-key wrap` or `config set auth.password`, or on a
+That happens at startup, on `bookclerk config master-key wrap`, or on a
 daemon reload (SIGHUP or `POST /api/config/reload`).
+`bookclerk config set auth.password` is refused, because other users of the
+machine can read a command's arguments.
 
 **Fail-closed:** if a record exists but can't be unsealed (a wrong master
 key, a corrupt nonce, or a missing DEK), Bookclerk returns an error rather
@@ -1622,6 +1624,12 @@ library holds as works, expressions and editions:
 - `edition_transcript_requests`: the editions someone asked a full
   transcript of, one row per edition, which the `transcribe` job reads
   to decide how much of a copy to hear.
+- A transcript's vectors are rows of `embeddings` with `target_kind`
+  `transcript` (the book, `target_id` the edition's id) and `section`
+  (one two-minute window, `target_id` `<edition id>:<write_id>:<start_ms>`), in the
+  space of the library's text-embedding model. Their `text_hash` holds
+  the transcript's `write_id`, so the job finds the transcripts that
+  have no vectors yet and removes the vectors of a write that is gone.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload

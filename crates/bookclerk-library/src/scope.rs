@@ -212,6 +212,18 @@ impl SourceScope {
         self.store.scan_state(&self.plugin_key, account_id).await
     }
 
+    /// True when the next scan of one of this plugin's accounts must read it
+    /// whole (see [`LibraryStore::account_needs_full_scan`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn account_needs_full_scan(&self, account_id: &str) -> Result<bool> {
+        self.store
+            .account_needs_full_scan(&self.plugin_key, account_id)
+            .await
+    }
+
     /// Checkpoints a pass of one of this plugin's accounts after a page.
     ///
     /// # Errors
@@ -240,9 +252,10 @@ impl SourceScope {
         account_id: &str,
         pass_id: &str,
         product_ids: &[String],
+        reporter: crate::ScanReporter,
     ) -> Result<()> {
         self.store
-            .mark_holdings_seen(&self.plugin_key, account_id, pass_id, product_ids)
+            .mark_holdings_seen(&self.plugin_key, account_id, pass_id, product_ids, reporter)
             .await
     }
 
@@ -905,7 +918,12 @@ mod tests {
         );
 
         libro
-            .mark_holdings_seen("bob", "p1", &["ISBN1".to_string()])
+            .mark_holdings_seen(
+                "bob",
+                "p1",
+                &["ISBN1".to_string()],
+                crate::ScanReporter::Library,
+            )
             .await
             .unwrap();
         let removed = libro

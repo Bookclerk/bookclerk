@@ -112,6 +112,7 @@ pub mod node_enrollment_links;
 pub mod node_status;
 pub mod node_upload_sessions;
 pub mod nodes;
+pub mod notification_works;
 pub mod notifications;
 pub mod notify_deliveries;
 pub mod notify_destinations;
