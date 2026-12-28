@@ -342,6 +342,11 @@ pub fn check_sign_in_form(form: &SignInForm, path: &str) -> Result<()> {
 }
 
 /// Checks one field of [`check_sign_in_form`] on its own.
+///
+/// # Errors
+///
+/// [`PluginError`] with the invalid-params code when the field's name, texts,
+/// options or value break the form's rules.
 fn check_sign_in_field(field: &SignInField) -> Result<()> {
     let refuse = |what: &str| Err(PluginError::invalid_params(format!("sign-in field {what}")));
     let name_ok = !field.name.is_empty()
