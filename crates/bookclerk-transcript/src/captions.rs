@@ -21,8 +21,8 @@ pub const FORMAT: u32 = 1;
 /// Most characters on one line of a cue.
 pub const LINE_CHARS: usize = 42;
 
-/// Most characters in one cue: two lines. A single word longer than this
-/// is a cue of its own.
+/// Most characters in one cue: two lines. A single word longer than a
+/// line is a cue of its own.
 pub const CUE_CHARS: usize = 2 * LINE_CHARS;
 
 /// Longest a cue stays up, in milliseconds, when its words say when they
@@ -40,8 +40,9 @@ pub struct Cue {
     pub start_ms: u64,
     /// When it goes; after it appears.
     pub end_ms: u64,
-    /// One or two lines of at most [`LINE_CHARS`] characters each (longer
-    /// only for a word that is), without line breaks inside; never empty.
+    /// One or two lines of at most [`LINE_CHARS`] characters each, or one
+    /// line that is a single longer word; without line breaks inside,
+    /// never empty.
     pub lines: Vec<String>,
 }
 
@@ -181,7 +182,14 @@ pub fn cues(transcript: &Transcript) -> Vec<Cue> {
                     && (next.end_ms.saturating_sub(words[from].start_ms) > CUE_MS
                         || next.start_ms.saturating_sub(last.end_ms) >= PAUSE_MS);
                 let said = length >= LINE_CHARS && ends_sentence(last.word);
-                if longer > CUE_CHARS || spoken || said {
+                // Under the most characters is not enough: the words
+                // must also break into two lines that each fit.
+                let candidate: Vec<&str> = words[from..=to].iter().map(|word| word.word).collect();
+                let fits = longer <= CUE_CHARS
+                    && lines(&candidate)
+                        .iter()
+                        .all(|line| chars(line) <= LINE_CHARS);
+                if !fits || spoken || said {
                     break;
                 }
                 length = longer;
@@ -349,17 +357,22 @@ mod tests {
         let text = vec!["word"; 40].join(" ");
         let heard = transcript(vec![plain(10_000, 30_000, &text)]);
         let cues = cues(&heard);
-        // 17 words fill a cue's 84 characters (17 * 5 - 1).
+        // 17 words are 84 characters, but no break gives two lines of 42
+        // or fewer (8 and 9 words are 39 and 44), so a cue holds 16.
         assert_eq!(
             cues.iter()
                 .map(|cue| (cue.start_ms, cue.end_ms, cue.text().split(' ').count()))
                 .collect::<Vec<_>>(),
             vec![
-                (10_000, 18_500, 17),
-                (18_500, 27_000, 17),
-                (27_000, 30_000, 6)
+                (10_000, 18_000, 16),
+                (18_000, 26_000, 16),
+                (26_000, 30_000, 8)
             ]
         );
+        assert!(cues
+            .iter()
+            .flat_map(|cue| &cue.lines)
+            .all(|line| chars(line) <= LINE_CHARS));
     }
 
     #[test]
@@ -434,11 +447,11 @@ mod tests {
             cues.iter().map(Cue::text).collect::<Vec<_>>(),
             vec!["a".to_owned(), long, "b".to_owned()]
         );
-        // A word longer than a line has a line of its own.
+        // A word longer than a line has a cue of its own too.
         let first = "y".repeat(40);
         let second = "z".repeat(43);
         let both = cues_of_text(&format!("{first} {second}"));
-        assert_eq!(both, vec![vec![first, second]]);
+        assert_eq!(both, vec![vec![first], vec![second]]);
     }
 
     /// The lines of each cue of one stretch of `text`.

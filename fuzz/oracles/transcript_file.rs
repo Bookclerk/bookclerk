@@ -23,7 +23,7 @@
 //!   longer than a model reads, and together they hold every word of the
 //!   text in order.
 
-use bookclerk_transcript::captions::{self, CUE_CHARS};
+use bookclerk_transcript::captions::{self, LINE_CHARS};
 use bookclerk_transcript::ebook;
 use bookclerk_transcript::file::{
     Transcript, TranscriptError, MAX_COVERED_SPANS, MAX_FILE_BYTES, MAX_LINE_BYTES, MAX_STRETCHES,
@@ -198,8 +198,11 @@ fn check_captions(transcript: &Transcript) {
             .lines
             .iter()
             .all(|line| !line.is_empty() && !line.contains('\n')));
-        // Longer than a cue only for one word that is.
-        assert!(cue.text().chars().count() <= CUE_CHARS || !cue.text().contains(' '));
+        // A line is longer than a line holds only when it is one word
+        // and the whole cue.
+        assert!(cue.lines.iter().all(|line| {
+            line.chars().count() <= LINE_CHARS || (cue.lines.len() == 1 && !line.contains(' '))
+        }));
     }
     let said: Vec<&str> = transcript
         .stretches
