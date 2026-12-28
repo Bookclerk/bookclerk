@@ -39,6 +39,7 @@ pub mod library_overrides;
 pub mod library_works;
 mod listing_vectors;
 pub mod my_taste;
+pub mod new_books;
 pub mod passage_lookup;
 pub mod person_lookup;
 pub mod routes;

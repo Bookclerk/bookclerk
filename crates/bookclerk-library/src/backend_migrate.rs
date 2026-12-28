@@ -43,7 +43,7 @@ use crate::entities::{
     library_identity, library_links, link_copy_files, link_imports, link_requests,
     listening_history_reads, listening_progress, listening_settings, listening_slots,
     listing_offers, metadata_claims, node_credentials, node_enrollment_links, node_upload_sessions,
-    nodes, notifications, notify_deliveries, notify_destinations, notify_inbox,
+    nodes, notification_works, notifications, notify_deliveries, notify_destinations, notify_inbox,
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
     notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens,
     oidc_rp_states, operator_sessions, patron_controls, patron_follows, patron_links,
@@ -407,6 +407,7 @@ macro_rules! copied_entities {
         $each!(notify_patron_prefs);
         $each!(notify_patron_targets);
         $each!(notifications);
+        $each!(notification_works);
         $each!(notify_deliveries);
         $each!(notify_inbox);
         $each!(account_mail_settings);

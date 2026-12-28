@@ -225,6 +225,21 @@ impl UserRole {
         }
     }
 
+    /// Whether this role is `min` or above it: an Owner is above an
+    /// Administrator, who is above a Member.
+    ///
+    /// # Arguments
+    ///
+    /// * `min` - The lowest role that passes.
+    #[must_use]
+    pub fn reaches(self, min: Self) -> bool {
+        match min {
+            Self::Member => true,
+            Self::Administrator => self.is_privileged(),
+            Self::Owner => self == Self::Owner,
+        }
+    }
+
     /// Whether this role may provision users and manage the host library.
     #[must_use]
     pub fn is_privileged(self) -> bool {

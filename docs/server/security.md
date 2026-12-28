@@ -36,6 +36,8 @@ store sign-ins, the operator token and plugin secrets.
 - A shared branch's PostgreSQL URL, handed over when it joins, is sealed
   with the same key and kept in the same store (see
   [Branches → What is handed over](branches.md#what-is-handed-over)).
+- Each address a patron adds for their notifications, such as a webhook
+  link, is sealed with the same key.
 
 > [!WARNING]
 > Back up the key together with the database: a copy of `master.key`, or

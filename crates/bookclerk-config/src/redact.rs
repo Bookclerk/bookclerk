@@ -422,6 +422,9 @@ fn secret_patterns() -> &'static [Regex] {
             // An inbound webhook URL's token (`/hooks/{token}/{name}`), a
             // capability anyone holding it can post with.
             r"(?i:/|%2F)hooks(?i:/|%2F)[A-Za-z0-9_\-]+",
+            // A Discord webhook link's token
+            // (`/api/webhooks/{id}/{token}`), or any cut-off prefix of one.
+            r"(?i:/|%2F)webhooks(?i:/|%2F)[0-9]+(?i:/|%2F)[A-Za-z0-9_\-]+",
             // The token of an address that links an outside account to the
             // patron who opens it (`/connected-services/approve#{token}`).
             r"(?i:/|%2F)connected-services(?i:/|%2F)approve(?i:/|%2F)?(?i:#|%23)[A-Za-z0-9_\-]+",
@@ -713,6 +716,20 @@ mod tests {
             redact_str("POST /hooks/{token}/{name}"),
             "POST /hooks/{token}/{name}"
         );
+    }
+
+    #[test]
+    fn redacts_discord_webhook_tokens() {
+        for link in [
+            "https://discord.com/api/webhooks/1234/not-a-real-webhook-token",
+            "https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Fwebhooks%2F1234%2Fnot-a-real-webhook-token",
+            "https://discord.com/api/webhooks/1234/not-a-",
+        ] {
+            let out = redact_str(&format!("rejected {link} done=1"));
+            assert!(!out.contains("not-a-"), "{out}");
+            assert!(out.contains("done=1"), "{out}");
+        }
+        assert_eq!(redact_str("/api/webhooks/1234"), "/api/webhooks/1234");
     }
 
     #[test]

@@ -89,7 +89,7 @@ bookclerk-tray = { path = "../bookclerk-tray", optional = true }
 mpris-server = { version = "0.11", features = ["tokio"], optional = true }
 # Opening the app again shows the one already running, over the same zbus;
 # the plugin that Windows and macOS use for it is still on zbus 5 on Linux.
-zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"], optional = true }
+zbus = { version = "6.9", default-features = false, features = ["proxy", "service", "tokio"], optional = true }
 
 # ...and the Windows media overlay and macOS's Now Playing. Without its
 # default features souvlaki brings no D-Bus code.
@@ -114,7 +114,7 @@ tempfile.workspace = true
 # The tests stand in for the running app over a socket pair.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-zbus = { version = "6", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false, optional = true , features = [] }

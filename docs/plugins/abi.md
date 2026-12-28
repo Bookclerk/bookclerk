@@ -2944,7 +2944,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination })` → `{ providerId? }`. Deliver one message; `providerId` is the service's id for it, when it gives one |
+| `send` | `({ message, destination })` → `{ providerId?, place? }`. Deliver one message; `providerId` is the service's id for it, when it gives one, and `place` is where it landed, as `service:kind:id` (`discord:channel:1234`). The library keeps the place so another plugin that posts there can tell what is already there; never put a secret or the address in it |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 

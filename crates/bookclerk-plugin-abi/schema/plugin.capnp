@@ -5540,6 +5540,11 @@ struct NotifySendParams {
 struct NotifySent {
   # The service's id for the delivered message, when it gives one.
   providerId @0 :Text $optional;
+  # Where the message landed, as `service:kind:id`
+  # (`discord:channel:1234`), when the service says. The library keeps it so
+  # another plugin that posts there can tell what is already there. Never a
+  # secret, and never the address the message was sent through.
+  place @1 :Text $optional;
 }
 
 # Result union of `Notifier.send`.

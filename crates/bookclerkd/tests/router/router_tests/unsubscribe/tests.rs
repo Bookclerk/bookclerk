@@ -101,6 +101,7 @@ async fn patron_with_address(library: &LibraryStore) -> (i64, String) {
             &[PatronOffer {
                 plugin_instance_id: "email-1".into(),
                 default_on: true,
+                min_role: bookclerk_library::UserRole::Member,
             }],
         )
         .await
