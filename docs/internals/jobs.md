@@ -1232,7 +1232,8 @@ library would otherwise compete with every request for the only one.
 - Work that waited then runs for as long as it waited without waiting again,
   also when the server became quiet first. So a server that is never quiet, or
   only for moments, slows these jobs to about half speed and never stops them.
-- Tasks a job starts through `bookclerk_config::task` give way too. Work
+- Tasks a job starts through `bookclerk_config::task` give way too, except
+  `spawn_detached` and `spawn_service`, which start work of their own. Work
   whose result requests also wait for, such as rebuilding the index of work
   vectors, is marked `foreground::shared` and does not.
 - The core count is what the process may use, so a container's CPU quota
