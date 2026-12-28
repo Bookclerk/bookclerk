@@ -1272,6 +1272,7 @@ other gets an id derived from its leading identifier: a LibriVox recording
 the one its import gives it, the rest one of their own (`claim:asin:…`). It is
 linked to a work when an edition with one of its identifiers _and_ the same
 title belongs to exactly one, so an ISBN printed on two books links nothing.
+The link goes again when a corrected title or a new base undoes that match.
 An identifier the base has goes on leading to the base's edition.
 
 When a new Open Library base goes live, the fold places the published

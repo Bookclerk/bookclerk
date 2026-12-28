@@ -35,7 +35,7 @@ import {
 import { RETIRE_SECONDS } from "./fingerprint-merge.ts";
 import { QUEUE_DAYS } from "./fingerprint-fold.ts";
 import { compareBytes, indexKey, normalize, rowCode, type Identifier } from "./identifiers.ts";
-import { derivedId, formatId, parseId } from "./ids.ts";
+import { derivedId, parseId } from "./ids.ts";
 import { dayOf, keyWeights, marks, runs, standing } from "./intake.ts";
 import { librivoxEditionId, workTitleKey } from "./librivox-records.ts";
 import { RECORD_LAYOUT, writeNameFile, type NameFile } from "./name-files.ts";
@@ -53,7 +53,7 @@ import {
 } from "./records.ts";
 import {
   lookupPrefixes,
-  lookupRecords,
+  readRecord,
   type BlockReader,
   type FooterCache,
   type Manifest,
@@ -342,17 +342,19 @@ async function worksOf(
 ): Promise<Map<string, string>> {
   const named = (ids: readonly Identifier[]): Uint8Array[] =>
     ids.flatMap((id) => [...(known.get(`${id.scheme}:${id.value}`)?.editions ?? [])]);
-  const prefixes = new Set(editions.flatMap(({ ids }) => named(ids).map(keyPrefix)));
   const records = new Map<string, EditionData>();
-  for (const found of (await lookupRecords([...prefixes], base, readBlock, footers)).values())
-    for (const { id, type, data } of found.records)
-      if (type === "edition" && data !== undefined && "publishers" in data) records.set(id, data);
+  // By whole id: a prefix's read may stop short, and an edition it did not
+  // reach would unlink the work.
+  for (const key of new Set(editions.flatMap(({ ids }) => named(ids).map(recordKey)))) {
+    const { data } = (await readRecord(key, base, readBlock, footers)) ?? {};
+    if (data !== undefined && "publishers" in data) records.set(key, data);
+  }
   const works = new Map<string, string>();
   for (const { subject, ids, data } of editions) {
     const title = workTitleKey(data.facts.title);
     const proven = new Set<string>();
     for (const bytes of named(ids)) {
-      const record = records.get(formatId({ kind: "edition", bytes }));
+      const record = records.get(recordKey(bytes));
       if (record?.work !== undefined && title !== undefined && workTitleKey(record.title) === title)
         proven.add(record.work);
     }
@@ -669,8 +671,11 @@ async function weighPage(
   for (const { subject, held, data, ids } of changed) {
     const [own] = known.get(subject)?.editions ?? [];
     const bytes = held === undefined ? (own ?? (await editionId(subject))) : keyBytes(held.cid);
-    const work = works.get(subject) ?? data.work;
-    const full: ContributedData = { ...data, ...(work === undefined ? {} : { work }) };
+    // The work found now, or none: a new title or base may have undone the
+    // match the edition was published with.
+    const { work: _, ...stated } = data;
+    const work = works.get(subject);
+    const full: ContributedData = { ...stated, ...(work === undefined ? {} : { work }) };
     const rows = rowsOf(bytes, own, full, ids, known);
     if (before.get(subject) === rowsText(rows)) {
       const place = db.prepare("UPDATE claimed_editions SET base = ? WHERE subject = ?");

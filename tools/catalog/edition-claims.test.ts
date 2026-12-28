@@ -783,6 +783,26 @@ describe("claim fold", () => {
     assert.equal((await rows("SELECT * FROM claim_queue")).length, 1);
   });
 
+  it("unlinks a work once the edition no longer matches it", async () => {
+    const linked = async (): Promise<unknown> => [
+      (await recordOf(await own()))?.contributed?.work,
+      (await recordOf(HOBBIT))?.audio?.map((edition) => edition.id) ?? [],
+    ];
+    const say = async (title: string): Promise<void> => {
+      for (const key of ["a", "b"])
+        await state(key, [claimOf({ title, media: "audio" }, [ASIN, PRINT_ISBN])]);
+      assert.equal((await fold()).published, 1);
+    };
+    const id = formatId(await own());
+    await say("The Hobbit");
+    assert.deepEqual(await linked(), [formatId(HOBBIT), [id]]);
+    // Two libraries correct the title.
+    await say("Dune");
+    assert.deepEqual(await linked(), [undefined, []]);
+    await say("The Hobbit");
+    assert.deepEqual(await linked(), [formatId(HOBBIT), [id]]);
+  });
+
   it("states a LibriVox recording's facts under the id its import gives it", async () => {
     const recording: Identifier = { scheme: "librivox", value: "47" };
     for (const key of ["a", "b"]) await state(key, [claimOf({ minutes: 9 }, [recording])]);
