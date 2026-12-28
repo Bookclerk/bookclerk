@@ -34,11 +34,12 @@ import { nameFilePath } from "./name-import.ts";
 import { NAME_KINDS, nameKeys, normalizeName } from "./names.ts";
 import { buildNameRun, type EntryKind, type NameEntry } from "./name-runs.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import { LINK_NAME, RECORD_KINDS, recordAnswers, recordKey } from "./records.ts";
 import { SESSION_SECONDS, SESSION_WORK_BITS, sessionKeyId, sessionText } from "./session.ts";
 import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
 import { mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { translationEntries } from "./translations.ts";
 import { FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import {
   handle,
@@ -379,6 +380,21 @@ describe("the catalog plugin's client", () => {
       const [theirs] = await nameKeys("title", text);
       assert.equal(await plugin.titleKey(text), theirs && recordKey(theirs.key));
     }
+  });
+
+  it("reads a translated work's original", async () => {
+    const work = await openLibraryWorkId("OL2W");
+    const original = await openLibraryWorkId("OL1W");
+    const link = { work: work.bytes, original: original.bytes, item: "Q90" };
+    const answers = recordAnswers(translationEntries(link));
+    const prefixes = answers.map((a) => plugin.prefixOf(plugin.catalogIdHex(a.id, "W") ?? ""));
+    const body: unknown = JSON.parse(
+      JSON.stringify({ records: Object.fromEntries(prefixes.map((p, i) => [p, [answers[i]]])) }),
+    );
+    const { records } = plugin.parseRecords(body, new Set(prefixes));
+    assert.equal(records.get(formatId(work))?.original, formatId(original));
+    assert.equal(records.get(formatId(original))?.original, undefined);
+    assert.equal(records.size, 2);
   });
 
   it("signs in and reads what its unit tests replay", async () => {

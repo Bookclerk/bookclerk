@@ -356,6 +356,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Playback: a visitor's own listening state. The demo never acquires, so
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
+  // An ebook is a copy of the book to keep: never from the demo.
+  ["GET", "/api/library/editions/{id}/ebook", "deny"],
   ["GET", "/api/library/editions/{id}/patrons", "allow"],
   ["GET", "/api/library/editions/{id}/history", "allow"],
   ["GET", "/api/playback/queue", "allow"],
@@ -379,6 +381,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/playback/sessions/{id}/sync", "allow"],
   ["POST", "/api/playback/sessions/{id}/close", "allow"],
   ["GET", "/api/playback/sessions/{id}/tracks/{index}", "allow"],
+  ["GET", "/api/playback/sessions/{id}/tracks/{index}/captions", "allow"],
 
   // Notifications. Visitors may read settings, the catalog, the delivery
   // log and their inbox, and change routing choices. Anything that adds,

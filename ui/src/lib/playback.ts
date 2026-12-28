@@ -16,6 +16,11 @@ export interface PlaybackTrack {
   index: number;
   /** Same-origin path to stream it from; only in a session's answer. */
   path?: string;
+  /**
+   * Same-origin path to its captions (WebVTT); only in a session's
+   * answer, and only when the track has a transcript of the whole file.
+   */
+  captions?: string;
   /** Media type the stream states, such as `audio/mp4`. */
   content_type: string;
   /** Average bitrate in kilobits per second, once probed. */

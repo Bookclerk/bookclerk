@@ -7985,6 +7985,7 @@ test_visible_mod! {
     mod patron_activity_lists;
     mod plugin_fingerprints;
     mod plugin_library;
+    mod plugin_listings;
     mod patron_links;
     mod patron_places;
     mod patron_reviews;

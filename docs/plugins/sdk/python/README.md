@@ -258,6 +258,9 @@ async def print_bytes(self, digest: str) -> bytes:
             return out
 ```
 
+`self.env.LIBRARY.listings.list()` walks what each store says about each
+edition its accounts hold.
+
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
 [Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).
 
