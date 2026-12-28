@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_resolve::fuzzing::reported_listings;
 use bookclerk_resolve::memory::MemoryCatalog;
-use sea_orm::PaginatorTrait;
+use sea_orm::{ActiveValue::Set, PaginatorTrait};
 
 use super::*;
 use crate::store::library_index::{facet_key, WorkFacet, WorkPageQuery, WorkScope};
@@ -376,53 +376,88 @@ async fn a_scan_that_confirms_a_title_second_clears_nothing() {
 }
 
 /// A confirmation is for the identifiers the scan accounted for: one that
-/// outside word swapped since is not vouched for, though their number is the
-/// same.
+/// outside word swapped since, on the edition or on the work, is not vouched
+/// for, though their number is the same.
 #[tokio::test]
 async fn a_confirmation_vouches_for_no_identifier_swapped_meanwhile() {
     for profile in Profile::ALL {
-        let store = store_under(profile).await;
-        let mut told = hidden();
-        told.book.account_id = "patron".into();
-        store
-            .upsert_reported_title(&told, Reporter::Outside)
+        for swap_the_works in [false, true] {
+            let store = store_under(profile).await;
+            let mut told = hidden();
+            told.book.account_id = "patron".into();
+            store
+                .upsert_reported_title(&told, Reporter::Outside)
+                .await
+                .unwrap();
+            let work = works::Entity::find().one(store.db()).await.unwrap();
+            work_identifiers::Entity::insert(work_identifiers::ActiveModel {
+                scheme: Set("openlibrary_work".into()),
+                value: Set("OL1W".into()),
+                work_id: Set(work.unwrap().id),
+                vouched: Set(0),
+                created_at: Set(crate::store::now_str()),
+            })
+            .exec_without_returning(store.db())
             .await
             .unwrap();
-        let mut book = hidden().book;
-        book.plugin_key = "audible".into();
-        let listing = crate::store::listing_from_book(&book).unwrap();
-        let holder = resolve::Holder::Account("library".into());
-        let snapshot = store.listing_snapshot(&listing, &holder).await.unwrap();
-        let holding = resolve::HoldingDraft {
-            holder,
-            entitlement: resolve::Entitlement::Purchase,
-            access: None,
-            purchased_at: None,
-        };
-        let plan = resolve::resolve(&listing, &holding, &snapshot, &mut UuidIds::default());
-        assert!(plan.work_confirmed.is_some(), "{profile:?}");
-        let params = link_params(&listing, &plan, &snapshot);
+            let mut book = hidden().book;
+            book.plugin_key = "audible".into();
+            let mut listing = crate::store::listing_from_book(&book).unwrap();
+            let named = resolve::IdentifierKey::new(
+                resolve::IdentifierScheme::OpenLibraryWork,
+                "OL1W",
+                None,
+                "us",
+            );
+            listing.identifiers.push(named.unwrap());
+            let holder = resolve::Holder::Account("library".into());
+            let snapshot = store.listing_snapshot(&listing, &holder).await.unwrap();
+            let holding = resolve::HoldingDraft {
+                holder,
+                entitlement: resolve::Entitlement::Purchase,
+                access: None,
+                purchased_at: None,
+            };
+            let plan = resolve::resolve(&listing, &holding, &snapshot, &mut UuidIds::default());
+            assert!(plan.work_confirmed.is_some(), "{profile:?}");
+            let params = link_params(&listing, &plan, &snapshot);
 
-        edition_identifiers::Entity::update_many()
-            .col_expr(
-                edition_identifiers::Column::Value,
-                sea_orm::sea_query::Expr::value("9780306406157"),
-            )
-            .exec(store.db())
-            .await
-            .unwrap();
-        assert_eq!(
-            store.run_link_listing(params).await.unwrap(),
-            atomic_status::RETRY,
-            "{profile:?}"
-        );
-        let swapped = edition_identifiers::Entity::find()
-            .filter(edition_identifiers::Column::Value.eq("9780306406157"))
-            .one(store.db())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(swapped.vouched, 0, "{profile:?}");
+            if swap_the_works {
+                work_identifiers::Entity::update_many()
+                    .col_expr(
+                        work_identifiers::Column::Value,
+                        sea_orm::sea_query::Expr::value("OL2W"),
+                    )
+                    .exec(store.db())
+                    .await
+                    .unwrap();
+            } else {
+                edition_identifiers::Entity::update_many()
+                    .col_expr(
+                        edition_identifiers::Column::Value,
+                        sea_orm::sea_query::Expr::value("9780306406157"),
+                    )
+                    .exec(store.db())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                store.run_link_listing(params).await.unwrap(),
+                atomic_status::RETRY,
+                "{profile:?}, the work's: {swap_the_works}"
+            );
+            let editions = edition_identifiers::Entity::find()
+                .filter(edition_identifiers::Column::Vouched.ne(0))
+                .count(store.db())
+                .await
+                .unwrap();
+            let of_works = work_identifiers::Entity::find()
+                .filter(work_identifiers::Column::Vouched.ne(0))
+                .count(store.db())
+                .await
+                .unwrap();
+            assert_eq!((editions, of_works), (0, 0), "{profile:?}");
+        }
     }
 }
 

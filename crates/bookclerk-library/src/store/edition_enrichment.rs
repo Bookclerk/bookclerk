@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+    sea_query::Expr, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter,
 };
 use sea_orm::{QueryOrder, QuerySelect};
 
@@ -427,10 +427,22 @@ impl LibraryStore {
             }
             if let Some(language) = lacking(expression.language.as_deref(), fill.language.as_ref())
             {
-                let mut am: expressions::ActiveModel = expression.clone().into();
-                am.language = Set(Some(language));
-                am.updated_at = Set(now_str());
-                am.update(self.db()).await.map_err(LibraryError::Orm)?;
+                // Every write below checks the vouching in its own statement:
+                // the library may confirm the work between any two of them.
+                let filled = expressions::Entity::update_many()
+                    .col_expr(expressions::Column::Language, Expr::value(language))
+                    .col_expr(expressions::Column::UpdatedAt, Expr::value(now_str()))
+                    .filter(expressions::Column::Id.eq(expression.id.as_str()))
+                    .filter(
+                        expressions::Column::WorkId
+                            .in_subquery(work_while_vouched(&expression.work_id, vouched)),
+                    )
+                    .exec(self.db())
+                    .await
+                    .map_err(LibraryError::Orm)?;
+                if filled.rows_affected == 0 {
+                    return self.unfilled(edition_id).await;
+                }
             }
         }
 
@@ -447,18 +459,30 @@ impl LibraryStore {
         let now = now_str();
         am.enrich_updated_at = Set(Some(now.clone()));
         am.updated_at = Set(now.clone());
+        let still_vouched = expression.as_ref().map(|expression| {
+            editions::Column::ExpressionId.in_subquery(
+                QuerySelect::query(
+                    &mut expressions::Entity::find()
+                        .select_only()
+                        .column(expressions::Column::Id)
+                        .filter(
+                            expressions::Column::WorkId
+                                .in_subquery(work_while_vouched(&expression.work_id, vouched)),
+                        ),
+                )
+                .take(),
+            )
+        });
         let Some(cover) = cover else {
-            // A zero-row update means the edition was deleted after the
-            // read; report it as the cover branch below does.
-            match am.update(self.db()).await {
-                Ok(_) => {}
-                Err(sea_orm::DbErr::RecordNotUpdated) => {
-                    return Err(LibraryError::not_found(
-                        crate::EntityKind::Edition,
-                        edition_id,
-                    ))
-                }
-                Err(err) => return Err(LibraryError::Orm(err)),
+            let marked = editions::Entity::update_many()
+                .set(am)
+                .filter(editions::Column::Id.eq(edition_id))
+                .filter(Condition::all().add_option(still_vouched))
+                .exec(self.db())
+                .await
+                .map_err(LibraryError::Orm)?;
+            if marked.rows_affected == 0 {
+                return self.unfilled(edition_id).await;
             }
             self.bump_taste_inputs(TasteInputKey::Catalog).await?;
             // A fill of subjects, categories or language alone still
@@ -481,7 +505,8 @@ impl LibraryStore {
         let update = editions::Entity::update_many()
             .set(am)
             .col_expr(editions::Column::CoverUrl, retain_or_fill.into())
-            .filter(editions::Column::Id.eq(edition_id));
+            .filter(editions::Column::Id.eq(edition_id))
+            .filter(Condition::all().add_option(still_vouched));
         let probe = batch::query(
             "SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ? AND cover_url = ?",
             vec![
@@ -512,10 +537,7 @@ impl LibraryStore {
             ))
             .await?;
         if batch::rows_affected(&reply, 0) == 0 {
-            return Err(LibraryError::not_found(
-                crate::EntityKind::Edition,
-                edition_id,
-            ));
+            return self.unfilled(edition_id).await;
         }
         // Only a new description publishes an event, so the work's stored taste
         // title is refreshed here; it moves the held counter only when
@@ -525,6 +547,23 @@ impl LibraryStore {
                 .await?;
         }
         Ok(())
+    }
+
+    /// What a fill whose write changed no row answers: nothing went wrong
+    /// when the edition is still there, since its work's vouching changed
+    /// meanwhile and the next run looks it up again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::NotFound`] when the edition is gone, or
+    /// [`LibraryError::Orm`] when the read fails.
+    async fn unfilled(&self, edition_id: &str) -> Result<()> {
+        editions::Entity::find_by_id(edition_id.to_string())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|_| ())
+            .ok_or_else(|| LibraryError::not_found(crate::EntityKind::Edition, edition_id))
     }
 
     /// Whether the library vouches for `work_id` now; `false` when it is
@@ -677,6 +716,19 @@ impl LibraryStore {
     }
 }
 
+/// Selects the id of `work_id` while the library's vouching for it is still
+/// `vouched`, for the filter of a write that depends on it.
+fn work_while_vouched(work_id: &str, vouched: bool) -> sea_orm::sea_query::SelectStatement {
+    QuerySelect::query(
+        &mut works::Entity::find()
+            .select_only()
+            .column(works::Column::Id)
+            .filter(works::Column::Id.eq(work_id))
+            .filter(works::Column::Vouched.eq(i64::from(vouched))),
+    )
+    .take()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,6 +797,56 @@ mod tests {
                 store.taste_input_fence(&subject).await.unwrap().catalog,
                 before.catalog
             );
+        }
+    }
+
+    /// The library confirms the work between two writes of a fill: what
+    /// comes after stays unwritten and the edition is looked up again.
+    #[tokio::test]
+    async fn a_work_confirmed_during_a_fill_takes_no_more_of_it() {
+        use sea_orm::ConnectionTrait;
+
+        for profile in Profile::ALL {
+            for cover_url in [None, Some("https://img.example/other.jpg".to_string())] {
+                let kit = crate::test_support::sqlite::memory(profile).await;
+                let store = kit.store();
+                store
+                    .upsert_account("audible", "acct", "us", None, true, "audible")
+                    .await
+                    .unwrap();
+                store
+                    .upsert_book(&NewBook::minimal("HELD", "acct", "us", "Held"))
+                    .await
+                    .unwrap();
+                let edition = walk(store).await.remove(0).edition_id;
+                for setup in [
+                    "UPDATE works SET vouched = 0",
+                    "CREATE TRIGGER confirm_work AFTER UPDATE OF language ON expressions \
+                     BEGIN UPDATE works SET vouched = 1 WHERE id = NEW.work_id; END",
+                ] {
+                    kit.connection().execute_unprepared(setup).await.unwrap();
+                }
+                store
+                    .enrich_edition(
+                        &edition,
+                        &EditionEnrichment {
+                            language: Some("en".into()),
+                            cover_url,
+                            source: "test".into(),
+                            work_vouched: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let row = editions::Entity::find_by_id(edition)
+                    .one(store.db())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.enrich_source, None, "{profile:?}");
+                assert_eq!(row.cover_url, None, "{profile:?}");
+            }
         }
     }
 
