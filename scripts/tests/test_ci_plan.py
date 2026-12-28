@@ -468,10 +468,12 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.lint_packages()),
             # host, cli, and the daemon: their tests spawn guests through the launcher.
+            # manifest: its compatibility page names tests in this file.
             [
                 "bookclerk-cli",
                 "bookclerk-dev",
                 "bookclerk-plugin-host",
+                "bookclerk-plugin-manifest",
                 "bookclerk-plugin-tools",
                 "bookclerk-workerd",
                 "bookclerkd",
@@ -532,7 +534,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history", "--test", "workerd_storefront_settings", "--test", "workerd_remote_library_state", "--test", "workerd_durable_state", "--test", "workerd_python_storefront"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -951,9 +953,10 @@ class FullSuiteTests(unittest.TestCase):
     def test_mutation_testing_files_select_nothing(self) -> None:
         # Only the mutation testing workflow reads them; the plan job's
         # test_mutation_report.py, test_stryker_report.py and
-        # test_mutmut_report.py and test_mutation_base.py cover them, even
-        # under the .cargo/ prefix.
-        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py"):
+        # test_mutmut_report.py, test_mutation_base.py and
+        # test_mutation_plan.py cover them, even under the .cargo/ prefix
+        # (and test_fuzz_crash_triage.py the split of the fuzz targets).
+        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py"):
             with self.subTest(path=path):
                 p = plan(path)
                 self.assertFalse(p.full_suite, p.reasons)

@@ -125,8 +125,7 @@ The host grants bindings per invocation on `this.env`: `CONFIG` (`[vars]`
 plus operator settings), `SECRETS` (`[secrets]`), `EVENTS`
 (`[[events.producers]]` and `[[events.consumers]]`; its `granted(scope)`
 says [what the operator approved](../../abi.md#asking-what-was-approved-enveventsgranted)),
-`WORK_FS` (`[work_fs]`), and one
-`DatabaseBinding` per `[[databases]]` entry under its `binding` name.
+and one `DatabaseBinding` per `[[databases]]` entry under its `binding` name.
 A binding's `limits()` returns the `DbCapabilities` its session negotiated
 (`maxRequestBytes`, `maxStatements`, `maxResultBytes`, `maxResultRows`,
 …); a request or result over one of them rejects with a `PluginError`
@@ -295,6 +294,23 @@ async find(patronId: string, words: string): Promise<string[]> {
   if (mine?.books.length) return mine.books.map((book) => book.title);
   const stores = await this.env.DISCOVER?.search?.(search);
   return stores?.books.map((book) => book.title) ?? [];
+}
+```
+
+`this.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```ts
+async print(digest: string): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  for (;;) {
+    const { bytes, size } = await this.env.LIBRARY!.fingerprints!.get({ digest, offset });
+    parts.push(bytes);
+    offset += bytes.length;
+    if (offset >= size || bytes.length === 0) break;
+  }
+  return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
 }
 ```
 

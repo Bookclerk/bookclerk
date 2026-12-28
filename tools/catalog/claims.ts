@@ -58,4 +58,25 @@ export class CatalogClaims extends DurableObject {
     await this.ctx.storage.put(key, { holder, until: now + seconds });
     return true;
   }
+
+  /**
+   * Renews a lease only if no other holder has had it since this holder
+   * took it. A run asks this before it rewrites what the lease guards: its
+   * own lease may have ended while it worked, and another run may have
+   * come and gone in that time, which taking the lease again would not
+   * show.
+   *
+   * @param key - What is leased.
+   * @param holder - Who asks.
+   * @param now - Current time, whole seconds since the Unix epoch.
+   * @param seconds - How long the lease lasts from now; 0 gives it up.
+   * @returns True when the holder was the last to take the lease and has
+   *   it until `now + seconds`; false when another holder took it since.
+   */
+  async renew(key: string, holder: string, now: number, seconds: number): Promise<boolean> {
+    const held = await this.ctx.storage.get<{ holder: string; until: number }>(key);
+    if (held?.holder !== holder) return false;
+    await this.ctx.storage.put(key, { holder, until: now + seconds });
+    return true;
+  }
 }

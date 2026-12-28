@@ -99,6 +99,7 @@ mod schemas;
 mod secret;
 mod semaphore;
 mod shared_branches;
+mod storage_reach;
 mod template;
 #[cfg(test)]
 mod test_support;
@@ -248,13 +249,15 @@ pub use ingress::{
     OriginReport, INGRESS_NAMESPACE, INGRESS_SCHEMA_VERSION,
 };
 pub use instance_config::{
-    import_instance_config_if_absent, load_instance_config, parse_setting_text,
-    reconcile_instance_configs_to_schema, replace_instance_config, resolve_instance_bindings,
-    resolve_instance_bindings_with, seal_instance_secret, set_secret_ref, set_setting,
-    InstanceBindingGrant, InstanceConfigDocument, InstanceConfigReplace, InstanceSecretRefV1,
-    PluginInstanceConfigV1, PrunedInstanceConfig, RequiredSettings, ResolvedInstanceBindings,
-    SettingCell, SettingValue, MAX_INSTANCE_SECRET_BYTES, MAX_INSTANCE_SECRET_REFS,
-    MAX_INSTANCE_SETTINGS, MAX_INSTANCE_SETTING_BYTES, PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
+    clear_generated_secret, import_instance_config_if_absent, load_instance_config,
+    parse_setting_text, reconcile_instance_configs_to_schema, replace_instance_config,
+    replace_instance_config_and_secrets, resolve_instance_bindings, resolve_instance_bindings_with,
+    seal_instance_secret, set_secret_ref, set_setting, InstanceBindingGrant,
+    InstanceConfigDocument, InstanceConfigReplace, InstanceConfigWrite, InstanceSecretRefV1,
+    InstanceSecretValue, PluginInstanceConfigV1, PrunedInstanceConfig, RequiredSettings,
+    ResolvedInstanceBindings, SettingCell, SettingValue, MAX_INSTANCE_SECRET_BYTES,
+    MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS, MAX_INSTANCE_SETTING_BYTES,
+    PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
 };
 pub use instances::{
     create_node_local_instance, create_plugin_instance, default_instance_for_key,
@@ -288,8 +291,8 @@ pub use keeper::{
 pub use leases::{
     acquire_lease, acquire_lease_on, list_leases, load_lease, load_lease_on, release_lease,
     release_lease_on, renew_lease, renew_lease_on, LeaseFence, LibraryLease, SingletonDuty,
-    EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
-    RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
+    ENTITY_RECONCILE_LEASE, EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE,
+    MIGRATION_LEASE, RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
 pub use library_links::{
     decode_spki_pin, join_cycle, join_overflows_ancestry, leave_library_link, library_ancestry,
@@ -420,6 +423,7 @@ pub use semaphore::{
 pub use shared_branches::{
     library_contents, remove_shared_node, shared_nodes_visible_to, LibraryContents,
 };
+pub use storage_reach::{storage_reach, StorageReach};
 pub use template::{strip_install_state, TemplateStrip};
 pub use trust::{
     accounts_owned_by, acquire_titles_of_editions, claimant_may_run, handoff_routed_job,

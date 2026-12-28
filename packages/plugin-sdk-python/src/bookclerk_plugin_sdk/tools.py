@@ -2522,6 +2522,12 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("secrets", str(secrets.get("binding") or _SEALED_ENV), 0))
     work_fs = m.get("work_fs")
     if isinstance(work_fs, dict):
+        if m.get("runtime") == "workerd":
+            raise ValueError(
+                "plugin.toml: [work_fs] is not available to a workerd plugin: the host has no "
+                "file store to hand it. Use [[buckets]] for files and [[databases]] or "
+                "[[kv_namespaces]] for state"
+            )
         named.append(("work_fs", str(work_fs.get("binding") or "WORK_FS"), 0))
     oauth = m.get(_SIGN_IN_TABLE)
     if isinstance(oauth, dict):
@@ -2693,6 +2699,7 @@ BINDING_PARTS = {
     "library.books": (False, False),
     "library.downloads": (True, False),
     "library.holdings": (False, True),
+    "library.fingerprints": (False, False),
     "activity.wishlist": (True, True),
     "activity.follows": (True, True),
     "activity.progress": (True, True),
@@ -3684,6 +3691,8 @@ def _setting_columns_error(entry: dict[str, Any]) -> str | None:
             return f"{where} may not declare columns"
         if "network" in column or "default_port" in column:
             return f"{where} may not declare `network` or `default_port`"
+        if column.get("generated") is True:
+            return f"{where} may not be `generated`"
         values_err = _setting_values_error(column)
         if values_err is not None:
             return f"table setting `{key}`: {values_err}"
@@ -3717,6 +3726,25 @@ def _setting_network_error(entry: dict[str, Any]) -> str | None:
         not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535
     ):
         return f"setting `{key}` `default_port` must be 1-65535"
+    return None
+
+
+def _setting_generated_error(entry: dict[str, Any]) -> str | None:
+    """Check ``generated`` the way the host's ``validate_generated`` does.
+
+    Args:
+        entry: Setting.
+
+    Returns:
+        The first failed rule, or ``None``.
+    """
+    key = str(entry.get("key") or "")
+    if entry.get("generated") is not True:
+        return None
+    if entry.get("type") != "secret":
+        return f"setting `{key}` declares `generated` but is not a secret"
+    if entry.get("required") is True:
+        return f"setting `{key}` is `generated`, so it may not be `required`"
     return None
 
 
@@ -3761,6 +3789,7 @@ def _validate_settings(m: dict[str, Any]) -> None:
             _setting_values_error(spec)
             or _setting_columns_error(spec)
             or _setting_network_error(spec)
+            or _setting_generated_error(spec)
         )
         if shape is not None:
             fail(shape)

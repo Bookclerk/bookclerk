@@ -176,15 +176,20 @@ pub(crate) struct NewTokens {
 }
 
 impl NewTokens {
-    /// A fresh pair, registered for redaction.
+    /// A fresh pair. Call [`Self::register`] once a card holds it.
     fn generate() -> Self {
-        let tokens = Self {
+        Self {
             access: random_token(),
             refresh: random_token(),
-        };
-        bookclerk_config::register_secret(tokens.access.as_str());
-        bookclerk_config::register_secret(tokens.refresh.as_str());
-        tokens
+        }
+    }
+
+    /// Registers the pair for redaction. Not before the card is made or
+    /// refreshed: a stranger's failed attempts would push live tokens out of
+    /// the registry.
+    fn register(&self) {
+        bookclerk_config::register_temporary_secret(self.access.as_str());
+        bookclerk_config::register_temporary_secret(self.refresh.as_str());
     }
 }
 
@@ -385,6 +390,7 @@ async fn issue_card(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
     let detail =
         json!({ "card": card, "label": label, "browser": password_id.is_none() }).to_string();
     let _ = library
@@ -551,6 +557,10 @@ pub(crate) async fn post_refresh(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
         .ok_or_else(PlayerError::unauthorized)?;
+    tokens.register();
+    // It may be older than its claim, and an app that missed the answer
+    // sends it again.
+    bookclerk_config::register_temporary_secret(presented);
     let user_id = card
         .identity
         .user_id
@@ -768,7 +778,7 @@ pub(crate) async fn get_openid_callback(
     const ROUTE: &str = "GET /player/auth/openid/callback";
     let exchange = parse_openid_callback(uri.query().unwrap_or_default()).map_err(oauth_refusal)?;
     let library = state.library_snapshot().await;
-    let Some((client_id, user_id, redirect_uri, challenge, method, _scope)) = library
+    let Some(code) = library
         .consume_oidc_auth_code(&hash_token(&exchange.code))
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?
@@ -776,17 +786,18 @@ pub(crate) async fn get_openid_callback(
         audit_refusal(&library, "player", "unknown_code").await;
         return Err(PlayerError::unauthorized());
     };
-    let app = bookclerk_player_api::oauth::app_for_redirect(&redirect_uri);
-    let matches = client_id == PLAYER_CLIENT_ID
-        && method == "S256"
+    let user_id = code.user_id;
+    let app = bookclerk_player_api::oauth::app_for_redirect(&code.redirect_uri);
+    let matches = code.client_id == PLAYER_CLIENT_ID
+        && code.code_challenge_method == "S256"
         && app.is_some()
-        && pkce_s256_matches(&exchange.code_verifier, &challenge);
+        && pkce_s256_matches(&exchange.code_verifier, &code.code_challenge);
     let Some(app) = app.filter(|_| matches) else {
         // Any other client's code is spent too, as every failed exchange is.
         audit_refusal(&library, &format!("user:{user_id}"), "code_mismatch").await;
         return Err(PlayerError::unauthorized());
     };
-    bookclerk_config::register_secret(&exchange.code_verifier);
+    bookclerk_config::register_temporary_secret(&exchange.code_verifier);
     let user = signing_in_user(&state, &library, user_id).await?;
     let label = app.strip_prefix("the ").unwrap_or(app);
     issue_card(&state, &library, &user, None, label, &headers).await
@@ -860,6 +871,15 @@ fn account_user(caller: &UserCaller) -> Result<i64, Response> {
         )
             .into_response()),
     }
+}
+
+/// The refusal for an account that is disabled or not yet confirmed.
+fn account_not_active() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorMessage::new("this account is not active")),
+    )
+        .into_response()
 }
 
 /// An Account settings route's 500.
@@ -1176,35 +1196,35 @@ pub(crate) async fn post_player_consent(
     let library = state.library_snapshot().await;
     match library.get_user(user_id).await {
         Ok(Some(user)) if user.status == UserStatus::Active => {}
-        Ok(_) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ErrorMessage::new("this account is not active")),
-            )
-                .into_response()
-        }
+        Ok(_) => return account_not_active(),
         Err(err) => return account_failed(ROUTE, &err),
     }
     // The serializer is not `Send`: it is built after the last await.
     let mut issued: Option<Zeroizing<String>> = None;
     if body.approve {
         let code = random_token();
-        bookclerk_config::register_secret(code.as_str());
+        bookclerk_config::register_temporary_secret(code.as_str());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(PLAYER_CODE_TTL_SECS);
-        if let Err(err) = library
+        let stored = library
             .insert_oidc_auth_code(
                 &hash_token(&code),
-                PLAYER_CLIENT_ID,
-                user_id,
-                consent.app_redirect,
-                &body.params.code_challenge,
-                "S256",
-                "player",
+                bookclerk_library::OidcAuthCode {
+                    client_id: PLAYER_CLIENT_ID.to_string(),
+                    user_id,
+                    redirect_uri: consent.app_redirect.to_string(),
+                    code_challenge: body.params.code_challenge.clone(),
+                    code_challenge_method: String::from("S256"),
+                    scope: String::from("player"),
+                    session_id: None,
+                },
+                bookclerk_library::OidcCodeClient::BuiltIn,
                 expires,
             )
-            .await
-        {
-            return account_failed(ROUTE, &err);
+            .await;
+        match stored {
+            Ok(true) => {}
+            Ok(false) => return account_not_active(),
+            Err(err) => return account_failed(ROUTE, &err),
         }
         let detail = json!({ "app": consent.app_name }).to_string();
         let _ = library

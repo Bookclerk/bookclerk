@@ -49,12 +49,17 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
+bookclerk-transcript = { path = "../crates/bookclerk-transcript" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
 bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
+# sized_body reads an object body a storage plugin streams.
+bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
+# libation_db reads each input as an import reads a LibationContext.db.
+bookclerk-migrate = { path = "../crates/bookclerk-migrate" }
 # media_decode drives the media worker's demux and decode path.
 bookclerk-codecs = { path = "../crates/bookclerk-codecs" }
 bookclerk-media = { path = "../crates/bookclerk-media" }
@@ -273,6 +278,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cookie_write"
+path = "fuzz_targets/cookie_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
 test = false
@@ -455,6 +467,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sized_body"
+path = "fuzz_targets/sized_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "storage_reply"
 path = "fuzz_targets/storage_reply.rs"
 test = false
@@ -548,6 +567,13 @@ bench = false
 [[bin]]
 name = "abi_roundtrip"
 path = "fuzz_targets/abi_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "book_title"
+path = "fuzz_targets/book_title.rs"
 test = false
 doc = false
 bench = false
@@ -917,6 +943,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "oidc_refresh_token"
+path = "fuzz_targets/oidc_refresh_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_sign_in"
+path = "fuzz_targets/provider_sign_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "passkey_claim"
 path = "fuzz_targets/passkey_claim.rs"
 test = false
@@ -1101,6 +1141,20 @@ bench = false
 [[bin]]
 name = "archive_extract"
 path = "fuzz_targets/archive_extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "native_backup"
+path = "fuzz_targets/native_backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "libation_db"
+path = "fuzz_targets/libation_db.rs"
 test = false
 doc = false
 bench = false
@@ -1359,6 +1413,13 @@ bench = false
 [[bin]]
 name = "fingerprint_segment"
 path = "fuzz_targets/fingerprint_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_file"
+path = "fuzz_targets/transcript_file.rs"
 test = false
 doc = false
 bench = false

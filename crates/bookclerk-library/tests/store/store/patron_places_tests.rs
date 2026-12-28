@@ -224,6 +224,7 @@ async fn only_listening_that_could_lead_there_moves_the_furthest_place_under_eve
                     listened.map(|listened| OfflineListening {
                         at: chrono::Utc::now(),
                         listened: ms(listened),
+                        origin: crate::ChangeOrigin::Patron,
                     }),
                 )
                 .await
@@ -290,6 +291,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
             let heard = OfflineListening {
                 at: chrono::Utc::now(),
                 listened: ms(200_000),
+                origin: crate::ChangeOrigin::Patron,
             };
             store
                 .store_edition_progress(
@@ -314,6 +316,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
         let heard = OfflineListening {
             at: chrono::Utc::now(),
             listened: ms(200_000),
+            origin: crate::ChangeOrigin::Patron,
         };
         for (copy, heard) in [
             (PositionCopy::On(on), None),

@@ -363,6 +363,7 @@ function settingSpec(src: Source, floats: boolean): Table {
     ["columns", nonEmptyTables(src, "columns", (c) => settingSpec(c, floats))],
     ["network", optString(src, "network")],
     ["default_port", optInt(src, "default_port")],
+    ["generated", trueOnly(src, "generated")],
   ]);
 }
 

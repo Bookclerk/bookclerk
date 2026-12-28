@@ -27,6 +27,8 @@ through `bookclerk-workerd`. There is no in-process fallback.
   and how the operator approves it.
 - [Entrypoints, events and the ABI](abi.md): the Workers RPC surface,
   events, KV, queues and every capability's methods.
+- [Workers compatibility](compatibility.md): which Workers features work on
+  the pinned `workerd`, and which are clamped or refused.
 - [Plugin registry](registry.md): crate naming, release assets and the
   planned registry.
 - [SQL contract](sql-contract/README.md): what a database adapter must
@@ -63,7 +65,7 @@ Authors write a Workers-shaped module:
   runner for `api_version = 3`.
 
 The trusted adapter isolate installs the granted bindings on `env` for
-each invocation: `CONFIG`, `SECRETS`, `EVENTS`, `WORK_FS` and named
+each invocation: `CONFIG`, `SECRETS`, `EVENTS` and named
 databases. It never exposes HTTP endpoints, PIDs, credentials or Cap'n
 Proto to authors.
 

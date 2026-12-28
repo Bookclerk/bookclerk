@@ -1146,6 +1146,7 @@ async fn apply_local(
             .and_then(chrono::DateTime::from_timestamp_millis)
             .unwrap_or_else(chrono::Utc::now),
         listened: timeline(local.listened_ms)?,
+        origin: ChangeOrigin::Patron,
     };
     // The hours count whatever happens to the position. An app sends the
     // session again as it grows, which replaces it; an older upload that

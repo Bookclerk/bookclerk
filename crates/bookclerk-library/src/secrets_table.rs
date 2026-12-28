@@ -302,7 +302,29 @@ pub async fn delete_secrets_for_account(
         .exec(db)
         .await
         .map_err(LibraryError::Orm)?;
-    cache_invalidate_account(account_id);
+    forget_deleted_account(provider, secret_account_type::INTEGRATION, account_id);
+    Ok(())
+}
+
+/// Deletes every secret sealed for one plugin instance: those an operator
+/// typed and those the library made.
+///
+/// # Arguments
+///
+/// * `db` - The library database.
+/// * `instance_id` - The plugin instance's id.
+///
+/// # Errors
+///
+/// Returns an error when the delete fails.
+pub async fn delete_secrets_for_instance(db: &DatabaseConnection, instance_id: &str) -> Result<()> {
+    encrypted_secrets::Entity::delete_many()
+        .filter(encrypted_secrets::Column::AccountType.eq(secret_account_type::PLUGIN_INSTANCE))
+        .filter(encrypted_secrets::Column::AccountId.eq(instance_id))
+        .exec(db)
+        .await
+        .map_err(LibraryError::Orm)?;
+    cache_invalidate_account(instance_id);
     Ok(())
 }
 
@@ -319,10 +341,21 @@ pub async fn delete_secret(
     account_id: Option<&str>,
     name: &str,
 ) -> Result<()> {
-    delete_secret_on(db, kind, provider, account_type, account_id, name).await
+    delete_secret_on(db, kind, provider, account_type, account_id, name).await?;
+    forget_deleted_key(&cache_key_parts(
+        kind,
+        provider,
+        account_type,
+        account_id,
+        name,
+    ));
+    Ok(())
 }
 
 /// Delete a secret by composite key on an open connection or transaction.
+///
+/// Log redaction keeps the value: the transaction may still roll back and
+/// leave the row in place.
 ///
 /// # Errors
 ///
@@ -539,6 +572,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn insert_if_absent_keeps_the_first_secret() {
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        for i in 0u8..2 {
+            let rec = build_sealed_record(
+                &[i],
+                secret_kind::S3,
+                "s3",
+                secret_account_type::OPERATOR,
+                "default",
+                "default",
+            )
+            .unwrap();
+            insert_secret_if_absent(&db, &rec).await.unwrap();
+        }
+        let all = list_secrets(&db, secret_kind::S3).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(unseal_secret(&all[0]).unwrap(), &[0u8]);
+    }
+
+    #[tokio::test]
     async fn list_secrets_by_kind() {
         let _dek = setup_dek().await;
         let db = bookclerk_plugin_database_sqlite::open_memory()
@@ -663,6 +719,35 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_none());
+    }
+
+    /// A delete that may still roll back keeps the value redacted; one that is
+    /// final lets it go.
+    #[tokio::test]
+    async fn only_a_final_delete_ends_redaction() {
+        const SECRET: &str = "rollback-secret-4c81";
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let (kind, owner) = (secret_kind::S3, secret_account_type::OPERATOR);
+        let rec =
+            build_sealed_record(SECRET.as_bytes(), kind, "s3", owner, "rollback", "key").unwrap();
+        upsert_secret(&db, &rec).await.unwrap();
+        let is_kept = || {
+            // Ends the hour a value lingers after its row is gone.
+            bookclerk_config::unregister_secret(SECRET);
+            bookclerk_config::contains_registered_secret(SECRET)
+        };
+
+        delete_secret_on(&db, kind, Some("s3"), owner, Some("rollback"), "key")
+            .await
+            .unwrap();
+        assert!(is_kept());
+        delete_secret(&db, kind, Some("s3"), owner, Some("rollback"), "key")
+            .await
+            .unwrap();
+        assert!(!is_kept());
     }
 
     #[tokio::test]

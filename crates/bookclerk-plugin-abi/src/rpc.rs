@@ -5769,17 +5769,6 @@ impl ContentSource for ContentSourceClient {
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_purchase_hint_reply(reply_result!(reply)).map_err(from_capnp)?
     }
-    async fn purchase_hints(
-        &self,
-        params: PurchaseHintsParams,
-    ) -> Result<Vec<Option<PurchaseHint>>> {
-        Ok(self
-            .purchase_hints_results(params)
-            .await?
-            .into_iter()
-            .map(|r| r.found.then_some(r.hint))
-            .collect())
-    }
     async fn purchase_hints_results(
         &self,
         params: PurchaseHintsParams,
@@ -6494,15 +6483,16 @@ impl MediaDownloaderClient {
         let images = read_download_results_reply(reply_result!(reply))
             .map_err(from_capnp)?
             .map(|ok| ok.downloads)?;
-        check_download_reply(&params.urls, &images)?;
+        check_download_reply(&params, &images)?;
         Ok(images)
     }
 }
 
 /// Fails unless `params` is a request the ABI allows: 1 to `MAX_DOWNLOAD_URLS`
 /// URLs, a byte cap of 1 to the media's cap ([`crate::max_download_bytes`]),
-/// and at most one condition per
-/// URL with values of at most `MAX_DOWNLOAD_HEADER_BYTES`.
+/// at most one condition per
+/// URL with values of at most `MAX_DOWNLOAD_HEADER_BYTES`, and a range, when
+/// one is asked for, within the byte cap and without conditions.
 ///
 /// # Errors
 ///
@@ -6540,18 +6530,36 @@ fn check_download_request(params: &MediaDownloadParams) -> Result<()> {
             "downloadMedia condition values must be at most {cap} bytes"
         )));
     }
+    if params.range_length > 0 {
+        let end = params
+            .range_start
+            .checked_add(u64::from(params.range_length));
+        if params.range_length > params.max_bytes || end.is_none() {
+            return Err(PluginError::invalid_params(format!(
+                "downloadMedia range of {} bytes from {} is over maxBytes {}",
+                params.range_length, params.range_start, params.max_bytes
+            )));
+        }
+        if !params.conditions.is_empty() {
+            return Err(PluginError::invalid_params(
+                "downloadMedia takes a range or conditions, not both",
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Fails unless `images` answers `urls` one for one, in order, no answer
-/// is both `stored` and `notModified`, and every passed-on header value is
-/// at most `MAX_DOWNLOAD_HEADER_BYTES`.
+/// Fails unless `images` answers the URLs of `params` one for one, in
+/// order, no answer is both `stored` and `notModified`, every passed-on
+/// header value is at most `MAX_DOWNLOAD_HEADER_BYTES`, and every stored
+/// range names a complete body that holds it.
 ///
 /// # Errors
 ///
 /// `internal` when the counts or any URL differ, or an answer breaks the
 /// other rules.
-fn check_download_reply(urls: &[String], images: &[DownloadResult]) -> Result<()> {
+fn check_download_reply(params: &MediaDownloadParams, images: &[DownloadResult]) -> Result<()> {
+    let urls = &params.urls;
     if images.len() != urls.len() {
         return Err(PluginError::internal(format!(
             "downloadMedia answered {} of {} urls",
@@ -6593,6 +6601,20 @@ fn check_download_reply(urls: &[String], images: &[DownloadResult]) -> Result<()
         return Err(PluginError::internal(format!(
             "downloadMedia reply {index} carries a header value over {cap} bytes"
         )));
+    }
+    let end = params
+        .range_start
+        .saturating_add(u64::from(params.range_length));
+    if params.range_length > 0 {
+        if let Some(index) = images
+            .iter()
+            .position(|image| image.stored && image.complete_length.is_none_or(|len| len < end))
+        {
+            return Err(PluginError::internal(format!(
+                "downloadMedia reply {index} stored a range without the length of a body that \
+                 holds it"
+            )));
+        }
     }
     Ok(())
 }
@@ -9458,12 +9480,14 @@ mod tests {
                         ..PurchaseHintParams::default()
                     },
                 ];
-                let hints = client
-                    .purchase_hints(PurchaseHintsParams { queries })
+                let answers = client
+                    .purchase_hints_results(PurchaseHintsParams { queries })
                     .await
                     .expect("a batch");
-                let ids: Vec<Option<String>> =
-                    hints.into_iter().map(|h| h.map(|h| h.product_id)).collect();
+                let ids: Vec<Option<String>> = answers
+                    .into_iter()
+                    .map(|r| r.found.then_some(r.hint.product_id))
+                    .collect();
                 assert_eq!(ids, vec![Some("a".into()), None, Some("c".into())]);
 
                 let limited = ContentSourceClient {
@@ -9472,7 +9496,7 @@ mod tests {
                     }),
                 };
                 let err = limited
-                    .purchase_hints(PurchaseHintsParams {
+                    .purchase_hints_results(PurchaseHintsParams {
                         queries: vec![PurchaseHintParams::default()],
                     })
                     .await
@@ -10180,8 +10204,8 @@ mod tests {
             .await;
     }
 
-    /// Answers a title lookup with two priced records, anything else with
-    /// a bare hint.
+    /// Answers a title lookup with two priced records, a query naming nothing
+    /// as not finished, and anything else with a bare hint.
     struct TitleStore;
 
     #[async_trait::async_trait(?Send)]
@@ -10190,6 +10214,9 @@ mod tests {
             &self,
             params: PurchaseHintParams,
         ) -> Result<PurchaseHintResult> {
+            if params == PurchaseHintParams::default() {
+                return Ok(crate::untried_result());
+            }
             let priced = |id: &str| crate::PricedRecord {
                 record: CatalogHit {
                     product_id: id.into(),
@@ -10212,23 +10239,14 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                incomplete: false,
             })
-        }
-
-        async fn purchase_hints_results(
-            &self,
-            params: PurchaseHintsParams,
-        ) -> Result<Vec<PurchaseHintResult>> {
-            let mut out = Vec::new();
-            for query in params.queries {
-                out.push(self.purchase_hint_result(query).await?);
-            }
-            Ok(out)
         }
     }
 
-    /// Title-search records cross the wire for one query and for a batch,
-    /// and the bare-hint methods still answer with the store's pick.
+    /// Title-search records and the mark of an unfinished lookup cross the
+    /// wire for one query and for a batch, and the bare-hint method still
+    /// answers with the store's pick.
     #[tokio::test(flavor = "current_thread")]
     async fn purchase_hint_records_round_trip_over_capnp() {
         let local = tokio::task::LocalSet::new();
@@ -10264,6 +10282,9 @@ mod tests {
                     .expect("batch");
                 let counts: Vec<usize> = batch.iter().map(|r| r.records.len()).collect();
                 assert_eq!(counts, vec![0, 2]);
+                let unfinished: Vec<bool> = batch.iter().map(|r| r.incomplete).collect();
+                assert_eq!(unfinished, vec![true, false]);
+                assert!(!batch[0].found);
 
                 let bare = client.purchase_hint(by_title).await.expect("bare");
                 assert_eq!(bare.map(|h| h.product_id).as_deref(), Some("pick"));
@@ -10307,11 +10328,14 @@ mod tests {
                 ..PurchaseHintParams::default()
             })
             .collect();
-        let hints = store
-            .purchase_hints(PurchaseHintsParams { queries })
+        let answers = store
+            .purchase_hints_results(PurchaseHintsParams { queries })
             .await
             .expect("a batch");
-        let ids: Vec<Option<String>> = hints.into_iter().map(|h| h.map(|h| h.product_id)).collect();
+        let ids: Vec<Option<String>> = answers
+            .into_iter()
+            .map(|r| r.found.then_some(r.hint.product_id))
+            .collect();
         let want: Vec<Option<String>> = (0..10)
             .map(|n| (n % 3 != 0).then(|| format!("p{n}")))
             .collect();
@@ -12298,6 +12322,7 @@ mod tests {
                             max_bytes: 1024,
                             conditions: Vec::new(),
                             media: crate::RemoteMedia::Image,
+                            ..MediaDownloadParams::default()
                         },
                         Box::new(DestClone(Arc::clone(&sink))),
                     )
@@ -12388,6 +12413,7 @@ mod tests {
             max_bytes: 1024,
             conditions: Vec::new(),
             media: crate::RemoteMedia::Image,
+            ..MediaDownloadParams::default()
         };
 
         let wrong = client(Arc::new(Wrong));
@@ -12441,12 +12467,44 @@ mod tests {
                 }],
                 ..params(1)
             },
+            MediaDownloadParams {
+                range_length: 1025,
+                ..params(1)
+            },
+            MediaDownloadParams {
+                range_start: u64::MAX,
+                range_length: 1,
+                ..params(1)
+            },
+            MediaDownloadParams {
+                range_length: 1,
+                conditions: vec![crate::DownloadCondition::default()],
+                ..params(1)
+            },
         ] {
             let err = wrong
                 .download_media(bad, sink())
                 .await
                 .expect_err("out-of-bounds request");
             assert_eq!(err.code, crate::PluginErrorCode::InvalidParams);
+        }
+
+        // A stored range says how long the body it came from is.
+        let ranged = MediaDownloadParams {
+            range_start: 90,
+            range_length: 10,
+            ..params(1)
+        };
+        let answer = |complete_length| DownloadResult {
+            url: ranged.urls[0].clone(),
+            stored: true,
+            complete_length,
+            ..DownloadResult::default()
+        };
+        assert!(check_download_reply(&ranged, &[answer(Some(100))]).is_ok());
+        for held in [None, Some(99)] {
+            let err = check_download_reply(&ranged, &[answer(held)]).expect_err("no such range");
+            assert!(err.message.contains("a body that holds it"), "{err:?}");
         }
 
         let bare = client(Arc::new(Bare));

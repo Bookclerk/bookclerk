@@ -152,37 +152,95 @@ pub fn reject_scalar_hint(hint: u64, limit: u64) -> Result<()> {
 ///
 /// Returns [`StorageError::PayloadTooLarge`] or [`StorageError::Io`].
 pub async fn read_scalar_body(
-    mut reader: Pin<Box<dyn AsyncRead + Send>>,
+    reader: Pin<Box<dyn AsyncRead + Send>>,
     limit: u64,
 ) -> Result<bytes::Bytes> {
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX.saturating_sub(1));
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 8 * 1024];
-    loop {
-        if buf.len() > limit {
-            return Err(StorageError::PayloadTooLarge(format!(
-                "scalar body exceeded {limit} bytes"
-            )));
-        }
-        let n = reader.read(&mut tmp).await?;
-        if n == 0 {
-            break;
-        }
-        let room = (limit + 1).saturating_sub(buf.len());
-        if n > room {
-            buf.extend_from_slice(&tmp[..room]);
-            return Err(StorageError::PayloadTooLarge(format!(
-                "scalar body exceeded {limit} bytes"
-            )));
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    if buf.len() > limit {
+    // One byte past the limit is enough to tell a longer body.
+    let read = reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .await?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > limit {
         return Err(StorageError::PayloadTooLarge(format!(
             "scalar body exceeded {limit} bytes"
         )));
     }
     Ok(bytes::Bytes::from(buf))
+}
+
+/// Reads a whole object of at most `limit` bytes through
+/// [`crate::StorageBackend::get_stream`].
+///
+/// For the objects that fit in memory but may be larger than
+/// [`crate::StorageBackend::get`] takes, such as a cover image. The caller
+/// names the limit that fits what it reads.
+///
+/// # Arguments
+///
+/// * `backend` - The storage that holds the object.
+/// * `key` - The object's key.
+/// * `limit` - The most bytes to accept. At most one byte more is read.
+///
+/// # Returns
+///
+/// The object's bytes, as many as the storage says it has.
+///
+/// # Errors
+///
+/// [`StorageError::NotFound`] when there is no such object,
+/// [`StorageError::PayloadTooLarge`] when it is larger than `limit`,
+/// [`StorageError::Integrity`] when the body ends before or after the
+/// size the storage gave, and the backend's own failures otherwise.
+pub async fn read_object(
+    backend: &dyn crate::StorageBackend,
+    key: &str,
+    limit: u64,
+) -> Result<bytes::Bytes> {
+    let (probe, body) = backend.get_stream(key, None).await?;
+    read_sized_body(body, probe.size, limit).await
+}
+
+/// Reads a body that must hold exactly `size` bytes, at most `limit`.
+///
+/// A storage plugin says how large an object is and then streams it, and
+/// neither is trusted: this is what holds one to the other. The
+/// `sized_body` fuzz target drives it.
+///
+/// # Arguments
+///
+/// * `body` - The object's bytes as the storage streams them.
+/// * `size` - The object's size in bytes, as the storage gave it.
+/// * `limit` - The most bytes to accept. At most one byte more is read.
+///
+/// # Returns
+///
+/// The whole body, `size` bytes long.
+///
+/// # Errors
+///
+/// [`StorageError::PayloadTooLarge`] when `size` or the body is larger than
+/// `limit` (nothing is read when `size` is), [`StorageError::Integrity`]
+/// when the body holds another number of bytes than `size`, and
+/// [`StorageError::Io`] when it cannot be read.
+pub async fn read_sized_body(
+    body: Pin<Box<dyn AsyncRead + Send>>,
+    size: u64,
+    limit: u64,
+) -> Result<bytes::Bytes> {
+    if size > limit {
+        return Err(StorageError::PayloadTooLarge(format!(
+            "object of {size} bytes exceeds {limit}"
+        )));
+    }
+    let bytes = read_scalar_body(body, limit).await?;
+    if bytes.len() as u64 != size {
+        return Err(StorageError::Integrity(format!(
+            "object body of {} bytes, expected {size}",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Validates a raw SHA-256 field (ABI `Data`, 32 bytes) into hex.
@@ -271,6 +329,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::PayloadTooLarge(_)));
+    }
+
+    #[tokio::test]
+    async fn a_body_that_differs_from_its_size_is_an_integrity_error() {
+        let read =
+            |len: usize, size| read_sized_body(Box::pin(Cursor::new(vec![1u8; len])), size, 32);
+        assert_eq!(read(20, 20).await.unwrap().len(), 20);
+        for (len, size) in [(19, 20), (21, 20), (0, 1)] {
+            let err = read(len, size).await.unwrap_err();
+            assert!(matches!(err, StorageError::Integrity(_)), "{err:?}");
+        }
+        for (len, size) in [(33, 33), (33, 32)] {
+            let err = read(len, size).await.unwrap_err();
+            assert!(matches!(err, StorageError::PayloadTooLarge(_)), "{err:?}");
+        }
     }
 
     #[test]

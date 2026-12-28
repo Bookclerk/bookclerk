@@ -362,22 +362,32 @@ pub async fn post_clerk_consent(
         Err(refused) => return refused.into_response(),
     };
     let code = random_token();
-    bookclerk_config::register_secret(code.as_str());
+    bookclerk_config::register_temporary_secret(code.as_str());
     let expires = chrono::Utc::now() + chrono::Duration::seconds(CLERK_CODE_TTL_SECS);
-    if let Err(err) = library
+    let stored = library
         .insert_oidc_auth_code(
             &hash_token(&code),
-            CLERK_CLIENT_ID,
-            user.id,
-            &params.redirect_uri,
-            &params.code_challenge,
-            "S256",
-            &consented_scope(scope, clerk_name, identity_id),
+            bookclerk_library::OidcAuthCode {
+                client_id: CLERK_CLIENT_ID.to_string(),
+                user_id: user.id,
+                redirect_uri: params.redirect_uri.clone(),
+                code_challenge: params.code_challenge.clone(),
+                code_challenge_method: String::from("S256"),
+                scope: consented_scope(scope, clerk_name, identity_id),
+                session_id: None,
+            },
+            bookclerk_library::OidcCodeClient::BuiltIn,
             expires,
         )
-        .await
-    {
-        tracing::warn!(error = %err, "clerk consent could not store its code");
+        .await;
+    if !matches!(stored, Ok(true)) {
+        match stored {
+            Err(err) => {
+                tracing::warn!(error = %err, "clerk consent could not store its code");
+            }
+            // The account was disabled while this request ran.
+            Ok(_) => tracing::info!("clerk consent ended before its code was stored"),
+        }
         return consent_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again");
     }
     let detail = json!({
@@ -516,15 +526,16 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
             return token_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
         }
     };
-    let Some((client_id, user_id, redirect_uri, challenge, method, scope)) = consumed else {
+    let Some(code) = consumed else {
         return token_error(StatusCode::FORBIDDEN, "sign_in_refused");
     };
-    let consent = consented(&scope);
+    let user_id = code.user_id;
+    let consent = consented(&code.scope);
     let stored = bookclerk_node_proto::StoredClerkCode {
-        client_id: &client_id,
-        redirect_uri: &redirect_uri,
-        method: &method,
-        challenge: &challenge,
+        client_id: &code.client_id,
+        redirect_uri: &code.redirect_uri,
+        method: &code.code_challenge_method,
+        challenge: &code.code_challenge,
     };
     let matches = consent.is_some() && bookclerk_node_proto::clerk_exchange_matches(&stored, &body);
     let Some(Consent {
@@ -551,7 +562,7 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
     };
     // Registered only once it has proven itself, so a stranger's guesses
     // never grow the redaction registry.
-    bookclerk_config::register_secret(verifier);
+    bookclerk_config::register_temporary_secret(verifier);
     let user = match library.get_user(user_id).await {
         Ok(Some(user)) if user.status == bookclerk_library::UserStatus::Active => user,
         Ok(_) => return token_error(StatusCode::FORBIDDEN, "sign_in_refused"),
@@ -572,7 +583,7 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
         }
     };
     let token = random_token();
-    bookclerk_config::register_secret(token.as_str());
+    bookclerk_config::register_temporary_secret(token.as_str());
     let idle = chrono::Duration::days(CLERK_IDLE_DAYS);
     if let Err(err) = library
         .insert_clerk_session(

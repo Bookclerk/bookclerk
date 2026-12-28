@@ -188,6 +188,7 @@ __all__ = [
     "LibraryBinding",
     "LibraryBooks",
     "LibraryDownloads",
+    "LibraryFingerprints",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -315,14 +316,19 @@ def _plain_bytes(value: Any) -> Any:
         value: A value ``to_py()`` returned.
 
     Returns:
-        The same value with every ``memoryview`` copied into ``bytes``.
+        The same value with every ``memoryview`` copied into ``bytes``; the
+        very same object when it holds none.
     """
     if isinstance(value, memoryview):
         return bytes(value)
     if isinstance(value, dict):
-        return {key: _plain_bytes(item) for key, item in value.items()}
+        plain = {key: _plain_bytes(item) for key, item in value.items()}
+        return plain if any(plain[key] is not item for key, item in value.items()) else value
     if isinstance(value, list):
-        return [_plain_bytes(item) for item in value]
+        items = [_plain_bytes(item) for item in value]
+        return (
+            items if any(new is not old for new, old in zip(items, value, strict=True)) else value
+        )
     return value
 
 
@@ -330,7 +336,10 @@ def py(value: Any) -> Any:
     """Convert a JS value delivered over Workers RPC into plain Python.
 
     ``JsProxy`` objects are converted with ``to_py()`` (``Uint8Array`` →
-    ``bytes`` at any depth); Python values pass through unchanged.
+    ``bytes`` at any depth). The Workers runtime converts the arguments of a
+    call before the handler sees them, so a ``dict`` or ``list`` may hold
+    ``memoryview`` values too, and those become ``bytes`` the same way. Other
+    Python values pass through unchanged.
 
     Args:
         value: A JsProxy or Python value.
@@ -338,8 +347,10 @@ def py(value: Any) -> Any:
     Returns:
         A plain Python value (``dict`` / ``list`` / ``bytes`` / scalars).
     """
-    if value is None or isinstance(value, (str, int, float, bool, bytes, dict, list)):
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
         return value
+    if isinstance(value, (dict, list)):
+        return _plain_bytes(value)
     to_py = getattr(value, "to_py", None)
     if callable(to_py):
         return _plain_bytes(to_py())
@@ -2165,6 +2176,46 @@ class LibraryHoldings:
         return await _settle(self._stub, "holdings", query)
 
 
+class LibraryFingerprints:
+    """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
+
+    A fingerprint identifies a recording and cannot be played.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> abi.FingerprintPage:
+        """List the stored copies whose every audio file has a fingerprint.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most copies to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, by edition; it can hold fewer copies than asked for
+            while more follow.
+        """
+        return await _settle(self._stub, "fingerprints", _sent(cursor=cursor, limit=limit))
+
+    async def get(self, digest: str, offset: int = 0) -> abi.FingerprintBytes:
+        """Read one fingerprint's bytes, which together hash to its digest.
+
+        Args:
+            digest: ``digest`` of the fingerprint.
+            offset: First byte wanted.
+
+        Returns:
+            At most ``MAX_FINGERPRINT_READ_BYTES`` bytes, and the size of the
+            whole fingerprint.
+        """
+        read = {"digest": digest, "offset": offset}
+        answer = await _settle(self._stub, "fingerprint", read)
+        return {"bytes": bytes(answer["bytes"]), "size": answer["size"]}
+
+
 class LibraryBinding:
     """``LIBRARY`` binding, present when an Administrator approved any part of it.
 
@@ -2181,6 +2232,7 @@ class LibraryBinding:
         books: The books the library has.
         downloads: How far downloads are, and asking for one.
         holdings: Who bought or shared which editions.
+        fingerprints: What the stored audio sounds like.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2188,10 +2240,12 @@ class LibraryBinding:
         self.books = LibraryBooks(stub) if "library.books:read" in scopes else None
         self.downloads = LibraryDownloads(stub) if downloads else None
         self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
+        prints = "library.fingerprints:read" in scopes
+        self.fingerprints = LibraryFingerprints(stub) if prints else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings))
+        return any((self.books, self.downloads, self.holdings, self.fingerprints))
 
 
 class DiscoverShelves:
@@ -4349,7 +4403,8 @@ PURCHASE_HINTS_BUDGET_SECONDS = 4.0
 """How long the default ``purchaseHints`` keeps starting one-title lookups
 before answering with what it has. Well under the host's 10 s batch
 deadline, so even a slow last lookup lands before it and a store without a
-bulk endpoint still returns the titles it priced."""
+bulk endpoint still returns the titles it priced. The titles it did not reach
+are answered as ``incomplete``, so the host asks for them again."""
 
 PURCHASE_HINTS_CONCURRENCY = 4
 """How many one-title lookups the default ``purchaseHints`` keeps in flight
@@ -4495,6 +4550,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         every priced listing the search matched (each ``{"record":
         CatalogHit, "hint": PurchaseHint}``) so the host can keep the
         recording it asked for; a bare ``PurchaseHint`` or ``None`` also works.
+
+        ``None`` says the store does not sell the title. When the store's site
+        did not answer, return ``{"hint": None, "records": [], "incomplete":
+        True}`` instead (with whatever was found), so the host asks again.
         """
         raise _unsupported("purchaseHint")
 
@@ -4505,9 +4564,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         :data:`PURCHASE_HINTS_CONCURRENCY` at a time, those that already name
         a product id first (one lookup each) and title searches after, and
         starts nothing once :data:`PURCHASE_HINTS_BUDGET_SECONDS` has passed,
-        so the host's batch gets what the store managed instead of nothing.
-        A store whose catalog prices many products per request overrides
-        this to make one request. Raise a ``rate_limited``
+        answering the rest as ``incomplete``, so the host's batch gets what
+        the store managed and asks for the others again. A store whose catalog
+        prices many products per request overrides this to make one request,
+        and marks what it did not finish the same way. Raise a ``rate_limited``
         :class:`PluginError` (with ``details.retryAfterMs``) when the store
         asks to slow down.
 
@@ -4515,11 +4575,12 @@ class StorefrontEntrypoint(NamedEntrypoint):
             params: The titles to price, in order.
 
         Returns:
-            One ``PurchaseHint`` or ``None`` per query.
+            One ``PurchaseHint``, answer with records, or ``None`` per query.
         """
         started = time.monotonic()
         queries = params["queries"]
-        out: list[abi.PurchaseHint | None] = [None] * len(queries)
+        # Every title starts as not looked up yet; an answer replaces it.
+        out: list[Any] = [{"hint": None, "records": [], "incomplete": True} for _ in queries]
         order = sorted(
             range(len(queries)),
             key=lambda i: not (queries[i].get("productId") or "").strip(),

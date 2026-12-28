@@ -106,7 +106,7 @@ returns to complete, raises to reject, or calls `job.suspend(...)` or
 ## The `env` bindings
 
 Granted bindings arrive on `self.env` per invocation: `CONFIG`,
-`SECRETS`, `EVENTS`, `WORK_FS`, and one entry per `[[databases]]`
+`SECRETS`, `EVENTS`, and one entry per `[[databases]]`
 binding. `EVENTS` follows the generated `EventPublisher` protocol:
 `await env.EVENTS.publish(event)` and `await env.EVENTS.read(request)` take
 the ABI request dicts and return the reply unions, `{"ok": ...}` or
@@ -243,6 +243,19 @@ async def find(self, patron_id: str, words: str) -> list[str]:
     if not page["books"]:
         page = await self.env.DISCOVER.search(words, for_patron=patron_id)
     return [book["title"] for book in page["books"]]
+```
+
+`self.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
+reads it in pieces:
+
+```python
+async def print_bytes(self, digest: str) -> bytes:
+    out = b""
+    while True:
+        part = await self.env.LIBRARY.fingerprints.get(digest, offset=len(out))
+        out += part["bytes"]
+        if len(out) >= part["size"] or not part["bytes"]:
+            return out
 ```
 
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and

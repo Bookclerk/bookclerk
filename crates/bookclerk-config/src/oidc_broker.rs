@@ -135,6 +135,16 @@ impl OidcProviderConfig {
             .find(|name| preset.eq_ignore_ascii_case(name))
     }
 
+    /// Whether this provider can prove that a person just signed in.
+    ///
+    /// The proof is `auth_time` in a signed ID token, which the plain OAuth
+    /// presets (GitHub and Discord) do not issue, so an Owner cannot confirm
+    /// operator access through them.
+    #[must_use]
+    pub fn can_step_up(&self) -> bool {
+        !matches!(self.social_preset(), Some("github" | "discord"))
+    }
+
     /// Scopes sent at authorize, with social-preset defaults when unset.
     #[must_use]
     pub fn effective_scopes(&self) -> Vec<String> {
@@ -562,6 +572,23 @@ mod tests {
         assert_eq!(provider.social_preset(), Some("google"));
         provider.preset = Some("custom".into());
         assert_eq!(provider.social_preset(), None);
+    }
+
+    #[test]
+    fn only_id_token_providers_can_step_up() {
+        for (preset, can) in [
+            (None, true),
+            (Some("google"), true),
+            (Some("apple"), true),
+            (Some("GitHub"), false),
+            (Some("discord"), false),
+        ] {
+            let provider = OidcProviderConfig {
+                preset: preset.map(str::to_owned),
+                ..OidcProviderConfig::default()
+            };
+            assert_eq!(provider.can_step_up(), can, "{preset:?}");
+        }
     }
 
     #[test]

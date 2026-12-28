@@ -144,9 +144,9 @@ pub use bookclerk_plugin_abi::{
     decode_execute_result_reply_bytes, encoded_db_value_bytes, encoded_execute_reply_bytes,
     encoded_execute_request_bytes, encoded_execute_result_reply_bytes,
     encoded_statement_result_bytes, hint_result, negotiate_rpc_features,
-    pull_byte_source_to_writer, purchase_hint_results_one_by_one,
-    require_plugin_migration_apply_fits, require_plugin_migration_registration, serve_plugin,
-    serve_plugin_stdio, sql_payload_bytes, sql_payload_exceeds, stream_copy_keys, AdapterBackupOps,
+    pull_byte_source_to_writer, require_plugin_migration_apply_fits,
+    require_plugin_migration_registration, serve_plugin, serve_plugin_stdio, sql_payload_bytes,
+    sql_payload_exceeds, stream_copy_keys, untried_result, AdapterBackupOps,
     AdapterDatabaseSession, AdapterExecuteRequest, BindingValues, Bindings, ByteRange,
     Cancellation, ChangesPage, ChangesRequest, ContentSource, ContentSourceClient, CopyResult,
     Database, DatabaseAdapterConfig, DatabaseClient, DbBootstrap, DbCapabilities, DbColumn,
@@ -199,11 +199,13 @@ pub use bookclerk_plugin_abi::{
 };
 pub use bookclerk_plugin_abi::{
     library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
-    BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk, DownloadAskOutcome,
-    DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery, DownloadState,
-    HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook, LibraryEdition, LibraryName,
-    NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing,
-    StoreSearch, MAX_STORE_BOOK_PAGE,
+    AudioFingerprint, BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk,
+    DownloadAskOutcome, DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery,
+    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
+    FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook,
+    LibraryEdition, LibraryName, NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook,
+    StoreBookPage, StoreListing, StoreSearch, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
+    MAX_STORE_BOOK_PAGE,
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,

@@ -602,7 +602,8 @@ pub struct WorkRecord {
     pub title: String,
     /// The show a podcast episode belongs to.
     pub parent_work_id: Option<String>,
-    /// Names credited on the work itself (authors, …), in billing order.
+    /// Its authors, in billing order. Whoever adapted the work is credited
+    /// on it too and is not named here.
     pub credits: Vec<String>,
     /// Narrators credited on the work's expressions, each named once.
     pub narrators: Vec<String>,
@@ -1941,6 +1942,14 @@ pub enum JobKind {
     /// [`JobPayload::node_id`] to the node whose destinations it reads; it
     /// runs only on a node that holds the library database.
     FileFingerprint,
+    /// Transcribe the editions on one node's destinations that have no
+    /// transcript, or one edition an operator named (`transcribe`): a
+    /// copy's audio is decoded by the confined media worker, cut at
+    /// pauses and run through the library's speech-to-text model
+    /// (`docs/adr/transcripts.md`). Pinned by [`JobPayload::node_id`] to
+    /// the node whose destinations it reads; it runs only on a node that
+    /// holds the library database.
+    Transcribe,
     /// Place the ISBNs of store feed entries under their works
     /// (`edition_lookup`): asks the metadata providers'
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
@@ -1971,7 +1980,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1994,6 +2003,7 @@ impl JobKind {
         Self::ChapterAlign,
         Self::FileProbe,
         Self::FileFingerprint,
+        Self::Transcribe,
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
@@ -2027,6 +2037,7 @@ impl JobKind {
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
             Self::FileFingerprint => "file_fingerprint",
+            Self::Transcribe => "transcribe",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
@@ -2061,6 +2072,7 @@ impl JobKind {
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
             "file_fingerprint" => Some(Self::FileFingerprint),
+            "transcribe" => Some(Self::Transcribe),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
@@ -2267,6 +2279,19 @@ impl JobKind {
             Self::FileFingerprint => format!(
                 "file_fingerprint:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
+            ),
+            // One queued or running transcript walk per node, and one job
+            // per edition an operator named. A walk someone asked for is
+            // a job of its own: folded into a scheduled walk it would
+            // stop when that one gives way.
+            Self::Transcribe => format!(
+                "transcribe:node={}:edition={}{}",
+                payload.node_id.as_deref().unwrap_or("-"),
+                payload.title.as_deref().unwrap_or("-"),
+                match payload.trigger {
+                    JobTrigger::Api => ":asked",
+                    JobTrigger::Scheduler => "",
+                }
             ),
             // One queued or running sync per work and store account: the
             // edits made while one waits are read by it.

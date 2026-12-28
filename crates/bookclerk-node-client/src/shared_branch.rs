@@ -80,7 +80,7 @@ pub async fn install_problem(store: &LibraryStore) -> Result<Option<String>, Joi
             contents.reasons().join(", ")
         )));
     }
-    if let Some(name) = active_database_override(|name| std::env::var(name).ok()) {
+    if let Some(name) = active_database_override(bookclerk_config::secret_var) {
         return Ok(Some(format!(
             "{name} is set here and would override the library's database; unset it to join as a shared branch"
         )));
@@ -855,7 +855,7 @@ pub fn apply_shared_branch_bootstrap(
     cfg.database.postgres.url_file = None;
     cfg.database.postgres.stored_credential = true;
     let database = DatabasePluginKind::Postgres;
-    bookclerk_config::register_secret(credential.secret());
+    bookclerk_config::register_secret_url(credential.secret());
     let identity = encode_node_identity_file(&bootstrap.node_id, &bootstrap.library_id)
         .map_err(|err| record("node identity", &err))?;
     let password = password.map(str::trim).filter(|p| !p.is_empty());

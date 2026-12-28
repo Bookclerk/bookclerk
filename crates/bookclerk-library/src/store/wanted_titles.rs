@@ -114,6 +114,24 @@ pub(super) fn stored_scheme(scheme: bookclerk_plugin_abi::IdentifierScheme) -> r
     }
 }
 
+/// The plugin's name of a stored identifier scheme.
+pub(super) fn wire_scheme(scheme: resolve::IdentifierScheme) -> bookclerk_plugin_abi::IdentifierScheme {
+    use bookclerk_plugin_abi::IdentifierScheme as Abi;
+    use bookclerk_resolve::IdentifierScheme as Stored;
+    match scheme {
+        Stored::Isbn => Abi::Isbn,
+        Stored::Asin => Abi::Asin,
+        Stored::OpenLibraryEdition => Abi::OpenLibraryEdition,
+        Stored::OpenLibraryWork => Abi::OpenLibraryWork,
+        Stored::HardcoverBook => Abi::HardcoverBook,
+        Stored::HardcoverEdition => Abi::HardcoverEdition,
+        Stored::CatalogEdition => Abi::CatalogEdition,
+        Stored::CatalogWork => Abi::CatalogWork,
+        Stored::SourceEdition => Abi::SourceEdition,
+        Stored::SourceWork => Abi::SourceWork,
+    }
+}
+
 /// `ids` as `(scheme, normalised value)`, duplicates and blanks removed, in
 /// the given order.
 fn normalised<'a>(

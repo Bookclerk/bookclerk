@@ -1024,6 +1024,46 @@ async fn a_credit_write_that_stopped_part_way_is_finished_next_scan() {
         .is_noop());
 }
 
+/// A podcast is by the host its store credits on the show; a book is not.
+#[tokio::test]
+async fn a_podcasts_host_is_among_its_credits() {
+    let store = store().await;
+    for (kind, product, names) in [
+        (resolve::WorkKind::Podcast, "S1", &["Ann Host"][..]),
+        (resolve::WorkKind::Book, "B1", &["Bo Writer"]),
+    ] {
+        let draft = resolve::ListingDraft {
+            product_id: product.into(),
+            title: product.into(),
+            work_kind: Some(kind),
+            identifiers: Vec::new(),
+            series: Vec::new(),
+            credits: vec![
+                (
+                    "Ann Host".into(),
+                    resolve::CreditRole::Host,
+                    Some(resolve::Level::Work),
+                ),
+                ("Bo Writer".into(), resolve::CreditRole::Author, None),
+            ]
+            .into_iter()
+            .filter(|(name, _, _): &(String, _, _)| {
+                kind == resolve::WorkKind::Book || name == "Ann Host"
+            })
+            .collect(),
+            ..dune("audible", product)
+        };
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        let plan = store
+            .record_listing(&listing, &account("a1"))
+            .await
+            .unwrap();
+        let work = plan.new_work.unwrap().id;
+        let work = store.get_work(&work).await.unwrap().unwrap();
+        assert_eq!(work.credits, names, "{kind:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_episode_stored_before_its_show_gains_it() {
     let store = store().await;

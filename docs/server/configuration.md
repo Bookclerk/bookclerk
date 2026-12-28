@@ -62,7 +62,7 @@ Environment variables win over `config.toml`. Settings the database owns
 
 | Variable | Role |
 | --- | --- |
-| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on |
+| `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on. A relative path is taken from the folder the command runs in |
 | `BOOKCLERK_CONFIG` | Path to `config.toml` |
 | `BOOKCLERK_DATABASE_PLUGIN` | The database plugin: `sqlite` or `postgres` |
 | `BOOKCLERK_DATABASE_SQLITE_PATH` | The SQLite file path |
@@ -84,6 +84,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
 | `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
+| `BOOKCLERK_MEDIA_TRANSCRIPTS` | `off`, `idle` or `always`: when stored books are [transcribed](media.md#transcripts) in the background (default `idle`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
@@ -91,6 +92,12 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_PLUGIN_WORKERD` | Path to `bookclerk-workerd`, which every plugin spawns through |
 | `BOOKCLERK_WORKERD_BIN` | Path to the pinned Cloudflare `workerd` (default: beside `bookclerk-workerd`) |
 | `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL` | The diagnostics collector (at build time or run time) |
+
+> [!NOTE]
+> Bookclerk takes variables that hold a secret out of its own environment when
+> it starts. They still work, but `/proc/<pid>/environ` and `ps` no longer show
+> their values for Bookclerk's own processes. See [Prefer a file or the
+> keychain to a variable](security.md#prefer-a-file-or-the-keychain-to-a-variable).
 
 > [!IMPORTANT]
 > Plugin settings and enablement have no environment overrides. The old
@@ -482,6 +489,7 @@ workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
 fingerprints = true     # fingerprint stored audio in the background
+transcripts = "idle"    # off | idle | always: when to transcribe stored books in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
@@ -490,7 +498,10 @@ refuses media work when the jail doesn't engage, `off` runs the worker
 unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
 old pool drain, so no restart is needed. `fingerprints` turns the
 background [audio fingerprint](media.md#audio-fingerprints) walk on or
-off. See [Media worker](media.md).
+off. `transcripts` says when the background
+[transcript](media.md#transcripts) walk runs on a node with a
+speech-to-text model: while the node is idle, always, or never. See
+[Media worker](media.md).
 
 ## Upload limits
 

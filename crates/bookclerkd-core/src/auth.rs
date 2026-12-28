@@ -34,10 +34,10 @@ use crate::account_throttle::{
 use crate::api::AppState;
 
 /// HttpOnly cookie name for the operator session id (hashed before persist).
-pub const SESSION_COOKIE: &str = "bookclerk_operator_session";
+pub const SESSION_COOKIE: &str = bookclerk_config::OPERATOR_SESSION_COOKIE;
 
 /// HttpOnly cookie name for the portal session id (hashed before persist).
-pub const PORTAL_SESSION_COOKIE: &str = "bookclerk_portal_session";
+pub const PORTAL_SESSION_COOKIE: &str = bookclerk_config::PORTAL_SESSION_COOKIE;
 
 /// Upper bound on library DB lookups during auth; timeout fails closed.
 #[doc(hidden)]
@@ -1706,12 +1706,17 @@ async fn clerk_identity_from_token(
     library: &bookclerk_library::LibraryStore,
     token: &str,
 ) -> bookclerk_integrations::Result<Option<PortalIdentity>> {
-    Ok(library
+    let identity = library
         .get_clerk_session_identity(
             &hash_token(token),
             ChronoDuration::days(bookclerk_node_proto::CLERK_IDLE_DAYS),
         )
-        .await?)
+        .await?;
+    if identity.is_some() {
+        // The session outlives one claim, so each use renews it.
+        bookclerk_config::register_temporary_secret(token);
+    }
+    Ok(identity)
 }
 
 /// What a library card turned out to mean on a route that takes nothing
@@ -1835,6 +1840,7 @@ async fn patron_link_identity(
             return PortalLookup::Unavailable;
         }
     };
+    bookclerk_config::register_temporary_secret(token);
     if let Some(user_id) = identity.user_id {
         match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {

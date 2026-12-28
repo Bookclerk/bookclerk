@@ -4,10 +4,14 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::generated::{
-    BookRef, BookSummary, DownloadAskOutcome, DownloadEntry, DownloadFilter, DownloadState,
-    HoldingEntry, LibraryName, ShelfInfo, StoreBook, StoreListing,
+    AudioFingerprint, BookRef, BookSummary, DownloadAskOutcome, DownloadEntry, DownloadFilter,
+    DownloadState, FingerprintedCopy, HoldingEntry, LibraryName, ShelfInfo, StoreBook,
+    StoreListing,
 };
 use crate::{ActivityFollowKind, PluginErrorCode};
+
+/// The digest of the one fingerprint [`Recording`] has.
+const DIGEST: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 /// Answers every call with `entries` entries and notes what it was asked.
 #[derive(Default)]
@@ -109,6 +113,31 @@ impl Library for Recording {
             cursor: None,
         })
     }
+
+    async fn fingerprints(&self, params: FingerprintQuery) -> Result<FingerprintPage> {
+        self.note(format!("fingerprints {:?}", params.cursor));
+        let copy = FingerprintedCopy {
+            edition_id: "e1".into(),
+            files: vec![AudioFingerprint {
+                digest: DIGEST.into(),
+                hashes: 2,
+                ..AudioFingerprint::default()
+            }],
+            ..FingerprintedCopy::default()
+        };
+        Ok(FingerprintPage {
+            copies: vec![copy; self.entries],
+            cursor: None,
+        })
+    }
+
+    async fn fingerprint(&self, params: FingerprintRead) -> Result<FingerprintBytes> {
+        self.note(format!("fingerprint {}", params.offset));
+        Ok(FingerprintBytes {
+            bytes: vec![1; 2],
+            size: 9,
+        })
+    }
 }
 
 #[async_trait::async_trait(?Send)]
@@ -132,6 +161,14 @@ impl Discover for Recording {
     async fn shelf(&self, params: ShelfQuery) -> Result<StoreBookPage> {
         self.note(format!("shelf {}", params.shelf_id));
         Ok(self.store_books())
+    }
+}
+
+/// A read of the one fingerprint from `offset`.
+fn read(offset: u32) -> FingerprintRead {
+    FingerprintRead {
+        digest: DIGEST.into(),
+        offset,
     }
 }
 
@@ -227,6 +264,16 @@ async fn guest_calls_reach_the_host_binding() {
         .await
         .expect("holdings");
     assert_eq!(holdings.holdings[0].edition_id, "e1");
+    let copies = library
+        .fingerprints(FingerprintQuery::default())
+        .await
+        .expect("fingerprints");
+    assert_eq!(copies.copies[0].files[0].digest, DIGEST);
+    let print = library
+        .fingerprint(read(7))
+        .await
+        .expect("a fingerprint's end");
+    assert_eq!((print.bytes.len(), print.size), (2, 9));
     let found = discover.search(stores(1)).await.expect("stores");
     assert_eq!(found.books[0].listings[0].product_id, "9780000000002");
     let shelves = discover.shelves("7".into()).await.expect("shelves");
@@ -241,6 +288,8 @@ async fn guest_calls_reach_the_host_binding() {
             "downloads Failed",
             "request Some(\"7\")",
             "holdings None",
+            "fingerprints None",
+            "fingerprint 7",
             "stores tide",
             "shelves 7",
             "shelf new",
@@ -255,6 +304,11 @@ async fn both_sides_refuse_what_the_checks_refuse() {
         .get(BookLookup::default())
         .await
         .expect_err("no book");
+    assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+    let refused = library
+        .fingerprint(FingerprintRead::default())
+        .await
+        .expect_err("no digest");
     assert_eq!(refused.code, PluginErrorCode::InvalidParams);
     let refused = discover.shelves("0".into()).await.expect_err("nobody");
     assert_eq!(refused.code, PluginErrorCode::InvalidParams);
@@ -320,6 +374,15 @@ async fn a_page_over_its_limit_never_leaves_the_host() {
             })
             .await
             .map(drop),
+        library
+            .fingerprints(FingerprintQuery {
+                limit,
+                ..FingerprintQuery::default()
+            })
+            .await
+            .map(drop),
+        // The last byte is at 8, so two bytes cannot start there.
+        library.fingerprint(read(8)).await.map(drop),
         discover.search(stores(1)).await.map(drop),
         discover.shelf(shelf(1)).await.map(drop),
     ];

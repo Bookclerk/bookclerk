@@ -1693,7 +1693,9 @@ pub fn staged_unit_path() -> PathBuf {
     std::env::temp_dir().join(format!("bookclerk-restore-{}.db", uuid::Uuid::new_v4()))
 }
 
-/// Opens a fresh staging database at `path` for a restore.
+/// Opens a fresh staging database at `path` for a restore, creating its
+/// folder: Windows points `TEMP` in an AppContainer at a folder below the
+/// profile that nobody has made yet.
 ///
 /// Foreign keys are not enforced while rows load (tables arrive in dependency
 /// order, but rows inside one table may reference each other);
@@ -1701,7 +1703,8 @@ pub fn staged_unit_path() -> PathBuf {
 ///
 /// # Errors
 ///
-/// Returns when `path` already exists or the database cannot be opened.
+/// Returns when `path` already exists, its folder cannot be created or the
+/// database cannot be opened.
 pub async fn open_staged_unit(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
     use sea_orm::ConnectionTrait;
     if path.exists() {
@@ -1711,6 +1714,14 @@ pub async fn open_staged_unit(path: &Path) -> std::result::Result<DatabaseConnec
         )));
     }
     let path = validated_db_path(path)?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|err| {
+            DbErr::Custom(format!(
+                "could not create the scratch folder {}: {err}",
+                folder.display()
+            ))
+        })?;
+    }
     // A scratch file one task fills: no read pool, and no WAL whose
     // sidecars a later read-only backup source would need.
     let conn = open_rollback_connection(&path)?;
@@ -4147,6 +4158,18 @@ mod tests {
             .expect("the pause still waits for its own database");
         release_tx.send(()).expect("release");
         task.await.expect("paused task");
+    }
+
+    #[tokio::test]
+    async fn a_staged_unit_creates_its_missing_scratch_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("Packages/AC/Temp/restore.db");
+        let db = super::open_staged_unit(&path).await.expect("staged unit");
+        db.close().await.expect("close");
+        assert!(path.is_file());
+        super::open_staged_unit(&path)
+            .await
+            .expect_err("an existing file is refused");
     }
 
     #[test]

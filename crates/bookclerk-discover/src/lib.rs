@@ -88,7 +88,7 @@ pub use embed::{
 };
 pub use entity_pages::{
     catalog_hit_card, listing_cards, missing_price, recording_card, store_product_card, work_cards,
-    MissingPrice,
+    MissingPrice, StoreProduct,
 };
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};
@@ -121,8 +121,9 @@ pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
     parse_money_label_to_cents, purchase_hints_for, resolve_purchase_hints,
     resolve_purchase_hints_batch, retain_card_recording, retain_card_recordings,
-    seed_purchase_hint, PurchaseHint, PurchaseHintsQuery, PurchaseHintsResponse, BATCH_DEADLINE,
-    BREAKER_OPEN_FOR, BREAKER_TRIP_TIMEOUTS, RATE_LIMIT_FIRST_PAUSE, RATE_LIMIT_MAX_PAUSE,
+    seed_purchase_hint, PurchaseHint, PurchaseHintsQuery, PurchaseHintsResponse, StoreWait,
+    BATCH_DEADLINE, BREAKER_OPEN_FOR, BREAKER_TRIP_TIMEOUTS, FIRST_PRICES_WAIT,
+    RATE_LIMIT_FIRST_PAUSE, RATE_LIMIT_MAX_PAUSE,
 };
 pub use recommend::{
     combine_wishlist_score, listening_engagement, rank_request_queue_taste, recommend,

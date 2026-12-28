@@ -1478,7 +1478,7 @@ pub struct PluginInstanceConfigChanged {
         (status = 400, description = "The body is invalid, or a value does not fit the pinned schema.", body = ErrorMessage, example = json!({"error": "invalid configuration: secret `api_token` is empty"})),
         (status = 404, description = "No such instance, or its plugin has no pinned schema.", body = ErrorMessage, example = json!({"error": "plugin instance 3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b not found"})),
         (status = 409, description = "`expected_revision` is not the current revision.", body = RevisionConflict, example = json!({"error": "revision_conflict", "current_revision": 7})),
-        (status = 500, description = "The configuration could not be read or written, or a secret was not stored.", body = ErrorMessage, example = json!({"error": "document revision 8 was saved but secret `api_token` was not stored (the secret store refused the write); submit the secret again"})),
+        (status = 500, description = "The configuration could not be read or written. The document and its secrets are saved together or not at all.", body = ErrorMessage, example = json!({"error": "database error: disk I/O error"})),
     ),
 )]
 pub async fn put_plugin_instance_config(
@@ -1487,9 +1487,8 @@ pub async fn put_plugin_instance_config(
     Json(body): Json<PutPluginInstanceConfig>,
 ) -> Result<Json<PluginInstanceConfigChanged>, Response> {
     use bookclerk_control_plane::{
-        load_instance_config, load_plugin_instance, replace_instance_config, require_plugin_schema,
-        seal_instance_secret, set_secret_ref, InstanceConfigReplace, PluginInstanceConfigV1,
-        PluginInstanceId,
+        load_instance_config, load_plugin_instance, require_plugin_schema, set_secret_ref,
+        InstanceSecretValue, PluginInstanceConfigV1, PluginInstanceId,
     };
     let instance_id = PluginInstanceId::parse(&id).map_err(events_error)?;
     let library = state.library_snapshot().await;
@@ -1509,9 +1508,6 @@ pub async fn put_plugin_instance_config(
         settings: body.settings,
         secret_refs: body.secret_refs,
     };
-    // Validate and commit the document first; a rejected write (stale
-    // revision, invalid value) must leave the live secrets untouched. The
-    // ciphertext is sealed only after the compare-and-swap succeeds.
     for (key, plaintext) in &body.secrets {
         pinned.schema.check_secret_key(key).map_err(|err| {
             events_error(bookclerk_library::LibraryError::Invalid(format!(
@@ -1526,34 +1522,20 @@ pub async fn put_plugin_instance_config(
         set_secret_ref(&mut document, key);
     }
     document.validate(&pinned.schema).map_err(events_error)?;
-    let outcome = replace_instance_config(
+    let secrets: Vec<InstanceSecretValue<'_>> = body
+        .secrets
+        .iter()
+        .map(|(name, plaintext)| InstanceSecretValue { name, plaintext })
+        .collect();
+    write_plugin_instance_config(
         &library,
-        &operator_actor(),
-        &instance_id,
+        &instance,
         &pinned.schema,
         body.expected_revision,
         &document,
-        &uuid::Uuid::new_v4().to_string(),
+        &secrets,
     )
-    .await
-    .map_err(events_error)?;
-    let revision = match outcome {
-        InstanceConfigReplace::Applied(doc) => doc.revision,
-        InstanceConfigReplace::Replayed { revision } => revision,
-        InstanceConfigReplace::Conflict { current_revision } => {
-            return Err(conflict(current_revision))
-        }
-    };
-    for (key, plaintext) in &body.secrets {
-        seal_instance_secret(&library, &instance_id, &instance.plugin_key, key, plaintext)
-            .await
-            .map_err(|err| {
-                events_error(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-                    "document revision {revision} was saved but secret `{key}` was not stored \
-                     ({err}); submit the secret again"
-                )))
-            })?;
-    }
+    .await?;
     let doc = load_instance_config(&library, &instance_id)
         .await
         .map_err(events_error)?;
@@ -1563,6 +1545,43 @@ pub async fn put_plugin_instance_config(
         settings: doc.body.settings,
         secret_refs: doc.body.secret_refs,
     }))
+}
+
+/// Writes an instance document and its new secret values as one change, so a
+/// refused write leaves the stored secrets as they were.
+///
+/// # Errors
+///
+/// The `409` response when `expected_revision` is not current, and the
+/// response for a refused or failed write.
+async fn write_plugin_instance_config(
+    library: &bookclerk_library::LibraryStore,
+    instance: &bookclerk_control_plane::PluginInstance,
+    schema: &bookclerk_plugin_abi::SettingsSchema,
+    expected_revision: i64,
+    document: &bookclerk_control_plane::PluginInstanceConfigV1,
+    secrets: &[bookclerk_control_plane::InstanceSecretValue<'_>],
+) -> Result<(), Response> {
+    use bookclerk_control_plane::InstanceConfigReplace;
+    let outcome = bookclerk_control_plane::replace_instance_config_and_secrets(
+        library,
+        &operator_actor(),
+        &instance.plugin_key,
+        bookclerk_control_plane::InstanceConfigWrite {
+            instance_id: &instance.id,
+            schema,
+            expected_revision,
+            body: document,
+            operation_id: &uuid::Uuid::new_v4().to_string(),
+        },
+        secrets,
+    )
+    .await
+    .map_err(events_error)?;
+    match outcome {
+        InstanceConfigReplace::Applied(_) | InstanceConfigReplace::Replayed { .. } => Ok(()),
+        InstanceConfigReplace::Conflict { current_revision } => Err(conflict(current_revision)),
+    }
 }
 
 /// The grant an operator gives a guided setup run.
@@ -1776,8 +1795,8 @@ pub async fn post_plugin_instance_provision(
     Json(body): Json<ProvisionPluginInstance>,
 ) -> Result<Json<PluginInstanceProvisioned>, Response> {
     use bookclerk_control_plane::{
-        load_instance_config, load_plugin_instance, replace_instance_config, require_plugin_schema,
-        seal_instance_secret, set_secret_ref, InstanceConfigReplace, SettingValue,
+        load_instance_config, load_plugin_instance, require_plugin_schema, set_secret_ref,
+        InstanceSecretValue, SettingValue,
     };
     let token = body.grant.token()?;
     let library = state.library_snapshot().await;
@@ -1846,41 +1865,23 @@ pub async fn post_plugin_instance_provision(
         )
             .into_response()
     })?;
-    // Credentials are sealed before the revision that names them is
-    // written: the new revision is what restarts a running instance, and it
-    // must then read the new credentials, never the old ones.
-    for (key, credential) in &checked.secrets {
-        seal_instance_secret(
-            &library,
-            &instance_id,
-            &instance.plugin_key,
-            key,
-            credential.expose(),
-        )
-        .await
-        .map_err(|err| {
-            events_error(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
-                "credential `{key}` could not be stored ({err}); run the guided setup again"
-            )))
-        })?;
-    }
-    let outcome = replace_instance_config(
+    let secrets: Vec<InstanceSecretValue<'_>> = checked
+        .secrets
+        .iter()
+        .map(|(name, credential)| InstanceSecretValue {
+            name,
+            plaintext: credential.expose(),
+        })
+        .collect();
+    write_plugin_instance_config(
         &library,
-        &operator_actor(),
-        &instance_id,
+        &instance,
         &pinned.schema,
         body.expected_revision,
         &document,
-        &uuid::Uuid::new_v4().to_string(),
+        &secrets,
     )
-    .await
-    .map_err(events_error)?;
-    match outcome {
-        InstanceConfigReplace::Applied(_) | InstanceConfigReplace::Replayed { .. } => {}
-        InstanceConfigReplace::Conflict { current_revision } => {
-            return Err(conflict(current_revision))
-        }
-    }
+    .await?;
     let doc = load_instance_config(&library, &instance_id)
         .await
         .map_err(events_error)?;

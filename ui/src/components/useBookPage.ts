@@ -47,6 +47,8 @@ import { loadEnabledSources } from "@/lib/enabledSources";
 import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
 import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
+import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
+import { mergePrices, type PriceAnswer } from "@/lib/storeSearch";
 import type { TitleDetail } from "@/lib/titleDetail";
 
 /** How far a book page's first read got. */
@@ -69,6 +71,8 @@ export interface BookPageData {
   workId: string | null;
   /** The work's series and people with their page ids, once read. */
   names: WorkEntities | null;
+  /** Whether those names are still being read. */
+  namesBusy: boolean;
   /** The stores' answers on price. */
   hints: PurchaseHint[];
   /** Whether the stores are still being asked. */
@@ -257,7 +261,8 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   const [meta, setMeta] = useState<TitleMeta | null>(null);
   const [wishes, setWishes] = useState<TitleRequest[] | null>(null);
   const [queue, setQueue] = useState<GlobalQueueEntry[]>([]);
-  const [names, setNames] = useState<{ work: string; names: WorkEntities } | null>(null);
+  // Null names of a work are ones that could not be read.
+  const [names, setNames] = useState<{ work: string; names: WorkEntities | null } | null>(null);
   const [hints, setHints] = useState<PurchaseHint[] | null>(null);
   // The keys of the last answered reads, so one still running shows as such.
   const [pricedKey, setPricedKey] = useState("");
@@ -344,12 +349,15 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       })
       .catch(() => {
         // The names keep their search links.
+        if (!cancelled) setNames({ work: workId, names: null });
       });
     return () => {
       cancelled = true;
     };
   }, [workId]);
   const people = names !== null && names.work === workId ? names.names : null;
+  // A store's book has a work, and so names, only once its record is read.
+  const namesBusy = workId ? names?.work !== workId : !settled;
 
   // A library record names no narrators; its people do.
   const detail = useMemo(() => {
@@ -412,9 +420,13 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
           sources: detail.sources ?? [],
         })
       : "";
+  // A store that was late is asked again, and its offer joins the others.
+  const shownHints = useLatest(hints ?? detail?.purchase_hints ?? []);
   useEffect(() => {
     if (!priceKey) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let known: PriceAnswer = { hints: [...shownHints.current], best: null };
     const { sources, ...query } = JSON.parse(priceKey) as {
       title: string;
       authors?: string | null;
@@ -427,24 +439,33 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       query.store_editions.find((e) =>
         sources.some((s) => s.toLowerCase() === e.source.toLowerCase()),
       ) ?? query.store_editions[0];
-    void fetchPurchaseHints({
-      ...query,
-      candidate_source: primary?.source,
-      candidate_product_id: primary?.product_id,
-    })
-      .then((answer) => {
-        if (!cancelled) setHints(answer.hints);
-      })
-      .catch(() => {
-        // The prices the page was opened with stand.
-      })
-      .finally(() => {
-        if (!cancelled) setPricedKey(priceKey);
-      });
+    /** Asks the stores, and again later for the ones that were late. */
+    const ask = async (attempt: number) => {
+      try {
+        const answer = await fetchPurchaseHints({
+          ...query,
+          candidate_source: primary?.source,
+          candidate_product_id: primary?.product_id,
+        });
+        if (cancelled) return;
+        known = mergePrices(known, answer);
+        setHints(known.hints);
+        const wait = answer.incomplete ? PRICE_RETRY_DELAYS_MS[attempt] : undefined;
+        if (wait !== undefined) {
+          retry = setTimeout(() => void ask(attempt + 1), wait);
+          return;
+        }
+      } catch {
+        // The prices the page shows stand.
+      }
+      if (!cancelled) setPricedKey(priceKey);
+    };
+    void ask(0);
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
-  }, [priceKey]);
+  }, [priceKey, shownHints]);
 
   const recordingHeld = work !== null && !found.otherRecording;
   // Beside a held copy of another kind, only the store's own numbers.
@@ -505,6 +526,7 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     freeEdition,
     workId,
     names: people,
+    namesBusy,
     hints: hints ?? detail?.purchase_hints ?? [],
     hintsBusy: priceKey !== "" && pricedKey !== priceKey,
     busy,

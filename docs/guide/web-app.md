@@ -69,10 +69,11 @@ each of those; a tile opens its
 Type a title, an author, a narrator or a series. Accents, punctuation and
 small typing mistakes don't matter, and the start of a word is enough.
 
-When the library has an embedding model, you can also describe what you are
-after ("a slow mystery in a small town"). The same box finds books about
-that, whatever words their descriptions use, and puts the best matches of
-either kind first.
+You can also type what you remember of a book, such as a character or a
+place, or paste a whole description: the same box looks in the books'
+descriptions. When the library has an embedding model, it also finds books
+about what you ask for ("a slow mystery in a small town"), whatever words
+their descriptions use.
 
 To look in one place only, write `author:`, `narrator:`, `series:`,
 `title:`, `asin:` or `isbn:` before a word. Put quotes around words that
@@ -117,7 +118,8 @@ The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
 
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+  [Listen in the web app](listening.md)), or **Sample** for a short preview,
+  which says **Loading sample…** until it starts;
 - **Play next**, which puts it at the front of [Up next](listening.md#up-next);
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
@@ -173,6 +175,10 @@ new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
 
+A library with nowhere to keep books, because no
+[storage](../server/output.md#how-destinations-work) is on, shows neither
+**Acquire** nor **Play**.
+
 ## See what the library is doing
 
 Administrators, Owners and the operator have a pulse icon at the top right
@@ -205,7 +211,8 @@ the 200 newest that stopped.
 
 **Fill destinations** copies stored books to every place that lacks them,
 such as a bucket added after the books were downloaded. It asks first,
-downloads nothing, and shows what it copies under **Running**. See
+downloads nothing, and shows what it copies under **Running**. A library with
+no storage set up does not show it. See
 [A place you add later](where-books-go.md#a-place-you-add-later).
 
 ## Settings

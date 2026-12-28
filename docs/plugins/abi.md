@@ -221,6 +221,9 @@ guests that export `cli` (and optional event and job triggers), not a
 
 ### Coming from Cloudflare Workers
 
+This table matches each idea to its Bookclerk name. For what is supported,
+clamped or refused, see [Workers compatibility](compatibility.md).
+
 | Workers concept | Bookclerk v3 |
 | --- | --- |
 | `export default class extends WorkerEntrypoint` | `export default class extends BookclerkEntrypoint` (`event` / `queue` / `job` / `scheduled` triggers) |
@@ -771,6 +774,10 @@ frozen `ScheduledController` (`cron`, `scheduled_time`, `fire_id`,
   revokes them when the fire is cancelled or returns, so a call the
   handler makes after that is refused. A native guest holds its bindings
   for the whole session and must stop on its own.
+
+- **Beside other calls.** A fire runs beside the plugin's other calls, so
+  a fire that works for minutes does not hold up a lookup or an event.
+  Expect both to be running at once.
 
 - **Schedules.** Each entry has five fields (minute, hour, day of month,
   month, day of week) and is read in UTC. Fields take `*`, values, ranges,
@@ -1481,6 +1488,9 @@ Recording a store listing publishes these in the same batch as its rows:
   listing of any edition of that edition's work is held (a catalog answer
   that fills credits on a held work announces them too, even through an
   edition nobody holds);
+- `edition_updated` (`editionId`, `fields: ["description"]`) when a work
+  gets a new description, from a catalog or a metadata provider, while some
+  listing of it is held; it names one held edition of the work;
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
@@ -1638,7 +1648,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
 | `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`), `companionPdf` (the PDF that comes with the title, sent when `fetch.downloadPdf` asks; see [Companion PDFs](#companion-pdfs)) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord`, `annotations` and `companionPdf` file. `pdfUrl` is retired: the host ignores it and never requests an address a plugin names. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
-| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
+| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, marking the rest `incomplete` (see [Price lookups](#price-lookups)), so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
@@ -1725,11 +1735,20 @@ and keeps only the recording the card is about, so a store never has to
 tell a narration from a dramatisation of the same title. A bare hint is
 still accepted and carries no records.
 
-In Rust, a storefront returns records by overriding `purchase_hint_result`
-and `purchase_hints_results`. A store without a bulk price endpoint calls
-`purchase_hint_results_one_by_one` from `purchase_hints_results` to get the
-same four-at-a-time, 4 s default as `purchaseHints`. The default
-`purchase_hint_result` wraps `purchase_hint` and returns no records.
+An answer without a hint says the store does not sell the title, and the
+host keeps that for ten minutes. When the store could not finish looking,
+because its time ran out or one request failed, set `incomplete` on that
+answer: `{ hint: null, records: [], incomplete: true }` in TypeScript, the
+same dict in Python, `untried_result()` in Rust. An incomplete answer may
+carry the hint and records found so far. The page shows those, and the host
+asks this store about the title again a few seconds later, without asking
+the stores that did answer.
+
+In Rust, a storefront returns records by overriding `purchase_hint_result`.
+The default `purchase_hint_result` wraps `purchase_hint` and returns no
+records. The default `purchase_hints_results` asks `purchase_hint_result`
+for each query with the same four at a time and 4 s as `purchaseHints`; a
+store with a bulk price endpoint overrides it too.
 
 The host asks each store the strongest way it declared: by the store's
 own product when the card names one, then by exact ISBN, then by exact
@@ -1743,7 +1762,10 @@ When the store answers **429**, return a `PluginError` with code
 SDKs take the same shape). The host then leaves that store's price lookups
 alone for the time it said, else for a minute that doubles on each repeat
 up to fifteen minutes, and shows the cards without a price meanwhile. Any
-other failure of a price lookup is soft: the card simply has no price.
+other failure of a price lookup is soft: the card has no price from that
+store, and asks it again a few times. Fail `searchCatalog` the same way when
+the store does not answer. The search page then names the store, while an
+empty list says that nothing there matches.
 
 > [!IMPORTANT]
 > Plugins must not open `library.db` or read `master.key`. Don't put
@@ -1909,7 +1931,13 @@ go back to that library under the job's lease instead, and are never
 stored on the member's computer.
 
 The host registers the renewed values for log redaction as it receives
-them. A plugin should still never log them.
+them. A plugin should still never log them. In credentials that are a JSON
+object, every string under a name that says it is a secret, such as `token`,
+`password` or `api_key`, is registered. Under any other name a string is
+registered unless it is plainly words, an e-mail address or a link, and never
+under a name that describes the account or the store, such as `email`,
+`username`, `region`, `url` or `expires_at`. Name a secret as one. A setting
+the manifest declares secret is registered whole, whatever it holds.
 
 Implement **`refreshCredentials`** when the store's sign-in expires, and
 above all when each renewal replaces the refresh token: two calls that
@@ -2740,7 +2768,7 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness |
-| `downloadMedia` | `({ urls, maxBytes, conditions, media }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status? }` |
+| `downloadMedia` | `({ urls, maxBytes, conditions, media, rangeStart, rangeLength }, sink)` → `DownloadResult[]`. Fetch each URL and put its body into `sink` under the key `String(i)`, where `i` is the URL's index. Answer one `DownloadResult` per URL, in request order: `{ url, stored, notModified, contentType?, error?, etag?, lastModified?, cacheControl?, expires?, date?, age?, status?, completeLength? }` |
 
 - `urls` holds 1 to `MAX_DOWNLOAD_URLS` (32) absolute `https` URLs, and
   `maxBytes` is at most `MAX_IMAGE_BYTES` (10 MiB) for images and
@@ -2755,6 +2783,13 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
   `If-None-Match` and `conditions[i].ifModifiedSince` as
   `If-Modified-Since` when they are set. Each value is at most
   `MAX_DOWNLOAD_HEADER_BYTES` (1024) bytes.
+- `rangeLength` over 0 asks for that many bytes of each body from
+  `rangeStart` on, and comes without `conditions`. Send
+  `Range: bytes=<rangeStart>-<rangeStart + rangeLength - 1>`. Store the body
+  only for a `206` whose `Content-Range` names exactly those bytes, with
+  `completeLength` set to the complete length it states. For any other
+  answer, a `200` included, store nothing and answer `stored: false` with an
+  error: the host then waits for the whole body it is already downloading.
 - When the server answers `304 Not Modified`, put nothing into the sink
   and answer `stored: false, notModified: true`: the host's copy is still
   current.
@@ -2779,6 +2814,10 @@ The typed methods on `MediaDownloader` and `MediaDownloadEntrypoint` are:
 - The host checks the answer: one entry per URL, the URLs as asked, and a
   body for every `stored: true`. A `stored` answer with no body becomes an
   error.
+- Calls arrive side by side: the host asks for the end of a sample while
+  its front is still arriving, and for covers meanwhile. It runs at most 4
+  `image` calls at once on one guest, since it holds their bodies in
+  memory.
 
 Bodies go to the sink rather than into the reply, because a reply is
 capped well below one image (see the
@@ -3174,6 +3213,7 @@ if (book) {
 | `books` | `search`, `get`, `names` | |
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
+| `fingerprints` | `list`, `get` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3208,6 +3248,19 @@ branches and patrons have, and whether each can still be downloaded. Entries
 carry `patronId` only when the row's `identity` was approved, and without it
 a `patronId` filter is `forbidden`.
 
+**Fingerprints.** `fingerprints.list` walks the stored copies whose every
+audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
+A copy names its edition with the edition's own identifiers, the `store` it
+was downloaded from (absent for an upload), and its `files` in playing
+order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+`durationMs`. It names no account, patron or path. A page can hold fewer
+copies than asked for while `cursor` says more follow.
+`fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at
+most 128 KiB (`MAX_FINGERPRINT_READ_BYTES`) at a time, with the `size` of
+the whole: a byte with the algorithm's number, then every 32-bit hash,
+big-endian. Together they hash to `digest`. One the library no longer
+stores is `not_found`.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3217,7 +3270,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download` and `holdings`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
+and `fingerprint`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 
@@ -3919,7 +3973,7 @@ instead.
 | `storage.move` | `move(from, to, options)` | Moves one object. |
 | `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Where it cannot rename atomically it may copy the listed bytes to the target and still answer `conflict` with the source kept, so a caller must expect a published target after a conflict. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
-| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
+| `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. A guest whose remote service may not enforce the condition declares the feature and answers `unsupported`, for present and missing keys alike, on an instance where it does not; it never falls back to checking first and deleting unconditionally. The host asks with a key that does not exist before it relies on the feature. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
 | `storage.headMany` | `headMany(keys)` | Probes up to `maxBatchKeys` objects. |
 | `storage.translateKeys` | `translateKeys(keys)` | Turns up to `maxBatchKeys` host keys into the keys it stores ([Translating keys](#translating-keys)). |
@@ -3975,23 +4029,25 @@ feed comes from a file-system watcher when the instance's `watch` setting
 is on and the root is on a local disk; otherwise every page has `complete`
 false (see [Watching the folder](../server/output.md#watching-the-folder)).
 
-The optional `s3` destination declares the same set. It cannot see its
-bucket's settings when it is described, so it declares them for every store.
+The optional `s3` destination declares `storage.translateKeys`,
+`storage.conditionalWrite`, `storage.deleteIfMatch` and `storage.changes`
+besides copies; moves, batch deletes and batch probes use the host's
+fallbacks. It cannot see its bucket's settings when it is described, so it
+declares them for every store.
 Its `changes` feed drains the bucket's Amazon SQS notification queue when
 the instance's `notification_queue_url` setting names one, and otherwise
 every page has `complete` false (see
 [Following changes in the bucket](../server/output.md#following-changes-in-the-bucket)).
-It finds out once, on first use, which request kinds (plain upload,
-multipart completion, copy, part copy, delete) enforce their conditions
+Amazon S3 enforces conditions on uploads, multipart completions and
+deletes, so they go to S3 with the request. On a custom endpoint the guest
+finds out on first use, with one probe for writes and another for deletes
 (see
 [Moves and conditional writes](../server/output.md#moves-and-conditional-writes)).
-Where every request an operation sends is enforced, conditions go to S3
-with the request and the store decides them; a move is a pinned copy and a conditional delete, never
-atomic. Otherwise the guest runs the host's own algorithm for that
-operation and says `atomic: false`. A conditional `put` that the guest
-had to check with a probe first, because the store ignores that request's
+A conditional `put` that the guest
+had to check first, because the store ignores the
 conditions, sets `conditionCheckedFirst` on its `PutResult`, and the host
-then reports that write as not atomic either.
+then reports that write as not atomic. A `deleteIfMatch` on a store that
+ignores its condition answers `unsupported` and removes nothing.
 
 The host checks every reply against the request before acting on it: the
 outcomes must name the keys it sent, in order, a prefix page may only name
@@ -4089,11 +4145,13 @@ The optional `r2` destination is a TypeScript workerd guest on R2's S3
 API, signing its own requests (SigV4) and built on the SDK's storage
 helpers (`ObjectStoreDestination` over its own `ObjectStore`, and
 `QueueFeed` over a Cloudflare Queue). It declares `storage.translateKeys`
-(with the `s3` key rules), `storage.conditionalWrite` and
-`storage.changes` besides copies: R2 enforces `If-Match` and
+(with the `s3` key rules), `storage.conditionalWrite`,
+`storage.deleteIfMatch` and `storage.changes` besides copies: R2 enforces `If-Match` and
 `If-None-Match` on uploads, multipart completions and copies, so
 conditions go to R2 with the request, without the probe the `s3` guest
-runs. Moves, batch deletes and batch probes use the host's fallbacks. Its
+runs. R2 documents no condition on deletes, so `deleteIfMatch` runs the
+`s3` guest's delete probe and answers `unsupported` unless R2 passes it.
+Moves, batch deletes and batch probes use the host's fallbacks. Its
 `changes` feed pulls the bucket's event notifications from a Cloudflare
 Queue's HTTP pull consumer when the instance's `notification_queue_id`
 setting names one, and otherwise every page has `complete` false (see
@@ -4340,8 +4398,9 @@ Workers database binding):
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active
   adapter session (`DatabaseAdapterConfig` + `provision`), and doesn't
-  switch on sqlite or postgres crates. Adapters that don't advertise
-  support fail the job, rather than sharing a database.
+  switch on sqlite or postgres crates. With an adapter that doesn't
+  advertise support, a plugin with an approved binding doesn't start,
+  rather than sharing a database.
 
 **Consent.** Each binding appears as a `database:<NAME>` grant entry, and
 needs operator approval before enable, like other capabilities.
@@ -4449,6 +4508,23 @@ guest-denied.
 See the [SQL contract v1](sql-contract/v1.md).
 
 #### How bindings reach the guest
+
+The host opens a plugin's approved databases when its guest starts, creates
+them on first use and applies the pending migrations. Every later
+`PluginWorker.open` then carries them, so a scan, an event, a schedule, a
+webhook and a job all find the same `env.DB`. A guest that slept gets them
+again when it wakes.
+
+- An approved database that can't be opened stops the guest from starting.
+  Running without it would look to the plugin as if it remembered nothing.
+- A binding that isn't approved is absent from `env`, so check for it before
+  use.
+- A `stream_copy` job's statements also stop at the job's cancel and
+  deadline. In every other call they stop when the guest does.
+- Two starts have no database of their own, because the library that owns it
+  is not at hand or no work is done: a branch running a scan or acquire for
+  another library, and the check of a plugin's settings before they are
+  saved.
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.

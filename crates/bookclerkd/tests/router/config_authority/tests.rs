@@ -375,6 +375,105 @@ async fn intake_routes_set_change_and_clear_a_drop_folder() {
 }
 
 #[tokio::test]
+async fn a_refused_settings_write_keeps_the_stored_secrets() {
+    use axum::http::StatusCode;
+    use axum::routing::put;
+    use bookclerk_plugin_abi::{SettingKind, SettingSpec, SettingsSchema};
+    use serde_json::json;
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (state, store, node, _files) = daemon_state().await;
+    let key = "path:file:///tmp/secret-write#fixture";
+    let schema = SettingsSchema::new(vec![SettingSpec {
+        key: "token".into(),
+        label: "Token".into(),
+        kind: SettingKind::Secret,
+        values: Vec::new(),
+        default: None,
+        required: false,
+        description: None,
+        columns: Vec::new(),
+        network: None,
+        default_port: None,
+        generated: false,
+    }]);
+    bookclerk_control_plane::pin_plugin_schema(
+        &store,
+        &bookclerk_control_plane::SchemaPin {
+            plugin_key: key,
+            manifest_id: "fixture",
+            package_version: "0.1.0",
+            schema: &schema,
+            families: &[],
+            node_id: &node,
+        },
+    )
+    .await
+    .unwrap();
+    let app = axum::Router::new()
+        .route(
+            "/api/config/plugin-instances",
+            axum::routing::post(super::post_plugin_instance),
+        )
+        .route(
+            "/api/config/plugin-instances/{id}/config",
+            put(super::put_plugin_instance_config).get(super::get_plugin_instance_config),
+        )
+        .layer(axum::Extension(crate::auth::NodeAdminCaller::Operator))
+        .with_state(std::sync::Arc::clone(&state));
+    let (status, created) = send(
+        &app,
+        "POST",
+        "/api/config/plugin-instances",
+        json!({ "plugin_key": key }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["plugin_instance_id"].as_str().unwrap().to_string();
+    let uri = format!("/api/config/plugin-instances/{id}/config");
+    let (_, document) = send(&app, "GET", &uri, json!(null)).await;
+    let revision = document["revision"].as_i64().unwrap();
+    let body = |revision: i64, token: &str| {
+        json!({
+            "expected_revision": revision,
+            "settings": {},
+            "secret_refs": [],
+            "secrets": { "token": token },
+        })
+    };
+    let stored = || async {
+        let record = bookclerk_library::secrets::get_secret(
+            store.db(),
+            bookclerk_library::secrets::secret_kind::PLUGIN_INSTANCE,
+            Some(key),
+            bookclerk_library::secrets::secret_account_type::PLUGIN_INSTANCE,
+            Some(&id),
+            "token",
+        )
+        .await
+        .unwrap()
+        .expect("sealed");
+        bookclerk_library::secrets::unseal_secret(&record).unwrap()
+    };
+
+    let (status, saved) = send(&app, "PUT", &uri, body(revision, "first")).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["revision"], revision + 1);
+    assert_eq!(saved["secret_refs"][0]["name"], "token");
+    assert_eq!(stored().await, b"first");
+
+    let (status, stale) = send(&app, "PUT", &uri, body(revision, "stale")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    // A value over the limit used to save the document and then fail.
+    let long = "k".repeat(bookclerk_control_plane::MAX_INSTANCE_SECRET_BYTES + 1);
+    let (status, refused) = send(&app, "PUT", &uri, body(revision + 1, &long)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (_, after) = send(&app, "GET", &uri, json!(null)).await;
+    assert_eq!(after["revision"], revision + 1);
+    assert_eq!(stored().await, b"first");
+}
+
+#[tokio::test]
 async fn guided_setup_routes_refuse_before_running_the_plugin() {
     use axum::http::StatusCode;
     use axum::routing::{get, post};
@@ -395,6 +494,7 @@ async fn guided_setup_routes_refuse_before_running_the_plugin() {
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }]);
     bookclerk_control_plane::pin_plugin_schema(
         &store,
@@ -640,6 +740,7 @@ type = "string"
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }]);
     bookclerk_control_plane::pin_plugin_schema(
         &store,
@@ -736,6 +837,7 @@ async fn plugin_instance_routes_return_typed_bodies() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
         SettingSpec {
             key: "api_token".into(),
@@ -748,6 +850,7 @@ async fn plugin_instance_routes_return_typed_bodies() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
     ]);
     bookclerk_control_plane::pin_plugin_schema(
@@ -1902,13 +2005,15 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
         crate::plugin_installs::approve_plugin_version(
             axum::extract::State(state.clone()),
             axum::extract::Path((new.version.plugin_key.clone(), new.version.version.clone())),
-            Some(axum::Json(crate::plugin_installs::PluginVersionApproval {
-                refuse_scopes: refuse
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect(),
-                reset,
-            })),
+            Some(axum::Json(Some(
+                crate::plugin_installs::PluginVersionApproval {
+                    refuse_scopes: refuse
+                        .split_whitespace()
+                        .map(|s| s.parse().unwrap())
+                        .collect(),
+                    reset,
+                },
+            ))),
         )
     };
     for refuse in ["plugins.echo_new:read", ""] {

@@ -4260,6 +4260,7 @@ def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     items = s.init_struct_list(1, len(v["records"]), 0, 2)
     for item, elem in zip(items, v["records"], strict=True):
         _priced_record_codec.write(item, elem, caps)
+    s.set_bool(1, v["incomplete"])
 
 
 def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -4267,6 +4268,7 @@ def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
         "found": s.get_bool(0),
         "hint": _purchase_hint_codec.read(s.get_struct(0, 3, 7), caps),
         "records": [_priced_record_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "incomplete": s.get_bool(1),
     }
 
 
@@ -5891,6 +5893,8 @@ def _write_media_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     for item, elem in zip(items, v["conditions"], strict=True):
         _download_condition_codec.write(item, elem, caps)
     s.set_u16(2, _ord(A.REMOTE_MEDIAS, v["media"], "RemoteMedia"))
+    s.set_u64(1, v["rangeStart"])
+    s.set_u32(4, v["rangeLength"])
 
 
 def _read_media_download_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -5899,11 +5903,13 @@ def _read_media_download_params(s: _StructReader, caps: _CapTable) -> Any:
         "maxBytes": s.get_u32(0),
         "conditions": [_download_condition_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
         "media": _from_ord(A.REMOTE_MEDIAS, s.get_u16(2), "RemoteMedia"),
+        "rangeStart": s.get_u64(1),
+        "rangeLength": s.get_u32(4),
     }
 
 
-_media_download_params_codec = _Codec(1, 2, _write_media_download_params, _read_media_download_params)
-"""Wire codec for ``MediaDownloadParams`` (1 data words, 2 pointers)."""
+_media_download_params_codec = _Codec(3, 2, _write_media_download_params, _read_media_download_params)
+"""Wire codec for ``MediaDownloadParams`` (3 data words, 2 pointers)."""
 
 
 def _write_download_condition(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -5951,6 +5957,8 @@ def _write_download_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(8, v["age"])
     if v.get("status") is not None:
         s.set_u16(1, v["status"])
+    if v.get("completeLength") is not None:
+        s.set_u64(1, v["completeLength"])
 
 
 def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -5986,22 +5994,25 @@ def _read_download_result(s: _StructReader, caps: _CapTable) -> Any:
     status = s.get_u16(1)
     if not (status == 0):
         out["status"] = status
+    complete_length = s.get_u64(1)
+    if not (complete_length == 0):
+        out["completeLength"] = complete_length
     return out
 
 
-_download_result_codec = _Codec(1, 9, _write_download_result, _read_download_result)
-"""Wire codec for ``DownloadResult`` (1 data words, 9 pointers)."""
+_download_result_codec = _Codec(2, 9, _write_download_result, _read_download_result)
+"""Wire codec for ``DownloadResult`` (2 data words, 9 pointers)."""
 
 
 def _write_download_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["downloads"]), 1, 9)
+    items = s.init_struct_list(0, len(v["downloads"]), 2, 9)
     for item, elem in zip(items, v["downloads"], strict=True):
         _download_result_codec.write(item, elem, caps)
 
 
 def _read_download_results(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "downloads": [_download_result_codec.read(item, caps) for item in s.get_struct_list(0, 1, 9)],
+        "downloads": [_download_result_codec.read(item, caps) for item in s.get_struct_list(0, 2, 9)],
     }
 
 
@@ -10365,6 +10376,186 @@ def _read_holding_page_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _holding_page_reply_codec = _Codec(1, 1, _write_holding_page_reply, _read_holding_page_reply)
 """Wire codec for ``HoldingPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_fingerprint_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("cursor") is not None:
+        s.set_text(0, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_fingerprint_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    cursor = s.get_text(0)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_fingerprint_query_codec = _Codec(1, 1, _write_fingerprint_query, _read_fingerprint_query)
+"""Wire codec for ``FingerprintQuery`` (1 data words, 1 pointers)."""
+
+
+def _write_audio_fingerprint(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["algorithm"])
+    s.set_text(1, v["digest"])
+    s.set_u32(0, v["hashes"])
+    s.set_u64(1, v["durationMs"])
+
+
+def _read_audio_fingerprint(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "algorithm": s.get_text(0),
+        "digest": s.get_text(1),
+        "hashes": s.get_u32(0),
+        "durationMs": s.get_u64(1),
+    }
+
+
+_audio_fingerprint_codec = _Codec(2, 2, _write_audio_fingerprint, _read_audio_fingerprint)
+"""Wire codec for ``AudioFingerprint`` (2 data words, 2 pointers)."""
+
+
+def _write_fingerprinted_copy(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    s.set_text(1, v["editionId"])
+    items = s.init_struct_list(2, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    if v.get("store") is not None:
+        s.set_text(3, v["store"])
+    items = s.init_struct_list(4, len(v["files"]), 2, 2)
+    for item, elem in zip(items, v["files"], strict=True):
+        _audio_fingerprint_codec.write(item, elem, caps)
+
+
+def _read_fingerprinted_copy(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(1),
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(2, 1, 2)],
+        "files": [_audio_fingerprint_codec.read(item, caps) for item in s.get_struct_list(4, 2, 2)],
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    store = s.get_text(3)
+    if not (store == ""):
+        out["store"] = store
+    return out
+
+
+_fingerprinted_copy_codec = _Codec(0, 5, _write_fingerprinted_copy, _read_fingerprinted_copy)
+"""Wire codec for ``FingerprintedCopy`` (0 data words, 5 pointers)."""
+
+
+def _write_fingerprint_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["copies"]), 0, 5)
+    for item, elem in zip(items, v["copies"], strict=True):
+        _fingerprinted_copy_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_fingerprint_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "copies": [_fingerprinted_copy_codec.read(item, caps) for item in s.get_struct_list(0, 0, 5)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_fingerprint_page_codec = _Codec(0, 2, _write_fingerprint_page, _read_fingerprint_page)
+"""Wire codec for ``FingerprintPage`` (0 data words, 2 pointers)."""
+
+
+def _write_fingerprint_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _fingerprint_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FingerprintPageReply union member: {kind}")
+
+
+def _read_fingerprint_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _fingerprint_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FingerprintPageReply union member: {disc}")
+
+
+_fingerprint_page_reply_codec = _Codec(1, 1, _write_fingerprint_page_reply, _read_fingerprint_page_reply)
+"""Wire codec for ``FingerprintPageReply`` (1 data words, 1 pointers)."""
+
+
+def _write_fingerprint_read(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["digest"])
+    s.set_u32(0, v["offset"])
+
+
+def _read_fingerprint_read(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "digest": s.get_text(0),
+        "offset": s.get_u32(0),
+    }
+
+
+_fingerprint_read_codec = _Codec(1, 1, _write_fingerprint_read, _read_fingerprint_read)
+"""Wire codec for ``FingerprintRead`` (1 data words, 1 pointers)."""
+
+
+def _write_fingerprint_bytes(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_data(0, v["bytes"])
+    s.set_u32(0, v["size"])
+
+
+def _read_fingerprint_bytes(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "bytes": s.get_data(0),
+        "size": s.get_u32(0),
+    }
+
+
+_fingerprint_bytes_codec = _Codec(1, 1, _write_fingerprint_bytes, _read_fingerprint_bytes)
+"""Wire codec for ``FingerprintBytes`` (1 data words, 1 pointers)."""
+
+
+def _write_fingerprint_bytes_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _fingerprint_bytes_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FingerprintBytesReply union member: {kind}")
+
+
+def _read_fingerprint_bytes_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _fingerprint_bytes_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FingerprintBytesReply union member: {disc}")
+
+
+_fingerprint_bytes_reply_codec = _Codec(1, 1, _write_fingerprint_bytes_reply, _read_fingerprint_bytes_reply)
+"""Wire codec for ``FingerprintBytesReply`` (1 data words, 1 pointers)."""
 
 
 def _write_store_search(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -15105,7 +15296,7 @@ _media_downloader_health_results_codec = _Codec(0, 1, _write_media_downloader_he
 
 def _write_media_downloader_download_media_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _media_download_params_codec.write(s.init_struct(0, 1, 2), v["params"], caps)
+        _media_download_params_codec.write(s.init_struct(0, 3, 2), v["params"], caps)
     if v.get("sink") is not None:
         if v["sink"] is not None:
             s.set_cap(1, caps.export_cap(v["sink"]))
@@ -15113,7 +15304,7 @@ def _write_media_downloader_download_media_params(s: _CapnpStruct, v: Any, caps:
 
 def _read_media_downloader_download_media_params(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "params": _media_download_params_codec.read(s.get_struct(0, 1, 2), caps),
+        "params": _media_download_params_codec.read(s.get_struct(0, 3, 2), caps),
     }
     sink = caps.import_cap(s.get_cap_index(1))
     if not (sink is None):
@@ -15844,6 +16035,66 @@ def _read_library_holdings_results(s: _StructReader, caps: _CapTable) -> Any:
 
 _library_holdings_results_codec = _Codec(0, 1, _write_library_holdings_results, _read_library_holdings_results)
 """Wire codec for ``LibraryHoldingsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_fingerprints_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _fingerprint_query_codec.write(s.init_struct(0, 1, 1), v["params"], caps)
+
+
+def _read_library_fingerprints_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _fingerprint_query_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_fingerprints_params_codec = _Codec(0, 1, _write_library_fingerprints_params, _read_library_fingerprints_params)
+"""Wire codec for ``LibraryFingerprintsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_fingerprints_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _fingerprint_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_fingerprints_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _fingerprint_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_fingerprints_results_codec = _Codec(0, 1, _write_library_fingerprints_results, _read_library_fingerprints_results)
+"""Wire codec for ``LibraryFingerprintsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_fingerprint_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _fingerprint_read_codec.write(s.init_struct(0, 1, 1), v["params"], caps)
+
+
+def _read_library_fingerprint_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _fingerprint_read_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_fingerprint_params_codec = _Codec(0, 1, _write_library_fingerprint_params, _read_library_fingerprint_params)
+"""Wire codec for ``LibraryFingerprintParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_fingerprint_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _fingerprint_bytes_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_fingerprint_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _fingerprint_bytes_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_fingerprint_results_codec = _Codec(0, 1, _write_library_fingerprint_results, _read_library_fingerprint_results)
+"""Wire codec for ``LibraryFingerprintResults`` (0 data words, 1 pointers)."""
 
 
 def _write_discover_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

@@ -52,6 +52,7 @@ mod window;
 fn main() -> anyhow::Result<()> {
     #[cfg(unix)]
     cli::exec_if_asked()?;
+    bookclerk_config::take_environment_secrets();
     window::run()
 }
 

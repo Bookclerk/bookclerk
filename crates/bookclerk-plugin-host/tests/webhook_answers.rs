@@ -3,10 +3,12 @@
 // Test code: unwrap/expect are fine here.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bookclerk_config::{Config, Isolation, Paths};
-use bookclerk_plugin_abi::{WebhookDelivered, WebhookRequest};
+use bookclerk_plugin_abi::{ScheduledController, WebhookDelivered, WebhookRequest};
 use bookclerk_plugin_host::{consent_request, discover_plugins, PluginGrantStore, PluginSession};
 
 /// A plugin with one answered webhook.
@@ -57,6 +59,10 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export default class Answerer extends BookclerkEntrypoint {
   async webhookDelivered({ waiting }) {
     await wait(waiting);
+  }
+
+  async scheduled(fire) {
+    if (fire.scheduledTime === 0) await wait(600_000);
   }
 
   async webhookRequest(request) {
@@ -148,6 +154,40 @@ async fn answers_run_beside_the_queue_and_end_with_the_sender() {
     })
     .await
     .expect("nothing waits behind the abandoned answer");
+}
+
+/// A cron fire that works for minutes holds no other call back, and ends
+/// when its fence is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_fire_runs_beside_the_queue() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let session = spawn(&files, &[]).await.expect("spawn");
+    let fire = |scheduled_time| ScheduledController {
+        cron: "0 0 1 1 *".into(),
+        scheduled_time,
+        fire_id: format!("fire-{scheduled_time}"),
+        ..ScheduledController::default()
+    };
+    let lost = Arc::new(AtomicBool::new(false));
+    let (long, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(session.run_scheduled(fire(0), Arc::clone(&lost)), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let wake = WebhookDelivered {
+                name: "commands".into(),
+                waiting: 0,
+            };
+            session.deliver_webhook_wake(wake).await.unwrap();
+            session
+                .run_scheduled(fire(60_000), Arc::default())
+                .await
+                .unwrap();
+            lost.store(true, Ordering::SeqCst);
+        })
+    })
+    .await
+    .expect("nothing waits behind the long fire");
+    let err = long.expect_err("its fence was lost");
+    assert!(err.to_string().contains("fence lost"), "{err}");
 }
 
 /// A webhook's URL outlives the grant that made it, but a guest whose grant

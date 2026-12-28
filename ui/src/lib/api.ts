@@ -115,6 +115,13 @@ export interface AuthSession {
    * store links of its own either.
    */
   see_prices: boolean;
+  /**
+   * Whether the library has a storage destination to acquire books to;
+   * absent from a server that does not say. See `lib/serverCan.ts`.
+   */
+  acquires_books?: boolean;
+  /** Whether this server has one, so books can play from it. */
+  plays_books?: boolean;
 }
 
 /** What a work is: a book, or a podcast (its show). */
@@ -1052,6 +1059,8 @@ function toAuthSession(body: {
   user?: AuthMeUser;
   second_factor?: AuthSecondFactor;
   see_prices?: boolean;
+  acquires_books?: boolean;
+  plays_books?: boolean;
 }): AuthSession {
   return {
     authenticated: body.authenticated,
@@ -1066,6 +1075,8 @@ function toAuthSession(body: {
     second_factor: body.second_factor,
     // An older server that does not send it never hid prices.
     see_prices: body.see_prices !== false,
+    acquires_books: body.acquires_books,
+    plays_books: body.plays_books,
   };
 }
 
@@ -1150,6 +1161,8 @@ export async function authMe(): Promise<AuthSession> {
     user?: AuthMeUser;
     second_factor?: AuthSecondFactor;
     see_prices?: boolean;
+    acquires_books?: boolean;
+    plays_books?: boolean;
   }>(res);
   return toAuthSession(body);
 }
@@ -1280,6 +1293,8 @@ export interface OidcProvider {
   name: string;
   /** Built-in social preset (`google`, `github`, `apple`, `discord`) when set. */
   preset?: string | null;
+  /** Whether an Owner can confirm operator access through it. */
+  can_step_up: boolean;
 }
 
 /** Linked portal identity (local or `oidc:{id}`). */
@@ -4361,8 +4376,8 @@ export async function saveDiagnosticsSharing(
 export async function portalRedeem(ticket: string, password?: string): Promise<void> {
   const nonce = claimRedeemNonce(ticket);
   const body: { ticket: string; nonce: string; password?: string } = { ticket, nonce };
-  if (password?.trim()) {
-    body.password = password.trim();
+  if (password) {
+    body.password = password;
   }
   const res = await fetch("/api/portal/redeem", {
     method: "POST",
@@ -4962,9 +4977,9 @@ export interface TasteRadarExample {
   title: string;
   /** The subtitle taken off `title`, when there was one. */
   subtitle?: string;
-  /** Same-origin path of the work's cover, when it has one. */
+  /** Same-origin path of the work's cover, when it has one; a wish's too. */
   cover_path?: string;
-  /** Whether the library holds the work, so its details can be opened. */
+  /** Whether the library holds the work; a wish for one it lacks is not held. */
   held: boolean;
   /** Why the work is part of the viewer's taste. */
   evidence: TasteEvidence[];
@@ -5822,11 +5837,12 @@ export interface PurchaseHintsResponse {
    */
   member_stores?: string[];
   /**
-   * True when the server's batch deadline cut the lookup short: the hints are
-   * links without prices, so the answer is not cached and should be asked
-   * for again later.
+   * True while some store has not answered: the hints are good to show, but
+   * a cheaper one may be missing. Asking again asks only those stores.
    */
   incomplete?: boolean;
+  /** The ids of those stores. Absent when every store answered. */
+  unanswered?: string[];
 }
 
 /**
@@ -6390,6 +6406,11 @@ export interface CatalogSearchPage {
   next_cursor?: string | null;
   sort: string;
   sort_dir?: string;
+  /**
+   * The ids of the stores that did not answer, so the page may lack their
+   * books. Absent when every store did.
+   */
+  unanswered?: string[];
 }
 
 /** Stored state of the caller's Discover shelves (`GET /api/discover/status`). */
@@ -7612,7 +7633,7 @@ export interface SeriesTrack {
   key: string;
   /** The kind of recording. */
   recording: RecordingTrack;
-  /** Entries with a recording of this kind. */
+  /** How many books the series has in this kind, counted as the page's `books`. */
   entries: number;
   /** How many of those the library holds in this kind. */
   held: number;
@@ -7636,8 +7657,16 @@ export interface SeriesPage {
   track?: string;
   /** The entries the caller may see in the shown track, in reading order. */
   entries: SeriesEntry[];
-  /** How many of `entries` the library holds (in the shown track). */
+  /** How many of `books` the library holds (in the shown track). */
   held: number;
+  /**
+   * How many books the series has in the shown track. Copies of one book
+   * count once, so it can be less than `entries` lists. A box set is none,
+   * unless the series is sold only in box sets; the books only a held one
+   * contains count. A book that is not out yet is none until the library
+   * holds it. The statistics count the same way.
+   */
+  books: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */

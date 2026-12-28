@@ -15,6 +15,7 @@
 //! Chromaprint's own compressed encoding.
 
 pub mod segment;
+pub mod window;
 
 use rusty_chromaprint::{Configuration, Fingerprinter};
 use sha2::{Digest, Sha256};

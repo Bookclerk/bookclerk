@@ -95,7 +95,7 @@ them in.
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
 | `POST /api/library/fill` | Yes | Queue a fill: give each destination the stored books it lacks, copied from another destination (all of them, or `titles`, or one `account`; see [Filling a destination added later](output.md#filling-a-destination-added-later)). Operator, Owners and Administrators only |
-| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
+| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series, store identifiers and descriptions and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
@@ -274,8 +274,10 @@ survive a restart, and logging out revokes them on the server.
 - The operator token and elevated Owners can assign any role, including
   Owner.
 - Demoting, disabling or deleting the last active Owner is refused.
-- Changing a password needs the current one (setting the first password
-  from an invite or bootstrap doesn't).
+- Changing your password needs the current one. Setting your first one
+  needs a session less than fifteen minutes old (from an invite or
+  bootstrap it needs neither). See
+  [Passwords](sign-in.md#passwords).
 - An elevated session ends when its Owner is demoted, disabled, deleted
   or has their password changed.
 
@@ -308,10 +310,13 @@ editing TOML.
 
 ### Requests the proxy must allow
 
-- Cookie-authenticated `POST`, `PATCH` and `DELETE` under `/api/*` need a
-  matching `Origin` (or `Referer`) host: that of `public_origin`, or the
-  request's own `Host` when `public_origin` is unset or a loopback address.
-  Sign-in, redeem and password paths are exempt.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests with a session cookie need a
+  matching `Origin` (or `Referer`) host, on every path: that of
+  `public_origin`, or the request's own `Host` when `public_origin` is unset
+  or a loopback address. The sign-in and redeem paths are exempt, and so are
+  routes that never use the cookie: unsubscribe links, webhooks, player apps,
+  `/oidc/token` and `/oidc/revoke`. API clients that send the Bearer token
+  need no `Origin`.
 - The web app's live socket (`GET /api/live`) is a WebSocket, as is the
   branch-node socket (`GET /api/node/v1/connect`) in `proxy` mode. The proxy
   must forward the upgrade.
@@ -352,6 +357,19 @@ trusted_proxies = ["127.0.0.1", "::1"]
 [integrations]
 public_origin = "https://bookclerk.example.com"
 ```
+
+### Always use HTTPS (HSTS)
+
+Bookclerk sends no `Strict-Transport-Security` header. The header covers
+every port of the host name, including services Bookclerk knows nothing
+about, so add it at the proxy once everything on that name works over
+HTTPS. In the nginx example, put this in the `server` block:
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+Browsers then refuse plain HTTP for that name for a year after each visit.
 
 ### Validate API requests at the proxy
 
@@ -524,8 +542,28 @@ What the unit sets:
 
 - `Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk`
 - `ProtectSystem=strict` with `StateDirectory=bookclerk`, so the service
-  writes only under `/var/lib/bookclerk`
+  writes only under `/var/lib/bookclerk`, a folder other users can't open
 - `ProtectHome=true`, so it can't read home folders
+- No capabilities, no hardware devices, no kernel settings, modules, logs or
+  clock, and only Unix, IPv4, IPv6 and netlink sockets
+
+To listen on a port below 1024, prefer a [reverse proxy](#reverse-proxy--tls).
+Otherwise give the service that one capability back with `sudo systemctl edit
+bookclerkd`:
+
+```ini
+[Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+```
+
+The unit sets no `UMask=`. Bookclerk itself makes its configuration, keys
+and backups readable by its own user only, and leaves your books readable by
+other programs, as the system's default does. A `config.toml` you made keeps
+the permissions you gave it, so close it with `chmod 600` if other users can
+read it; `bookclerkd` warns about that when it starts. The default books folder is
+inside `/var/lib/bookclerk`, though, which other users can't enter. To share
+books with a media server, [keep them outside it](#books-outside-the-files-directory).
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see
@@ -628,12 +666,47 @@ themselves when `BOOKCLERK_AUTH_PASSWORD` and
 but empty or unreadable stops them from starting, so a fresh key is never
 minted unwrapped by mistake.
 
-If your books live outside the files directory, set an absolute root and
-add it to `ReadWritePaths`:
+### Books outside the files directory
 
-```sh
-bookclerk plugins config set local root /srv/audiobooks
-```
+A media server that runs as another user can't open the files directory, so
+give it books in a folder of their own:
+
+1. Create the folder for the service's user:
+
+   ```sh
+   sudo install -d -o bookclerk -g bookclerk -m 0755 /srv/audiobooks
+   ```
+
+2. Let the service write there, with `sudo systemctl edit bookclerkd`:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/srv/audiobooks
+   ```
+
+3. Set it as the books root while the service runs, so that the command can
+   use the service's credentials, then stop the service:
+
+   ```sh
+   sudo bookclerk plugins config set local root /srv/audiobooks
+   sudo systemctl stop bookclerkd
+   ```
+
+4. If the library already has books, copy them there. Changing the root does
+   not move them:
+
+   ```sh
+   sudo cp -a /var/lib/bookclerk/Audiobooks/. /srv/audiobooks/
+   sudo chmod -R go+rX /srv/audiobooks
+   ```
+
+   Delete the old folder once the books open from the new one.
+
+5. Start the service:
+
+   ```sh
+   sudo systemctl start bookclerkd
+   ```
 
 ## Docker
 
@@ -676,9 +749,11 @@ gh attestation verify oci://ghcr.io/bookclerk/bookclerk:edge --owner bookclerk
 ### Run it
 
 Hand the auth password to the container as a file, not an environment
-variable. Anyone who can run `docker inspect`, or read
-`/proc/<pid>/environ` inside the container, sees a variable's value; a
-file mounted under `/run/secrets/` shows up only as its path.
+variable. Anyone who can run `docker inspect` sees a variable's value, and
+so does anyone in the container who can read `/proc/<pid>/environ` of a
+process other than Bookclerk's own, such as an init program (`--init`) or a
+`docker exec` session. A file mounted under `/run/secrets/` shows up only as
+its path.
 
 1. Write the password to a file in a directory only you can read. The
    file must be readable by the container's `bookclerk` user:

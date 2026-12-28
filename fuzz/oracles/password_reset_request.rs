@@ -28,10 +28,11 @@
 //!   and `._+-` before the `@`, dotted letter-and-digit labels after it)
 //!   is always accepted.
 //! - Link: the only key is `token`, exactly 64 lowercase hex characters.
-//! - Finish: `token` (as above) and `password` (1 to 1024 bytes once
-//!   trimmed) are required; `totp_code` (six ASCII digits) and `passkey`
+//! - Finish: `token` (as above) and `password` (at least 8
+//!   characters and at most 1024 bytes, not all spaces) are required; `totp_code` (six ASCII digits) and `passkey`
 //!   (an object of exactly `challenge_id`, 1 to 64 printable ASCII bytes,
-//!   and `credential`, an object) and `recovery_code` (at most 40 bytes
+//!   and `credential`, an object WebAuthn's own type reads, with no key
+//!   written twice at any depth) and `recovery_code` (at most 40 bytes
 //!   that, ignoring spaces and hyphens and case, and reading `I` and `L`
 //!   as `1` and `O` as `0`, are exactly 16 characters of Crockford's
 //!   base32 alphabet) are optional, `null` counting as absent, and at
@@ -50,6 +51,7 @@ use bookclerk_library::notifications::{
     parse_password_reset_recovery, parse_recovery_cancel, parse_recovery_policy, ResetSecondFactor,
 };
 use bookclerk_library::LibraryError;
+use bookclerk_node_proto::PasskeyAssertion;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
 
@@ -222,8 +224,7 @@ fn check_recovery(body: &[u8], shown: &str) -> bool {
             let Value::String(password) = f.get("password")? else {
                 return None;
             };
-            let password = password.trim();
-            (!password.is_empty() && password.len() <= 1024).then(|| (token, password.to_string()))
+            may_set(password).then(|| (token, password.to_string()))
         });
     match want {
         None => {
@@ -244,13 +245,21 @@ fn check_recovery(body: &[u8], shown: &str) -> bool {
     }
 }
 
-/// What a finish body must parse to: the token, the trimmed password and
-/// the second factor.
+/// Whether a link may set this password: something other than spaces, at
+/// least 8 characters and at most 1024 bytes, outer spaces included.
+fn may_set(password: &str) -> bool {
+    password.chars().any(|c| !c.is_whitespace())
+        && password.chars().nth(7).is_some()
+        && password.len() <= 1024
+}
+
+/// What a finish body must parse to: the token, the password and the second
+/// factor.
 #[derive(Debug, PartialEq)]
 struct Finish {
     /// The link's token.
     token: String,
-    /// The password, trimmed.
+    /// The password, exactly as written.
     password: String,
     /// The second factor.
     factor: Factor,
@@ -264,7 +273,7 @@ enum Factor {
     /// An authenticator code.
     Totp(String),
     /// A passkey's challenge id and credential.
-    Passkey(String, Value),
+    Passkey(String, PasskeyAssertion),
     /// A recovery code: its 16 symbols, normalized.
     Recovery(String),
 }
@@ -319,8 +328,7 @@ fn expected_finish(body: &[u8]) -> Option<Finish> {
     let Value::String(password) = fields.get("password")? else {
         return None;
     };
-    let password = password.trim();
-    if password.is_empty() || password.len() > 1024 {
+    if !may_set(password) {
         return None;
     }
     let code = match fields.get("totp_code") {
@@ -335,7 +343,7 @@ fn expected_finish(body: &[u8]) -> Option<Finish> {
     let passkey = match fields.get("passkey") {
         None | Some(Value::Null) => None,
         Some(Value::Object(answer)) => {
-            if answer.len() != 2 || passkey_has_repeated_key(body) {
+            if answer.len() != 2 || has_repeated_key(body) {
                 return None;
             }
             let Some(Value::String(challenge)) = answer.get("challenge_id") else {
@@ -345,11 +353,10 @@ fn expected_finish(body: &[u8]) -> Option<Finish> {
             if challenge.is_empty()
                 || challenge.len() > 64
                 || !challenge.bytes().all(|b| b.is_ascii_graphic())
-                || !credential.is_object()
             {
                 return None;
             }
-            Some((challenge.clone(), credential.clone()))
+            Some((challenge.clone(), assertion(credential)?))
         }
         Some(_) => return None,
     };
@@ -370,6 +377,15 @@ fn expected_finish(body: &[u8]) -> Option<Finish> {
         password: password.to_string(),
         factor,
     })
+}
+
+/// The assertion an untyped `credential` object holds, or `None` when
+/// WebAuthn's own type does not read it.
+fn assertion(credential: &Value) -> Option<PasskeyAssertion> {
+    if !credential.is_object() {
+        return None;
+    }
+    serde_json::from_value(credential.clone()).ok()
 }
 
 /// The 16 normalized symbols of a recovery code as typed, or `None` when
@@ -493,92 +509,69 @@ fn has_repeated_top_level_key(data: &[u8]) -> bool {
     de.deserialize_map(Keys).is_ok_and(repeats)
 }
 
-/// True when the `passkey` object of the top-level object in `data` writes
-/// a key twice.
-fn passkey_has_repeated_key(data: &[u8]) -> bool {
-    /// The keys of the top-level object's `passkey` value, when it is an
-    /// object.
-    struct Passkey;
+/// True when any object in the JSON text `data`, at any depth, writes a key
+/// twice.
+fn has_repeated_key(data: &[u8]) -> bool {
+    /// Reads one JSON value and says whether an object in it repeats a key.
+    struct Repeats(bool);
 
-    /// The keys of one value: `Some` for an object.
-    struct MaybeKeys(Option<Vec<String>>);
-
-    /// Keys of an object, or nothing for another value.
+    /// Visits any JSON value for [`Repeats`].
     struct Any;
 
     impl<'de> Visitor<'de> for Any {
-        type Value = Option<Vec<String>>;
+        type Value = bool;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("any JSON value")
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            Keys.visit_map(map).map(Some)
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let (mut keys, mut inside) = (Vec::new(), false);
+            while let Some((key, Repeats(value))) = map.next_entry::<String, Repeats>()? {
+                keys.push(key);
+                inside |= value;
+            }
+            Ok(inside || repeats(keys))
         }
 
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(None)
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            let mut inside = false;
+            while let Some(Repeats(item)) = seq.next_element()? {
+                inside |= item;
+            }
+            Ok(inside)
         }
 
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
         }
 
-        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
         }
 
-        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
         }
 
-        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
         }
 
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
         }
 
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
         }
     }
 
-    impl<'de> serde::Deserialize<'de> for MaybeKeys {
+    impl<'de> serde::Deserialize<'de> for Repeats {
         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
             d.deserialize_any(Any).map(Self)
         }
     }
 
-    impl<'de> Visitor<'de> for Passkey {
-        type Value = Option<Vec<String>>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("an object")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut found = None;
-            while let Some(key) = map.next_key::<String>()? {
-                if key == "passkey" {
-                    found = map.next_value::<MaybeKeys>()?.0;
-                } else {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-            Ok(found)
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_slice(data);
-    de.deserialize_map(Passkey)
-        .ok()
-        .flatten()
-        .is_some_and(repeats)
+    serde_json::from_slice::<Repeats>(data).is_ok_and(|read| read.0)
 }

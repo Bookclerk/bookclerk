@@ -7,6 +7,7 @@ import {
   EntityBookCard,
   PlayIconButton,
   SampleIconButton,
+  StoreBookCard,
   WishIconButton,
 } from "@/components/EntityBookCard";
 import {
@@ -49,7 +50,7 @@ import {
   writeEntityAddress,
   type EntityAddress,
 } from "@/lib/entityAddress";
-import { ENTITY_NOUN, storeNote } from "@/lib/entityText";
+import { ENTITY_NOUN } from "@/lib/entityText";
 import { useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
@@ -57,7 +58,9 @@ import { rowOffersPlay } from "@/lib/playTarget";
 import { personSections } from "@/lib/personSections";
 import { languageName, recordingLabel, workForms } from "@/lib/recording";
 import type { EntityRoute } from "@/lib/routes";
+import { useServerCan } from "@/lib/serverCan";
 import { useSimilarEntities } from "@/lib/similarEntities";
+import { personSearch, writeStoreSearchAddress } from "@/lib/storeSearchAddress";
 import { titleDetailFromCatalog, type TitleDetail } from "@/lib/titleDetail";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
@@ -298,7 +301,8 @@ function openInApp(e: MouseEvent<HTMLAnchorElement>) {
 
 /**
  * A series, author or narrator page: what the library holds first, then
- * what the stores sell, all from stored data. Opened from Discover and the
+ * what the stores sell, from stored data; the stores' cards then ask for
+ * the current prices as they come near the screen. Opened from Discover and the
  * Library alike.
  *
  * @param props - The page to show, the navigation and what the viewer may
@@ -318,6 +322,7 @@ export function EntityPage({
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const openBook = useOpenBook();
+  const serverCan = useServerCan();
   const [busy, setBusy] = useState(false);
   // The patron's wishes, on a person's page: they mark the stores' books the
   // patron wished for, on this visit or before.
@@ -527,7 +532,7 @@ export function EntityPage({
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
       >
-        {library.canListen && rowOffersPlay(work) ? (
+        {library.canListen && serverCan.play && rowOffersPlay(work) ? (
           <PlayIconButton title={work.title} onPlay={() => void play(work)} />
         ) : null}
       </EntityBookCard>
@@ -538,16 +543,14 @@ export function EntityPage({
     const book = bookRouteFor(title);
     const wished = isWished || wishOn(wishes, title, true) !== undefined;
     return (
-      <EntityBookCard
+      <StoreBookCard
         key={card.work_id ?? card.title}
-        title={card.title}
-        coverPath={card.cover_path}
+        card={card}
+        wished={wished}
         eyebrow={eyebrow}
-        note={storeNote(card, wished)}
         forms={formsOf(card.work_id)}
-        match={card.taste_match}
-        onOpen={() => {
-          if (book) openBook(book, { title });
+        onOpen={(priced) => {
+          if (book) openBook(book, { title: priced });
         }}
       >
         <SampleIconButton
@@ -567,7 +570,7 @@ export function EntityPage({
           busy={busy}
           onWish={() => void onWishlist(titleDetailFromCatalog(title))}
         />
-      </EntityBookCard>
+      </StoreBookCard>
     );
   };
 
@@ -644,7 +647,19 @@ export function EntityPage({
         {loaded.kind === "series" ? (
           <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
         ) : (
-          <PersonBooks page={loaded.page} books={books} />
+          <>
+            <PersonBooks page={loaded.page} books={books} />
+            <p>
+              <a
+                href={`/discover${writeStoreSearchAddress("", personSearch(loaded.kind, loaded.page.name))}`}
+                onClick={openInApp}
+                className="font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+              >
+                Search the stores for more {loaded.kind === "authors" ? "by" : "read by"}{" "}
+                {loaded.page.name}
+              </a>
+            </p>
+          </>
         )}
       </>
     );

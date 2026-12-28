@@ -376,6 +376,184 @@ async fn a_series_page_splits_its_recordings_into_tracks() {
     assert_eq!(page["track"], "narration:full:en");
 }
 
+/// A series' page and the statistics count the same books: a second store's
+/// copy, a box set and a book still to come are none of their own.
+#[tokio::test]
+async fn the_statistics_count_a_series_as_its_page_does() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let ids = vec![
+        scan(&library, "B001", "Dune", "Frank Herbert", Some("1")).await,
+        scan(&library, "B002", "Dune Messiah", "Frank Herbert", Some("2")).await,
+    ];
+    library.refresh_library_works(&ids).await.expect("refresh");
+    pool_book(&library).await;
+    for (asin, title, place, out) in [
+        ("B0C2", "Dune Messiah: Dune, Book 2", "2", "1969-01-01"),
+        ("B0C3", "Dune Box Set", "1-3", "2020-01-01"),
+        ("B0C4", "Sands of Dune", "9", "2999-01-01"),
+    ] {
+        let draft = resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: asin.into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            title: title.into(),
+            published_at: Some(out.into()),
+            credits: vec![("Frank Herbert".into(), resolve::CreditRole::Author, None)],
+            series: vec![("Dune".into(), Some(place.into()))],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "Dune".into(),
+                value: "SDUNE".into(),
+            }],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listings(&[CatalogListing {
+                draft,
+                detail: ListingDetail {
+                    authors: Some("Frank Herbert".into()),
+                    series: Some("Dune".into()),
+                    series_index: Some(place.into()),
+                    ..ListingDetail::default()
+                },
+                offers: Vec::new(),
+            }])
+            .await
+            .expect("listing");
+    }
+
+    let (status, stats) = get_json(&app, None, "/api/stats/library").await;
+    assert_eq!(status, StatusCode::OK, "{stats}");
+    let open = &stats["open_series"][0];
+    assert_eq!(
+        (&open["held"], &open["known"]),
+        (&2.into(), &3.into()),
+        "{stats}"
+    );
+    let uri = format!("/api/series/{}", open["series_id"].as_str().expect("id"));
+    let (status, page) = get_json(&app, None, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["held"], open["held"], "{page}");
+    assert_eq!(page["books"], open["known"], "{page}");
+    assert_eq!(page["tracks"][0]["entries"], open["known"], "{page}");
+    assert_eq!(
+        page["entries"].as_array().map(Vec::len),
+        Some(6),
+        "every listing is still shown: {page}"
+    );
+
+    // The second copy turns out to be the book already there.
+    let joined = library.reconcile_entities().await.expect("reconcile");
+    assert_eq!(joined.works, 1);
+    let (_, page) = get_json(&app, None, &uri).await;
+    assert_eq!(page["books"], open["known"], "{page}");
+    assert_eq!(page["entries"].as_array().map(Vec::len), Some(5), "{page}");
+}
+
+/// When a patron's scope hides the whole track a series page opens on, the
+/// page and the statistics both turn to the next one they can see.
+#[tokio::test]
+async fn the_statistics_count_the_track_a_scoped_patron_is_shown() {
+    use bookclerk_control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    use bookclerk_library::entities::expressions;
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let play = "Dune Prelude (Dramatized Adaptation)";
+    let ids = vec![
+        scan(&library, "B001", "Dune", "Frank Herbert", Some("1")).await,
+        scan(&library, "B002", "Dune Messiah", "Frank Herbert", Some("2")).await,
+        scan(&library, "B0P1", play, "Ann Author", Some("4")).await,
+    ];
+    // A scan says nothing of how a book is performed.
+    expressions::Entity::update_many()
+        .col_expr(expressions::Column::Kind, "dramatisation".into())
+        .filter(expressions::Column::WorkId.eq(ids[2].as_str()))
+        .exec(library.db())
+        .await
+        .expect("kind");
+    library.refresh_library_works(&ids).await.expect("refresh");
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: "B0P2".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Dramatisation),
+        media_kind: Some(resolve::MediaKind::Audio),
+        title: "Dune Finale (Dramatized Adaptation)".into(),
+        credits: vec![("Ann Author".into(), resolve::CreditRole::Author, None)],
+        series: vec![("Dune".into(), Some("5".into()))],
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Series),
+            name: "Dune".into(),
+            value: "SDUNE".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail {
+                authors: Some("Ann Author".into()),
+                series: Some("Dune".into()),
+                series_index: Some("5".into()),
+                ..ListingDetail::default()
+            },
+            offers: Vec::new(),
+        }])
+        .await
+        .expect("listing");
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let member = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity")
+        .user_id
+        .expect("a member user");
+    set_patron_scope(
+        &library,
+        member,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Frank Herbert".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .expect("scope");
+
+    let (status, stats) = get_json(&app, Some(&cookie), "/api/stats/library").await;
+    assert_eq!(status, StatusCode::OK, "{stats}");
+    let open = &stats["open_series"][0];
+    assert_eq!(
+        (&open["held"], &open["known"]),
+        (&1.into(), &2.into()),
+        "{stats}"
+    );
+    let uri = format!("/api/series/{}", open["series_id"].as_str().expect("id"));
+    let (status, page) = get_json(&app, Some(&cookie), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["held"], open["held"], "{page}");
+    assert_eq!(page["books"], open["known"], "{page}");
+}
+
 /// Records an Audible listing by Frank Herbert the library does not hold,
 /// in `language`; returns its listing id.
 async fn pool_translation(

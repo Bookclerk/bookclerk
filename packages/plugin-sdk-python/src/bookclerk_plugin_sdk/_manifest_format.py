@@ -392,6 +392,7 @@ def _setting_spec(src: Table) -> Table:
             ("columns", _non_empty_tables(src, "columns", _setting_spec)),
             ("network", _opt_str(src, "network")),
             ("default_port", _opt_int(src, "default_port")),
+            ("generated", _true_only(src, "generated")),
         ]
     )
 
@@ -530,7 +531,7 @@ def _bindings(src: Table) -> Any:
     return _non_empty_table(
         _table(
             [
-                ("library", parts("library", "books", "downloads", "holdings")),
+                ("library", parts("library", "books", "downloads", "holdings", "fingerprints")),
                 ("activity", parts("activity", *activity)),
                 ("discover", parts("discover", "search", "shelves")),
                 ("patrons", row(src, "patrons")),

@@ -454,6 +454,20 @@ const PAGES: AppPage[] = [
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
   { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
+  { name: "library-no-storage", viewer: "owner", path: "/library", scenario: "no-storage" },
+  {
+    name: "book-page-no-storage",
+    viewer: "owner",
+    path: "/books/w-hound?from=library",
+    scenario: "no-storage",
+  },
+  { name: "activity-no-storage", viewer: "owner", path: "/activity", scenario: "no-storage" },
+  {
+    name: "settings-account-no-storage",
+    viewer: "owner",
+    path: "/settings/account",
+    scenario: "no-storage",
+  },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
   {
     name: "discover-search",
@@ -3815,6 +3829,63 @@ test("a store search is in the address: its text, order and filters", async ({ p
   expect(problems).toEqual([]);
 });
 
+test("a store search names the stores that did not answer, and asks again", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  let silent = true;
+  await page.route("**/api/discover/search?*", (route) => {
+    const url = new URL(route.request().url());
+    const sample = answer("owner", "GET", url.pathname)!.json as object;
+    return route.fulfill({
+      json: silent ? { ...sample, unanswered: ["graphicaudio"] } : sample,
+    });
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  const missing = page.getByText("GraphicAudio did not answer.");
+  await expect(missing).toBeVisible();
+  silent = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(missing).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("a series page's store book takes the lower price of a store that was late", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  await page.clock.install({ time: NOW_MS });
+  const { problems } = await serveSamples(page, "owner");
+  const offer = (source: string, price_cents: number) => ({
+    source,
+    product_id: `p-${source}`,
+    price_cents,
+    currency: "USD",
+    price_label: `$${(price_cents / 100).toFixed(2)}`,
+  });
+  const [libro, chirp] = [offer("libro", 1299), offer("chirp", 899)];
+  let rounds = 0;
+  await page.route("**/api/discover/purchase-hints{,/batch}", (route) => {
+    rounds += 1;
+    const late = rounds === 1;
+    const found = late
+      ? { hints: [libro], best: libro, incomplete: true, unanswered: ["chirp"] }
+      : { hints: [chirp, libro], best: chirp };
+    const { queries } = route.request().postDataJSON() as { queries?: object[] };
+    return route.fulfill({ json: queries ? { results: queries.map(() => found) } : found });
+  });
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const book = page.getByRole("listitem").filter({ hasText: "The Sign of the Four" });
+  await expect(book.getByText(/\$12\.99 on Libro\.fm/)).toBeVisible();
+  await expect.poll(() => rounds).toBe(1);
+  await page.clock.fastForward(2_001);
+  await expect(book.getByText(/\$8\.99 on Chirp/)).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 test("text still being typed survives a change of order", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.clock.install();
@@ -4137,6 +4208,91 @@ test("a search result beside another held edition opens its own recording", asyn
   await expect(main.getByText("B0ANEW0001")).toBeVisible();
   // The held edition's record is there too.
   await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
+});
+
+test("a store search's names open their pages once the store's record is read", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const found = answer("owner", "GET", "/api/discover/search")!.json as { items: object[] };
+  const sample = answer("owner", "GET", "/api/store-books/echo/p-sign")!.json as { card: object };
+  const hit = {
+    ...found.items[0],
+    title: "A new voyage",
+    authors: "A.B. Newcomer",
+    narrators: "Theo Marsh",
+    in_library: null,
+    library_work_id: null,
+    work_id: null,
+    store_editions: [{ source: "echo", product_id: "p-new" }],
+  };
+  await page.route(/\/api\/discover\/search\?/, (route) =>
+    route.fulfill({ json: { ...found, items: [hit] } }),
+  );
+  let answerStore = () => {};
+  const asked = new Promise<void>((resolve) => (answerStore = resolve));
+  await page.route("**/api/store-books/echo/p-new", async (route) => {
+    await asked;
+    // The store spells the pressed name its own way.
+    const card = { ...sample.card, ...hit, narrators: "Théo Marsh", work_id: "w-new" };
+    await route.fulfill({ json: { held: false, recording_held: false, card } });
+  });
+  await page.route("**/api/works/w-new/entities", (route) =>
+    route.fulfill({
+      json: {
+        series: [],
+        authors: [{ id: "ctb-new", name: "A. B. Newcomer" }],
+        narrators: [{ id: "ctb-theo-marsh", name: "Theo Marsh" }],
+      },
+    }),
+  );
+  await page.goto(APP_ORIGIN + "/discover");
+  const search = page.getByRole("combobox", { name: "Search store catalogs" });
+  await search.fill("voyage");
+  await search.press("Enter");
+  await page.getByText("A new voyage").first().click();
+  const main = page.getByRole("main", { name: "A new voyage" });
+  // Pressed before the store answered, the name waits for its page.
+  await main.getByRole("button", { name: "Theo Marsh" }).first().click();
+  await expect(page).toHaveURL(/\/books\/echo\/p-new$/);
+  answerStore();
+  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh$/);
+  // The page still leads to everything the stores have.
+  await page.getByRole("link", { name: "Search the stores for more read by Theo Marsh" }).click();
+  await expect(page).toHaveURL(/\/discover\?q=Theo\+Marsh&field=narrator&narrator=Theo\+Marsh$/);
+  await page.goBack();
+  await page.goBack();
+  await expect(main.getByRole("link", { name: "A.B. Newcomer" }).first()).toHaveAttribute(
+    "href",
+    "/authors/ctb-new",
+  );
+});
+
+test("a wish on the taste radar shows its cover and opens its page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  type Radar = { axes: { examples: object[] }[] };
+  const radar = answer("owner", "POST", "/api/discover/taste/radar")!.json as Radar;
+  const card = answer("owner", "GET", "/api/works/w-s0/card")!.json as {
+    card: { cover_path: string };
+  };
+  const wish = {
+    work_id: "w-s0",
+    title: "Middlemarch",
+    cover_path: card.card.cover_path,
+    held: false,
+    evidence: ["wished"],
+  };
+  const axes = radar.axes.map((axis) => ({ ...axis, examples: [wish] }));
+  await page.route("**/api/discover/taste/radar", (route) =>
+    route.fulfill({ json: { ...radar, axes } }),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const taste = page.getByRole("region", { name: "How it fits your taste" });
+  const book = taste.getByRole("button", { name: "Middlemarch", exact: true });
+  await expect(book.locator("img").last()).toHaveAttribute("src", `${card.card.cover_path}/128`);
+  await book.click();
+  await expect(page).toHaveURL(/\/books\/w-s0$/);
+  await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();
 });
 
 test("a book's chapters are those of the edition that plays", async ({ page }) => {
@@ -4789,7 +4945,7 @@ test("the Wishlist asks again for a price whose store had not answered", async (
   const jane = mine.getByRole("listitem").filter({ hasText: "Jane Eyre" });
   await expect(mine.getByText(/\$\d/).first()).toBeVisible();
   await expect(jane.getByText(/\$\d/)).toHaveCount(0);
-  await page.clock.fastForward(15_001);
+  await page.clock.fastForward(2_001);
   await expect(jane.getByText(/\$\d/)).toBeVisible();
   await page.clock.fastForward(30_000);
   // Only the unfinished title is asked for again, and only until answered.

@@ -268,7 +268,7 @@ The daemon offers the same operations to an operator session:
 | --- | --- |
 | `GET` / `POST` | `/api/config/plugin-instances` (list; create `{plugin_key, display_name, node_id?}`) |
 | `DELETE` | `/api/config/plugin-instances/{id}` (no deployments left) |
-| `GET` / `PUT` | `/api/config/plugin-instances/{id}/config` (`{expected_revision, settings, secret_refs, secrets}`; `secrets` are sealed server-side) |
+| `GET` / `PUT` | `/api/config/plugin-instances/{id}/config` (`{expected_revision, settings, secret_refs, secrets}`; `secrets` are sealed server-side and saved together with the document, so a refused request changes neither) |
 | `GET` / `PUT` | `/api/config/plugin-instances/{id}/filter` (a storage destination's filter: `PUT` takes `{rules: [{field, value, effect}]}`, and both answer `{plugin_instance_id, revision, filter}` with the rules under `filter`; see [Output](output.md#choosing-which-books-a-destination-takes)) |
 | `GET` / `PUT` / `DELETE` | `/api/config/plugin-instances/{id}/intake` (whether a storage instance is a drop folder: `PUT` takes the settings, `DELETE` makes it a destination again, and both `GET` and `PUT` answer `{plugin_instance_id, revision, intake}`; see [Drop folders](drop-folders.md)) |
 | `PUT` | `/api/config/plugin-instances/{id}/deployments/{node_id}` (`{desired, expected_revision}`) |
@@ -564,6 +564,13 @@ A node's **headroom** is its budget minus what is committed:
   use, so work outside Bookclerk on a shared desktop counts.
 - For memory, headroom is the budget minus the reservations, and never
   more than the memory the machine has free.
+
+On a small machine the reservations can pass the budget, because they are
+the plugins' upper limits and not what they use. The **Status** page and
+**Settings → Branches** then say so. Nothing is refused: plugins that share
+too little CPU are slower when busy together, and the system can stop one
+when they need more memory than there is. To lower the limits, set
+`[plugins.jail]`.
 
 ### Candidates
 

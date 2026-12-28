@@ -5,14 +5,15 @@ use std::path::PathBuf;
 
 use bookclerk_config::{Config, PluginRegistryEntry};
 use bookclerk_control_plane::{
-    create_node_local_instance, create_plugin_instance, default_instance_for_key,
-    delete_plugin_instance, ensure_plugin_deployment, import_instance_config_if_absent,
-    list_all_plugin_instances, list_deployments_for_instance, list_node_ids, list_plugin_schemas,
-    load_deployment_for_node, load_instance_config, load_observation, load_plugin_instance,
-    parse_setting_text, replace_instance_config, replace_plugin_deployment, require_plugin_schema,
-    seal_instance_secret, set_secret_ref, set_setting, ConfigActor, DeploymentReplace,
-    InstanceConfigReplace, PluginInstance, PluginInstanceConfigV1, PluginInstanceId, SettingCell,
-    SettingValue,
+    clear_generated_secret, create_node_local_instance, create_plugin_instance,
+    default_instance_for_key, delete_plugin_instance, ensure_plugin_deployment,
+    import_instance_config_if_absent, list_all_plugin_instances, list_deployments_for_instance,
+    list_node_ids, list_plugin_schemas, load_deployment_for_node, load_instance_config,
+    load_observation, load_plugin_instance, parse_setting_text,
+    replace_instance_config_and_secrets, replace_plugin_deployment, require_plugin_schema,
+    set_secret_ref, set_setting, ConfigActor, DeploymentReplace, InstanceConfigReplace,
+    InstanceConfigWrite, InstanceSecretValue, PluginInstance, PluginInstanceConfigV1,
+    PluginInstanceId, SettingCell, SettingValue,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_catalog::{
@@ -398,6 +399,7 @@ pub enum PluginConfigCommand {
         append: bool,
     },
     /// Unset one setting so the schema default applies, or drop a secret.
+    /// A secret the library makes is made anew when the plugin next starts.
     Unset {
         /// Plugin alias, PluginKey, or plugin instance id.
         instance: String,
@@ -2918,7 +2920,8 @@ async fn run_plugin_config(
                 .schema
                 .secret_entries()
                 .map(|spec| {
-                    let set = document.body.secret_refs.iter().any(|r| r.key == spec.key);
+                    let set = spec.generated
+                        || document.body.secret_refs.iter().any(|r| r.key == spec.key);
                     (spec.key.clone(), set)
                 })
                 .collect();
@@ -2949,7 +2952,13 @@ async fn run_plugin_config(
                     println!("{key} = {shown}{origin}");
                 }
                 for (key, set) in &sealed_presence {
-                    println!("{key} = <secret {}>", if *set { "set" } else { "unset" });
+                    let made = pinned.schema.get(key).is_some_and(|spec| spec.generated);
+                    let state = match (made, *set) {
+                        (true, _) => "made by the library",
+                        (false, true) => "set",
+                        (false, false) => "unset",
+                    };
+                    println!("{key} = <secret {state}>");
                 }
                 for key in &effective.missing {
                     println!("{key} = <missing, required>");
@@ -2970,6 +2979,13 @@ async fn run_plugin_config(
             let is_secret = pinned.schema.get(&key).is_some_and(|spec| spec.is_secret());
             let mut pending_secret = None;
             if secret || is_secret {
+                if is_secret {
+                    // Refused before anything is read from stdin.
+                    pinned
+                        .schema
+                        .check_secret_key(&key)
+                        .map_err(|err| anyhow::anyhow!(err))?;
+                }
                 if value.is_some() {
                     anyhow::bail!(
                         "secret values are not accepted on the command line; \
@@ -2998,21 +3014,23 @@ async fn run_plugin_config(
                 }
                 set_setting(&mut body, &key, Some(parsed));
             }
-            // Commit the document first so a conflict or a validation error
-            // leaves the live secret untouched; seal only after it lands.
-            let revision =
-                replace_document(store, &instance, &pinned.schema, document.revision, &body)
-                    .await?;
-            if let Some(plaintext) = pending_secret {
-                seal_instance_secret(store, &instance.id, &instance.plugin_key, &key, &plaintext)
-                    .await
-                    .map_err(|err| {
-                        anyhow::anyhow!(
-                            "document revision {revision} was saved but secret `{key}` was not \
-                             stored ({err}); run the command again"
-                        )
-                    })?;
-            }
+            let secrets: Vec<InstanceSecretValue<'_>> = pending_secret
+                .as_deref()
+                .map(|plaintext| InstanceSecretValue {
+                    name: &key,
+                    plaintext,
+                })
+                .into_iter()
+                .collect();
+            let revision = replace_document(
+                store,
+                &instance,
+                &pinned.schema,
+                document.revision,
+                &body,
+                &secrets,
+            )
+            .await?;
             // A network setting's new value names a destination that waits
             // for consent; say so rather than let the plugin fail later.
             let destination = pinned
@@ -3062,6 +3080,32 @@ async fn run_plugin_config(
             let pinned = require_plugin_schema(store, &instance.plugin_key).await?;
             let document = load_instance_config(store, &instance.id).await?;
             let mut body = document.body.clone();
+            let made = pinned.schema.get(&key).is_some_and(|spec| spec.generated);
+            if made && row.is_none() {
+                clear_generated_secret(
+                    store,
+                    &instance.id,
+                    &instance.plugin_key,
+                    &pinned.schema,
+                    &key,
+                )
+                .await?;
+                return emit(
+                    format,
+                    &json!({
+                        "plugin_instance_id": instance.id.to_string(),
+                        "key": key,
+                        "revision": document.revision,
+                    }),
+                    || {
+                        println!(
+                            "cleared {key} on instance {}; the library makes a new one when \
+                             the plugin next starts",
+                            instance.id
+                        )
+                    },
+                );
+            }
             if let Some(row) = row {
                 let mut rows = current_rows(&pinned.schema, &body, &key)?;
                 if row == 0 || row > rows.len() {
@@ -3076,9 +3120,15 @@ async fn run_plugin_config(
                 set_setting(&mut body, &key, None);
                 body.secret_refs.retain(|r| r.key != key);
             }
-            let revision =
-                replace_document(store, &instance, &pinned.schema, document.revision, &body)
-                    .await?;
+            let revision = replace_document(
+                store,
+                &instance,
+                &pinned.schema,
+                document.revision,
+                &body,
+                &[],
+            )
+            .await?;
             emit(
                 format,
                 &json!({
@@ -3125,22 +3175,28 @@ fn current_rows(
     }
 }
 
-/// Compare-and-swap replace of an instance document; returns the new revision.
+/// Compare-and-swap replace of an instance document, with the secret values
+/// that go in with it; returns the new revision.
 async fn replace_document(
     store: &LibraryStore,
     instance: &PluginInstance,
     schema: &bookclerk_plugin_abi::SettingsSchema,
     expected_revision: i64,
     body: &PluginInstanceConfigV1,
+    secrets: &[InstanceSecretValue<'_>],
 ) -> anyhow::Result<i64> {
-    match replace_instance_config(
+    match replace_instance_config_and_secrets(
         store,
         &cli_actor(),
-        &instance.id,
-        schema,
-        expected_revision,
-        body,
-        &operation_id("instance-config"),
+        &instance.plugin_key,
+        InstanceConfigWrite {
+            instance_id: &instance.id,
+            schema,
+            expected_revision,
+            body,
+            operation_id: &operation_id("instance-config"),
+        },
+        secrets,
     )
     .await?
     {

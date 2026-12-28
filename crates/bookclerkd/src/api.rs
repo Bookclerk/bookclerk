@@ -1999,10 +1999,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             }),
     );
 
-    // CSRF for cookie-authenticated mutating /api/* (after routes registered).
+    // CSRF for cookie-authenticated mutating requests (after routes registered).
     app = app.layer(middleware::from_fn_with_state(
         state,
-        crate::csrf::require_csrf_for_cookie_api,
+        crate::csrf::require_csrf_for_cookies,
     ));
     // A library card is taken out of every request before routing
     // and put back only for the routes that admit it.
@@ -3821,7 +3821,8 @@ pub fn instance_settings_group(
 
     let stored = view.config.as_ref();
     let mut options = Vec::new();
-    for spec in &view.schema {
+    // Nobody sets a secret the library makes, so Settings has no field for it.
+    for spec in view.schema.iter().filter(|spec| !spec.generated) {
         let value = stored
             .and_then(|config| config.settings.get(&spec.key))
             .map(SettingValue::to_json)
@@ -5632,7 +5633,7 @@ impl PreviousConfigFile {
             }
         }
         let outcome = match &self.0 {
-            Some(bytes) => write_config_bytes(path, bytes),
+            Some(bytes) => bookclerk_config::replace_private_file(path, bytes),
             None => std::fs::remove_file(path),
         };
         match outcome {
@@ -5643,39 +5644,6 @@ impl PreviousConfigFile {
             }
         }
     }
-}
-
-/// Atomically replaces `path` with `bytes` through a sibling staging file.
-///
-/// # Errors
-///
-/// Returns when staging, syncing, or the final rename fails.
-fn write_config_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config.toml".to_string());
-    let tmp = dir.join(format!(".{name}.restore-{}", uuid::Uuid::new_v4().simple()));
-    let staged = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-    if let Err(err) = staged {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = bookclerk_config::replace_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// Reloads `config.toml` and republishes daemon runtime without a process restart.
@@ -5913,7 +5881,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
 pub async fn trigger_scan(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<ScanRequest>>,
+    body: Option<Json<Option<ScanRequest>>>,
 ) -> Response {
     let Some(axum::Extension(requester)) = requester else {
         return (
@@ -5927,7 +5895,7 @@ pub async fn trigger_scan(
         )
             .into_response();
     };
-    let body = body.map(|Json(b)| b);
+    let body = body.and_then(|Json(b)| b);
     let account = body.as_ref().and_then(|b| b.account.clone());
     let instance = body.and_then(|b| b.plugin_instance_id);
     match enqueue_scan(state, requester, account, instance, JobTrigger::Api).await {
@@ -6163,12 +6131,12 @@ fn plan_response(kind: &str, admits: Vec<AdmitJob>) -> Response {
 pub async fn trigger_acquire(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<AcquireRequestBody>>,
+    body: Option<Json<Option<AcquireRequestBody>>>,
 ) -> Response {
     let Some(axum::Extension(requester)) = requester else {
         return planner_error_response(None, "acquire requester unknown");
     };
-    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let body = body.and_then(|Json(b)| b).unwrap_or_default();
     let mut titles: Vec<String> = body
         .uuid
         .or(body.asin)
@@ -7233,14 +7201,17 @@ async fn legacy_status(state: State<Arc<AppState>>) -> Result<Json<StatusRespons
     operation_id = "legacy_scan",
     request_body = Option<ScanRequest>,
     responses(
-        (status = 200, description = "The scan jobs were accepted; see `POST /api/library/scan` for the other answers.", body = ScanPlanResponse, example = json!({"ok": true, "message": "scan job scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f accepted", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"]})),
+        (status = 200, description = "The scan jobs were accepted; see `POST /api/library/scan` for what each answer means.", body = ScanPlanResponse, example = json!({"ok": true, "message": "scan job scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f accepted", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"]})),
+        (status = 409, description = "A scan is already pending or running, or no node can run it.", body = PlanConflict, examples(("duplicate" = (summary = "Every planned job is already pending or running", value = json!({"ok": false, "message": "scan already pending or running", "job_id": "scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["scan-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"], "error": "conflict"}))), ("unroutable" = (summary = "No node runs every plugin instance the job requires", value = json!({"ok": false, "message": "no node runs all of the plugin instances this scan job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node", "job_id": "", "error": "unroutable"}))))),
+        (status = 429, description = "The job queue is full.", body = ScanPlanResponse, example = json!({"ok": false, "message": "job queue is full", "job_id": "", "job_ids": [], "error": "queue_full"})),
+        (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
 #[deprecated(note = "legacy root alias; call the `/api/...` route instead")]
 async fn legacy_scan(
     state: State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<ScanRequest>>,
+    body: Option<Json<Option<ScanRequest>>>,
 ) -> Response {
     trigger_scan(state, requester, body).await
 }
@@ -7252,14 +7223,17 @@ async fn legacy_scan(
     operation_id = "legacy_acquire",
     request_body = Option<AcquireRequestBody>,
     responses(
-        (status = 200, description = "The acquire jobs were accepted; see `POST /api/library/acquire` for the other answers.", body = ActionResponse, example = json!({"ok": true, "message": "acquire job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted", "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"})),
+        (status = 200, description = "The acquire jobs were accepted; see `POST /api/library/acquire` for what each answer means.", body = ActionResponse, example = json!({"ok": true, "message": "acquire job acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b accepted", "job_id": "acquire-3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"})),
+        (status = 409, description = "The same acquire is already pending or running, or no node can run it.", body = PlanConflict, examples(("duplicate" = (summary = "Every planned job is already pending or running", value = json!({"ok": false, "message": "acquire already pending or running", "job_id": "acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", "job_ids": ["acquire-7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f"], "error": "conflict"}))), ("unroutable" = (summary = "No node runs every plugin instance the job requires", value = json!({"ok": false, "message": "no node runs all of the plugin instances this acquire job requires (3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b, 8c1d2e3f-4a5b-4c6d-9e7f-0a1b2c3d4e5f); deploy them to a common node", "job_id": "", "error": "unroutable"}))))),
+        (status = 429, description = "The job queue is full.", body = ScanPlanResponse, example = json!({"ok": false, "message": "job queue is full", "job_id": "", "job_ids": [], "error": "queue_full"})),
+        (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
 #[deprecated(note = "legacy root alias; call the `/api/...` route instead")]
 async fn legacy_acquire(
     state: State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
-    body: Option<Json<AcquireRequestBody>>,
+    body: Option<Json<Option<AcquireRequestBody>>>,
 ) -> Response {
     trigger_acquire(state, requester, body).await
 }
@@ -7319,7 +7293,7 @@ async fn trigger_integration_scan(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
     AxumPath(id): AxumPath<String>,
-    body: Option<Json<IntegrationScanRequest>>,
+    body: Option<Json<Option<IntegrationScanRequest>>>,
 ) -> Response {
     if let Err(status) = crate::auth::require_requester_control(
         &state,
@@ -7330,7 +7304,10 @@ async fn trigger_integration_scan(
     {
         return status.into_response();
     }
-    let force = body.and_then(|Json(b)| b.force).unwrap_or(false);
+    let force = body
+        .and_then(|Json(b)| b)
+        .and_then(|b| b.force)
+        .unwrap_or(false);
     {
         let integrations = state.integrations.read().await;
         let Some(integration) = integrations.get(&id) else {
@@ -7815,9 +7792,14 @@ async fn discover_purchase_hints(
     body.preferred_sources = preferred_sources_for_caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let mut response = bookclerk_discover::resolve_purchase_hints(&sources, Some(&library), &body)
-        .await
-        .map_err(internal_err)?;
+    let mut response = bookclerk_discover::resolve_purchase_hints(
+        &sources,
+        Some(&library),
+        &body,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await
+    .map_err(internal_err)?;
     let deadline = tokio::time::Instant::now() + bookclerk_discover::BATCH_DEADLINE;
     check_card_recording(&library, &sources, &body, &mut response, deadline).await;
     if !caller_sees_prices(&state, &headers).await {
@@ -7924,9 +7906,13 @@ async fn discover_purchase_hints_batch(
     }
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let resolved =
-        bookclerk_discover::resolve_purchase_hints_batch(&sources, Some(&library), &queries, 4)
-            .await;
+    let resolved = bookclerk_discover::resolve_purchase_hints_batch(
+        &sources,
+        Some(&library),
+        &queries,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await;
     let mut results = Vec::with_capacity(resolved.len().min(MAX_PURCHASE_HINT_QUERIES));
     for item in resolved {
         results.push(item.map_err(internal_err)?);
@@ -8250,6 +8236,7 @@ async fn discover_catalog_search(
             next_cursor: None,
             sort: String::from("relevance"),
             sort_dir: String::from("desc"),
+            unanswered: Vec::new(),
         }));
     }
     let started = Instant::now();

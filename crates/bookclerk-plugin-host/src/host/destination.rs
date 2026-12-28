@@ -234,7 +234,8 @@ impl DestinationSettings {
 
     /// Applies the drop folder policy supported by this deployment.
     ///
-    /// Bucket cleanup needs a negotiated provider-enforced delete. Without
+    /// Bucket cleanup needs a provider-enforced delete that this instance's
+    /// service was found to keep, not only one its plugin declares. Without
     /// it the source stays in place, including unsuccessful imports and old archives.
     #[must_use]
     pub fn effective_intake(
@@ -663,11 +664,13 @@ pub(crate) async fn spawn_deployed_storage(
     store: Option<&bookclerk_library::LibraryStore>,
     instance_id: Option<&bookclerk_control_plane::PluginInstanceId>,
     buckets: Option<Arc<dyn crate::BucketBackends>>,
+    databases: Option<crate::PluginDatabases>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
     let services = crate::SessionServices {
         webhooks: instance_id.cloned(),
         buckets,
+        databases,
         ..crate::SessionServices::from_outbox(store)
     };
     spawn_deployed_storage_with(plugin, config, prepared, services).await
@@ -706,6 +709,7 @@ pub(crate) async fn spawn_deployed_storage_with(
                 sockets: services.sockets,
                 ai: services.ai,
                 buckets: services.buckets,
+                databases: services.databases,
                 ..crate::SessionServices::default()
             }
         };

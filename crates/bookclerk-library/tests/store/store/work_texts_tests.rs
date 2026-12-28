@@ -1,4 +1,4 @@
-use sea_orm::EntityTrait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::*;
 use crate::test_support::{sqlite, uncapped, Profile};
@@ -119,6 +119,63 @@ async fn long_work_texts_are_stored_in_pieces_under_every_profile() {
             "{name}"
         );
         assert!(pieces(&store).await.is_empty(), "{name}");
+    }
+}
+
+/// The editions `edition_updated` events name a new description of.
+async fn described_events(store: &LibraryStore) -> Vec<String> {
+    uncapped(
+        crate::entities::domain_events::Entity::find()
+            .filter(crate::entities::domain_events::Column::EventType.eq("edition_updated"))
+            .all(store.db()),
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|event| serde_json::from_str::<serde_json::Value>(&event.payload).unwrap())
+    .filter(|payload| payload["fields"] == serde_json::json!(["description"]))
+    .map(|payload| payload["editionId"].as_str().unwrap().to_string())
+    .collect()
+}
+
+#[tokio::test]
+async fn a_new_description_of_a_held_work_is_announced_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = format!("{profile:?}");
+        let (store, work_id) = one_work(profile).await;
+        let describe = |text: Option<&str>, subjects: &str| WorkEnrichment {
+            description: text.map(Into::into),
+            subjects: Some(subjects.into()),
+            ..WorkEnrichment::default()
+        };
+        assert!(described_events(&store).await.is_empty(), "{name}");
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice."), "Desert"))
+            .await
+            .unwrap();
+        let first = described_events(&store).await;
+        assert_eq!(first.len(), 1, "{name}");
+        // Other texts alone, and the same description, say nothing new.
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await, first, "{name}");
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Spice and sand."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await.len(), 2, "{name}");
+        // A work nobody holds is announced to nobody.
+        store
+            .remove_account_holdings("audible", "a1", crate::HoldingSelection::All)
+            .await
+            .unwrap();
+        store
+            .set_work_enrichment(&work_id, &describe(Some("Sand."), "Sand"))
+            .await
+            .unwrap();
+        assert_eq!(described_events(&store).await.len(), 2, "{name}");
     }
 }
 
