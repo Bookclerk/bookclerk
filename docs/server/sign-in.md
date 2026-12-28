@@ -128,10 +128,9 @@ show who has an account. A disabled account is told so only after its right
 password.
 
 A code already used to sign in, to reset a password or to approve a shared
-branch is refused; wait for the app to show the next one. Each host
-remembers used codes in memory, so for as long as a code is valid (about a
-minute) another host of the same library, or this one after a restart, still
-takes it.
+branch is refused; wait for the app to show the next one. The library
+database remembers used codes, so no other host of the same library takes it
+either.
 
 ### Too many failed sign-ins
 
@@ -175,7 +174,15 @@ the password.
   security audit log as `sign_in_locked`, with the account, the step and how
   long it lasts. Lockouts of names nobody has and of integration accounts
   are not.
-- Counts are kept in memory by each host. A restart clears them.
+- **Where counts are kept.** Per-account counts and the devices above are in
+  the library database, so every host of a library, such as its
+  [shared branches](branches.md#shared-branches), adds to the same count, and a
+  restart keeps it. Addresses are stored only as keyed hashes. If the
+  database can't count an attempt, the sign-in is refused. An attempt that a
+  fault kept from being checked is taken back, up to an hour later if the
+  database fails just then and the host keeps running. Per-client counts,
+  and those for confirming a password or a code while signed in, are in each
+  host's memory; a restart clears them.
 
 Set both numbers in `[daemon.auth]`.
 
@@ -738,7 +745,8 @@ A browser sign-in opens in the system browser:
 1. The library answers a path under `/api/portal/sign-in/` that works once,
    within two minutes. The clerk joins it to the library's address and opens
    it. The first visit spends the path and leads on to the library's own
-   page, which names the plugin and has the button to the sign-in.
+   page, which names the plugin, says whose account the sign-in connects, and
+   has the button to it. Only that browser can open the sign-in's pages.
 2. The person signs in on the store's page.
 3. The library shows its own last page. When the sign-in started in the
    desktop app (`app` is `true`), that page has **Back to Bookclerk**, a
@@ -777,7 +785,8 @@ A card can replace a branch instead. `POST /api/config/clerk/start`
 with the address and pinned certificate of the branch link. Only the
 operator may, as only the operator leaves a library (403 otherwise), and
 the library must still answer with the same library id (409
-`origin_mismatch`) and certificate (409 `fingerprint_unconfirmed`). The
+`origin_mismatch`), certificate (409 `fingerprint_unconfirmed`) and
+[library key](branches.md#the-library-key) (409 `library_key_changed`). The
 callback gets the card from the library first, then leaves the branch as
 `POST /api/config/join/leave` does, then seals the card. Both run on their
 own task, so a request cut short still finishes them. The answer's
@@ -1013,8 +1022,10 @@ checks each request again.
 | Address | Page | Who sees it |
 | --- | --- | --- |
 | `account`, `devices` | Your account, Devices and apps | Everyone |
+| `notifications` | Your notifications | Every patron, for their own account |
 | `linked` | Other libraries | Every patron |
 | `patrons`, `rules` | All patrons, What patrons can do | Administrators, Owners, the operator |
+| `channels` | Library notifications | Administrators, Owners, the operator |
 | `signin` | Signing in | Owners and the operator; Administrators for mail to patrons only |
 | `branches` | Branches | Owners, the operator, and patrons who own a branch |
 | `getting`, `files`, `plugins`, `server`, `reports` | Getting books, Files and names, Plugins, Address and safety, Problem reports | The operator, or an elevated Owner |
@@ -1061,6 +1072,12 @@ own address, so the browser never contacts Gravatar or the provider (see
   plugins changed for you in the last 90 days (see
   [Plugins that act for patrons](plugins.md#plugins-that-act-for-patrons)).
 - **Notifications on this device**: system alerts from this browser.
+
+### Settings → Your notifications (patrons)
+
+Where the library sends your notifications, such as your own Discord
+webhook, and what goes to each place. See
+[Notifications](notifications.md#in-the-web-app).
 
 ### Settings → Other libraries (patrons)
 
@@ -1115,6 +1132,12 @@ controls](../guide/sharing.md#limit-what-a-patron-may-do), [Administrator
 switches](../guide/sharing.md#limit-what-an-administrator-may-do) (Owners
 only), what patrons see of each other (**Between patrons**), what members
 see, and collections.
+
+### Settings → Library notifications
+
+Channels, what goes to each, what patrons may have sent to addresses of
+their own, and the newest sends. See
+[Notifications](notifications.md#in-the-web-app).
 
 ### Settings → Signing in
 

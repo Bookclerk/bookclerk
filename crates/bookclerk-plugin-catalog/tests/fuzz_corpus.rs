@@ -121,15 +121,15 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "offers_id_climbs.json",
-            swapped("\"bekko-a8m\": {", "\"../bekko\": {"),
+            swapped("\"bookclerk-a8m-1\": {", "\"../bekko\": {"),
         ),
         (
             "offers_id_hidden.json",
-            swapped("\"bekko-a8m\": {", "\".incoming-bekko-a8m\": {"),
+            swapped("\"bookclerk-a8m-1\": {", "\".incoming-bekko-a8m\": {"),
         ),
         (
             "offers_default_missing.json",
-            swapped("\"default\": \"bekko-a8m\"", "\"default\": \"other\""),
+            swapped("\"default\": \"bookclerk-a8m-1\"", "\"default\": \"other\""),
         ),
         (
             "offers_unknown_field.json",
@@ -138,7 +138,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "offers_digest_short.json",
             swapped(
-                "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
+                "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1",
                 "4fe507f8",
             ),
         ),

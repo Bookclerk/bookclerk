@@ -4260,6 +4260,7 @@ def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     items = s.init_struct_list(1, len(v["records"]), 0, 2)
     for item, elem in zip(items, v["records"], strict=True):
         _priced_record_codec.write(item, elem, caps)
+    s.set_bool(1, v["incomplete"])
 
 
 def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -4267,6 +4268,7 @@ def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
         "found": s.get_bool(0),
         "hint": _purchase_hint_codec.read(s.get_struct(0, 3, 7), caps),
         "records": [_priced_record_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "incomplete": s.get_bool(1),
     }
 
 
@@ -6380,6 +6382,8 @@ _notify_send_params_codec = _Codec(0, 2, _write_notify_send_params, _read_notify
 def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("providerId") is not None:
         s.set_text(0, v["providerId"])
+    if v.get("place") is not None:
+        s.set_text(1, v["place"])
 
 
 def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
@@ -6388,18 +6392,21 @@ def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
     provider_id = s.get_text(0)
     if not (provider_id == ""):
         out["providerId"] = provider_id
+    place = s.get_text(1)
+    if not (place == ""):
+        out["place"] = place
     return out
 
 
-_notify_sent_codec = _Codec(0, 1, _write_notify_sent, _read_notify_sent)
-"""Wire codec for ``NotifySent`` (0 data words, 1 pointers)."""
+_notify_sent_codec = _Codec(0, 2, _write_notify_sent, _read_notify_sent)
+"""Wire codec for ``NotifySent`` (0 data words, 2 pointers)."""
 
 
 def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _notify_sent_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+        _notify_sent_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -6410,7 +6417,7 @@ def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_notify_send_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 0, 1), caps)}
+        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 0, 2), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown NotifySendReply union member: {disc}")

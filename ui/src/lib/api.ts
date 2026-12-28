@@ -3747,6 +3747,11 @@ export interface ConfigNodeView {
    * reports a public address) or `local_branch` (a branch with none).
    */
   relationship: BranchRelationship;
+  /**
+   * True for a branch that joined before its owner became an Owner or Administrator:
+   * it runs only their own work until `confirmBranch`.
+   */
+  needs_confirmation: boolean;
   /** User who administers this node, when one is assigned. */
   owner: { user_id: number; display_name: string | null; role: string } | null;
 }
@@ -3990,6 +3995,8 @@ export interface LibraryLinkView {
   node_id: string;
   /** True when the link pins the owner's self-signed certificate. */
   pinned: boolean;
+  /** The library's own identity key this host accepts answers from. */
+  library_key?: string | null;
   /** `active`, `revoked` (by the owner), or `left` (by this host). */
   state: string;
   /** RFC 3339 time of the latest enrollment (a re-enrollment resets it). */
@@ -5833,11 +5840,12 @@ export interface PurchaseHintsResponse {
    */
   member_stores?: string[];
   /**
-   * True when the server's batch deadline cut the lookup short: the hints are
-   * links without prices, so the answer is not cached and should be asked
-   * for again later.
+   * True while some store has not answered: the hints are good to show, but
+   * a cheaper one may be missing. Asking again asks only those stores.
    */
   incomplete?: boolean;
+  /** The ids of those stores. Absent when every store answered. */
+  unanswered?: string[];
 }
 
 /**
@@ -6401,6 +6409,11 @@ export interface CatalogSearchPage {
   next_cursor?: string | null;
   sort: string;
   sort_dir?: string;
+  /**
+   * The ids of the stores that did not answer, so the page may lack their
+   * books. Absent when every store did.
+   */
+  unanswered?: string[];
 }
 
 /** Stored state of the caller's Discover shelves (`GET /api/discover/status`). */

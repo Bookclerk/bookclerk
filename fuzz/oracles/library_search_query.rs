@@ -4,22 +4,44 @@
 //! The whole input is the text a person typed. Whatever it is, reading it
 //! stays within its limits and searching for it succeeds. For the plain part
 //! of the language (lowercase words and `-word`), a naive reader of the
-//! fixture's titles says which works must be found and which must not.
+//! fixture says which works must be found, in their names and in their
+//! descriptions, and which must not.
 
 use std::sync::OnceLock;
 
 use bookclerk_library::WorkSearchDoc;
-use bookclerk_search::{SearchText, WorkSearchIndex, MAX_ALTERNATIVES, MAX_QUERY_WORDS};
+use bookclerk_search::{blend, SearchText, WorkSearchIndex, MAX_ALTERNATIVES, MAX_QUERY_WORDS};
 
-/// Titles and authors of the fixture, in lowercase words without
-/// punctuation, so splitting on spaces is all the reference has to do.
-const WORKS: [(&str, &str); 6] = [
-    ("dune", "frank herbert"),
-    ("dune messiah", "frank herbert"),
-    ("small gods", "terry pratchett"),
-    ("the small town mystery", "ann small"),
-    ("foundation and empire", "isaac asimov"),
-    ("it", "stephen king"),
+/// Titles, authors and descriptions of the fixture, in lowercase words
+/// without punctuation, so splitting on spaces is all the reference has to
+/// do.
+const WORKS: [(&str, &str, &str); 6] = [
+    (
+        "dune",
+        "frank herbert",
+        "a young heir on a desert planet of worms",
+    ),
+    ("dune messiah", "frank herbert", ""),
+    (
+        "small gods",
+        "terry pratchett",
+        "a god turned tortoise finds the one man who believes",
+    ),
+    (
+        "the small town mystery",
+        "ann small",
+        "murder in a town by the sea",
+    ),
+    (
+        "foundation and empire",
+        "isaac asimov",
+        "an empire falls among the stars",
+    ),
+    (
+        "it",
+        "stephen king",
+        "seven children in a town face a clown",
+    ),
 ];
 
 /// Longest word the search keeps, in characters.
@@ -41,10 +63,11 @@ fn index() -> &'static WorkSearchIndex {
         let index = WorkSearchIndex::open(dir.path()).expect("fixture index");
         let works: Vec<WorkSearchDoc> = WORKS
             .iter()
-            .map(|(title, author)| WorkSearchDoc {
+            .map(|(title, author, description)| WorkSearchDoc {
                 work_id: (*title).to_string(),
                 title: (*title).to_string(),
                 authors: vec![(*author).to_string()],
+                description: Some((*description).to_string()),
                 ..WorkSearchDoc::default()
             })
             .collect();
@@ -109,6 +132,15 @@ pub fn check(input: &[u8]) {
             "{work:?}"
         );
     }
+    for work in &found.in_text {
+        assert!(work.score > 0.0 && work.score < 1.0, "{work:?}");
+    }
+    assert!(found.in_text.is_empty() || read.meaning.is_some());
+    let listed = blend(&found, &[]);
+    for work in &listed {
+        assert!((0.0..1.5).contains(&work.score), "{work:?}");
+    }
+    let lists = |id: &str| listed.iter().any(|work| work.work_id == id);
     let holds = |id: &str| found.matches.iter().any(|work| work.work_id == id);
 
     if !is_plain(text) {
@@ -129,12 +161,21 @@ pub fn check(input: &[u8]) {
         .filter(|word| !COMMON.contains(word))
         .collect();
     let needed = if needed.is_empty() { &asked } else { &needed };
-    for (title, author) in WORKS {
+    for (title, author, description) in WORKS {
         let held: Vec<&str> = title.split(' ').chain(author.split(' ')).collect();
+        let says = |word: &&str| held.contains(word) || description.split(' ').any(|w| w == *word);
+        if needed.iter().any(says) {
+            assert!(
+                found.in_text.iter().any(|work| work.work_id == title),
+                "{text:?} is partly in the text of {title:?}"
+            );
+        }
         if left_out.iter().any(|word| held.contains(&&word[1..])) {
             assert!(!holds(title), "{text:?} leaves out {title:?}");
+            assert!(!lists(title), "{text:?} leaves out {title:?}");
         } else if left_out.is_empty() && needed.iter().all(|word| held.contains(word)) {
             assert!(holds(title), "{text:?} names {title:?}");
+            assert!(lists(title), "{text:?} names {title:?}");
             assert!(found.every_word);
         }
     }

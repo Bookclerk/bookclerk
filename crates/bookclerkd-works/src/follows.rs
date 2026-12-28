@@ -195,7 +195,7 @@ struct Visible {
 /// # Errors
 ///
 /// The page's error answer when the library cannot be read.
-async fn admitted(
+pub(crate) async fn admitted(
     state: &AppState,
     library: &LibraryStore,
     work_ids: &[String],
@@ -1020,7 +1020,7 @@ async fn check_followed(
 /// [layout](bookclerk_plugin_abi::notifications::is_layout_char) characters become
 /// spaces, since catalog text may carry them and the message rules refuse
 /// them.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() || bookclerk_plugin_abi::notifications::is_layout_char(c) {
@@ -1035,7 +1035,7 @@ fn one_line(text: &str) -> String {
 /// `text` cut to at most `max` UTF-8 bytes at a character boundary, ending
 /// in an ellipsis when cut, so a long catalog title still fits the message
 /// rules rather than losing the notification.
-fn clipped(mut text: String, max: usize) -> String {
+pub(crate) fn clipped(mut text: String, max: usize) -> String {
     const MORE: &str = "…";
     if text.len() <= max {
         return text;
@@ -1050,7 +1050,7 @@ fn clipped(mut text: String, max: usize) -> String {
 }
 
 /// A notification byte limit as a length.
-fn notification_cap(limit: u32) -> usize {
+pub(crate) fn notification_cap(limit: u32) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 

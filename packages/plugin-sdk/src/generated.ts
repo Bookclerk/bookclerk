@@ -2182,7 +2182,8 @@ export interface ContentSource {
    * Purchase links / price hints for several titles in one call, so a guest
    * whose backend prices many products per request makes one request for a
    * page of cards. A guest that cannot batch answers each query as
-   * `purchaseHint` would.
+   * `purchaseHint` would, and marks the ones it had no time for
+   * `incomplete`.
    *
    * @param params - The titles to price, in order.
    * @returns {@link PurchaseHintsReply}
@@ -4421,6 +4422,14 @@ export interface PurchaseHintResult {
    * the answer.
    */
   records: PricedRecord[];
+  /**
+   * True when the guest did not finish looking this title up: it ran out of
+   * time before starting, or the store did not answer. Not the same as
+   * `found = false`, which says the store does not sell the title. The host
+   * shows what is here and asks again later. A batch answers the titles it
+   * did not reach with `incomplete` alone set.
+   */
+  incomplete: boolean;
 }
 
 /** One priced listing returned by a title search. */
@@ -5795,6 +5804,14 @@ export interface NotifySent {
    * Omitted when absent (wire zero value).
    */
   providerId?: string;
+  /**
+   * Where the message landed, as `service:kind:id`
+   * (`discord:channel:1234`), when the service says. The library keeps it so
+   * another plugin that posts there can tell what is already there. Never a
+   * secret, and never the address the message was sent through.
+   * Omitted when absent (wire zero value).
+   */
+  place?: string;
 }
 
 /** Result union of `Notifier.send`. */

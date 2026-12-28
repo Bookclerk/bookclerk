@@ -196,6 +196,67 @@ const DRAIN_BATCH: u32 = 64;
 /// delivery workers lease theirs.
 const DRAIN_LEASE_SECS: u64 = 60;
 
+/// A claimed delivery together with the other deliveries of the same
+/// library-wide consumer that are ready now, up to [`DRAIN_BATCH`] in all.
+///
+/// # Arguments
+///
+/// * `library` - Open library store.
+/// * `node_id` - This node's catalog id, for claiming more deliveries.
+/// * `consumer_id` - The consumer's catalog id.
+/// * `event` - The claimed delivery's event.
+/// * `delivery` - The claimed delivery.
+pub(crate) async fn claim_ready(
+    library: &LibraryStore,
+    node_id: &str,
+    consumer_id: &str,
+    event: DomainEventRecord,
+    delivery: EventDeliveryRecord,
+) -> Vec<(DomainEventRecord, EventDeliveryRecord)> {
+    let mut batch = vec![(event, delivery)];
+    let owner = format!("{consumer_id}-{}", uuid::Uuid::new_v4());
+    let consumer = [consumer_id.to_string()];
+    while batch.len() < usize::try_from(DRAIN_BATCH).unwrap_or(usize::MAX) {
+        let claimed = library
+            .lease_next_event_delivery(
+                &owner,
+                DRAIN_LEASE_SECS,
+                &uuid::Uuid::new_v4().to_string(),
+                &consumer,
+                DRAIN_BATCH,
+                node_id,
+            )
+            .await;
+        let delivery = match claimed {
+            Ok(Some(delivery)) => {
+                crate::event_worker::note_batched_delivery(&delivery);
+                delivery
+            }
+            Ok(None) => break,
+            Err(err) => {
+                debug!(consumer_id, error = %err, "a host consumer stopped claiming more deliveries");
+                break;
+            }
+        };
+        match library.get_domain_event(&delivery.event_id).await {
+            Ok(Some(event)) => batch.push((event, delivery)),
+            Ok(None) => {
+                let _ = library
+                    .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
+                    .await;
+            }
+            Err(err) => {
+                // Let the lease lapse; the delivery comes back.
+                crate::event_worker::delivery_span(&delivery).in_scope(|| {
+                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
+                });
+                break;
+            }
+        }
+    }
+    batch
+}
+
 /// Handles a claimed delivery for the page index consumer, together with
 /// the consumer's other deliveries that are ready now (up to
 /// `DRAIN_BATCH`): refreshes every work they touched once, then acks
@@ -221,47 +282,7 @@ pub async fn run_library_index_deliveries(
     event: DomainEventRecord,
     delivery: EventDeliveryRecord,
 ) {
-    let mut batch = vec![(event, delivery)];
-    let owner = format!("library-index-{}", uuid::Uuid::new_v4());
-    let consumer = [LIBRARY_INDEX_CONSUMER_ID.to_string()];
-    while batch.len() < usize::try_from(DRAIN_BATCH).unwrap_or(usize::MAX) {
-        let claimed = library
-            .lease_next_event_delivery(
-                &owner,
-                DRAIN_LEASE_SECS,
-                &uuid::Uuid::new_v4().to_string(),
-                &consumer,
-                DRAIN_BATCH,
-                node_id,
-            )
-            .await;
-        let delivery = match claimed {
-            Ok(Some(delivery)) => {
-                crate::event_worker::note_batched_delivery(&delivery);
-                delivery
-            }
-            Ok(None) => break,
-            Err(err) => {
-                debug!(error = %err, "library index consumer stopped claiming more deliveries");
-                break;
-            }
-        };
-        match library.get_domain_event(&delivery.event_id).await {
-            Ok(Some(event)) => batch.push((event, delivery)),
-            Ok(None) => {
-                let _ = library
-                    .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
-                    .await;
-            }
-            Err(err) => {
-                // Let the lease lapse; the delivery comes back.
-                crate::event_worker::delivery_span(&delivery).in_scope(|| {
-                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
-                });
-                break;
-            }
-        }
-    }
+    let batch = claim_ready(library, node_id, LIBRARY_INDEX_CONSUMER_ID, event, delivery).await;
     handle_library_index_batch(library, &batch).await;
 }
 

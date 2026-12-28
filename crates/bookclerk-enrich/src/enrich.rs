@@ -1177,6 +1177,64 @@ mod tests {
         );
     }
 
+    /// A book a patron uploaded is held by the patron, not by a store
+    /// account; the match considers it like any other held edition.
+    #[tokio::test]
+    async fn an_uploaded_book_is_matched() {
+        use bookclerk_resolve as resolve;
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let owner = store
+            .create_user(bookclerk_library::UserRole::Owner, Some("Olu"), None)
+            .await
+            .unwrap();
+        // An ASIN-shaped title is scored without a catalog search.
+        let draft = resolve::ListingDraft {
+            plugin_key: "core.import".into(),
+            marketplace: None,
+            product_id: "0123456789abcdef0123456789abcdef".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: None,
+            abridgement: Some(resolve::Abridgement::Unknown),
+            title: "B00TEST001".into(),
+            subtitle: None,
+            published_at: None,
+            duration_minutes: Some(320),
+            categories: None,
+            identifiers: Vec::new(),
+            credits: Vec::new(),
+            series: Vec::new(),
+            parent_product_id: None,
+            store_ids: Vec::new(),
+        };
+        let plan = store
+            .record_listing(
+                &resolve::Listing::from_draft(&draft).unwrap(),
+                &resolve::HoldingDraft {
+                    holder: resolve::Holder::Patron(owner.id),
+                    entitlement: resolve::Entitlement::Own,
+                    access: Some(resolve::HoldingAccess::Available),
+                    purchased_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(page.candidates.len(), 1);
+        assert_eq!(page.candidates[0].duration_minutes, Some(320));
+        let providers = ByAsin(vec![("B00TEST001".into(), full_record())]);
+        let matched = enrich_editions_from_audible(&store, &providers, 90)
+            .await
+            .unwrap();
+        assert_eq!(matched, 1);
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(page.candidates[0].edition_id, plan.listing.edition_id);
+        assert_eq!(page.candidates[0].asin.as_deref(), Some("B00TEST001"));
+    }
+
     #[test]
     fn release_dates_parse_both_shapes() {
         assert!(parse_release_date("2019-12-03T00:00:00.000Z").is_some());

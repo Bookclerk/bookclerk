@@ -111,6 +111,8 @@ pub struct ExternalIntegration {
     /// Model tasks the manifest declares under `[ai].serves`; models of
     /// any other task are dropped from the plugin's listing.
     ai_serves: Vec<bookclerk_plugin_sdk::AiTask>,
+    /// Keys of the `[[notifier.address_fields]]` that are not secrets.
+    plain_address_fields: Vec<String>,
     /// The `[observability]` table cut to the granted signals, for an
     /// observability destination; `None` otherwise.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
@@ -304,6 +306,14 @@ impl ExternalIntegration {
             user_poll: crate::user_poll::PollGeneration::default(),
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
+            plain_address_fields: plugin
+                .manifest
+                .notifier
+                .iter()
+                .flat_map(|notifier| &notifier.address_fields)
+                .filter(|field| !field.secret)
+                .map(|field| field.key.clone())
+                .collect(),
             observability,
             lookup: None,
         }
@@ -1088,6 +1098,10 @@ impl Integration for ExternalIntegration {
 
     fn supports_notifier(&self) -> bool {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
+    }
+
+    fn plain_address_fields(&self) -> Vec<String> {
+        self.plain_address_fields.clone()
     }
 
     fn observability_destination(

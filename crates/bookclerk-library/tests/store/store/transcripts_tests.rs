@@ -506,6 +506,243 @@ async fn a_full_transcript_is_wanted_until_one_is_stored_on(store: LibraryStore,
 }
 
 #[tokio::test]
+async fn a_transcript_wants_vectors_until_its_write_has_them() {
+    for profile in Profile::ALL {
+        a_transcript_wants_vectors_until_its_write_has_them_on(
+            memory(profile).await.into_store(),
+            &format!("{profile:?}"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_transcript_wants_vectors_until_its_write_has_them() {
+    a_transcript_wants_vectors_until_its_write_has_them_on(
+        postgres_test_store().await,
+        "PostgreSQL",
+    )
+    .await;
+}
+
+/// The editions on `local` whose transcript has no vectors in `space`.
+async fn unembedded(store: &LibraryStore, space: &crate::VectorSpace) -> Vec<String> {
+    store
+        .transcripts_without_vectors(&["local".to_string()], space, None, 100)
+        .await
+        .unwrap()
+}
+
+/// Stores the book vector and one window vector of `edition`'s
+/// transcript in `space`, stamped with the transcript's write.
+async fn embed(store: &LibraryStore, space: &crate::VectorSpace, edition: &str) -> String {
+    let write_id = store.edition_transcript(edition).await.unwrap()[0]
+        .write_id
+        .clone();
+    let section = crate::section_target(edition, &write_id, 0);
+    let vector = 1.0_f32.to_le_bytes();
+    for (kind, target_id) in [
+        (crate::VECTOR_KIND_SECTION, section.as_str()),
+        (crate::VECTOR_KIND_TRANSCRIPT, edition),
+    ] {
+        store
+            .put_vectors(
+                kind,
+                space,
+                1,
+                &[crate::NewVector {
+                    target_id,
+                    vector: &vector,
+                    text_hash: &write_id,
+                }],
+            )
+            .await
+            .unwrap();
+    }
+    write_id
+}
+
+async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibraryStore, on: &str) {
+    let space = crate::VectorSpace {
+        model: "@embedder/bekko".into(),
+        revision: "r1".into(),
+        packs: "en".into(),
+    };
+    let next = crate::VectorSpace {
+        revision: "r2".into(),
+        ..space.clone()
+    };
+    let mut editions = Vec::new();
+    for title in ["Emma", "Persuasion", "Sanditon", "Lady Susan"] {
+        let edition = edition(&store, title).await;
+        let key = format!("{title}.m4b");
+        let written_at = probed_file(&store, &edition, &key).await;
+        editions.push((edition, key, written_at));
+    }
+    editions.sort();
+    let [(emma, emma_key, emma_at), (persuasion, persuasion_key, persuasion_at), (silent, silent_key, silent_at), (unreadable, unreadable_key, unreadable_at)] =
+        editions.as_slice()
+    else {
+        panic!("four editions");
+    };
+    // Nothing is wanted of an edition with no transcript, one in which
+    // nothing was said, or one that could not be decoded.
+    assert!(unembedded(&store, &space).await.is_empty(), "{on}");
+    let mut nothing_said = heard(silent_key, silent_at, 0);
+    nothing_said.words = 0;
+    nothing_said.transcript_key = String::new();
+    assert!(store
+        .store_copy_transcript(&of(silent, Mode::Sample, &[nothing_said]))
+        .await
+        .unwrap());
+    let mut undecoded = of(unreadable, Mode::Sample, &[]);
+    let rows = [NewFileTranscript {
+        words: 0,
+        covered_ms: 0,
+        transcript_key: String::new(),
+        ..heard(unreadable_key, unreadable_at, 0)
+    }];
+    undecoded.readable = false;
+    undecoded.files = &rows;
+    assert!(
+        store.store_copy_transcript(&undecoded).await.unwrap(),
+        "{on}"
+    );
+    assert!(unembedded(&store, &space).await.is_empty(), "{on}");
+
+    for (edition, key, written_at) in [
+        (emma, emma_key, emma_at),
+        (persuasion, persuasion_key, persuasion_at),
+    ] {
+        assert!(store
+            .store_copy_transcript(&of(edition, Mode::Sample, &[heard(key, written_at, 0)]))
+            .await
+            .unwrap());
+    }
+    assert_eq!(
+        unembedded(&store, &space).await,
+        vec![emma.clone(), persuasion.clone()],
+        "{on}"
+    );
+    // The list is read in pages, and only for destinations the caller
+    // can read.
+    assert_eq!(
+        store
+            .transcripts_without_vectors(&["local".to_string()], &space, Some(emma), 1)
+            .await
+            .unwrap(),
+        vec![persuasion.clone()],
+        "{on}"
+    );
+    assert!(
+        store
+            .transcripts_without_vectors(&["other".to_string()], &space, None, 100)
+            .await
+            .unwrap()
+            .is_empty(),
+        "{on}"
+    );
+    assert!(
+        store
+            .transcripts_without_vectors(&[], &space, None, 100)
+            .await
+            .unwrap()
+            .is_empty(),
+        "{on}"
+    );
+
+    // Vectors of the transcript's write settle it, in their space only.
+    let first_write = embed(&store, &space, emma).await;
+    assert_eq!(
+        unembedded(&store, &space).await,
+        vec![persuasion.clone()],
+        "{on}"
+    );
+    assert_eq!(
+        unembedded(&store, &next).await,
+        vec![emma.clone(), persuasion.clone()],
+        "{on}"
+    );
+    assert_eq!(
+        store.prune_orphan_transcript_vectors().await.unwrap(),
+        0,
+        "{on}"
+    );
+
+    // A transcript made again wants vectors again, and the earlier
+    // write's vectors go; another kind's vector with the same stamp
+    // stays.
+    store
+        .put_vectors(
+            crate::VECTOR_KIND_TEXT,
+            &space,
+            1,
+            &[crate::NewVector {
+                target_id: "text",
+                vector: &1.0_f32.to_le_bytes(),
+                text_hash: &first_write,
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .store_copy_transcript(&of(emma, Mode::Full, &[heard(emma_key, emma_at, 0)]))
+        .await
+        .unwrap());
+    assert_eq!(
+        unembedded(&store, &space).await,
+        vec![emma.clone(), persuasion.clone()],
+        "{on}"
+    );
+    assert_eq!(
+        store.prune_orphan_transcript_vectors().await.unwrap(),
+        2,
+        "{on}"
+    );
+    let second_write = embed(&store, &space, emma).await;
+    assert_ne!(first_write, second_write, "{on}");
+    assert_eq!(
+        store.prune_orphan_transcript_vectors().await.unwrap(),
+        0,
+        "{on}"
+    );
+    let section = crate::section_target(emma, &second_write, 0);
+    assert_eq!(section, format!("{emma}:{second_write}:0"), "{on}");
+    let kept = store
+        .vector_text_hashes(crate::VECTOR_KIND_SECTION, &space, &[section])
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.values().collect::<Vec<_>>(),
+        vec![&second_write],
+        "{on}"
+    );
+    assert_eq!(
+        store
+            .vector_text_hashes(crate::VECTOR_KIND_TEXT, &space, &["text".to_string()])
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "{on}"
+    );
+
+    // A forgotten transcript leaves vectors of no transcript.
+    store.forget_copy_transcript(emma).await.unwrap();
+    assert_eq!(
+        unembedded(&store, &space).await,
+        vec![persuasion.clone()],
+        "{on}"
+    );
+    assert_eq!(
+        store.prune_orphan_transcript_vectors().await.unwrap(),
+        2,
+        "{on}"
+    );
+}
+
+#[tokio::test]
 async fn the_names_a_reading_says_are_read_in_order() {
     for profile in Profile::ALL {
         let store = memory(profile).await.into_store();

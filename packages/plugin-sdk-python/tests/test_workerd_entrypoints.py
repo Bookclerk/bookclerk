@@ -455,7 +455,8 @@ class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
         store = Store.__new__(Store)
         with mock.patch.object(workerd_module, "PURCHASE_HINTS_BUDGET_SECONDS", 0.0):
             out = await store.purchaseHints({"queries": [{"title": "late"}]})
-        self.assertEqual(out, [None])
+        # Not looked up is not the same as not sold (``None``).
+        self.assertEqual(out, [{"hint": None, "records": [], "incomplete": True}])
 
     async def test_a_few_lookups_overlap_and_a_failure_fails_the_batch(self) -> None:
         running = 0
@@ -1299,14 +1300,17 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
 
         class Chat(NotifierEntrypoint):
             async def send(self, params: dict) -> dict:
-                return {"providerId": params["destination"]["destinationId"]}
+                return {
+                    "providerId": params["destination"]["destinationId"],
+                    "place": "chat:room:1",
+                }
 
         sent = await Chat().bookclerkInvoke(
             {},
             "send",
             {"message": {"title": "Hi"}, "destination": {"kind": "channel", "destinationId": "d1"}},
         )
-        self.assertEqual(sent, {"providerId": "d1"})
+        self.assertEqual(sent, {"providerId": "d1", "place": "chat:room:1"})
 
     async def test_events_binding_returns_the_abi_reply_unions(self) -> None:
         """``env.EVENTS`` sends the ABI request dicts and maps settled replies onto the unions."""

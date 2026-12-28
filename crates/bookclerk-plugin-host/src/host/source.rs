@@ -2371,6 +2371,15 @@ impl ContentSource for ExternalSource {
                 .scan_state(&account_id)
                 .await
                 .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let whole = scope
+                .account_needs_full_scan(&account_id)
+                .await
+                .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+            let state = if whole {
+                state.map(bookclerk_library::ScanState::for_full_pass)
+            } else {
+                state
+            };
             let start = bookclerk_library::plan_pass(state.as_ref(), chrono::Utc::now());
             tracing::debug!(
                 plugin = %self.id(),
@@ -2640,20 +2649,31 @@ impl ContentSource for ExternalSource {
     ) -> bookclerk_source::Result<Vec<CatalogHit>> {
         let params = SearchCatalogParams::from(opts);
         match self
-            .cs_lookup(move |src| async move { src.search_catalog(params).await })
+            .session
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Titles,
+                move |src| async move { src.search_catalog(params).await },
+            )
             .await
         {
             Ok(hits) => Ok(hits
                 .into_iter()
                 .filter_map(|hit| self.admitted_hit(hit))
                 .collect()),
+            // A store with no catalog search has nothing to list.
+            Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => Ok(Vec::new()),
+            // Any other failure stays an error: the search page names the
+            // store that did not answer rather than showing it as empty.
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                Err(bookclerk_source::SourceError::RateLimited(retry_after))
+            }
             Err(err) => {
                 tracing::warn!(
                     plugin = %self.id(),
                     error = %err,
-                    "external search_catalog soft-failed"
+                    "external search_catalog failed"
                 );
-                Ok(Vec::new())
+                Err(bookclerk_source::SourceError::api(err.to_string()))
             }
         }
     }
@@ -2795,6 +2815,13 @@ impl ContentSource for ExternalSource {
         if sent.is_empty() {
             return Ok(out);
         }
+        // Until the guest answers it, a title it was sent is not looked up
+        // yet, which is not the same as not sold here.
+        for at in &sent {
+            if let Some(slot) = out.get_mut(*at) {
+                *slot = PricedAnswer::untried();
+            }
+        }
         let params = bookclerk_plugin_sdk::PurchaseHintsParams {
             queries: sent
                 .iter()
@@ -2811,7 +2838,7 @@ impl ContentSource for ExternalSource {
             .await
         {
             Ok(results) => {
-                // A guest that answered short left the rest unpriced.
+                // A guest that answered short left the rest not looked up.
                 for (at, mut result) in sent.into_iter().zip(results) {
                     for priced in &mut result.records {
                         self.keep_declared_ids(&mut priced.record.identifiers);
@@ -2831,6 +2858,11 @@ impl ContentSource for ExternalSource {
                     error = %err,
                     "external purchase_hints soft-failed"
                 );
+                // A storefront that prices nothing has answered: asking it
+                // again would never say more.
+                if matches!(&err, crate::PluginError::Abi { code, .. } if code == "unsupported") {
+                    return Ok(vec![PricedAnswer::default(); wanted]);
+                }
                 Ok(out)
             }
         }
@@ -3007,7 +3039,12 @@ impl PassLedger<'_> {
             .await
             .map_err(pass_error)?;
         self.scope
-            .mark_holdings_seen(&self.account_id, &self.pass_id, &listed)
+            .mark_holdings_seen(
+                &self.account_id,
+                &self.pass_id,
+                &listed,
+                bookclerk_library::ScanReporter::Library,
+            )
             .await
             .map_err(pass_error)?;
         Ok(stored)

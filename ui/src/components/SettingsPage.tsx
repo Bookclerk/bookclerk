@@ -17,7 +17,9 @@ import { DevicesPage } from "@/components/settings/DevicesPage";
 import { FocusedRowContext, type FocusedRow } from "@/components/settings/focusedRow";
 import { FilesPage } from "@/components/settings/FilesPage";
 import { GettingPage } from "@/components/settings/GettingPage";
+import { LibraryNotificationsPage } from "@/components/settings/LibraryNotificationsPage";
 import { OtherLibrariesPage } from "@/components/settings/OtherLibrariesPage";
+import { PatronNotificationsPage } from "@/components/settings/PatronNotificationsPage";
 import { PatronPage } from "@/components/settings/PatronPage";
 import { PatronsPage } from "@/components/settings/PatronsPage";
 import { PluginPage } from "@/components/settings/PluginPage";
@@ -288,6 +290,8 @@ export function SettingsPage({
             onRevokeOthers={() => void onRevokeOtherSessions()}
           />
         );
+      case "notifications":
+        return <PatronNotificationsPage key={session?.user?.id} />;
       case "linked":
         return <OtherLibrariesPage access={access} onSessionExpired={onSessionExpired} />;
       case "patrons":
@@ -324,6 +328,8 @@ export function SettingsPage({
         return <SignInPage access={access} />;
       case "files":
         return <FilesPage server={server} />;
+      case "channels":
+        return <LibraryNotificationsPage />;
       case "branches":
         return (
           <BranchesPage

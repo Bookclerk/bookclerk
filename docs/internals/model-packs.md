@@ -6,6 +6,12 @@ was checked against the published models. The decision behind it is in
 [Models run in plugins](../adr/ai-models.md) and
 [The embedder in Rust](../adr/rust-embedder.md).
 
+The model shipped is `bookclerk-a8m-1`, trained by the project from
+bekko-a8m ([Bookclerk's own embedding model](../adr/own-embedding-model.md)).
+It has bekko-a8m's shape, tokenizer and token rows, so the layout, the
+runtime and the measurements of bekko-a8m on this page hold for it except
+where a number for it is given.
+
 > [!NOTE]
 > The `embedder` plugin ships with Bookclerk and is on by default, and
 > the packs are built and published, but the host does not download them
@@ -62,6 +68,11 @@ channel). That takes a quarter of the memory and about 60% of the time.
 - `full_precision` in `scripts/model-packs/models.json` names the products
   left in floats. bekko-a8m has one, the last product of layer 3: with it
   rounded, the similarity to the published model's vectors fell to 0.974.
+  bookclerk-a8m-1 has three (the last product of layers 0, 1 and 3): its
+  trained layers lose more to rounding, and with only one in floats the
+  least similarity to its 32-bit vectors was under the 0.99 the check
+  asks. They add 2.6 MB to the download and about a tenth to the time
+  (20 descriptions in 218 ms against 198 ms on one core).
 
 ## A model directory
 
@@ -69,7 +80,7 @@ Models live in the plugin's data directory, one directory per model id:
 
 ```text
 models/
-  bekko-a8m/
+  bookclerk-a8m-1/
     model.json         the model description
     core.onnx          the cut graph
     tokenizer.spm.fb   the SentencePiece Lite model, whole vocabulary
@@ -193,12 +204,19 @@ plugin's to six decimal places of cosine similarity.
 ## How packs are built
 
 `scripts/model_packs.py` builds a pack from a published model. Everything
-it reads is pinned in `scripts/model-packs/models.json`: the Hugging Face
-repository and commit, and the size and SHA-256 of each file.
+it reads is pinned in `scripts/model-packs/models.json` by the size and
+SHA-256 of each file, and by where the file comes from:
+
+- a **Hugging Face file**: the repository, the full commit and the path;
+- a **registry blob**: an OCI repository (`registry`, as `host/path`) that
+  holds the file as the blob with the pinned SHA-256, and the name the
+  file gets in the work directory (`path`). The repository must be public:
+  the builder asks for an anonymous pull token, asks for the blob, and
+  opens the address the registry sends it on to without the token.
 
 | Model id | Published model | License |
 | --- | --- | --- |
-| `bekko-a8m` | `hotchpotch/bekko-embedding-v1-a8m`, `onnx/model.onnx` | MIT |
+| `bookclerk-a8m-1` | Bookclerk's own model, trained from `hotchpotch/bekko-embedding-v1-a8m` ([ADR](../adr/own-embedding-model.md)): its graph is a blob of `ghcr.io/bookclerk/models/bookclerk-a8m-1-weights`, its tokenizer the published `tokenizer.json` | MIT |
 
 The same script builds the [speech packs](speech-model-packs.md#how-packs-are-built)
 of the `transcriber` plugin, from entries with `"kind": "speech"`.
@@ -243,10 +261,10 @@ scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 cargo build --release -p bookclerk-plugin-ai-embedder --example embed --example tokens
 
 py=target/model-packs/venv/bin/python
-$py scripts/model_packs.py fetch --model bekko-a8m
-$py scripts/model_packs.py build --model bekko-a8m --spm-to-fb target/model-packs/tools/spm_to_fb
-$py scripts/model_packs.py check --model bekko-a8m --examples target/release/examples
-$py scripts/model_packs.py pin --model bekko-a8m
+$py scripts/model_packs.py fetch --model bookclerk-a8m-1
+$py scripts/model_packs.py build --model bookclerk-a8m-1 --spm-to-fb target/model-packs/tools/spm_to_fb
+$py scripts/model_packs.py check --model bookclerk-a8m-1 --examples target/release/examples
+$py scripts/model_packs.py pin --model bookclerk-a8m-1
 ```
 
 `pin --write` records new digests after a deliberate change to a model,
@@ -305,12 +323,36 @@ ghcr.io/bookclerk/models/<model id>@sha256:<manifest digest>
   Sigstore with the workflow's identity:
 
   ```bash
-  gh attestation verify oci://ghcr.io/bookclerk/models/bekko-a8m@sha256:<digest> --owner bookclerk
+  gh attestation verify oci://ghcr.io/bookclerk/models/bookclerk-a8m-1@sha256:<digest> --owner bookclerk
   ```
 
 The digests a node will trust are the ones in `models.json`, in the
 repository it was built from. The attestation lets anyone else check
 where an artifact came from.
+
+### Source files kept in the registry
+
+A model trained for Bookclerk has no upstream repository, so its pin in
+`models.json` names a registry blob instead: `registry` (the `host/path`
+of an OCI repository), `path` (the file's name), `bytes` and `sha256`.
+`fetch` downloads that blob by digest, without an account, and measures it
+like any other file.
+
+A registry keeps a blob only while a manifest names it, so the files are
+stored as an artifact of their own (`artifactType`
+`application/vnd.bookclerk.model-source.v1`, one layer per file). A
+maintainer pushes it once, after the pins are written, with the files
+under their pinned names in the work directory:
+
+```bash
+REGISTRY_USERNAME=<account> REGISTRY_PASSWORD=<token> \
+  python3 scripts/model_packs.py publish-sources --model <model id>
+```
+
+`publish-sources` measures each file against its pin first and refuses any
+other bytes. The token needs `write:packages`, is read from the environment
+only, and is never printed. The package must be public before the workflow
+can build from it.
 
 ## How a node gets a model
 
@@ -326,13 +368,13 @@ The plugin package carries its own `models.json`
 ```json
 {
   "registry": "ghcr.io/bookclerk/models",
-  "default": "bekko-a8m",
+  "default": "bookclerk-a8m-1",
   "models": {
-    "bekko-a8m": {
-      "label": "Bekko",
-      "summary": "Fast on any machine: about 25 ms per book description on one core.",
-      "model_json": { "bytes": 6442, "sha256": "4fe507f8…" },
-      "download_bytes": 119884217,
+    "bookclerk-a8m-1": {
+      "label": "Bookclerk 1",
+      "summary": "Trained on book descriptions for Bookclerk. Fast on any machine: about 28 ms per book description on one core.",
+      "model_json": { "bytes": 6449, "sha256": "d5f850b0…" },
+      "download_bytes": 122532666,
       "memory_bytes": 83886080
     }
   }
@@ -385,13 +427,15 @@ to an hour. The picker in Settings shows the state and the last error.
 
 ### Which model a library uses
 
-The plugin's `model` setting names the model (`bekko-a8m` by default).
-Bekko is the only model offered today. The setting is an instance setting
+The plugin's `model` setting names the model (`bookclerk-a8m-1` by default),
+the only model offered today. A library that chose `bekko-a8m`, which
+earlier builds offered, gets the default installed instead and embeds
+its books again. The setting is an instance setting
 like any other, so it is stored in the
 database and every node that runs the plugin follows it:
 
 ```bash
-bookclerk plugins config set embedder model bekko-a8m
+bookclerk plugins config set embedder model bookclerk-a8m-1
 ```
 
 **Settings → Plugins → Text embeddings** lists the models with their
@@ -426,7 +470,7 @@ container's limits (a quarter of a CPU), a first page of 25 store results,
 model load included, takes about 0.3 to 0.4 s, and a page with the model
 loaded about 0.2 s.
 
-The model takes 120 MB of the plugin's data directory, whose budget is
+The model takes 123 MB of the plugin's data directory, whose budget is
 512 MiB by default. While a library changes from one model to
 the other, both are on disk.
 

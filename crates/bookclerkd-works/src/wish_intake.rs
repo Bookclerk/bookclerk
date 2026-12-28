@@ -544,8 +544,12 @@ async fn drain_wish(
     let pooled = {
         let registry = state.sources.read().await;
         let hints_lookup = async {
-            let resolve =
-                bookclerk_discover::resolve_purchase_hints(&registry, Some(library), &hint_query);
+            let resolve = bookclerk_discover::resolve_purchase_hints(
+                &registry,
+                Some(library),
+                &hint_query,
+                bookclerk_discover::StoreWait::AllStores,
+            );
             match tokio::time::timeout_at(deadline, resolve).await {
                 Ok(Ok(mut resolved)) => {
                     // Keep only prices for the recording the wish names,

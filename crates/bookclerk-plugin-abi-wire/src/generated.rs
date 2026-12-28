@@ -4842,6 +4842,13 @@ pub struct PurchaseHintResult {
     /// the answer.
     #[serde(default)]
     pub records: Vec<PricedRecord>,
+    /// True when the guest did not finish looking this title up: it ran out of
+    /// time before starting, or the store did not answer. Not the same as
+    /// `found = false`, which says the store does not sell the title. The host
+    /// shows what is here and asks again later. A batch answers the titles it
+    /// did not reach with `incomplete` alone set.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// One priced listing returned by a title search.
@@ -6202,6 +6209,13 @@ pub struct NotifySent {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+    /// Where the message landed, as `service:kind:id`
+    /// (`discord:channel:1234`), when the service says. The library keeps it so
+    /// another plugin that posts there can tell what is already there. Never a
+    /// secret, and never the address the message was sent through.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 /// Params of `Notifier.validateDestination`.
@@ -11892,6 +11906,7 @@ pub fn write_purchase_hint_result(
             write_priced_record(items.reborrow().get(list_len(i)?), item)?;
         }
     }
+    b.set_incomplete(v.incomplete);
     Ok(())
 }
 
@@ -11911,6 +11926,7 @@ pub fn read_purchase_hint_result(
             .iter()
             .map(|item| read_priced_record(item))
             .collect::<capnp::Result<Vec<_>>>()?,
+        incomplete: r.get_incomplete(),
     })
 }
 
@@ -15183,6 +15199,9 @@ pub fn write_notify_sent(
     if let Some(value) = &v.provider_id {
         b.set_provider_id(value);
     }
+    if let Some(value) = &v.place {
+        b.set_place(value);
+    }
     Ok(())
 }
 
@@ -15194,6 +15213,7 @@ pub fn write_notify_sent(
 pub fn read_notify_sent(r: plugin_capnp::notify_sent::Reader<'_>) -> capnp::Result<NotifySent> {
     Ok(NotifySent {
         provider_id: opt_text(r.get_provider_id()?)?,
+        place: opt_text(r.get_place()?)?,
     })
 }
 

@@ -92,6 +92,8 @@ pub struct RequirementsSweepReport {
     pub settled: u32,
     /// Jobs failed as unroutable after the grace period.
     pub failed: u32,
+    /// The ids of those failed jobs, so the caller can alert about them.
+    pub failed_jobs: Vec<String>,
     /// Writes that lost their compare-and-swap (the job was claimed).
     pub lost: u32,
 }
@@ -326,6 +328,7 @@ async fn sweep_one(
         .await?
     {
         report.failed += 1;
+        report.failed_jobs.push(job.id.clone());
     } else {
         report.lost += 1;
     }
@@ -380,6 +383,7 @@ async fn sweep_pinned(
         .await?
     {
         report.failed += 1;
+        report.failed_jobs.push(job.id.clone());
     } else {
         report.lost += 1;
     }
@@ -412,6 +416,7 @@ async fn sweep_request(
         .await?
     {
         report.failed += 1;
+        report.failed_jobs.push(job.id.clone());
     } else {
         report.lost += 1;
     }

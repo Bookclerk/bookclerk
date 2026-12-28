@@ -968,7 +968,10 @@ class Notifier extends NotifierEntrypoint {
       );
     }
     if (message.title === "silent") return undefined;
-    return { providerId: `${destination.kind}:${destination.destinationId}:${message.text}` };
+    return {
+      providerId: `${destination.kind}:${destination.destinationId}:${message.text}`,
+      ...(message.title === "placed" ? { place: "chat:room:1" } : {}),
+    };
   }
   async validateDestination(params) {
     const address = JSON.parse(params.addressJson);
@@ -3740,6 +3743,8 @@ const jobParams = (commandType) => ({
     );
   const sent = await send("hello");
   assert.deepEqual(sent, { kind: "ok", value: { providerId: "channel:dst-1:body" } });
+  const placed = await send("placed");
+  assert.equal(placed.value.place, "chat:room:1", "the place reaches the host");
   const silent = await send("silent");
   assert.equal(silent.kind, "ok", "no provider id is still delivered");
   assert.equal(silent.value.providerId ?? "", "");

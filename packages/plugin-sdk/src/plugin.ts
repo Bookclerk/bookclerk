@@ -3005,7 +3005,8 @@ export class NamedEntrypoint<
 
 /**
  * How long the default `purchaseHints` keeps starting one-title lookups
- * before answering with what it has, in milliseconds. Well under the
+ * before answering with what it has, in milliseconds. The titles it did not
+ * reach are answered as `incomplete`, so the host asks for them again. Well under the
  * host's 10 s batch deadline, so even a slow last lookup lands before it
  * and a store without a bulk endpoint still returns the titles it priced.
  */
@@ -3021,7 +3022,8 @@ export const PURCHASE_HINTS_CONCURRENCY = 4;
 
 /**
  * A purchase-hint answer that carries the priced listings a title search
- * matched, for a host that asked with `lookup = "title"`.
+ * matched, for a host that asked with `lookup = "title"`, or says that the
+ * lookup was not finished.
  *
  * Return it from {@link StorefrontEntrypoint.purchaseHint} (or as an entry
  * of {@link StorefrontEntrypoint.purchaseHints}) instead of a bare
@@ -3035,6 +3037,12 @@ export interface PurchaseHintAnswer {
   hint: PurchaseHint | null;
   /** Every priced listing the search matched, with its full catalog record. */
   records: PricedRecord[];
+  /**
+   * Set when the store did not finish looking the title up: it ran out of
+   * time, or its site did not answer. The host shows what is here and asks
+   * again, where a plain `null` tells it the store does not sell the title.
+   */
+  incomplete?: boolean;
 }
 
 const STOREFRONT_METHODS = Object.freeze([
@@ -3260,8 +3268,10 @@ export class StorefrontEntrypoint<
    * answer per query in order. The default asks {@link purchaseHint} for
    * each query, {@link PURCHASE_HINTS_CONCURRENCY} at a time, those with a
    * product id first, and stops starting lookups after
-   * {@link PURCHASE_HINTS_BUDGET_MS}; a store whose catalog prices
-   * many products per request overrides this to make one request. Reject with a
+   * {@link PURCHASE_HINTS_BUDGET_MS}, answering the rest as `incomplete`; a
+   * store whose catalog prices many products per request overrides this to
+   * make one request, and marks what it did not finish the same way (`null`
+   * says the store does not sell the title). Reject with a
    * `rate_limited` {@link PluginError} (its `details.retryAfterMs` says how
    * long) when the store asks to slow down, so the host leaves it alone.
    *
@@ -3272,7 +3282,12 @@ export class StorefrontEntrypoint<
     params: PurchaseHintsParams,
   ): Promise<Array<PurchaseHint | PurchaseHintAnswer | null>> {
     const started = Date.now();
-    const out: Array<PurchaseHint | PurchaseHintAnswer | null> = params.queries.map(() => null);
+    // Every title starts as not looked up yet; an answer replaces it.
+    const out: Array<PurchaseHint | PurchaseHintAnswer | null> = params.queries.map(() => ({
+      hint: null,
+      records: [],
+      incomplete: true,
+    }));
     // Queries that already name a product id are one lookup each; title
     // searches come after, and nothing starts past the budget.
     const order = params.queries
