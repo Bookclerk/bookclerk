@@ -525,7 +525,9 @@ The plugin runs as a workerd guest that reaches only `www.graphicaudio.net`,
 `media.graphicaudio.net` and CloudFront. Downloads stream to the host,
 which resumes an interrupted file where it stopped. With `zip` access the
 title arrives as the store's ZIP; the host expands it in the confined
-media worker and keeps its audio files in order.
+media worker and keeps its audio files in order. It also asks to link
+`graphicaudiosamples.s3.amazonaws.com`, where the store keeps the samples on
+its product pages; without that approval its titles have no sample.
 
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The
