@@ -158,6 +158,7 @@ Build and agent conventions for this repository live in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding
 - [The embedder in Rust](adr/rust-embedder.md): the embedder plugin runs one 8-bit model with a Rust runtime and tokenizer, without C or C++
+- [Bookclerk's own embedding model](adr/own-embedding-model.md): the embedder runs a model the project trained from Bekko on catalog descriptions
 - [Transcripts](adr/transcripts.md): speech to text is a task of the `ai` entrypoint, served by an optional plugin; a transcript stays with its audio and only vectors leave
 - [Genre vocabulary](adr/genre-vocabulary.md): one curated vocabulary in four facets; plugins send store labels and ladders unchanged, and the host matches them
 - [Open stores](adr/open-stores.md): a store whose titles are free needs no accounts, and a patron adds them one at a time

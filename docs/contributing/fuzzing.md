@@ -2472,19 +2472,26 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
 
 ### Model packs (Python)
 
-- **Registry reply readers** (`parse_token_reply` and `upload_target` in
-  `scripts/model_packs.py`). `model-packs.yml` publishes each pack with
-  the registry's HTTP API. The registry's token reply becomes a request
-  header, and its `Location` answer is where the token and the blob are
-  sent next.
+- **Registry reply readers** (`parse_token_reply`, `upload_target` and
+  `blob_redirect` in `scripts/model_packs.py`). `model-packs.yml`
+  publishes each pack with the registry's HTTP API, and fetches a source
+  file that is a registry blob the same way. The registry's token reply
+  becomes a request header, its `Location` answer to an upload is where
+  the token and the blob are sent next, and its `Location` answer to a
+  blob request is the address opened next, without the token.
   - Test and corpus: `scripts/tests/test_model_packs.py`,
     `scripts/tests/model_packs_corpus/` (token replies under `token/`,
-    `Location` values under `location/`).
+    upload `Location` values under `location/`, blob redirects under
+    `redirect/`).
   - Oracle: a token only when the reply is a JSON object whose `token` is
     1 to 8,192 characters, each checked against the bearer-token
     alphabet; an upload address only when the location is a path, or an
     https address on the registry's own host, of URL characters checked
-    one by one, never starting with `//`.
+    one by one, never starting with `//`; a blob address only when the
+    location is https, its host is 1 to 253 lowercase letters, digits,
+    dots and hyphens starting with a letter or digit, with an optional
+    port of 1 to 5 digits, and its path is at most 4,096 URL characters
+    checked one by one.
 
 The upstream model files the builder reads are not a boundary of this
 kind: each is refused unless its size and SHA-256 match the pin in

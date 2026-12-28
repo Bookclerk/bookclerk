@@ -133,6 +133,9 @@ a later change supersedes one, its **Status** says so.
 - [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
   8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
   to use less time and memory.
+- [Bookclerk's own embedding model](own-embedding-model.md): the embedder
+  runs a model the project trained from Bekko on catalog descriptions,
+  published in the project's registry.
 - [Transcripts](transcripts.md): speech to text is a task of the `ai`
   entrypoint, served by an optional plugin and run by a background job;
   a transcript stays with its audio, and only vectors leave the library.
