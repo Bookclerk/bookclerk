@@ -4555,10 +4555,10 @@ again when it wakes.
   use.
 - A `stream_copy` job's statements also stop at the job's cancel and
   deadline. In every other call they stop when the guest does.
-- Two starts have no database of their own, because the library that owns it
-  is not at hand or no work is done: a branch running a scan or acquire for
-  another library, and the check of a plugin's settings before they are
-  saved.
+- Three starts carry no database, and one that can't be opened doesn't stop
+  them: a branch running a scan or acquire for another library, the check of
+  a plugin's settings before they are saved, and guided setup
+  (`setup.provision` and `setup.deprovision`).
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.
