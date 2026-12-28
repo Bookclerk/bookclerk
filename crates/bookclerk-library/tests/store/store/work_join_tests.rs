@@ -22,6 +22,11 @@ const TRANSLATION_ID: &str = "W01J9Z3NDEKTSV4RRFFQ69G5FA2";
 
 /// A catalog listing of an audiobook by `author` in series `series`.
 fn listing(product: &str, title: &str, language: &str, author: &str) -> resolve::Listing {
+    listing_by(product, title, language, &[author.to_string()])
+}
+
+/// [`listing`] of a book by several authors.
+fn listing_by(product: &str, title: &str, language: &str, authors: &[String]) -> resolve::Listing {
     resolve::Listing::from_draft(&resolve::ListingDraft {
         plugin_key: "plugin:audible".into(),
         marketplace: Some("us".into()),
@@ -33,7 +38,10 @@ fn listing(product: &str, title: &str, language: &str, author: &str) -> resolve:
         abridgement: Some(resolve::Abridgement::Unabridged),
         title: title.into(),
         identifiers: vec![(resolve::IdentifierScheme::Asin, product.into(), None)],
-        credits: vec![(author.into(), resolve::CreditRole::Author, None)],
+        credits: authors
+            .iter()
+            .map(|author| (author.clone(), resolve::CreditRole::Author, None))
+            .collect(),
         series: vec![("Dune".into(), Some("1".into()))],
         ..resolve::ListingDraft::default()
     })
@@ -248,7 +256,8 @@ async fn a_translation_joins_its_original_under_every_profile() {
             .all(store.db())
             .await
             .unwrap();
-        assert_eq!(series.len(), 1, "{name}: {series:?}");
+        assert_eq!(series.len(), 2, "{name}: one a language, {series:?}");
+        assert_eq!(series[0].series_id, series[1].series_id, "{name}");
 
         // The survivor's own texts stand; the missing one is filled.
         let detail = store
@@ -325,6 +334,43 @@ async fn a_translation_joins_its_original_under_every_profile() {
             original,
             "{name}"
         );
+    }
+}
+
+/// An anthology has more authors in two rows than one batch can merge; the
+/// join takes them in several and leaves one row for each.
+#[tokio::test]
+async fn an_anthology_with_many_split_authors_joins_under_every_profile() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let (store, name) = (kit.store(), profile.name());
+        let authors: Vec<String> = (0..20).map(|n| format!("Writer {n}")).collect();
+        let original = stored(store, &listing_by("B0JOIN0001", "Tales", "en", &authors)).await;
+        let translation = stored(
+            store,
+            &listing_by("B0JOIN0002", "Geschichten", "de", &authors),
+        )
+        .await;
+        let people = || async {
+            contributors::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(people().await, 40, "{name}: two rows for each author");
+        for work in [&original, &translation] {
+            store
+                .add_work_identifier(work, WORK, ORIGINAL_ID)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store.current_work_id(&translation).await.unwrap(),
+            Some(original),
+            "{name}"
+        );
+        assert_eq!(people().await, 20, "{name}: one row for each author");
     }
 }
 
@@ -565,6 +611,49 @@ async fn a_join_keeps_one_of_what_both_works_have() {
         .await
         .unwrap();
     assert!(queued.is_empty());
+}
+
+/// Of two removals of a review the later stays, whichever work it is on.
+#[tokio::test]
+async fn a_join_keeps_the_later_removal_of_a_review_under_every_profile() {
+    let (early, late) = ("2026-12-01T00:00:00Z", "2026-12-20T00:00:00Z");
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let (original, translation) = two_works(store).await;
+        let (ana, ben) = (person(store, "Ana").await, person(store, "Ben").await);
+        for (user, work, at) in [
+            (ana, &original, early),
+            (ana, &translation, late),
+            (ben, &original, late),
+            (ben, &translation, early),
+        ] {
+            removed_reviews::ActiveModel {
+                user_id: Set(user),
+                work_id: Set(work.clone()),
+                removed_at: Set(at.into()),
+            }
+            .insert(store.db())
+            .await
+            .unwrap();
+        }
+        store
+            .add_work_identifier(&translation, WORK, ORIGINAL_ID)
+            .await
+            .unwrap();
+        let removed = removed_reviews::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(removed.len(), 2, "{}", profile.name());
+        assert!(
+            removed
+                .iter()
+                .all(|r| r.work_id == original && r.removed_at == late),
+            "{}",
+            profile.name()
+        );
+    }
 }
 
 /// A linked person's words about the joined work stay theirs: the join

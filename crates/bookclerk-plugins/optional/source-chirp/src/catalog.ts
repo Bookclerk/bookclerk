@@ -61,6 +61,9 @@ export const TITLE_RECORDS = 10;
 /** How long a batch of title lookups may spend searching, in milliseconds. */
 export const RESOLVE_BUDGET_MS = 5_000;
 
+/** How many title lookups of a batch run at once: a polite handful. */
+const LOOKUP_CONCURRENCY = 4;
+
 /** Longest product id the detail lookup asks Chirp about. */
 const MAX_PRODUCT_ID_DIGITS = 20;
 
@@ -95,12 +98,25 @@ function ranked(params: SearchCatalogParams, limit: number, hits: CatalogHit[]):
 }
 
 /**
+ * Lets a failed request count as no answer, unless Chirp asked to slow down.
+ *
+ * @param err - The failure.
+ * @returns Nothing.
+ * @throws {RateLimited} when Chirp asks to slow down, so the host pauses the store.
+ */
+function passRateLimit(err: unknown): undefined {
+  if (err instanceof RateLimited) throw err;
+  return undefined;
+}
+
+/**
  * Catalog search: a series page for a series search, else typeahead (first
  * page only) topped up with full search results, filtered by language.
  *
  * @param client - The API client.
  * @param params - The host's search.
  * @returns At most the asked-for number of hits.
+ * @throws What the search throws when Chirp did not answer it.
  */
 export async function searchCatalog(
   client: ChirpClient,
@@ -129,10 +145,15 @@ export async function searchCatalog(
   let books: CatalogAudiobook[] = [];
   // Typeahead answers the first page only; deeper pages use full search.
   if (page <= 1) {
-    books = (await client.typeahead(q).catch(() => undefined))?.audiobooks ?? [];
+    books = (await client.typeahead(q).catch(passRateLimit))?.audiobooks ?? [];
   }
   if (books.length < fetchLimit) {
-    const more = await client.searchCatalog(q, page, fetchLimit).catch(() => undefined);
+    const more = await client.searchCatalog(q, page, fetchLimit).catch((err: unknown) => {
+      // With nothing from typeahead either, the store did not answer, which
+      // is not the same as an empty answer.
+      if (books.length === 0) throw err;
+      return passRateLimit(err);
+    });
     for (const book of more ?? []) {
       // The search row carries the description typeahead leaves out, so it
       // replaces the typeahead row in place (keeping typeahead's order).
@@ -278,6 +299,8 @@ interface Found {
   hint: PurchaseHint | null;
   /** Every match, as records. */
   records: CatalogHit[];
+  /** The title was not looked up, or Chirp did not answer the lookup. */
+  incomplete: boolean;
 }
 
 /**
@@ -305,10 +328,10 @@ async function findListings(client: ChirpClient, query: PurchaseHintParams): Pro
   if (pid !== undefined) {
     const hint: PurchaseHint = { productId: pid, url: `${WEB_ORIGIN}/audiobooks/${pid}` };
     if (query.title !== undefined) hint.title = query.title;
-    return { hint, records: [] };
+    return { hint, records: [], incomplete: false };
   }
   const title = trim(query.title ?? "");
-  if (title === "") return { hint: null, records: [] };
+  if (title === "") return { hint: null, records: [], incomplete: false };
   const authors = query.authors === undefined ? "" : trim(query.authors);
   const q = authors === "" ? title : `${title} ${authors}`;
   let tip: TypeaheadCatalog;
@@ -316,7 +339,7 @@ async function findListings(client: ChirpClient, query: PurchaseHintParams): Pro
     tip = await client.typeahead(q);
   } catch (err) {
     if (err instanceof RateLimited) throw err;
-    tip = { audiobooks: [], authors: [] };
+    return { hint: null, records: [], incomplete: true };
   }
   const records: CatalogHit[] = [];
   let hint: PurchaseHint | null = null;
@@ -329,7 +352,7 @@ async function findListings(client: ChirpClient, query: PurchaseHintParams): Pro
     }
     records.push(record);
   }
-  return { hint, records };
+  return { hint, records, incomplete: false };
 }
 
 /**
@@ -358,6 +381,8 @@ async function priceFound(
     }
   });
   const prices = new Map<string, ProductPricing>();
+  // Products whose price Chirp did not answer for.
+  const unanswered = new Set<string>();
   for (let at = 0; at < ids.length; at += PRICE_BATCH_IDS) {
     try {
       for (const [id, pricing] of await client.audiobookPricings(
@@ -367,7 +392,8 @@ async function priceFound(
       }
     } catch (err) {
       if (err instanceof RateLimited) throw err;
-      // A failed pricing query leaves the rest unpriced.
+      // A failed pricing query leaves the rest unpriced, to be asked again.
+      for (const id of ids.slice(at)) unanswered.add(id);
       break;
     }
   }
@@ -382,19 +408,30 @@ async function priceFound(
       record,
       hint: priced(listingHint(record)),
     }));
-    return { hint: f.hint === null ? null : priced(f.hint), records };
+    const unpriced =
+      withPrice &&
+      [...(f.hint ? [f.hint.productId] : []), ...f.records.map((r) => r.productId)].some((id) =>
+        unanswered.has(id),
+      );
+    return {
+      hint: f.hint === null ? null : priced(f.hint),
+      records,
+      incomplete: f.incomplete || unpriced,
+    };
   });
 }
 
 /**
  * Answers a batch of purchase lookups: lookups naming a product first, then
- * title searches while the {@link RESOLVE_BUDGET_MS} budget lasts, then one
- * pricing pass over everything found.
+ * title searches, {@link LOOKUP_CONCURRENCY} at a time, while the
+ * {@link RESOLVE_BUDGET_MS} budget lasts, then one pricing pass over
+ * everything found.
  *
  * @param client - The API client.
  * @param queries - The lookups.
  * @param budgetMs - How long title searches may take, in milliseconds.
- * @returns One answer per lookup; lookups past the budget find nothing.
+ * @returns One answer per lookup; lookups past the budget are `incomplete`,
+ *   so the host asks for them again.
  * @throws {RateLimited} when Chirp asks to slow down.
  */
 export async function purchaseAnswers(
@@ -403,33 +440,40 @@ export async function purchaseAnswers(
   budgetMs: number = RESOLVE_BUDGET_MS,
 ): Promise<PurchaseHintAnswer[]> {
   const deadline = Date.now() + budgetMs;
-  const found: Found[] = queries.map(() => ({ hint: null, records: [] }));
+  const found: Found[] = queries.map(() => ({ hint: null, records: [], incomplete: true }));
   // Known products first, so a slow lookup never costs them a price.
   const order = queries
     .map((query, i) => ({ i, known: knownProduct(query) !== undefined }))
     .sort((a, b) => Number(b.known) - Number(a.known));
-  for (const { i, known } of order) {
-    const query = queries[i];
-    if (query === undefined) continue;
-    if (known) {
-      found[i] = await findListings(client, query);
-      continue;
-    }
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), left);
-    });
-    try {
-      const result = await Promise.race([findListings(client, query), timeout]);
+  let next = 0;
+  // Set by the first failure, so the other lanes take on no new lookup (a
+  // rate limit must not be followed by more requests).
+  let failed = false;
+  const lane = async (): Promise<void> => {
+    while (!failed) {
+      const at = order[next++];
+      const query = at === undefined ? undefined : queries[at.i];
+      if (at === undefined || query === undefined) return;
+      const left = deadline - Date.now();
       // Out of lookup time: the rest stay untried.
-      if (result === "timeout") break;
-      found[i] = result;
-    } finally {
-      clearTimeout(timer);
+      if (!at.known && left <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        if (!at.known) timer = setTimeout(() => resolve(undefined), left);
+      });
+      try {
+        const result = await Promise.race([findListings(client, query), timeout]);
+        if (result === undefined) return;
+        found[at.i] = result;
+      } catch (err) {
+        failed = true;
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(LOOKUP_CONCURRENCY, order.length) }, lane));
   return priceFound(client, found, queries);
 }
 

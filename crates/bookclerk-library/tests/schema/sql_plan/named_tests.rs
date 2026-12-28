@@ -608,6 +608,7 @@ fn take_oidc_rp_state_returns_payload_and_deletes() {
     assert_eq!(payload["nonce"], ["n", "once", "-", "1"].concat());
     assert_eq!(payload["purpose"], "login");
     assert_eq!(payload["user_id"], 42);
+    assert_eq!(payload["created_at"], "2020-01-01T00:00:00Z");
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM oidc_rp_states", [], |r| r.get(0))
         .unwrap();
@@ -907,7 +908,7 @@ fn job_kind_all_lists_every_variant() {
     use crate::models::JobKind;
     // Exhaustive on purpose: a new variant stops this from compiling
     // until it is added here, and the assertion fails until `ALL` has it.
-    fn every(kind: JobKind) -> [JobKind; 27] {
+    fn every(kind: JobKind) -> [JobKind; 28] {
         match kind {
             JobKind::Scan
             | JobKind::Acquire
@@ -931,6 +932,7 @@ fn job_kind_all_lists_every_variant() {
             | JobKind::ChapterAlign
             | JobKind::FileProbe
             | JobKind::FileFingerprint
+            | JobKind::Transcribe
             | JobKind::EditionLookup
             | JobKind::PassageLookup
             | JobKind::PersonLookup
@@ -958,6 +960,7 @@ fn job_kind_all_lists_every_variant() {
                 JobKind::ChapterAlign,
                 JobKind::FileProbe,
                 JobKind::FileFingerprint,
+                JobKind::Transcribe,
                 JobKind::EditionLookup,
                 JobKind::PassageLookup,
                 JobKind::PersonLookup,

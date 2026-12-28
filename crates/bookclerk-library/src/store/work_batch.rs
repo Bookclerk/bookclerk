@@ -258,7 +258,8 @@ impl Assembler<'_> {
                 }
             }
             if let Some(name) = listing.series.as_deref().map(str::trim) {
-                if !name.is_empty() {
+                // A translation's series is not the original's.
+                if !name.is_empty() && read_aloud.iter().any(|e| e.id == listing.edition_id) {
                     names.series.insert(name.to_string());
                 }
             }
@@ -429,19 +430,7 @@ impl LibraryStore {
                 .filter(contributors::Column::Id.is_in(part.iter().cloned()))
         })
         .await?;
-        let entries = find_chunked_paged::<series_entries::Entity, _>(
-            self,
-            &top_ids,
-            &[
-                series_entries::Column::WorkId,
-                series_entries::Column::SeriesId,
-            ],
-            |part| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?;
+        let entries = self.series_entries_of(&top_ids).await?;
         let series_ids: Vec<String> = entries
             .iter()
             .map(|e| e.series_id.clone())
