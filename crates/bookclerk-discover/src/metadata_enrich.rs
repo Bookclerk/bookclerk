@@ -432,13 +432,17 @@ const NAME_SUFFIXES: [&str; 9] = ["jr", "sr", "ii", "iii", "iv", "phd", "md", "d
 /// name of each, lower-cased and without accents, so `J.R.R. Tolkien`,
 /// `John Ronald Reuel Tolkien` and `Tolkien, J.R.R.` share one.
 ///
-/// A comma may separate two authors or a last name from a first one, so
-/// both readings give a key unless each side is a full name. Suffixes such as `Jr.` are left out.
-fn author_keys(authors: &str) -> HashSet<(char, String)> {
+/// A name of one word has no initial, so the `King` of `King, Stephen` is not
+/// `Karen King`. A comma may separate two authors or a last name from a first
+/// one: two names with a single word on either side are read as one inverted
+/// name, and in a longer list both readings give a key. Suffixes such as
+/// `Jr.` are left out.
+fn author_keys(authors: &str) -> HashSet<(Option<char>, String)> {
     let mut keys = HashSet::new();
     let mut add = |words: &[String]| {
         if let (Some(first), Some(last)) = (words.first(), words.last()) {
-            keys.extend(first.chars().next().map(|initial| (initial, last.clone())));
+            let initial = (words.len() > 1).then(|| first.chars().next()).flatten();
+            keys.insert((initial, last.clone()));
         }
     };
     let lower = authors.to_lowercase();
@@ -454,12 +458,13 @@ fn author_keys(authors: &str) -> HashSet<(char, String)> {
             })
             .filter(|words: &Vec<String>| !words.is_empty())
             .collect();
-        for name in &names {
-            add(name);
-        }
         // Initials aside: `Le Guin, Ursula K.` is one person.
         let single = |name: &[String]| name.iter().filter(|w| w.chars().count() > 1).count() <= 1;
         let inverted = |pair: &&[Vec<String>]| single(&pair[0]) || single(&pair[1]);
+        let one_inverted = names.len() == 2 && names.windows(2).any(|pair| inverted(&pair));
+        for name in names.iter().filter(|name| name.len() == 1 || !one_inverted) {
+            add(name);
+        }
         for pair in names.windows(2).filter(inverted) {
             add(&[pair[1].as_slice(), pair[0].as_slice()].concat());
         }
@@ -884,6 +889,30 @@ mod tests {
             .unwrap();
         assert_eq!(again, 0);
         assert_eq!(providers.asks.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn authors_match_however_their_names_are_written() {
+        let same = |ours: &str, theirs: &str| !author_keys(ours).is_disjoint(&author_keys(theirs));
+        for (ours, theirs) in [
+            ("King, Stephen", "Stephen King"),
+            ("Le Guin, Ursula K.", "Ursula K. Le Guin"),
+            ("Tolkien, J.R.R.", "John Ronald Reuel Tolkien"),
+            ("Ann Author, Bob Other", "Bob Other"),
+            ("Ann Author, Bob Other, Voltaire", "Bob Other"),
+            ("Plato, Homer", "Homer"),
+            ("Vonnegut Jr., Kurt", "Kurt Vonnegut"),
+        ] {
+            assert!(same(ours, theirs), "{ours} is {theirs}");
+        }
+        for (ours, theirs) in [
+            ("King, Stephen", "Karen King"),
+            ("King, Stephen", "Sam Stephen"),
+            ("Le Guin, Ursula K.", "Larry Guin"),
+            ("Ann Author, Bob Other", "Bob Author"),
+        ] {
+            assert!(!same(ours, theirs), "{ours} is not {theirs}");
+        }
     }
 
     #[tokio::test]
