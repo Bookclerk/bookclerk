@@ -340,3 +340,48 @@ async fn a_refused_title_keeps_no_other_off_the_list() {
         .unwrap_err();
     assert_eq!(stopped.0.code, PluginErrorCode::RateLimited);
 }
+
+/// When Audible stops the call after some shelves were saved, a change that
+/// also carries another field is not reported as saved: that field was never
+/// sent.
+#[tokio::test]
+async fn a_stop_after_a_saved_shelf_leaves_the_other_fields_unsent() {
+    let server = MockServer::start().await;
+    state(&server, 2).await;
+    Mock::given(method("DELETE"))
+        .and(path(ITEMS))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(ITEMS))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let mut mixed = shelve("mixed", "B0TAKEN001", ReadingStatus::None);
+    mixed.fields.position = true;
+    let changes = [
+        mixed,
+        shelve("shelf", "B0TAKEN002", ReadingStatus::None),
+        shelve("stopped", "B0PUTON001", ReadingStatus::WantToRead),
+    ];
+    let written = crate::personal::write_all(&client_for_server(&server), "us", &changes)
+        .await
+        .unwrap();
+    let mut got: Vec<_> = written
+        .outcomes
+        .iter()
+        .map(|o| (o.product_id.as_str(), o.status))
+        .collect();
+    got.sort_by_key(|(id, _)| *id);
+    assert_eq!(
+        got,
+        [
+            ("mixed", PersonalWriteStatus::Failed),
+            ("shelf", PersonalWriteStatus::Applied),
+            ("stopped", PersonalWriteStatus::Failed),
+        ]
+    );
+    assert_eq!(written.stop.unwrap().code, PluginErrorCode::RateLimited);
+}

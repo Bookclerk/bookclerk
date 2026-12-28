@@ -837,6 +837,25 @@ fn merge_outcome(held: &mut PersonalWriteOutcome, later: PersonalWriteOutcome) {
     }
 }
 
+/// Merges `later` into the outcome `outcomes` holds for its title, or adds
+/// it ([`merge_outcome`]).
+fn fold_outcome(outcomes: &mut Vec<PersonalWriteOutcome>, later: PersonalWriteOutcome) {
+    match outcomes
+        .iter_mut()
+        .find(|o| o.product_id == later.product_id)
+    {
+        Some(held) => merge_outcome(held, later),
+        None => outcomes.push(later),
+    }
+}
+
+/// Whether [`write_changes`] has something to save for `change`, beside or
+/// instead of its place on the wishlist.
+fn has_more_than_shelf(change: &PersonalStateChange) -> bool {
+    let f = &change.fields;
+    f.position || f.finished || f.ratings || f.review || !f.reading_status
+}
+
 /// `writePersonalState`: saves each change's position, finished mark,
 /// ratings, review and place on the wishlist on Audible. A change naming no ASIN is refused.
 ///
@@ -877,7 +896,7 @@ pub async fn guest_write_personal_state(
 /// # Errors
 ///
 /// As [`write_changes`].
-async fn write_all(
+pub(crate) async fn write_all(
     client: &Client,
     marketplace: &str,
     changes: &[PersonalStateChange],
@@ -899,13 +918,16 @@ async fn write_all(
             if written.outcomes.is_empty() {
                 return Err(err);
             }
-            let left: Vec<PersonalWriteOutcome> = changes
-                .iter()
-                .map(|c| c.entry.product_id.as_str())
-                .filter(|id| !written.outcomes.iter().any(|o| o.product_id == *id))
-                .map(not_sent)
-                .collect();
-            written.outcomes.extend(left);
+            // A saved shelf says nothing of the change's other fields, which
+            // were not sent.
+            for change in changes {
+                let id = change.entry.product_id.as_str();
+                if has_more_than_shelf(change)
+                    || !written.outcomes.iter().any(|o| o.product_id == id)
+                {
+                    fold_outcome(&mut written.outcomes, not_sent(id));
+                }
+            }
             written.stop = Some(err);
             return Ok(written);
         }
@@ -920,10 +942,7 @@ async fn write_all(
     }
     let rest: Vec<PersonalStateChange> = changes
         .iter()
-        .filter(|c| {
-            let f = &c.fields;
-            f.position || f.finished || f.ratings || f.review || !f.reading_status
-        })
+        .filter(|c| has_more_than_shelf(c))
         .cloned()
         .collect();
     if rest.is_empty() {
@@ -932,28 +951,13 @@ async fn write_all(
     match write_changes(client, marketplace, &rest).await {
         Ok(more) => {
             for later in more.outcomes {
-                match written
-                    .outcomes
-                    .iter_mut()
-                    .find(|o| o.product_id == later.product_id)
-                {
-                    Some(held) => merge_outcome(held, later),
-                    None => written.outcomes.push(later),
-                }
+                fold_outcome(&mut written.outcomes, later);
             }
             written.stop = more.stop;
         }
         Err(err) => {
             for change in &rest {
-                let failed = not_sent(&change.entry.product_id);
-                match written
-                    .outcomes
-                    .iter_mut()
-                    .find(|o| o.product_id == failed.product_id)
-                {
-                    Some(held) => merge_outcome(held, failed),
-                    None => written.outcomes.push(failed),
-                }
+                fold_outcome(&mut written.outcomes, not_sent(&change.entry.product_id));
             }
             written.stop = Some(err);
         }
@@ -963,11 +967,11 @@ async fn write_all(
 
 /// What [`write_changes`] did.
 #[derive(Debug, Default)]
-struct Written {
+pub(crate) struct Written {
     /// One outcome per product id.
-    outcomes: Vec<PersonalWriteOutcome>,
+    pub(crate) outcomes: Vec<PersonalWriteOutcome>,
     /// Why Audible took no more changes part-way, when it did.
-    stop: Option<PluginError>,
+    pub(crate) stop: Option<PluginError>,
 }
 
 /// One save waiting to go out for a title, with the change's product id.
