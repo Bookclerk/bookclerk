@@ -1150,6 +1150,7 @@ fn enrichment(store: &str, hit: &CatalogHit) -> EditionEnrichment {
         categories: present(hit.categories.as_ref()),
         source: store.to_owned(),
         confidence: 1.0,
+        work_vouched: None,
     }
 }
 

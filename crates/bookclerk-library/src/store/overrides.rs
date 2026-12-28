@@ -109,8 +109,10 @@ impl LibraryStore {
     /// so an unknown id writes nothing. The listing's recorded conflicts are
     /// dropped (the pin settles them). When the listing moves, the batch
     /// publishes `edition_linked` for `edition_id` and `edition_updated` for
-    /// the edition it left; both are published only while this batch's pin
-    /// is the stored one.
+    /// the edition it left. A pin that keeps the listing where only outside
+    /// word had put it publishes `edition_updated` for that edition, whose
+    /// work now shows what the listing says. All are published only while
+    /// this batch's pin is the stored one.
     ///
     /// # Arguments
     ///
@@ -146,12 +148,14 @@ impl LibraryStore {
         if !edition_known {
             return Ok(PinOutcome::UnknownEdition);
         }
+        let confirms = listing.vouched == 0;
         let from = listing.edition_id;
         let revision = Uuid::new_v4().to_string();
         let statements = pin_statements(&PinWrite {
             listing_id,
             edition_id,
             from: &from,
+            confirms,
             source: &listing.plugin_key,
             user_id,
             revision: &revision,
@@ -380,6 +384,9 @@ struct PinWrite<'a> {
     edition_id: &'a str,
     /// The edition it sold when the pin was read.
     from: &'a str,
+    /// Whether only outside word had linked the listing, so the pin makes
+    /// the link the library's.
+    confirms: bool,
     /// The listing's storefront PluginKey (the events' source).
     source: &'a str,
     /// The Administrator; `None` for the operator.
@@ -481,6 +488,15 @@ fn pin_statements(p: &PinWrite<'_>) -> Vec<TypedDbStatement> {
             &left_key,
             serde_json::json!({ "editionId": p.from }),
             p.from,
+        ));
+    } else if p.confirms {
+        let confirmed_key = format!("edition_updated:{}:{}", p.edition_id, p.revision);
+        out.push(pin_event(
+            p,
+            "edition_updated",
+            &confirmed_key,
+            serde_json::json!({ "editionId": p.edition_id }),
+            p.edition_id,
         ));
     }
     out
@@ -692,6 +708,32 @@ mod tests {
         }
     }
 
+    /// A pin that keeps a listing where only outside word had put it changes
+    /// what its work shows, so the edition is published.
+    #[tokio::test]
+    async fn a_pin_that_confirms_outside_words_link_publishes_the_edition() {
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store();
+            let name = profile.name();
+            let told = listing("A1").said_by(resolve::Reporter::Outside);
+            let told = store.record_catalog_listing(&told).await.unwrap().listing;
+            let updated = event_keys(store, "edition_updated").await;
+
+            for new_events in [1, 0] {
+                let before = event_keys(store, "edition_updated").await;
+                let outcome = store
+                    .pin_listing(&told.id, &told.edition_id, None)
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, PinOutcome::Unchanged, "{name}");
+                let after = event_keys(store, "edition_updated").await;
+                assert_eq!(after.len(), before.len() + new_events, "{name}");
+            }
+            assert!(updated.is_empty(), "{name}: {updated:?}");
+        }
+    }
+
     #[tokio::test]
     async fn unknown_ids_write_nothing() {
         for profile in Profile::ALL {
@@ -718,6 +760,7 @@ mod tests {
                 listing_id: &a,
                 edition_id: "gone",
                 from: &ea,
+                confirms: false,
                 source: PLUGIN,
                 user_id: None,
                 revision: "r1",

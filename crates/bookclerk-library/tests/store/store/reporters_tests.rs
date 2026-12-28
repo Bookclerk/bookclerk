@@ -375,6 +375,163 @@ async fn a_scan_that_confirms_a_title_second_clears_nothing() {
     }
 }
 
+/// A confirmation is for the identifiers the scan accounted for: one that
+/// outside word swapped since is not vouched for, though their number is the
+/// same.
+#[tokio::test]
+async fn a_confirmation_vouches_for_no_identifier_swapped_meanwhile() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let mut book = hidden().book;
+        book.plugin_key = "audible".into();
+        let listing = crate::store::listing_from_book(&book).unwrap();
+        let holder = resolve::Holder::Account("library".into());
+        let snapshot = store.listing_snapshot(&listing, &holder).await.unwrap();
+        let holding = resolve::HoldingDraft {
+            holder,
+            entitlement: resolve::Entitlement::Purchase,
+            access: None,
+            purchased_at: None,
+        };
+        let plan = resolve::resolve(&listing, &holding, &snapshot, &mut UuidIds::default());
+        assert!(plan.work_confirmed.is_some(), "{profile:?}");
+        let params = link_params(&listing, &plan, &snapshot);
+
+        edition_identifiers::Entity::update_many()
+            .col_expr(
+                edition_identifiers::Column::Value,
+                sea_orm::sea_query::Expr::value("9780306406157"),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.run_link_listing(params).await.unwrap(),
+            atomic_status::RETRY,
+            "{profile:?}"
+        );
+        let swapped = edition_identifiers::Entity::find()
+            .filter(edition_identifiers::Column::Value.eq("9780306406157"))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(swapped.vouched, 0, "{profile:?}");
+    }
+}
+
+/// What a search led by outside word found fills nothing once the library
+/// vouches for the work; the edition stays unmarked, so it is asked again.
+#[tokio::test]
+async fn a_search_outside_word_led_fills_no_confirmed_work() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let mut told = hidden();
+        told.book.account_id = "patron".into();
+        told.description = None;
+        store
+            .upsert_reported_title(&told, Reporter::Outside)
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        let candidate = &page.candidates[0];
+        assert!(!candidate.work_vouched, "{profile:?}");
+        let mut own = hidden();
+        own.description = None;
+        store.upsert_scanned_title(&own).await.unwrap();
+        let before = described(&store).await;
+
+        let mut found = crate::EditionEnrichment {
+            description: Some("For children.".into()),
+            cover_url: Some("https://img.example/other.jpg".into()),
+            source: "metadata:made-up".into(),
+            confidence: 1.0,
+            work_vouched: Some(candidate.work_vouched),
+            ..crate::EditionEnrichment::default()
+        };
+        store
+            .enrich_edition(&candidate.edition_id, &found)
+            .await
+            .unwrap();
+        assert_eq!(described(&store).await, before, "{profile:?}");
+
+        found.work_vouched = Some(true);
+        store
+            .enrich_edition(&candidate.edition_id, &found)
+            .await
+            .unwrap();
+        assert_ne!(described(&store).await, before, "{profile:?}");
+    }
+}
+
+/// The library's own report of a listing a branch filed makes the listing
+/// the library's, and keeps nothing the branch said about it.
+#[tokio::test]
+async fn the_librarys_report_of_a_branchs_listing_makes_it_the_librarys() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let own = store.upsert_scanned_title(&hidden()).await.unwrap();
+        let edition = store
+            .edition_of_holding(&own.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let report = |title: &str, description: Option<&str>, reported_by| crate::CatalogListing {
+            draft: resolve::ListingDraft {
+                plugin_key: "libro".into(),
+                marketplace: Some("us".into()),
+                product_id: "L1".into(),
+                title: title.into(),
+                work_kind: Some(resolve::WorkKind::Book),
+                expression_kind: Some(resolve::ExpressionKind::Narration),
+                media_kind: Some(resolve::MediaKind::Audio),
+                reported_by,
+                ..resolve::ListingDraft::default()
+            },
+            detail: crate::ListingDetail {
+                description: description.map(String::from),
+                ..crate::ListingDetail::default()
+            },
+            offers: Vec::new(),
+        };
+        let row = async |id: &str| {
+            store_listings::Entity::find_by_id(id.to_string())
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let told = report("Kids Book", Some("For children."), Reporter::Outside);
+        let id = store
+            .record_catalog_listing_on_edition(&told, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row(&id).await.vouched, 0, "{profile:?}");
+        let ours = report("Hidden Book", None, Reporter::Library);
+        assert_eq!(
+            store
+                .record_catalog_listing_on_edition(&ours, &edition)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(id.as_str())
+        );
+        let kept = row(&id).await;
+        assert_eq!(
+            (kept.vouched, kept.title.as_str(), kept.description),
+            (1, "Hidden Book", None),
+            "{profile:?}"
+        );
+    }
+}
+
 /// A branch's scan of a title the library already has files the patron's
 /// listing and holding, and leaves everything the library stored as it was,
 /// its own listing included.

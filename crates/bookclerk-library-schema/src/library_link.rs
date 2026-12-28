@@ -201,11 +201,14 @@ pub struct LinkWorkConfirmation {
     /// The show it must belong to, or `None` when it must have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_work_id: Option<String>,
-    /// How many identifiers of outside word the plan accounted for on the
-    /// work's editions. Another count means one was added since.
-    pub edition_identifiers: i64,
+    /// The identifiers of outside word the plan accounted for on the work's
+    /// editions. Any other one there was added since, so the confirmation
+    /// does not apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edition_identifiers: Vec<LinkIdentifierRow>,
     /// As `edition_identifiers`, on the work itself.
-    pub work_identifiers: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_identifiers: Vec<LinkWorkIdentifierRow>,
     /// The listing's edition, as the listing describes it.
     pub edition: LinkEditionRow,
     /// That edition's expression, as the listing describes it.

@@ -12911,6 +12911,51 @@ pub(crate) mod tests {
         );
     }
 
+    /// A write that fails after it replaced the bytes leaves the new ones
+    /// there, so the record names who sent those and not the earlier file's
+    /// sender.
+    #[tokio::test]
+    async fn a_write_that_fails_after_its_bytes_landed_keeps_their_sender() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00LANDED", "user-1", "Landed", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dest");
+        let destinations = counting_destinations(&root, Arc::default());
+        let key = "Landed/Landed.m4b";
+        let meta = ObjectMeta {
+            title: Some("Landed".into()),
+            ..ObjectMeta::default()
+        };
+        let put = async |supplier, bytes: &'static [u8]| {
+            let stored_from = crate::library_copies::StoredFrom::default();
+            stored_from.set_supplier(supplier);
+            recording_destinations(
+                &store,
+                &destinations,
+                Some(&owner),
+                "audible",
+                &stored_from,
+                &crate::record::AcquireRun::new(),
+            )
+            .primary_destination()
+            .backend
+            .put(key, bytes::Bytes::from_static(bytes), meta.clone())
+            .await
+        };
+        put(None, b"ours").await.unwrap();
+        // The metadata beside the audio can't be written: a folder is there.
+        let beside = root.join(bookclerk_storage::bookclerk_meta_sidecar_key(key));
+        std::fs::remove_file(&beside).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        assert!(put(Some(den()), b"the branch's").await.is_err());
+        assert_eq!(std::fs::read(root.join(key)).unwrap(), b"the branch's");
+        assert_eq!(
+            store.file_origin("local", key).await.unwrap().supplier,
+            Some(den())
+        );
+    }
+
     /// The branch the supplier tests name.
     fn den() -> bookclerk_library::CopySupplier {
         bookclerk_library::CopySupplier {

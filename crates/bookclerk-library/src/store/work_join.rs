@@ -355,7 +355,13 @@ impl LibraryStore {
         self.complete_work_texts(&mut joined).await?;
         let [joined] = joined;
         // What the survivor has no text for, it takes from the joined work.
+        // Checked against the row each attempt writes: another scan may
+        // confirm the survivor meanwhile, and outside word fills no work the
+        // library vouches for.
         self.update_work_texts(survivor, |work| {
+            if work.vouched != joined.vouched {
+                return None;
+            }
             let texts = WorkTexts {
                 description: work.description.clone().or(joined.description.clone()),
                 subjects: work.subjects.clone().or(joined.subjects.clone()),

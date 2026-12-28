@@ -530,6 +530,22 @@ fn the_librarys_scan_confirms_an_honest_branchs_book() {
     assert!(record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a1").is_noop());
 }
 
+/// A listing that confirms a work by a new edition of its stored expression
+/// writes that expression's credits again too: the confirmation dropped
+/// what outside word said there.
+#[test]
+fn a_confirmed_works_stored_expression_keeps_its_credits() {
+    let mut c = MemoryCatalog::default();
+    record(&mut c, &outside(dune("audible", "B001")), "a1");
+    let p = record(&mut c, &dune("libro", "L1"), "a1");
+    assert!(p.work_confirmed.is_some());
+    assert!(p.new_edition.is_some() && p.new_expression.is_none());
+    let expression = &c.editions[&p.listing.edition_id].expression_id;
+    assert!(c.credits.iter().any(|(level, target, _, _)| *level
+        == bookclerk_resolve::Level::Expression
+        && target == expression));
+}
+
 #[test]
 fn an_episode_never_follows_a_show_only_outside_word_placed() {
     let show = |product: &str, title: &str| {

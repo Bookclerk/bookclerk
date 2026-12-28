@@ -1178,9 +1178,11 @@ book's page: **Stored copies** lists what each destination holds and
 whether the library downloaded it or a branch sent it. A Member doesn't
 see it. The record stays when the branch leaves.
 
-An offered copy never replaces one the library already stores: a take of
-a title that's already acquired is refused with `edition_acquired`,
-whoever acquired it.
+An offered copy never replaces one the library already stores, whoever
+acquired it. When the branch sends it for a job, the take is refused with
+`edition_acquired`. When it offers one of its own books, the offer is
+recorded as delivered and the library keeps the copy it has, so the
+branch doesn't offer the same files again.
 
 ## The upload endpoint
 

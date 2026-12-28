@@ -64,6 +64,9 @@ pub struct EnrichCandidate {
     pub language: Option<String>,
     /// Who already filled the edition (`editions.enrich_source`).
     pub enrich_source: Option<String>,
+    /// Whether the library vouched for the work when these values were read;
+    /// see [`EditionEnrichment::work_vouched`].
+    pub work_vouched: bool,
 }
 
 /// One page of [`LibraryStore::enrich_candidates_page`].
@@ -104,6 +107,11 @@ pub struct EditionEnrichment {
     pub source: String,
     /// How sure the enricher was, from 0.0 to 1.0.
     pub confidence: f64,
+    /// Whether the library vouched for the work when the search began
+    /// ([`EnrichCandidate::work_vouched`]). A search led by outside word
+    /// fills nothing once the library vouches for the work. `None` for
+    /// values no candidate led to.
+    pub work_vouched: Option<bool>,
 }
 
 /// How a gap-fill attempt that left an edition's gaps open ended
@@ -333,6 +341,7 @@ impl LibraryStore {
                     language: present(expression.and_then(|x| x.language.clone()))
                         .or_else(|| from_listing(|l| l.language.clone())),
                     enrich_source: edition.enrich_source.clone(),
+                    work_vouched: settled,
                 })
             })
             .collect();
@@ -348,6 +357,10 @@ impl LibraryStore {
     /// lacks. The edition's provenance is written last, so a write
     /// that fails before it leaves the edition unmarked and the next run
     /// tries again.
+    ///
+    /// Nothing is written, and the edition stays unmarked, when the library
+    /// came to vouch for the work since the search began
+    /// ([`EditionEnrichment::work_vouched`]).
     ///
     /// # Arguments
     ///
@@ -373,6 +386,13 @@ impl LibraryStore {
             .one(self.db())
             .await
             .map_err(LibraryError::Orm)?;
+        let vouched = match &expression {
+            Some(expression) => self.work_vouched(&expression.work_id).await?,
+            None => false,
+        };
+        if fill.work_vouched.is_some_and(|then| then != vouched) {
+            return Ok(());
+        }
         if let Some(expression) = &expression {
             // Only a new description publishes an event, so the work's taste row is
             // refreshed after the writes below. The mark, written first,
@@ -385,6 +405,9 @@ impl LibraryStore {
             // What the work lacks is decided again on every write attempt,
             // so a value another writer stored meanwhile is kept.
             self.update_work_texts(&expression.work_id, |work| {
+                if (work.vouched != 0) != vouched {
+                    return None;
+                }
                 let work_fill = WorkEnrichment {
                     description: lacking(work.description.as_deref(), fill.description.as_ref()),
                     subjects: lacking(work.subjects.as_deref(), fill.subjects.as_ref()),
@@ -399,6 +422,9 @@ impl LibraryStore {
                 })
             })
             .await?;
+            if self.work_vouched(&expression.work_id).await? != vouched {
+                return Ok(());
+            }
             if let Some(language) = lacking(expression.language.as_deref(), fill.language.as_ref())
             {
                 let mut am: expressions::ActiveModel = expression.clone().into();
@@ -409,15 +435,8 @@ impl LibraryStore {
         }
 
         if let Some(asin) = &fill.asin {
-            let work = match &expression {
-                Some(expression) => works::Entity::find_by_id(expression.work_id.clone())
-                    .one(self.db())
-                    .await
-                    .map_err(LibraryError::Orm)?,
-                None => None,
-            };
-            let vouched = work.map_or(0, |work| work.vouched);
-            self.add_edition_asin(edition_id, asin, vouched).await?;
+            self.add_edition_asin(edition_id, asin, i64::from(vouched))
+                .await?;
         }
 
         let cover = lacking(edition.cover_url.as_deref(), fill.cover_url.as_ref());
@@ -506,6 +525,20 @@ impl LibraryStore {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Whether the library vouches for `work_id` now; `false` when it is
+    /// gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn work_vouched(&self, work_id: &str) -> Result<bool> {
+        Ok(works::Entity::find_by_id(work_id.to_string())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some_and(|work| work.vouched != 0))
     }
 
     /// Marks `work_id` for a taste row refresh in a batch of its own, with

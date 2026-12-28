@@ -1074,15 +1074,37 @@ impl LibraryStore {
         // The listing is marked observed in the same batch as its detail, so
         // the catalog prune can't remove it in between; a listing removed
         // or moved since the read writes nothing and is not reported.
+        //
+        // The library's own report of a listing outside word filed makes it
+        // the library's, and nothing outside word said about it stays.
+        let confirms = parsed.reported_by == resolve::Reporter::Library && row.vouched == 0;
+        let (confirmed, mut binds) = if confirms {
+            statements.push(batch::exec(
+                "UPDATE store_listings SET categories = NULL, subtitle = NULL, \
+                 authors = NULL, narrators = NULL, series = NULL, series_index = NULL, \
+                 series_product_id = NULL, description = NULL, publisher = NULL, \
+                 published_at = NULL, length_minutes = NULL, language = NULL, \
+                 cover_url = NULL, url = NULL, rating_overall = NULL, rating_count = NULL, \
+                 is_abridged = NULL, is_explicit = NULL \
+                 WHERE id = ? AND edition_id = ? AND vouched = 0",
+                vec![batch::text(&row.id), batch::text(edition_id)],
+            ));
+            ("vouched = 1, title = ?, ", vec![batch::text(&parsed.title)])
+        } else {
+            ("", Vec::new())
+        };
+        binds.extend([
+            batch::text(&now_text),
+            batch::text(&now_text),
+            batch::text(&row.id),
+            batch::text(edition_id),
+        ]);
         statements.push(batch::exec(
-            "UPDATE store_listings SET observed_at = ?, updated_at = ? \
-              WHERE id = ? AND edition_id = ?",
-            vec![
-                batch::text(&now_text),
-                batch::text(&now_text),
-                batch::text(&row.id),
-                batch::text(edition_id),
-            ],
+            &format!(
+                "UPDATE store_listings SET {confirmed}observed_at = ?, updated_at = ? \
+                 WHERE id = ? AND edition_id = ?"
+            ),
+            binds,
         ));
         let observed = statements.len() - 1;
         statements.extend(detail_writes(

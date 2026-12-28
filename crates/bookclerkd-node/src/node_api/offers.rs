@@ -372,7 +372,15 @@ pub(super) async fn commit(
             return;
         };
         let library = state.library.read().await.clone();
-        let outcome = match take(&state, &library, &session, &offer, &files_dir).await {
+        let supplier = match supplier_of(&library, &session.node_id).await {
+            Ok(supplier) => supplier,
+            Err(err) => {
+                tracing::warn!(upload_id = %session.upload_id, node_id = %session.node_id, error = %err, "could not read whose branch sent a copy; the next commit takes it");
+                takes().remove(&session.upload_id);
+                return;
+            }
+        };
+        let outcome = match take(&state, &library, &session, &offer, &files_dir, supplier).await {
             // Committed: kept so a commit racing this one never starts a
             // second take.
             Take::Running => Take::Committed,
@@ -406,35 +414,38 @@ const COMMIT_RETRIES: u32 = 3;
 const COMMIT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The branch `node_id` as the supplier of what it sent, with the person
-/// who owns it now. An owner that cannot be read is left out rather than
-/// failing the take: the branch is still named.
-async fn supplier_of(library: &LibraryStore, node_id: &str) -> CopySupplier {
-    let user_id = match bookclerk_control_plane::load_node(library, node_id).await {
-        Ok(node) => node.owner_user_id,
-        Err(err) => {
-            tracing::warn!(node_id, error = %err, "could not read whose branch sent a copy");
-            None
-        }
-    };
-    CopySupplier {
+/// who owns it now.
+///
+/// # Errors
+///
+/// Returns the database error, or that the branch is gone. The take then
+/// does not start, so no copy is stored whose sender nobody could name.
+async fn supplier_of(
+    library: &LibraryStore,
+    node_id: &str,
+) -> bookclerk_library::Result<CopySupplier> {
+    let node = bookclerk_control_plane::load_node(library, node_id).await?;
+    Ok(CopySupplier {
         node_id: node_id.to_owned(),
-        user_id,
-    }
+        user_id: node.owner_user_id,
+    })
 }
 
 /// Runs the take of offer `session` and commits the offer once the title is
 /// acquired; answers [`Take::Running`] once committed, or how it ended.
+/// The copy is recorded as `supplier`'s.
 async fn take(
     state: &AppState,
     library: &LibraryStore,
     session: &UploadSession,
     offer: &[OfferedFile],
     files_dir: &Path,
+    supplier: CopySupplier,
 ) -> Take {
     let copies = StagedCopies {
         dir: staging_dir(files_dir, &session.upload_id),
         files: offer.to_vec(),
-        supplier: supplier_of(library, &session.node_id).await,
+        supplier,
     };
     let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
     // A catalog offer runs for no job (its job id names the kind), and its

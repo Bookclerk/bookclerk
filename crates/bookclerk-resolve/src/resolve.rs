@@ -708,8 +708,10 @@ fn resolve_with(
     // wrote gets them on the next scan.
     let expression_id = new_expression.as_ref().map_or_else(
         || {
-            snapshot
-                .edition(&edition_id)
+            // A new edition may sit on a stored expression.
+            new_edition
+                .as_ref()
+                .or_else(|| snapshot.edition(&edition_id))
                 .map(|e| e.expression_id.clone())
                 .unwrap_or_default()
         },

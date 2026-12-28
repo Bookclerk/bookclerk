@@ -262,6 +262,13 @@ pub async fn enrich_books_from_metadata(
             // A provider that failed might have had the record (or the
             // rest of it): only an ask every provider answered is recorded.
             let answered = answer.failures.is_empty();
+            // A search outside word led says nothing of a work the library
+            // vouches for by now; the next run asks again.
+            if let Some(work_id) = &book.work_id {
+                if library.work_vouched(work_id).await? != book.work_vouched {
+                    continue;
+                }
+            }
             let filled = match &matched {
                 Some(matched) => apply_record(library, &book, gaps, matched).await?,
                 None => None,
@@ -419,6 +426,7 @@ async fn apply_record(
                 language,
                 source: format!("{METADATA_ENRICH_SOURCE_PREFIX}{}", matched.provider),
                 confidence: PROVIDER_CONFIDENCE,
+                work_vouched: Some(book.work_vouched),
                 ..EditionEnrichment::default()
             },
         )

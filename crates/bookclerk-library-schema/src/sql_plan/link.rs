@@ -200,10 +200,20 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
         j_str(&c.match_key),
         j_str(c.parent_work_id.as_deref().unwrap_or_default()),
         j_str(&c.work_id),
-        j_i64(c.edition_identifiers),
-        j_str(&c.work_id),
-        j_i64(c.work_identifiers),
     ];
+    // The very identifiers the plan accounted for, not as many: outside word
+    // may have replaced one since.
+    let other_edition_identifier = " AND NOT (i.scheme = ? AND i.value = ? AND i.marketplace = ?)"
+        .repeat(c.edition_identifiers.len());
+    for id in &c.edition_identifiers {
+        binds.extend([j_str(&id.scheme), j_str(&id.value), j_str(&id.marketplace)]);
+    }
+    binds.push(j_str(&c.work_id));
+    let other_work_identifier =
+        " AND NOT (scheme = ? AND value = ?)".repeat(c.work_identifiers.len());
+    for id in &c.work_identifiers {
+        binds.extend([j_str(&id.scheme), j_str(&id.value)]);
+    }
     binds.extend(linked_binds);
     let mut out = vec![sql(
         &format!(
@@ -211,12 +221,12 @@ fn confirm_work(p: &ListingLinkParams, c: &LinkWorkConfirmation, now: &str) -> V
              categories = NULL, cover_url = NULL, text_version = NULL, updated_at = ? \
              WHERE id = ? AND vouched = 0 AND match_key = ? \
                AND COALESCE(parent_work_id, '') = ? \
-               AND (SELECT COUNT(*) FROM edition_identifiers i \
+               AND NOT EXISTS (SELECT 1 FROM edition_identifiers i \
                     JOIN editions e ON e.id = i.edition_id \
                     JOIN expressions x ON x.id = e.expression_id \
-                    WHERE x.work_id = ? AND i.vouched = 0) = ? \
-               AND (SELECT COUNT(*) FROM work_identifiers \
-                    WHERE work_id = ? AND vouched = 0) = ? \
+                    WHERE x.work_id = ? AND i.vouched = 0{other_edition_identifier}) \
+               AND NOT EXISTS (SELECT 1 FROM work_identifiers \
+                    WHERE work_id = ? AND vouched = 0{other_work_identifier}) \
                AND {is_linked}"
         ),
         binds,

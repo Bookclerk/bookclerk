@@ -797,6 +797,17 @@ pub fn link_params(
         Vec::new()
     };
     let holding_id = Uuid::new_v4().to_string();
+    let identifier_row = |key: &resolve::IdentifierKey| LinkIdentifierRow {
+        scheme: key.scheme.as_str().to_string(),
+        value: key.value.clone(),
+        marketplace: key.marketplace.clone(),
+        strength: key.strength().as_str().to_string(),
+        strong_key: key.strong_key(),
+    };
+    let work_identifier_row = |key: &resolve::IdentifierKey| LinkWorkIdentifierRow {
+        scheme: key.scheme.as_str().to_string(),
+        value: key.value.clone(),
+    };
     let edition_row = |e: &resolve::EditionRow| LinkEditionRow {
         id: e.id.clone(),
         expression_id: e.expression_id.clone(),
@@ -827,29 +838,29 @@ pub fn link_params(
             .identifiers_taken
             .iter()
             .filter(|key| key.scheme.level() == resolve::Level::Work)
-            .map(|key| LinkWorkIdentifierRow {
-                scheme: key.scheme.as_str().to_string(),
-                value: key.value.clone(),
-            })
+            .map(work_identifier_row)
             .collect(),
         work_confirmed: plan.work_confirmed.as_ref().map(|confirmed| {
             let doubted = |level: resolve::Level| {
-                let count = snapshot
+                snapshot
                     .doubtful_identifiers
                     .iter()
-                    .filter(|(work_id, key)| {
+                    .filter(move |(work_id, key)| {
                         *work_id == confirmed.work_id && key.scheme.level() == level
                     })
-                    .count();
-                i64::try_from(count).unwrap_or(i64::MAX)
+                    .map(|(_, key)| key)
             };
             LinkWorkConfirmation {
                 work_id: confirmed.work_id.clone(),
                 title: confirmed.title.clone(),
                 match_key: confirmed.match_key.clone(),
                 parent_work_id: confirmed.parent_work_id.clone(),
-                edition_identifiers: doubted(resolve::Level::Edition),
-                work_identifiers: doubted(resolve::Level::Work),
+                edition_identifiers: doubted(resolve::Level::Edition)
+                    .map(identifier_row)
+                    .collect(),
+                work_identifiers: doubted(resolve::Level::Work)
+                    .map(work_identifier_row)
+                    .collect(),
                 edition: edition_row(&confirmed.edition),
                 expression: confirmed.expression.as_ref().map(expression_row),
             }
@@ -919,13 +930,7 @@ pub fn link_params(
         edition_identifiers: plan
             .edition_identifiers
             .iter()
-            .map(|row| LinkIdentifierRow {
-                scheme: row.key.scheme.as_str().to_string(),
-                value: row.key.value.clone(),
-                marketplace: row.key.marketplace.clone(),
-                strength: row.key.strength().as_str().to_string(),
-                strong_key: row.key.strong_key(),
-            })
+            .map(|row| identifier_row(&row.key))
             .collect(),
         work_id: plan
             .work_identifiers
@@ -935,10 +940,7 @@ pub fn link_params(
         work_identifiers: plan
             .work_identifiers
             .iter()
-            .map(|row| LinkWorkIdentifierRow {
-                scheme: row.key.scheme.as_str().to_string(),
-                value: row.key.value.clone(),
-            })
+            .map(|row| work_identifier_row(&row.key))
             .collect(),
         holding: plan.holding.as_ref().map(|h| LinkHoldingRow {
             holder: h.holder.stored(),
@@ -3743,7 +3745,6 @@ impl LibraryStore {
         scheme: resolve::IdentifierScheme,
         raw: &str,
     ) -> Result<String> {
-        use sea_orm::{sea_query::OnConflict, ActiveValue::Set};
         let given = work_id.to_string();
         if scheme.level() != resolve::Level::Work {
             return Ok(given);
@@ -3759,45 +3760,46 @@ impl LibraryStore {
             return Ok(given);
         };
         // On a work only outside word has, the identifier followed that word,
-        // so it is not vouched for either.
+        // so the batch below does not vouch for it either.
         let vouched = works::Entity::find_by_id(work_id.clone())
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?
             .map_or(1, |work| work.vouched);
-        if vouched != 0 && owner.as_ref().is_some_and(|row| row.vouched == 0) {
-            // The library's own work takes it from one only outside word has.
-            work_identifiers::Entity::delete_many()
-                .filter(work_identifiers::Column::Scheme.eq(key.scheme.as_str()))
-                .filter(work_identifiers::Column::Value.eq(key.value.as_str()))
-                .filter(work_identifiers::Column::Vouched.eq(0))
-                .exec(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            owner = None;
-        }
-        if owner.is_none() {
-            // The first work to claim an identifier keeps it, including one
-            // a concurrent link batch claimed a moment ago.
-            let am = work_identifiers::ActiveModel {
-                scheme: Set(key.scheme.as_str().to_string()),
-                value: Set(key.value.clone()),
-                work_id: Set(work_id.clone()),
-                vouched: Set(vouched),
-                created_at: Set(now_str()),
-            };
-            work_identifiers::Entity::insert(am)
-                .on_conflict(
-                    OnConflict::columns([
-                        work_identifiers::Column::Scheme,
-                        work_identifiers::Column::Value,
-                    ])
-                    .do_nothing()
-                    .to_owned(),
-                )
-                .exec_without_returning(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+        let taken = vouched != 0 && owner.as_ref().is_some_and(|row| row.vouched == 0);
+        if owner.is_none() || taken {
+            use crate::store_support::batch;
+            let statements = vec![
+                // The library's own work takes it from one only outside word
+                // has, in the batch that claims it.
+                batch::exec(
+                    "DELETE FROM work_identifiers \
+                     WHERE scheme = ? AND value = ? AND vouched = 0 AND work_id <> ? \
+                       AND EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = 1)",
+                    vec![
+                        batch::text(key.scheme.as_str()),
+                        batch::text(&key.value),
+                        batch::text(&work_id),
+                        batch::text(&work_id),
+                    ],
+                ),
+                // The first work to claim an identifier keeps it, including
+                // one a concurrent link batch claimed a moment ago.
+                batch::exec(
+                    "INSERT OR IGNORE INTO work_identifiers \
+                     (scheme, value, work_id, vouched, created_at) \
+                     SELECT ?, ?, id, vouched, ? FROM works WHERE id = ?",
+                    vec![
+                        batch::text(key.scheme.as_str()),
+                        batch::text(&key.value),
+                        batch::text(&now_str()),
+                        batch::text(&work_id),
+                    ],
+                ),
+            ];
+            let operation_id = format!("work-identifier-{}", Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
             owner = self.owner_of_work_identifier(&key).await?;
         }
         match owner.map(|row| row.work_id) {

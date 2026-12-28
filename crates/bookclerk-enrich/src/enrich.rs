@@ -351,6 +351,7 @@ pub async fn apply_enrichment_to_edition(
                 language: enrichment.language.clone(),
                 source: String::from(AUDIBLE_SOURCE),
                 confidence: matched.confidence,
+                work_vouched: None,
             },
         )
         .await?;
@@ -507,6 +508,13 @@ pub async fn enrich_editions_from_audible(
                 .await?
             {
                 Some(matched) => {
+                    // A search outside word led says nothing of a work the
+                    // library vouches for by now.
+                    if let Some(work_id) = &edition.work_id {
+                        if library.work_vouched(work_id).await? != edition.work_vouched {
+                            continue;
+                        }
+                    }
                     apply_enrichment_to_edition(library, &edition.edition_id, region, &matched)
                         .await?;
                     enriched += 1;

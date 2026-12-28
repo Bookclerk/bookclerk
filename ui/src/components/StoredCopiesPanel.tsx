@@ -1,7 +1,8 @@
 import { useCallback, useState } from "react";
 import { getWorkCopies, isApiError, type StoredCopy } from "@/lib/api";
-import { useKeyChanged, useLoad } from "@/lib/hooks";
+import { useKeyChanged, useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDate } from "@/lib/libraryFilters";
+import { useLiveRefresh } from "@/lib/live";
 import { copyOrigin, storedCopyName } from "@/lib/storedCopies";
 
 /** Props of {@link StoredCopiesPanel}. */
@@ -27,15 +28,23 @@ export function StoredCopiesPanel({ workId }: StoredCopiesPanelProps) {
     setError(null);
   }
 
+  const newest = useNewestRead();
   const read = useCallback(async () => {
+    const current = newest();
     try {
-      setCopies((await getWorkCopies(workId)).copies);
+      const { copies: stored } = await getWorkCopies(workId);
+      if (!current()) return;
+      setCopies(stored);
+      setError(null);
     } catch (err) {
+      if (!current()) return;
       setError(isApiError(err) ? err.message : "The stored copies could not be read.");
     }
-  }, [workId]);
+  }, [workId, newest]);
 
   useLoad(read);
+  // An acquire or a convert that ends may have stored another copy.
+  useLiveRefresh(["library", "jobs"], read, { pollMs: 0 });
 
   return (
     <section className="space-y-2 border-t border-ink/10 pt-3" aria-label="Stored copies">

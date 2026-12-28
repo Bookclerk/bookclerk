@@ -196,8 +196,29 @@ struct StartedWrite {
     /// Whether the record is new or the edition's earlier one.
     recorded: RecordedFile,
     /// Where an earlier record says the primary audio came from, put back
-    /// when the write fails.
+    /// when the write fails and left that audio in place.
     earlier_origin: FileOrigin,
+    /// The primary audio stored under an earlier record before the write;
+    /// `None` when the destination could not say.
+    earlier_file: Option<StoredFile>,
+}
+
+/// What tells one stored file from the next at its key: `None` for no file.
+type StoredFile = Option<FileMark>;
+
+/// The marks a destination gives a file that change when its bytes do.
+#[derive(Debug, PartialEq, Eq)]
+struct FileMark {
+    /// Size in bytes.
+    size: u64,
+    /// Entity tag.
+    etag: Option<String>,
+    /// Change signature.
+    signature: Option<String>,
+    /// Last modification, in UTC unix milliseconds.
+    modified_at_ms: Option<u64>,
+    /// Version id on a versioned bucket.
+    version_id: Option<String>,
 }
 
 impl RecordingBackend {
@@ -434,13 +455,17 @@ impl RecordingBackend {
     /// claim the key. A record that was already the edition's stays, since
     /// its earlier file may still be there, and is marked complete again
     /// with no probe (`role` says whether it is probed) and with the origin
-    /// its earlier file had. Best effort: a release that fails is logged, and
-    /// the write's own error is what the caller sees.
+    /// its earlier file had, unless the destination shows another file at
+    /// `key` now: a write can fail after it replaced the bytes (its metadata
+    /// did not land, say), and those came from where this run got them. Best
+    /// effort: a release that fails is logged, and the write's own error is
+    /// what the caller sees.
     async fn release(&self, key: &str, started: StartedWrite) {
         let StartedWrite {
             role,
             recorded,
             earlier_origin,
+            earlier_file,
         } = started;
         match recorded {
             RecordedFile::New => {}
@@ -449,8 +474,15 @@ impl RecordingBackend {
                 // it was marked incomplete for this write: complete it again
                 // with no probe so the probe walk describes whatever bytes
                 // the destination kept.
-                if let Err(err) = self.record_origin(key, role, &earlier_origin).await {
-                    tracing::warn!(key, error = %err, "could not put a kept file's origin back");
+                let replaced = role == FileRole::Audio
+                    && match (earlier_file, self.stored_file(key).await) {
+                        (Some(earlier), Some(now @ Some(_))) => earlier != now,
+                        _ => false,
+                    };
+                if !replaced {
+                    if let Err(err) = self.record_origin(key, role, &earlier_origin).await {
+                        tracing::warn!(key, error = %err, "could not put a kept file's origin back");
+                    }
                 }
                 self.complete_unprobed(key, role).await;
                 return;
@@ -463,6 +495,23 @@ impl RecordingBackend {
             .await
         {
             tracing::warn!(key, error = %err, "could not release a failed write's file record");
+        }
+    }
+
+    /// The file the destination holds at `key`, or `None` when it can't say.
+    async fn stored_file(&self, key: &str) -> Option<StoredFile> {
+        match self.inner.head(key).await {
+            Ok(found) => Some(found.map(|file| FileMark {
+                size: file.size,
+                etag: file.etag,
+                signature: file.signature,
+                modified_at_ms: file.modified_at_ms,
+                version_id: file.version_id,
+            })),
+            Err(err) => {
+                tracing::debug!(key, error = %err, "could not read which file a key holds");
+                None
+            }
         }
     }
 
@@ -485,8 +534,10 @@ impl RecordingBackend {
             role,
             recorded,
             earlier_origin: FileOrigin::default(),
+            earlier_file: None,
         };
         if role == FileRole::Audio && recorded == RecordedFile::TakenOver {
+            started.earlier_file = self.stored_file(key).await;
             match self
                 .library
                 .file_origin(self.destination.as_str(), key)
