@@ -17,12 +17,15 @@
 //!   again;
 //! - [`mod@file`] is the transcript as it is stored beside the audio;
 //! - [`passages`] says which windows of a stored transcript a
-//!   text-embedding model reads, and makes one vector of several.
+//!   text-embedding model reads, and makes one vector of several;
+//! - [`captions`] cuts a stored transcript into captions and writes them
+//!   as WebVTT.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.
 
 pub mod audio;
+pub mod captions;
 pub mod check;
 pub mod cut;
 pub mod file;

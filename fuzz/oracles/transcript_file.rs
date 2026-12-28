@@ -23,6 +23,7 @@
 //!   longer than a model reads, and together they hold every word of the
 //!   text in order.
 
+use bookclerk_transcript::captions::{self, CUE_CHARS};
 use bookclerk_transcript::file::{
     Transcript, TranscriptError, MAX_COVERED_SPANS, MAX_FILE_BYTES, MAX_LINE_BYTES, MAX_STRETCHES,
 };
@@ -133,6 +134,7 @@ pub fn check(data: &[u8]) {
     );
     assert!(transcript.covered_ms() <= transcript.header.duration_ms);
     check_windows(&transcript);
+    check_captions(&transcript);
 }
 
 /// Checks the windows an accepted file is embedded in.
@@ -177,4 +179,53 @@ fn check_windows(transcript: &Transcript) {
             .flat_map(|window| window.pieces.iter().map(String::as_str)),
     );
     assert_eq!(said, embedded);
+}
+
+/// Checks the captions an accepted file is shown as: cues in order that
+/// do not overlap and are never of no length, every word of the file in
+/// exactly one of them, and a WebVTT file that says no more than the
+/// cues do.
+fn check_captions(transcript: &Transcript) {
+    let cues = captions::cues(transcript);
+    let mut after_ms = 0;
+    for cue in &cues {
+        assert!(after_ms <= cue.start_ms && cue.start_ms < cue.end_ms);
+        after_ms = cue.end_ms;
+        assert!((1..=2).contains(&cue.lines.len()));
+        assert!(cue
+            .lines
+            .iter()
+            .all(|line| !line.is_empty() && !line.contains('\n')));
+        // Longer than a cue only for one word that is.
+        assert!(cue.text().chars().count() <= CUE_CHARS || !cue.text().contains(' '));
+    }
+    let said: Vec<&str> = transcript
+        .stretches
+        .iter()
+        .flat_map(|stretch| {
+            if stretch.words.is_empty() {
+                stretch.text.split_whitespace().collect::<Vec<_>>()
+            } else {
+                stretch.words.iter().map(|word| word.0.as_str()).collect()
+            }
+        })
+        .collect();
+    let shown: Vec<String> = cues.iter().map(captions::Cue::text).collect();
+    let shown: Vec<&str> = shown.iter().flat_map(|text| text.split(' ')).collect();
+    assert_eq!(said, shown);
+    // The file: a header, then for each cue a blank line, a timing line
+    // and its text, in which no markup and no arrow can start.
+    let vtt = captions::to_vtt(&cues);
+    let mut lines = vtt.lines();
+    assert_eq!(lines.next(), Some("WEBVTT"));
+    for cue in &cues {
+        assert_eq!(lines.next(), Some(""));
+        let timing = lines.next().expect("a timing line");
+        assert_eq!(timing.matches(" --> ").count(), 1, "{timing}");
+        for _ in &cue.lines {
+            let text = lines.next().expect("a line of text");
+            assert!(!text.is_empty() && !text.contains(['<', '>']), "{text}");
+        }
+    }
+    assert_eq!(lines.next(), None);
 }
