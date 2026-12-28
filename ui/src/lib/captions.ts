@@ -58,14 +58,23 @@ function stamp(
 }
 
 /**
- * A cue line as plain text: markup removed, entities read.
+ * A cue line as plain text: markup removed, entities read. The words are
+ * shown as text, never as HTML, so what is left of a broken tag is only
+ * read as written.
  *
  * @param line - The line as the file has it.
  * @returns The words to show; empty for a line of markup alone.
  */
 function plain(line: string): string {
-  return line
-    .replace(/<[^>]*>/g, "")
+  let words = "";
+  let inTag = false;
+  for (const char of line) {
+    // A tag runs from `<` to the next `>`; one never closed takes the rest.
+    if (inTag) inTag = char !== ">";
+    else if (char === "<") inTag = true;
+    else words += char;
+  }
+  return words
     .replace(/&(?:amp|lt|gt|nbsp|lrm|rlm);/g, (entity) => ENTITIES[entity] ?? entity)
     .trim();
 }

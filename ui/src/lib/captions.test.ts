@@ -29,6 +29,7 @@ describe("parseVtt", () => {
       "00:00:02.000 --> 00:00:01.000\nends before it starts",
       "00:00:03.000 --> 00:00:03.000\nno time at all",
       "00:00:04.000 --> 00:00:05.000\n<b></b>",
+      "00:00:04.000 --> 00:00:05.000\n<i never closed",
       "00:00:04.000 --> 00:00:05.000",
       "0:4.0 --> 0:5.0\nnot a timestamp",
       "a\nb\n00:00:06.000 --> 00:00:07.000\ntiming too far down",
@@ -37,6 +38,12 @@ describe("parseVtt", () => {
     expect(parseVtt(blocks.join("\n\n"))).toEqual([]);
     expect(parseVtt("")).toEqual([]);
     expect(parseVtt('{"error":"no_captions"}')).toEqual([]);
+  });
+
+  it("shows what markup leaves as text", () => {
+    const text =
+      "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<<b>script>1 &lt; 2</<b>script> a > b <c";
+    expect(parseVtt(text)[0].lines).toEqual(["script>1 < 2script> a > b"]);
   });
 
   it("stops at the most cues a file gives", () => {
