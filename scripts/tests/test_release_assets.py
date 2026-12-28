@@ -15,8 +15,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import yaml
@@ -289,6 +291,33 @@ class SmokeLibraryTests(unittest.TestCase):
         self.assertEqual(len(audio), 3 * 417)
         for start in range(0, len(audio), 417):
             self.assertEqual(audio[start:start + 4], b"\xff\xfb\x90\x64")
+
+    def test_only_an_unchecked_sign_in_is_asked_again(self) -> None:
+        busy = b'{"error":"session_check_unavailable"}'
+        answers = {"/busy": [(503, "1", busy), (200, "", b"ok")], "/down": [(503, "1", b'{"error":"other"}')]}
+
+        class Handler(BaseHTTPRequestHandler):
+            """Gives each path's answers in turn."""
+
+            def do_GET(self) -> None:
+                status, wait, body = answers[self.path].pop(0)
+                self.send_response(status)
+                if wait:
+                    self.send_header("Retry-After", wait)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                """Keeps the test's output clean."""
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        client = library.Client(f"http://127.0.0.1:{server.server_port}")
+        self.assertEqual(client.send("GET", "/busy"), (200, b"ok"))
+        self.assertEqual(client.send("GET", "/down")[0], 503)
 
 
 if __name__ == "__main__":

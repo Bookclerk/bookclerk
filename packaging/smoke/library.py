@@ -44,6 +44,11 @@ STORE_TIMEOUT = 180
 #: Seconds to wait for a stored book to appear in the library's list.
 LIST_TIMEOUT = 60
 
+#: Seconds to follow the server's "your sign-in could not be checked yet, try
+#: again" (its database stalled, as on a busy CI computer). It answers so before it
+#: acts on a request, so any request can be sent again.
+BUSY_TIMEOUT = 30
+
 
 class SmokeError(Exception):
     """The install did not do what a person expects of it."""
@@ -88,7 +93,24 @@ class Client:
         )
 
     def send(self, method: str, path: str, body: bytes | None = None, **headers: str) -> tuple[int, bytes]:
-        """Sends a request and returns the answer's status and body, whatever the status is."""
+        """Sends a request and returns the answer's status and body, whatever the status is.
+
+        Sends it again, for up to ``BUSY_TIMEOUT`` seconds, while the server
+        asks for that because it could not check the sign-in yet. Any other
+        answer, another 503 included, is returned at once.
+        """
+        deadline = time.monotonic() + BUSY_TIMEOUT
+        while True:
+            status, answer, wait = self.send_once(method, path, body, headers)
+            busy = status == 503 and wait and b'"session_check_unavailable"' in answer
+            if not busy or time.monotonic() + int(wait) > deadline:
+                return status, answer
+            time.sleep(int(wait))
+
+    def send_once(
+        self, method: str, path: str, body: bytes | None, headers: dict[str, str]
+    ) -> tuple[int, bytes, str]:
+        """Sends a request once; the last item is the answer's ``Retry-After``, or empty."""
         request = urllib.request.Request(self.url + path, data=body, method=method)
         # The server refuses a change from a page of another origin.
         request.add_header("Origin", self.url)
@@ -96,9 +118,10 @@ class Client:
             request.add_header(name.replace("_", "-"), value)
         try:
             with self.opener.open(request, timeout=60) as answer:
-                return answer.status, answer.read()
+                return answer.status, answer.read(), ""
         except urllib.error.HTTPError as err:
-            return err.code, err.read()
+            wait = err.headers.get("Retry-After", "")
+            return err.code, err.read(), wait if wait.isdigit() else ""
 
     def json(self, method: str, path: str, body: Any = None) -> Any:
         """Sends ``body`` as JSON and returns the answer's JSON.
