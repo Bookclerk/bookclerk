@@ -5,9 +5,9 @@
 
 use bookclerk_resolve::memory::MemoryCatalog;
 use bookclerk_resolve::{
-    Abridgement, Conflict, CreditRole, Entitlement, Event, ExpressionKind, Holder, HoldingAccess,
-    HoldingDraft, IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey, MediaKind,
-    Override, WorkKind, WorkReason, WorkRow,
+    Abridgement, Conflict, CreditRole, DraftStoreId, Entitlement, Event, ExpressionKind, Holder,
+    HoldingAccess, HoldingDraft, IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey,
+    MediaKind, Override, StoreEntityKind, WorkKind, WorkReason, WorkRow,
 };
 
 /// An Audible-style unabridged English narration of Dune.
@@ -528,6 +528,31 @@ fn an_episode_seen_before_its_show_gains_it_later() {
         Some(link.parent_work_id.as_str())
     );
     assert!(record(&mut c, &episode, "a1").is_noop());
+}
+
+#[test]
+fn a_store_id_finds_a_name_with_a_role_note() {
+    for role in [CreditRole::Author, CreditRole::Translator] {
+        let listing = Listing::from_draft(&ListingDraft {
+            credits: vec![
+                ("Leo Tolstoy".into(), CreditRole::Author, None),
+                ("Louise Maude - translator".into(), role, None),
+            ],
+            store_ids: vec![DraftStoreId {
+                kind: Some(StoreEntityKind::Contributor),
+                name: "Louise Maude - translator".into(),
+                value: "B000APXYZ1".into(),
+            }],
+            ..dune("audible", "p1")
+        })
+        .unwrap();
+        let ids: Vec<_> = listing
+            .credits
+            .iter()
+            .map(|credit| credit.store_id.as_deref())
+            .collect();
+        assert_eq!(ids, [None, Some("B000APXYZ1")], "{role:?}");
+    }
 }
 
 #[test]

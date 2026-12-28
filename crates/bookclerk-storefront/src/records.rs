@@ -121,15 +121,25 @@ pub fn series_entries(name: Option<&str>, position: Option<&str>) -> Vec<SeriesE
 
 /// Names credited with `role`, joined for the flat `books` row view.
 ///
+/// A role note a store wrote after a name counts as the role it names, so a
+/// `Louise Maude - translator` among the authors is not one of them (see
+/// [`bookclerk_resolve::names::read_role_notes`]).
+///
 /// # Returns
 ///
 /// `None` when no credit has the role.
 #[must_use]
 pub fn joined_names(credits: &[Credit], role: CreditRole) -> Option<String> {
-    let names: Vec<&str> = credits
+    let given: Vec<(&str, bookclerk_resolve::CreditRole)> = credits
         .iter()
-        .filter(|c| c.role == role)
-        .map(|c| c.name.as_str())
+        .map(|c| (c.name.as_str(), crate::listing::credit_role(c.role)))
+        .collect();
+    let role = crate::listing::credit_role(role);
+    let names: Vec<&str> = bookclerk_resolve::names::read_role_notes(&given)
+        .into_iter()
+        .flatten()
+        .filter(|(_, noted)| *noted == role)
+        .map(|(name, _)| name)
         .collect();
     (!names.is_empty()).then(|| names.join(NAME_SEPARATOR))
 }

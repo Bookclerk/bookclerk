@@ -708,7 +708,8 @@ mod tests {
                 .await
                 .expect("identifier");
         }
-        assert_eq!(deliver_all(&state, &library, node).await, 1);
+        // One event for the works, one for their two rows of the author.
+        assert_eq!(deliver_all(&state, &library, node).await, 2);
         // Both titles find the one work: its document names each edition.
         assert_eq!(hits("Wüstenplanet"), [works[0].clone()]);
         assert_eq!(hits("Herbert"), [works[0].clone()]);

@@ -1034,6 +1034,9 @@ pub struct LiveDeploymentRuntime {
     /// What installs model plugins' models on this node; `None` installs
     /// none and starts no download.
     model_delivery: std::sync::Mutex<Option<crate::ModelDelivery>>,
+    /// The database plugin that keeps plugins' own databases; `None` hands
+    /// no guest a `[[databases]]` binding.
+    plugin_databases: std::sync::Mutex<Option<Arc<crate::host::ExternalDatabase>>>,
 }
 
 impl LiveDeploymentRuntime {
@@ -1067,7 +1070,26 @@ impl LiveDeploymentRuntime {
             ingress: std::sync::Mutex::new(HashMap::new()),
             ingress_health_interval: crate::INGRESS_HEALTH_INTERVAL,
             model_delivery: std::sync::Mutex::new(None),
+            plugin_databases: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Serves guests' approved `[[databases]]` from `database`. Until it is
+    /// set, guests start without theirs.
+    pub fn set_plugin_databases(&self, database: Arc<crate::host::ExternalDatabase>) {
+        *self
+            .plugin_databases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(database);
+    }
+
+    /// What opens a guest's own databases, recorded in `store`.
+    fn plugin_databases(&self, store: &LibraryStore) -> Option<crate::PluginDatabases> {
+        self.plugin_databases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .map(|database| crate::PluginDatabases::new(database, store.clone()))
     }
 
     /// Lets this node install the models its model plugins pin. Until it is
@@ -1646,6 +1668,7 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
         let mut services = crate::SessionServices::with_event_outbox(store.clone());
         services.ai = Some(Arc::clone(&self.ai));
         services.buckets = Some(Arc::new(Arc::downgrade(&self.destinations)));
+        services.databases = self.plugin_databases(&store);
         services.webhooks =
             bookclerk_control_plane::PluginInstanceId::parse(&request.plugin_instance_id).ok();
         let Some(root) = request.plugin_root.as_deref() else {
@@ -2660,6 +2683,9 @@ struct StorageStarter {
     /// Node destinations behind the guest's `[[buckets]]` bindings, kept so
     /// a guest woken on demand gets the same buckets as its first spawn.
     buckets: Option<Arc<dyn crate::BucketBackends>>,
+    /// The database plugin behind the guest's `[[databases]]`, kept so a
+    /// guest woken on demand gets its databases again.
+    databases: Option<crate::PluginDatabases>,
 }
 
 #[async_trait]
@@ -2675,6 +2701,7 @@ impl crate::activation::GuestStarter<dyn crate::on_demand_storage::AwakeStorage>
             Some(&self.store),
             self.instance_id.as_ref(),
             self.buckets.clone(),
+            self.databases.clone(),
             self.prepared.clone(),
         )
         .await
@@ -2732,6 +2759,7 @@ async fn spawn_storage(
         prepared: prepared.clone(),
         instance_id: instance_id.clone(),
         buckets: services.buckets.clone(),
+        databases: services.databases.clone(),
     });
     // A guest in the integration family too gets the deployment's services
     // (its `AI` router, socket broker and outbox), as an integration spawn
@@ -2753,9 +2781,10 @@ async fn spawn_storage(
         )
         .await
     } else {
-        // Only the buckets carry over; the rest of the deployment's
+        // Only the buckets and databases carry over; the rest of the deployment's
         // services go before the storage-only guest starts, as they did.
         let buckets = services.buckets.clone();
+        let databases = services.databases.clone();
         drop(services);
         crate::host::spawn_deployed_storage(
             plugin,
@@ -2763,6 +2792,7 @@ async fn spawn_storage(
             Some(store),
             instance_id.as_ref(),
             buckets,
+            databases,
             prepared,
         )
         .await

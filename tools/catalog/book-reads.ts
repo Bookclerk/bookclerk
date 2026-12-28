@@ -1,0 +1,421 @@
+// What Bookclerk's own Workers read from the catalog through a service
+// binding (docs/adr/global-catalog.md#reads-by-our-own-workers): books as
+// one person would name them, by typed title, by a pasted identifier or by
+// catalog id. The Discord bot is the first caller.
+//
+// The text comes from whoever typed it, so it goes through the same sans-IO
+// parsers as the public routes (name-request.ts, identifiers.ts, ids.ts).
+// It is used for the one call and never logged.
+
+import {
+  compareBytes,
+  indexKey,
+  levelOf,
+  normalize,
+  rowCode,
+  type Identifier,
+} from "./identifiers.ts";
+import { formatId, parseId, type CatalogId } from "./ids.ts";
+import { MAX_PREFIX, parseNameRequest } from "./name-request.ts";
+import type { NameFile } from "./name-files.ts";
+import { keyPrefix } from "./parquet-index.ts";
+import {
+  recordKey,
+  type EditionData,
+  type PersonData,
+  type RecordAnswer,
+  type WorkData,
+} from "./records.ts";
+import {
+  lookupNames,
+  lookupPrefixes,
+  readRecord,
+  type BlockReader,
+  type FooterCache,
+  type Manifest,
+} from "./storage.ts";
+
+/** Most suggestions one call returns: what Discord shows under a command option. */
+export const MAX_SUGGESTIONS = 25;
+
+/** Suggestions returned when the call does not say. */
+export const DEFAULT_SUGGESTIONS = 10;
+
+/** Most books one call reads by id. */
+export const MAX_BOOKS = 25;
+
+/** Most authors named for one book. */
+export const MAX_AUTHORS = 4;
+
+/** Editions read side by side when an identifier has many. */
+const EDITIONS_AT_ONCE = 25;
+
+/** Titles read for each suggestion asked for, since copies of one book fold together. */
+const TITLES_PER_SUGGESTION = 2;
+
+/**
+ * Longest suggestions wait for authors, in milliseconds. Discord drops an
+ * answer to typing after 3 seconds, and a title alone still helps.
+ */
+export const AUTHORS_MS = 1200;
+
+/** A book as a list shows it. */
+export interface BookLine {
+  /** The work's catalog id. */
+  readonly id: string;
+  /** Its title. */
+  readonly title: string;
+  /** Its authors' names, at most MAX_AUTHORS; empty when none is known. */
+  readonly authors: readonly string[];
+}
+
+/** A book with what the catalog knows to say about it. */
+export interface Book extends BookLine {
+  /** Its description as plain text, when one is known. */
+  readonly description?: string;
+  /** Its genres and subjects, the best source's first. */
+  readonly genres: readonly string[];
+  /** The series it is in, with its place as written. */
+  readonly series: readonly { readonly name: string; readonly place?: string }[];
+  /** When it was first published, as written, when known. */
+  readonly published?: string;
+  /**
+   * Whether the catalog knows an audio edition. False says none is known,
+   * never that none exists.
+   */
+  readonly audio: boolean;
+}
+
+/**
+ * What a call answers: its value; `not_loaded` while no generation is
+ * published; or `invalid` for text or ids that could name nothing.
+ */
+export type BookReply<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly reason: "not_loaded" | "invalid" };
+
+/** The live files a read uses. */
+export interface BookFiles {
+  /** The live manifest. */
+  readonly manifest: Manifest;
+  /** Other sources' record files (storage.ts lookupRecords). */
+  readonly layers: readonly (readonly NameFile[])[];
+  /** Reads file blocks. */
+  readonly readBlock: BlockReader;
+  /** Footer cache. */
+  readonly footers: FooterCache;
+}
+
+/**
+ * The records with the given ids, each read by its whole id. They are read
+ * side by side, so a list of books waits for its slowest read and not for
+ * their sum.
+ *
+ * @param ids - Catalog ids.
+ * @param files - The live files.
+ * @param onRecord - Told each record as it is read, before the others are.
+ * @returns The records found, by the id's text form.
+ */
+async function recordsById(
+  ids: readonly CatalogId[],
+  files: BookFiles,
+  onRecord?: (id: string, record: RecordAnswer) => void,
+): Promise<Map<string, RecordAnswer>> {
+  const wanted = new Map(ids.map((id) => [formatId(id), id]));
+  const found = new Map<string, RecordAnswer>();
+  await Promise.all(
+    [...wanted].map(async ([text, { bytes }]) => {
+      const { manifest, readBlock, footers, layers } = files;
+      const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
+      // The key does not say what kind of record it is; the id does.
+      if (record?.id !== text) return;
+      found.set(text, record);
+      onRecord?.(text, record);
+    }),
+  );
+  return found;
+}
+
+/**
+ * A work record's own data.
+ *
+ * @param record - A record, if one was found.
+ * @returns The data of a work with a title, else undefined.
+ */
+function workData(record: RecordAnswer | undefined): WorkData | undefined {
+  if (record?.type !== "work" || record.data === undefined) return undefined;
+  const data = record.data as WorkData;
+  return data.title === "" ? undefined : data;
+}
+
+/**
+ * Names the authors of some works.
+ *
+ * @param works - The works' data.
+ * @param files - The live files.
+ * @returns Each author's name by catalog id; an author without a name is
+ *   left out.
+ */
+async function authorNames(
+  works: readonly WorkData[],
+  files: BookFiles,
+): Promise<Map<string, string>> {
+  const ids = new Set(works.flatMap((w) => w.authors.slice(0, MAX_AUTHORS)));
+  const people = await recordsById(
+    [...ids].flatMap((id) => parseId(id) ?? []),
+    files,
+  );
+  const names = new Map<string, string>();
+  for (const [id, record] of people) {
+    if (record.type !== "person" || record.data === undefined) continue;
+    const { name } = record.data as PersonData;
+    if (name !== "") names.set(id, name);
+  }
+  return names;
+}
+
+/**
+ * A work as a list shows it.
+ *
+ * @param id - The work's catalog id.
+ * @param data - The work's data.
+ * @param names - Author names by id.
+ * @returns The line.
+ */
+function bookLine(id: string, data: WorkData, names: ReadonlyMap<string, string>): BookLine {
+  return {
+    id,
+    title: data.title,
+    authors: data.authors.slice(0, MAX_AUTHORS).flatMap((a) => names.get(a) ?? []),
+  };
+}
+
+/**
+ * Titles that start with the typed text, with their authors. Works that
+ * read the same (title and authors) are offered once. When the authors
+ * take longer than `patience` to read, the titles are answered without.
+ *
+ * @param text - The text typed so far.
+ * @param limit - Most suggestions wanted, held within 1 to MAX_SUGGESTIONS.
+ * @param files - The live files.
+ * @param patience - Longest wait for authors, in milliseconds.
+ * @returns The suggestions in title order, or `invalid` when the text has
+ *   nothing to match by.
+ */
+export async function suggestBooks(
+  text: string,
+  limit: number,
+  files: BookFiles,
+  patience: number = AUTHORS_MS,
+): Promise<BookReply<BookLine[]>> {
+  const most = Number.isInteger(limit)
+    ? Math.min(Math.max(limit, 1), MAX_SUGGESTIONS)
+    : DEFAULT_SUGGESTIONS;
+  const parsed = parseNameRequest(
+    JSON.stringify({
+      prefix: text,
+      kind: "title",
+      limit: Math.min(most * TITLES_PER_SUGGESTION, MAX_SUGGESTIONS),
+    }),
+  );
+  if (!parsed.ok) return { ok: false, reason: "invalid" };
+  const entries = await lookupNames(parsed.request, files.manifest, files.readBlock, files.footers);
+  const titles = new Map<string, { cid: CatalogId; title: string }>();
+  for (const { cid, name, key } of entries) {
+    const id: CatalogId = { kind: "work", bytes: cid };
+    // A name that is its own key is stored once, as the key.
+    titles.set(formatId(id), { cid: id, title: name === "" ? key : name });
+  }
+  const cids = [...titles.values()].map((t) => t.cid);
+  // The index has a title in lower case; its record has it as printed.
+  const printed = new Map<string, string>();
+  const lines =
+    (await inTime(
+      withAuthors(cids, files, (id, title) => printed.set(id, title)),
+      patience,
+    )) ??
+    [...titles].map(([id, { title }]): BookLine => {
+      return { id, title: printed.get(id) ?? title, authors: [] };
+    });
+  const distinct = new Map<string, BookLine>();
+  for (const line of lines) {
+    const reads = JSON.stringify([line.title.toLowerCase(), line.authors]);
+    if (!distinct.has(reads)) distinct.set(reads, line);
+  }
+  return { ok: true, value: [...distinct.values()].slice(0, most) };
+}
+
+/**
+ * A promise's value, unless it takes too long.
+ *
+ * @param work - The promise.
+ * @param patience - Longest wait, in milliseconds.
+ * @returns The value, or undefined past that; a failure that comes first
+ *   is thrown.
+ */
+function inTime<T>(work: Promise<T>, patience: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), patience);
+    // Both outcomes are handled, so a failure past the time is dropped.
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/**
+ * Works as a list shows them, with their authors.
+ *
+ * @param ids - The works' ids.
+ * @param files - The live files.
+ * @param onTitle - Told each title as its record is read, before the
+ *   other records and the authors are.
+ * @returns A line for each work with a titled record, in order.
+ */
+async function withAuthors(
+  ids: readonly CatalogId[],
+  files: BookFiles,
+  onTitle: (id: string, title: string) => void,
+): Promise<BookLine[]> {
+  const records = await recordsById(ids, files, (id, record) => {
+    const data = workData(record);
+    if (data !== undefined) onTitle(id, data.title);
+  });
+  const works = ids.map(formatId).flatMap((id) => {
+    const data = workData(records.get(id));
+    return data === undefined ? [] : [{ id, data }];
+  });
+  const names = await authorNames(
+    works.map((w) => w.data),
+    files,
+  );
+  return works.map(({ id, data }) => bookLine(id, data, names));
+}
+
+/**
+ * The works an identifier's editions are of.
+ *
+ * @param identifier - A normalized identifier.
+ * @param files - The live files.
+ * @returns The works' ids, without repeats.
+ */
+async function worksOf(identifier: Identifier, files: BookFiles): Promise<CatalogId[]> {
+  const key = await indexKey(identifier);
+  const kind = levelOf(identifier);
+  const code = rowCode(identifier);
+  const rows = await lookupPrefixes(
+    [keyPrefix(key)],
+    files.manifest,
+    files.readBlock,
+    files.footers,
+  );
+  const ids = [...rows.values()]
+    .flat()
+    .filter((r) => compareBytes(r.key, key) === 0 && r.scheme === code)
+    .map((r): CatalogId => ({ kind, bytes: r.cid }));
+  return kind === "work" ? ids : editionWorks(ids, files);
+}
+
+/**
+ * The works some editions are of.
+ *
+ * @param editions - The editions' ids.
+ * @param files - The live files.
+ * @returns The works' ids, without repeats.
+ */
+async function editionWorks(
+  editions: readonly CatalogId[],
+  files: BookFiles,
+): Promise<CatalogId[]> {
+  const works = new Map<string, CatalogId>();
+  // Publishers reuse ISBNs, and nothing caps how many editions share one.
+  for (let at = 0; at < editions.length; at += EDITIONS_AT_ONCE) {
+    const records = await recordsById(editions.slice(at, at + EDITIONS_AT_ONCE), files);
+    for (const record of records.values()) {
+      if (record.type !== "edition" || record.data === undefined) continue;
+      const { work } = record.data as EditionData;
+      const id = work === undefined ? undefined : parseId(work);
+      if (id !== undefined) works.set(formatId(id), id);
+    }
+  }
+  return [...works.values()];
+}
+
+/**
+ * The books a pasted ISBN, ASIN or catalog id names.
+ *
+ * @param text - What was pasted.
+ * @param files - The live files.
+ * @returns The books, usually one and empty when the catalog has none, or
+ *   `invalid` when the text is no such identifier.
+ */
+export async function findBooks(text: string, files: BookFiles): Promise<BookReply<Book[]>> {
+  const trimmed = text.trim();
+  if (trimmed.length > MAX_PREFIX) return { ok: false, reason: "invalid" };
+  const id = parseId(trimmed);
+  let works: CatalogId[];
+  if (id?.kind === "work") works = [id];
+  else if (id?.kind === "edition") works = await editionWorks([id], files);
+  else {
+    // An ISBN-10 is also shaped like an ASIN; its check digit says which it is.
+    const identifier = normalize("isbn", trimmed) ?? normalize("asin", trimmed);
+    if (identifier === undefined) return { ok: false, reason: "invalid" };
+    works = await worksOf(identifier, files);
+  }
+  return { ok: true, value: await readBooks(works.slice(0, MAX_BOOKS), files) };
+}
+
+/**
+ * Books by catalog id.
+ *
+ * @param ids - Work ids in text form, at most MAX_BOOKS.
+ * @param files - The live files.
+ * @returns The books found, in the order asked for, or `invalid` when an
+ *   id is not a work's or there are too many.
+ */
+export async function getBooks(
+  ids: readonly string[],
+  files: BookFiles,
+): Promise<BookReply<Book[]>> {
+  if (ids.length > MAX_BOOKS) return { ok: false, reason: "invalid" };
+  const works: CatalogId[] = [];
+  for (const text of ids) {
+    const id = parseId(text);
+    if (id?.kind !== "work") return { ok: false, reason: "invalid" };
+    works.push(id);
+  }
+  return { ok: true, value: await readBooks(works, files) };
+}
+
+/**
+ * Reads works as books.
+ *
+ * @param ids - The works' ids.
+ * @param files - The live files.
+ * @returns The books with a title, in order.
+ */
+async function readBooks(ids: readonly CatalogId[], files: BookFiles): Promise<Book[]> {
+  const records = await recordsById(ids, files);
+  const works = [...new Set(ids.map(formatId))].flatMap((id) => {
+    const record = records.get(id);
+    const data = workData(record);
+    return record === undefined || data === undefined ? [] : [{ id, record, data }];
+  });
+  const names = await authorNames(
+    works.map((w) => w.data),
+    files,
+  );
+  return works.map(({ id, record, data }) => {
+    const { resolved } = record;
+    return {
+      ...bookLine(id, data, names),
+      ...(record.description === undefined ? {} : { description: record.description.text }),
+      genres: resolved?.genres?.map((g) => g.value) ?? data.subjects,
+      series:
+        resolved?.series?.map(({ value }) => ({
+          name: value.name,
+          ...(value.place === undefined ? {} : { place: value.place }),
+        })) ?? [],
+      ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
+      audio: (record.audio?.length ?? 0) > 0,
+    };
+  });
+}

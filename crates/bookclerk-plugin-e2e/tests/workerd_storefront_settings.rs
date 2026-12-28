@@ -10,6 +10,8 @@
 //!   stored with a token and no password.
 //! - **Another value**: the same credentials sign in and scan at the web
 //!   store, so a gateway that drops settings fails the `device` cases.
+//! - **Its own database**: a second scan sends nothing the first one sent,
+//!   whichever way the host started the plugin.
 //! - **Not covered**: without the `config` grant the plugin does not start,
 //!   and a stored setting its manifest does not declare never reaches it.
 //!
@@ -22,8 +24,10 @@
 
 #[path = "native_gateway/harness.rs"]
 mod ng_harness;
+#[path = "support/sqlite_guest.rs"]
+mod sqlite;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bookclerk_config::{Config, Isolation, Paths};
@@ -33,13 +37,15 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{LibraryStore, SourceScope};
 use bookclerk_plugin_host::{
-    consent_request, discover_plugins, open_host_control_plane_with_store, DatabaseRegistry,
-    DiscoveredPlugin, HostControlPlane, PluginGrantStore, SessionServices,
+    consent_request, discover_plugins, load_external_database, open_host_control_plane_with_store,
+    open_library_store, reconcile_local_deployments, AuthorizedLocalPackages, DatabaseRegistry,
+    DiscoveredPlugin, HostControlPlane, LiveDeploymentRuntime, PluginGrantStore, SessionServices,
 };
 use bookclerk_source::{ContentSource, LoginOptions, ScanOptions};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::RwLock;
 
 /// The plugin's id in `plugin.toml`.
 const PLUGIN_ID: &str = "graphicaudio";
@@ -183,6 +189,9 @@ struct Install {
     config: Config,
     /// The library the control plane opens on.
     store: LibraryStore,
+    /// The database guest behind the plugin's own databases; empty when the
+    /// library is in memory.
+    databases: DatabaseRegistry,
     /// The Access App.
     app: Fake,
     /// The web store.
@@ -193,6 +202,12 @@ impl Install {
     /// Installs and enrolls the plugin, then stores its settings with
     /// `access` set to the given value.
     async fn new(access: &str) -> Self {
+        Self::with_database(access, None).await
+    }
+
+    /// [`Self::new`] with the library, and the plugin's own database, in the
+    /// SQLite guest at the given path.
+    async fn with_database(access: &str, guest: Option<&Path>) -> Self {
         let app = Fake::start(Service::AccessApp).await;
         let web = Fake::start(Service::Store).await;
         let files = tempfile::tempdir().expect("tempdir");
@@ -213,15 +228,27 @@ impl Install {
             ..Default::default()
         };
         config.plugins.isolation = Isolation::Required;
-        let store = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+        let (databases, store) = if let Some(guest) = guest {
+            sqlite::install(&config.paths().files_dir, guest);
+            let databases = load_external_database(&config).await.expect("sqlite guest");
+            let store = open_library_store(&config, &databases)
                 .await
-                .expect("memory store"),
-        );
+                .expect("library");
+            (databases, store)
+        } else {
+            let memory = bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .expect("memory store");
+            (
+                DatabaseRegistry::default(),
+                LibraryStore::from_connection(memory),
+            )
+        };
         let install = Self {
             files,
             config,
             store,
+            databases,
             app,
             web,
         };
@@ -284,7 +311,7 @@ impl Install {
     async fn open(&self) -> HostControlPlane {
         let cp = open_host_control_plane_with_store(
             &self.config,
-            DatabaseRegistry::default(),
+            self.databases.clone(),
             self.store.clone(),
         )
         .await
@@ -337,6 +364,37 @@ impl Install {
         .unwrap_or_else(|_| ng_harness::fail_deadline("spawn timed out"))
         .expect("load sources");
         sources.get(PLUGIN_ID)
+    }
+
+    /// Starts the deployed storefront as the daemon does, through the
+    /// deployment reconciler.
+    async fn start_as_daemon(&self) -> (LiveDeploymentRuntime, Arc<dyn ContentSource>) {
+        let node = self.open().await.session.node.node_id;
+        let runtime = LiveDeploymentRuntime::new(
+            Arc::new(RwLock::new(self.config.clone())),
+            Arc::new(RwLock::new(self.store.clone())),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        );
+        if let Some(database) = self.databases.active() {
+            runtime.set_plugin_databases(database);
+        }
+        tokio::time::timeout(
+            ng_harness::SPAWN_TIMEOUT,
+            reconcile_local_deployments(
+                &self.store,
+                &self.config,
+                &node,
+                &AuthorizedLocalPackages::default(),
+                &runtime,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| ng_harness::fail_deadline("spawn timed out"))
+        .expect("reconcile");
+        let source = runtime.sources.read().await.get(PLUGIN_ID);
+        (runtime, source.expect("the storefront starts"))
     }
 
     /// The plugin's view of the library.
@@ -521,4 +579,27 @@ async fn a_setting_the_manifest_does_not_declare_is_not_delivered() {
     // document still arrive, or no request would reach it.
     let source = install.start().await.expect("the storefront starts");
     install.assert_uses_the_store(&source).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_scan_sends_only_what_changed_since_the_first() {
+    let _one = ONE_INSTALL.lock().await;
+    let Some(guest) = sqlite::guest() else {
+        return;
+    };
+    let install = Install::with_database("device", Some(&guest)).await;
+    install.keep_account(None).await;
+    // The plugin remembers what it sent in its own `SCAN_STATE` database,
+    // also when it starts again.
+    for (round, sent) in [("first", 1), ("second", 0)] {
+        let source = install.start().await.expect("the storefront starts");
+        assert_eq!(
+            install.scan(&source).await.expect("scan"),
+            sent,
+            "{round} scan"
+        );
+    }
+    let (_runtime, source) = install.start_as_daemon().await;
+    let sent = install.scan(&source).await.expect("scan");
+    assert_eq!(sent, 0, "a scan by the daemon's own guest");
 }

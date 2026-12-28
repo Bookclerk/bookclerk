@@ -42,8 +42,8 @@ use super::LibraryStore;
 use crate::entities::{
     account_links, contributors, credits, edition_acquisitions, edition_progress, editions,
     expressions, holdings, library_index_builds, library_work_facets, library_work_rows,
-    listening_progress, patron_scope_keys, portal_identities, series, series_entries,
-    store_listings, user_title_state, user_work_tags, works,
+    listening_progress, patron_scope_keys, portal_identities, series, store_listings,
+    user_title_state, user_work_tags, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
@@ -1472,17 +1472,17 @@ impl LibraryStore {
         Ok((Vec::new(), None))
     }
 
-    /// The first series (by name key) a work belongs to, with its position.
+    /// The first series (by id) of the recordings the library holds of a
+    /// work, with its position.
     pub(super) async fn work_series(
         &self,
         work_id: &str,
     ) -> Result<Option<(String, Option<String>)>> {
-        let Some(entry) = series_entries::Entity::find()
-            .filter(series_entries::Column::WorkId.eq(work_id))
-            .order_by_asc(series_entries::Column::SeriesId)
-            .one(self.db())
-            .await
-            .map_err(LibraryError::Orm)?
+        let Some(entry) = self
+            .series_entries_of(&[work_id.to_string()])
+            .await?
+            .into_iter()
+            .next()
         else {
             return Ok(None);
         };

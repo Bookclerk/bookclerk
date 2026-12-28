@@ -2426,7 +2426,10 @@ pub struct PluginManifest {
     /// `core.events` queue; `[queues]` names plugin-owned queues.
     #[serde(default, skip_serializing_if = "QueuesManifest::is_default")]
     pub queues: QueuesManifest,
-    /// Host-mediated work filesystem binding (`[work_fs]`).
+    /// Work filesystem binding (`[work_fs]`), for native plugins only.
+    ///
+    /// Says the guest keeps files in its jail's own folders; the host hands
+    /// out no store for it, so a workerd plugin that declares it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_fs: Option<NamedBinding>,
     /// Browser sign-in binding (`[oauth]`): the host serves the sign-in and
@@ -4346,6 +4349,13 @@ impl PluginManifest {
                 named.push(("secrets", b.name_or(DEFAULT_SECRETS_BINDING), 0));
             }
             if let Some(b) = &self.work_fs {
+                if self.runtime == PluginRuntimeKind::Workerd {
+                    return Err(Error::message(
+                        "plugin.toml: [work_fs] is not available to a workerd plugin: the host has \
+                         no file store to hand it. Use [[buckets]] for files and [[databases]] or \
+                         [[kv_namespaces]] for state",
+                    ));
+                }
                 named.push(("work_fs", b.name_or(DEFAULT_WORK_FS_BINDING), 0));
             }
             if let Some(b) = &self.oauth {
@@ -6511,6 +6521,17 @@ mode = "deny"
         .expect("path is the load-set key");
         let path_wins = !parsed.declares_python();
         assert!(path_wins, "{}", u8::from(path_wins));
+    }
+
+    #[test]
+    fn a_workerd_plugin_cannot_ask_for_a_work_filesystem() {
+        let refused = PluginManifest::parse(&workerd_body("\n[work_fs]\n"))
+            .expect_err("nothing would answer env.WORK_FS")
+            .to_string();
+        assert!(refused.contains("[work_fs] is not available"), "{refused}");
+        assert!(refused.contains("[[buckets]]"), "{refused}");
+        // Installed native packages (sqlite, local, audible) declare it.
+        assert!(PluginManifest::parse(&native("[work_fs]")).is_ok());
     }
 
     #[test]

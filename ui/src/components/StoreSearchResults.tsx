@@ -268,6 +268,10 @@ function StoreCell({
           <span className="sr-only">Asking {name}</span>
         </span>
       );
+    case "silent":
+      return (
+        <span className="inline-block px-2 py-1 whitespace-nowrap text-ink/70">No answer</span>
+      );
     case "absent":
       return <span className="inline-block px-2 py-1 whitespace-nowrap text-ink/70">Not sold</span>;
   }
