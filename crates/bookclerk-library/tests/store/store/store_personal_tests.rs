@@ -1766,13 +1766,23 @@ async fn many_pulls_share_their_batches_under_every_profile() {
                 .all(|title| title.local.position.value == Some(600_000)),
             "{name}"
         );
-        let told = store
-            .list_domain_events(500)
-            .await
-            .unwrap()
-            .into_iter()
+        let events = store.list_domain_events(500).await.unwrap();
+        let told = events
+            .iter()
             .filter(|event| event.event_type == crate::RATING_SAVED)
             .count();
         assert_eq!(told, 39, "{name}: one event for each rating");
+        // Newest first: the ratings were published after the positions, and
+        // readers see them in that order although they shared their batches.
+        let order: Vec<_> = events
+            .iter()
+            .map(|event| event.event_type.as_str())
+            .filter(|kind| [crate::RATING_SAVED, "progress_updated"].contains(kind))
+            .collect();
+        assert_eq!(order.len(), 79, "{name}: {order:?}");
+        assert!(
+            order[..39].iter().all(|kind| *kind == crate::RATING_SAVED),
+            "{name}: {order:?}"
+        );
     }
 }

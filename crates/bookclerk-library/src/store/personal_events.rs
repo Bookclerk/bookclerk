@@ -10,13 +10,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use chrono::{TimeDelta, Utc};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::event_outbox::prepare_publish_domain_event;
 use super::library_model::find_chunked_by;
 use super::playback::{EditionProgress, PlaybackMs, ProgressEvent};
 use super::write_batches::WriteBatches;
-use super::{now_str, LibraryStore};
+use super::LibraryStore;
 use crate::entities::{editions, user_reviews, user_title_state};
 use crate::error::{LibraryError, Result};
 use crate::models::PublishDomainEventSpec;
@@ -455,10 +456,14 @@ impl LibraryStore {
     async fn publish_reading_events(&self, events: Vec<PublishDomainEventSpec>) -> Result<()> {
         let mut batches = WriteBatches::new(self.db_capabilities(), "reading event");
         let mut full = Vec::new();
-        let now = now_str();
         let trace = crate::store::current_trace_parent();
+        let mut stamp = Utc::now();
         for event in events {
             let event = prepare_publish_domain_event(event)?;
+            // Readers and the dispatcher order by `created_at` first, so each
+            // event is stamped after the one before it.
+            stamp = Utc::now().max(stamp + TimeDelta::nanoseconds(1));
+            let now = stamp.to_rfc3339();
             // Its key names this change alone, so no earlier row can hold
             // it; a batch sent twice finds its own and leaves it.
             full.extend(batches.push(batch::exec(
