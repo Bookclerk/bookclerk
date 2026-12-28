@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { WorkFormat } from "@/lib/api";
 import {
+  needsMarks,
   WORK_FORMATS,
   browseChoices,
   formatMarks,
@@ -88,5 +90,18 @@ describe("the marks under a title", () => {
       { format: "ebook", held: false },
     ]);
     expect(marksInWords(marks)).toBe("Audiobook, in the library. eBook, not in the library");
+  });
+});
+
+describe("the marks under a title", () => {
+  it("shows them only where they say what the tab doesn't", () => {
+    const both = { formats: ["audiobook", "ebook"] as WorkFormat[] };
+    const heard = { formats: ["audiobook"] as WorkFormat[] };
+    const read = { formats: ["ebook"] as WorkFormat[] };
+    expect(needsMarks(both, null)).toBe(true);
+    expect(needsMarks(both, "ebook")).toBe(true);
+    expect(needsMarks(heard, null)).toBe(false);
+    expect(needsMarks(read, null)).toBe(true);
+    expect(needsMarks(read, "ebook")).toBe(false);
   });
 });

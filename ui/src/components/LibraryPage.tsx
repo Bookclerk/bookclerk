@@ -65,7 +65,14 @@ import {
   type WindowBooks,
   type WindowEntryView,
 } from "@/lib/join";
-import { browseChoices, formatTab, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
+import {
+  browseChoices,
+  formatTab,
+  formatTabs,
+  isAudioFormat,
+  needsMarks,
+  titlesNoun,
+} from "@/lib/formats";
 import {
   comparePageEnds,
   mergeLibraryList,
@@ -754,8 +761,12 @@ export function LibraryPage({
   useLiveRefresh(["playback"], () => loadWorks("reread"), { pollMs: 0, enabled: canListen });
 
   const { speed } = usePlayerState();
+  // How far somebody has listened says nothing of a copy that is read.
+  const isRead = format !== null && !isAudioFormat(format);
   const statusOf = (work: WorkSummary) =>
-    workStatus(work, work.listening, { personal: canListen, speed });
+    isRead
+      ? workStatus({ ...work, held_formats: [format] }, undefined, { personal: canListen, speed })
+      : workStatus(work, work.listening, { personal: canListen, speed });
 
   const searching = Boolean(debouncedQ);
   const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);
@@ -886,10 +897,11 @@ export function LibraryPage({
     onPlay: canPlay ? (work: WorkSummary) => void onPlayWork(work) : undefined,
     onAcquire: acquires ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
-  // With one format in the library, and one for the book, a mark says nothing.
-  const marked = (work: WorkSummary) => formats.length > 0 || work.formats.length > 1;
+  const marked = (work: WorkSummary) => needsMarks(work, format);
+  // Nor does the recording's length.
+  const shown = (work: WorkSummary) => (isRead ? { ...work, length_minutes: null } : work);
   const tile = (work: WorkSummary) => (
-    <WorkTile {...handlers} work={work} status={statusOf(work)} marked={marked(work)} />
+    <WorkTile {...handlers} work={shown(work)} status={statusOf(work)} marked={marked(work)} />
   );
   const elsewhereNote = (entries: WindowEntryView[]) =>
     entries.length > 0 ? <ElsewhereNote entries={entries} /> : undefined;
@@ -963,9 +975,11 @@ export function LibraryPage({
           ) : null}
           {browse !== "titles" ? (
             <>
-              <div className="md:hidden">
-                <BrowseSelect format={format} browse={browse} onBrowse={setBrowse} />
-              </div>
+              {formats.length > 0 ? (
+                <div className="md:hidden">
+                  <BrowseSelect format={format} browse={browse} onBrowse={setBrowse} />
+                </div>
+              ) : null}
               <CoversNearScreen value={true}>
                 <EntityBrowseGrid key={browse} kind={browse} format={format} reload={gridReloads} />
               </CoversNearScreen>
@@ -974,6 +988,7 @@ export function LibraryPage({
             <>
               <LibraryToolbar
                 format={format}
+                tabbed={formats.length > 0}
                 onBrowse={setBrowse}
                 q={q}
                 onQ={setQ}
@@ -1156,7 +1171,7 @@ export function LibraryPage({
                               <WorkRow
                                 key={item.work.id}
                                 {...handlers}
-                                work={item.work}
+                                work={shown(item.work)}
                                 status={statusOf(item.work)}
                                 marked={marked(item.work)}
                                 note={elsewhereNote(item.elsewhere)}
@@ -1166,7 +1181,7 @@ export function LibraryPage({
                                 key={item.work.id}
                                 {...handlers}
                                 listed
-                                work={item.work}
+                                work={shown(item.work)}
                                 status={statusOf(item.work)}
                                 marked={marked(item.work)}
                                 note={elsewhereNote(item.elsewhere)}
@@ -1194,7 +1209,7 @@ export function LibraryPage({
                   }
                   onClose={() => setFiltersOpen(false)}
                 >
-                  {shownAs === "shelves" ? null : (
+                  {shownAs === "shelves" || formats.length === 0 ? null : (
                     <SortSelect
                       sort={sortKey}
                       onSort={setSortKey}

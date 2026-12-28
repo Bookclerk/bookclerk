@@ -58,25 +58,29 @@ const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
 ];
 
 /**
- * What a tab lists: its titles, or the series and people of them. A phone
- * has {@link BrowseSelect} instead.
+ * What a tab lists: its titles, or the series and people of them.
  *
  * @param props - The tab's format (`null` for every one), the list shown,
- *   what picks another, and classes for the row.
+ *   what picks another, and classes for the row and for each choice: the
+ *   one chosen and the others.
  */
 export function BrowseTabs({
   format,
   browse,
   onBrowse,
   className,
+  chosenClass,
+  otherClass,
 }: {
   format: WorkFormat | null;
   browse: BrowseMode;
   onBrowse: (mode: BrowseMode) => void;
-  className?: string;
+  className: string;
+  chosenClass: string;
+  otherClass: string;
 }) {
   return (
-    <div role="group" aria-label="Show" className={cn("hidden md:flex", className)}>
+    <div role="group" aria-label="Show" className={className}>
       {browseChoices(format).map((choice) => (
         <button
           key={choice.value}
@@ -84,10 +88,10 @@ export function BrowseTabs({
           aria-pressed={browse === choice.value}
           onClick={() => onBrowse(choice.value)}
           className={cn(
-            "border-b-2 px-3 py-2 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
+            "shrink-0 px-3 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
             browse === choice.value
-              ? "border-teal font-semibold text-ink"
-              : "border-transparent text-ink/70 hover:text-ink",
+              ? `font-semibold text-ink ${chosenClass}`
+              : `text-ink/70 hover:text-ink ${otherClass}`,
           )}
         >
           {choice.label}
@@ -102,7 +106,8 @@ const selectClass =
   "rounded-md border border-ink/15 bg-card-strong px-2 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
 /**
- * As {@link BrowseTabs}, as a phone's menu.
+ * As {@link BrowseTabs}, as the menu of a phone whose row of tabs has the
+ * formats.
  *
  * @param props - The tab's format (`null` for every one), the list shown,
  *   and what picks another.
@@ -176,8 +181,8 @@ export function SortSelect({
 /**
  * The Library's name, its tabs, what can be done to the whole library, and
  * the layout switch. The formats have a row of tabs when there are several,
- * and what a tab lists goes under them. A phone shows the buttons' icons
- * alone.
+ * with what a tab lists at its end; a phone has that in a menu
+ * ({@link BrowseSelect}). A phone shows the buttons' icons alone.
  *
  * @param props - The formats with a tab and the one chosen (`null` for
  *   all), the list and layout shown with what changes them, and the
@@ -225,7 +230,9 @@ export function LibraryHeading({
       {formats.length === 0 ? (
         <BrowseTabs
           {...tabs}
-          className="order-last w-full border-b border-ink/10 lg:order-none lg:w-auto lg:border-0"
+          className="order-last -mx-1 flex w-full overflow-x-auto border-b border-ink/10 lg:order-none lg:mx-0 lg:w-auto lg:border-0"
+          chosenClass="border-b-2 border-teal py-2"
+          otherClass="border-b-2 border-transparent py-2"
         />
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -254,9 +261,14 @@ export function LibraryHeading({
   return (
     <>
       {heading}
-      <div className="flex flex-col gap-1">
+      <div className="-mx-3 flex flex-wrap items-center justify-between gap-x-6 border-b border-ink/10 px-1 sm:mx-0 sm:px-0">
         <FormatTabs formats={formats} format={format} onFormat={onFormat} />
-        <BrowseTabs {...tabs} />
+        <BrowseTabs
+          {...tabs}
+          className="hidden gap-1 py-1.5 text-sm md:flex"
+          chosenClass="rounded-full bg-ink/10 py-1"
+          otherClass="rounded-full py-1"
+        />
       </div>
     </>
   );
@@ -297,6 +309,8 @@ function HeadingAction({
 export type LibraryToolbarProps = {
   /** The format of the tab; `null` for every one. */
   format: WorkFormat | null;
+  /** Whether the formats have tabs, which take a phone's room for others. */
+  tabbed: boolean;
   /** Lists the series or people instead of the titles. */
   onBrowse: (mode: BrowseMode) => void;
   /** The search box's text. */
@@ -333,14 +347,15 @@ export type LibraryToolbarProps = {
 
 /**
  * The row over the Library's books: search, filters, order, the quick
- * progress choices, the count, and how large covers are. A phone has what
- * the tab lists, the filters and the count under the search, and finds the
- * order and the progress among the filters.
+ * progress choices, the count, and how large covers are. Under the tabs of
+ * several formats a phone has what the tab lists, the filters and the count
+ * here, and finds the order and the progress among the filters.
  *
  * @param props - What it shows and changes.
  */
 export function LibraryToolbar({
   format,
+  tabbed,
   onBrowse,
   q,
   onQ,
@@ -380,8 +395,13 @@ export function LibraryToolbar({
           />
         </div>
       </div>
-      <div className="flex min-w-0 items-center gap-2">
-        <BrowseSelect format={format} browse="titles" onBrowse={onBrowse} />
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-2",
+          !tabbed && "-mx-3 overflow-x-auto px-3 py-0.5 sm:-mx-5 sm:px-5 md:mx-0 md:px-0.5",
+        )}
+      >
+        {tabbed ? <BrowseSelect format={format} browse="titles" onBrowse={onBrowse} /> : null}
         <Button
           variant="secondary"
           className="shrink-0"
@@ -403,11 +423,15 @@ export function LibraryToolbar({
             onSort={onSort}
             personal={personal}
             searching={searching}
-            className="hidden md:flex"
+            className={tabbed ? "hidden md:flex" : undefined}
           />
         ) : null}
         {onStage ? (
-          <div role="group" aria-label="My progress" className="hidden shrink-0 gap-1.5 md:flex">
+          <div
+            role="group"
+            aria-label="My progress"
+            className={cn("shrink-0 gap-1.5", tabbed ? "hidden md:flex" : "flex")}
+          >
             {STAGES.map((value) => (
               <button
                 key={value ?? "all"}
@@ -428,7 +452,9 @@ export function LibraryToolbar({
           </div>
         ) : null}
       </div>
-      <p className="min-w-0 text-sm text-ink/70 max-md:flex-1 max-md:text-right">{count}</p>
+      <p className={cn("text-sm text-ink/70", tabbed && "min-w-0 max-md:flex-1 max-md:text-right")}>
+        {count}
+      </p>
       {coverWidth ? (
         <input
           type="range"

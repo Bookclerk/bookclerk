@@ -158,11 +158,43 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: "List", exact: true }).click();
     },
   },
+  // A library with books in several formats has a tab for each.
+  { name: "library-formats", viewer: "owner", path: "/library", scenario: "formats" },
+  {
+    name: "library-formats-list",
+    viewer: "owner",
+    path: "/library",
+    scenario: "formats",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "List", exact: true }).click();
+    },
+  },
+  {
+    name: "library-formats-series",
+    viewer: "owner",
+    path: "/library?browse=series",
+    scenario: "formats",
+  },
   // A tab that is not listened to: other lists, words and filters.
-  { name: "library-ebooks", viewer: "owner", path: "/library?format=ebook" },
+  {
+    name: "library-ebooks",
+    viewer: "owner",
+    path: "/library?format=ebook",
+    scenario: "formats",
+  },
   // A book in three formats, two of them here, with several recordings.
-  { name: "book-page-formats", viewer: "owner", path: "/books/w-dracula?from=library" },
-  { name: "book-page-ebook", viewer: "owner", path: "/books/w-dracula?from=library&format=ebook" },
+  {
+    name: "book-page-formats",
+    viewer: "owner",
+    path: "/books/w-dracula?from=library",
+    scenario: "formats",
+  },
+  {
+    name: "book-page-ebook",
+    viewer: "owner",
+    path: "/books/w-dracula?from=library&format=ebook",
+    scenario: "formats",
+  },
   { name: "book-page", viewer: "owner", path: "/books/w-hound?from=library" },
   {
     name: "book-page-tools",
@@ -458,13 +490,7 @@ const PAGES: AppPage[] = [
   },
   { name: "stats-hidden", viewer: "owner", path: "/stats", scenario: "stats-hidden" },
   { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
-  // Over a page whose own controls it does not cut in half on a phone.
-  {
-    name: "account-menu-operator",
-    viewer: "operator",
-    path: "/activity",
-    prepare: openAccountMenu,
-  },
+  { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
   { name: "library-no-storage", viewer: "owner", path: "/library", scenario: "no-storage" },
   {
     name: "book-page-no-storage",
@@ -2474,6 +2500,7 @@ const SIZED_PAGES = new Set([
   "discover",
   "discover-search",
   "library",
+  "library-formats",
   "library-list",
   "book-page",
   "series-page",

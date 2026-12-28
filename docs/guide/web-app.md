@@ -57,9 +57,10 @@ eBook is in both tabs, and once in **All**.
 A tab narrows everything on the page: the shelves, the search, the count, and
 the series and people you can browse. The page's address keeps it.
 
-Small icons under each title show the formats the book comes in, the same
-icons as on the tabs. A filled icon is a format the library has; an outlined
-one exists but isn't here.
+A book that comes in more than one format has small icons under it, the same
+icons as on the tabs. A shaded icon is a format the library has; an outlined
+one exists but isn't here. In **All**, an eBook, a comic or a print book has
+its icon too.
 
 ### Choose how it looks
 
@@ -80,7 +81,8 @@ Bookclerk remembers your choice on every device you sign in on.
 the format you picked, by each of those; a tile opens its
 [page](discover.md#series-author-and-narrator-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
-have only **Shows** and **Hosts**. On a phone they are one menu, beside **Filters**.
+have only **Shows** and **Hosts**. With format tabs, these are at the end of the
+same row, or on a phone in one menu beside **Filters**.
 
 ### Find a book
 
@@ -103,7 +105,8 @@ own books at that stage; in a format you read, the first is **Reading**.
 narrator, series, publisher, store, library tags, collection, your own tags,
 your progress and how well books match your taste. The number beside a value
 counts the whole library's books, whichever tab is open. On a phone, the
-order and your progress are under **Filters** too.
+order and your progress are under **Filters** too while the page has format
+tabs.
 
 1. Press **Filters**, and open the part you want.
 2. Tick as many values as you like. Two values of one part show books with

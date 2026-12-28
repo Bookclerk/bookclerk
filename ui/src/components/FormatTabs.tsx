@@ -32,7 +32,8 @@ export function FormatIcon({ format, className }: { format: WorkFormat; classNam
 
 /**
  * A page's tabs: everything, then one per format. They share the width of a
- * phone, each a picture over its name, so none is out of sight.
+ * phone, each a picture over its name, so none is out of sight. The line
+ * under them is the page's to draw.
  *
  * @param props - The formats with a tab (none draws nothing), the one
  *   chosen (`null` for everything), and what chooses one.
@@ -48,11 +49,7 @@ export function FormatTabs({
 }) {
   if (formats.length === 0) return null;
   return (
-    <div
-      role="group"
-      aria-label="Format"
-      className="-mx-3 flex border-b border-ink/10 px-1 sm:mx-0 sm:gap-1 sm:px-0"
-    >
+    <div role="group" aria-label="Format" className="flex w-full sm:w-auto sm:gap-1">
       {[null, ...formats].map((tab) => (
         <button
           key={tab ?? "all"}
@@ -79,7 +76,7 @@ export function FormatTabs({
 }
 
 /**
- * The formats a title exists in, a picture each: filled when the library
+ * The formats a title exists in, a picture each: tinted when the library
  * has it, outlined when not. A screen reader hears them in words.
  *
  * @param props - The title's row, and classes for the line.
@@ -100,8 +97,8 @@ export function FormatMarks({
         <span
           key={format}
           className={cn(
-            "grid h-6 w-6.5 place-items-center rounded-md border",
-            held ? "border-ink bg-ink text-paper" : "border-ink/30 text-ink/70",
+            "grid h-5.5 w-6 place-items-center rounded border",
+            held ? "border-transparent bg-ink/10 text-ink" : "border-ink/25 text-ink/65",
           )}
         >
           <FormatIcon format={format} className="h-3.5 w-3.5" />

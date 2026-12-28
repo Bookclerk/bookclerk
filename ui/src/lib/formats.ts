@@ -120,6 +120,19 @@ export function formatMarks(work: Pick<WorkSummary, "formats" | "held_formats">)
 }
 
 /**
+ * Whether a title in a list needs its marks: only where they say what the
+ * tab doesn't. That is, it comes in other formats too or, among titles of
+ * every format, it isn't one to listen to.
+ *
+ * @param work - The title's row.
+ * @param tab - The tab's format; `null` for every format.
+ * @returns True when its marks should show.
+ */
+export function needsMarks(work: Pick<WorkSummary, "formats">, tab: WorkFormat | null): boolean {
+  return work.formats.length > 1 || (tab === null && !work.formats.some(isAudioFormat));
+}
+
+/**
  * What the marks say, for a screen reader and on hover.
  *
  * @param marks - The marks.

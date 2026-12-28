@@ -919,9 +919,13 @@ const MORE_FORMATS: Record<string, { all: string[]; held: string[] }> = {
   "w-time": { all: ["audiobook", "ebook", "comic"], held: ["audiobook", "ebook", "comic"] },
 };
 
+/** Whether {@link MORE_FORMATS} holds for the answer being made: the `formats` scenario. */
+let severalFormats = false;
+
 /** The formats a sample book comes in, and those the library has. */
 function formatsOf(b: Book): { all: string[]; held: string[] } {
-  return MORE_FORMATS[b.id] ?? { all: ["audiobook"], held: ["audiobook"] };
+  const more = severalFormats ? MORE_FORMATS[b.id] : undefined;
+  return more ?? { all: ["audiobook"], held: ["audiobook"] };
 }
 
 /**
@@ -993,7 +997,7 @@ function otherEditions(b: Book): Record<string, unknown>[] {
         held.includes(format),
       ),
     );
-  if (b.id !== "w-dracula") return texts;
+  if (!severalFormats || b.id !== "w-dracula") return texts;
   return [
     edition("cast", {
       expression_kind: "dramatisation",
@@ -3659,6 +3663,7 @@ export function answer(
   search = "",
 ): Answer | undefined {
   const role = new URLSearchParams(search).get("role");
+  severalFormats = scenario === "formats";
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
@@ -3753,6 +3758,8 @@ export function answer(
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** Some books come in more than sound ({@link MORE_FORMATS}). */
+  formats: {},
   /** The signed-in patron keeps their listening to themselves. */
   "stats-hidden": {
     "GET /api/stats/patrons": () => ({
