@@ -61,7 +61,7 @@ import { test } from "node:test";
 import type { CatalogHit } from "@bookclerk/plugin-sdk/workerd";
 
 const { parseProductDetail } = await import("../src/detail.ts");
-const { gaCatalogHit, parseCatalogGrid } = await import("../src/catalog.ts");
+const { gaCatalogHit, parseCatalogGrid, parseGridSpan } = await import("../src/catalog.ts");
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x6a11);
@@ -80,6 +80,9 @@ const FRAGMENTS = [
   'data-price-amount="',
   ' data-price-type="finalPrice"',
   '<li class="product-item" data-product-id="9">',
+  '<p class="toolbar-amount">',
+  '<span class="toolbar-number">',
+  '<span class="toolbar-number">50</span>',
   "catalog_product_view_id_",
   "catalog_product_view_id_123",
   'data-product-id="',
@@ -430,6 +433,13 @@ function checkGrid(data: Uint8Array): void {
   const text = TEXT.decode(data);
   const products = parseCatalogGrid(text);
   assert.deepEqual(parseCatalogGrid(text), products, "a second read differs");
+  const span = parseGridSpan(text);
+  if (span !== undefined) {
+    // The search reads store pages by these numbers, so they are bounded.
+    assert.ok(text.toLowerCase().includes("toolbar-number"), "a span from a page with no toolbar");
+    assert.ok(Number.isInteger(span.size) && span.size >= 1 && span.size <= 200, "page size");
+    assert.ok(Number.isInteger(span.total) && span.total >= 0 && span.total < 1e7, "total");
+  }
   const priced = text.toLowerCase().includes("data-price-amount");
   for (const product of products) {
     const price = product.price;
@@ -490,6 +500,14 @@ test("named graphicaudio_grid seeds keep their meaning", () => {
     ["2001", "FREE"],
   ]);
   assert.deepEqual(grid("grid_no_price"), [["42", undefined]]);
+  const span = (name: string) =>
+    parseGridSpan(
+      TEXT.decode(readFileSync(new URL(`../fuzz/graphicaudio_grid/${name}`, import.meta.url))),
+    );
+  assert.deepEqual(span("grid_toolbar_span"), { size: 50, total: 246 });
+  assert.deepEqual(span("grid_toolbar_total"), { size: 50, total: 7 });
+  assert.equal(span("grid_toolbar_hostile"), undefined);
+  assert.equal(span("grid_no_price"), undefined);
   assert.deepEqual(grid("grid_hostile_amounts"), [
     ["1", undefined],
     ["2", "FREE"],

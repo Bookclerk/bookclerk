@@ -7034,7 +7034,7 @@ mod tests {
             &SourceRegistry::new(),
             Some(&library),
             &[query],
-            4,
+            crate::purchase::StoreWait::AllStores,
         )
         .await;
         let stores: std::collections::BTreeSet<String> = answered[0]

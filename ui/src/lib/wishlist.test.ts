@@ -4,13 +4,12 @@ import type { CatalogTitle } from "@/lib/catalogTitle";
 import {
   followPrices,
   isReadyToPlay,
-  PRICE_RETRIES,
-  PRICE_RETRY_MS,
   priceLine,
   priceLines,
   wishArrival,
   wishRowKey,
 } from "@/lib/wishlist";
+import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
 
 function wish(arrival?: Partial<WishArrival>): Wish {
   return {
@@ -81,11 +80,11 @@ describe("following prices", () => {
 
   it("asks again for an unfinished title, a few times only", async () => {
     const { ask, done } = follow(() => true);
-    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS - 1);
+    await vi.advanceTimersByTimeAsync(PRICE_RETRY_DELAYS_MS[0]! - 1);
     expect(ask).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS * 10);
+    await vi.advanceTimersByTimeAsync(300_000);
     await done;
-    expect(ask).toHaveBeenCalledTimes(1 + PRICE_RETRIES);
+    expect(ask).toHaveBeenCalledTimes(1 + PRICE_RETRY_DELAYS_MS.length);
   });
 
   it("stops once the page no longer wants the answer", async () => {
@@ -93,7 +92,7 @@ describe("following prices", () => {
     const { ask, done } = follow(() => wanted);
     await vi.advanceTimersByTimeAsync(1);
     wanted = false;
-    await vi.advanceTimersByTimeAsync(PRICE_RETRY_MS * 10);
+    await vi.advanceTimersByTimeAsync(300_000);
     await done;
     expect(ask).toHaveBeenCalledTimes(1);
   });

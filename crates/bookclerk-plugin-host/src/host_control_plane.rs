@@ -326,7 +326,7 @@ impl HostControlPlane {
                 .clone()
                 .or_else(|| Some(self.store.clone())),
             webhooks: Some(row.instance.id.clone()),
-            ..services.clone()
+            ..self.with_databases(services)
         };
         let guest = if plugin
             .manifest
@@ -351,6 +351,25 @@ impl HostControlPlane {
         };
         shared.insert(row.instance.id.to_string(), guest.clone());
         Ok(guest)
+    }
+
+    /// What opens a guest's own `[[databases]]` on this host.
+    fn plugin_databases(&self) -> Option<crate::PluginDatabases> {
+        self.database_registry
+            .active()
+            .map(|database| crate::PluginDatabases::new(database, self.store.clone()))
+    }
+
+    /// `services` with this host's plugin databases, unless the caller
+    /// chose others.
+    fn with_databases(&self, services: &SessionServices) -> SessionServices {
+        SessionServices {
+            databases: services
+                .databases
+                .clone()
+                .or_else(|| self.plugin_databases()),
+            ..services.clone()
+        }
     }
 
     /// Spawns every present storefront deployment and registers it under its
@@ -394,8 +413,13 @@ impl HostControlPlane {
                 }
                 continue;
             }
-            match ExternalSource::spawn_prepared(plugin, &self.config, services.clone(), prepared)
-                .await
+            match ExternalSource::spawn_prepared(
+                plugin,
+                &self.config,
+                self.with_databases(services),
+                prepared,
+            )
+            .await
             {
                 Ok(mut source) => {
                     source.bind_plugin_instance(row.instance.id.as_str());
@@ -469,7 +493,7 @@ impl HostControlPlane {
             match ExternalIntegration::spawn_prepared(
                 plugin,
                 &self.config,
-                services.clone(),
+                self.with_databases(services),
                 prepared,
                 allow_credential_login,
             )
@@ -527,6 +551,7 @@ impl HostControlPlane {
                     // This host is building its destination registry, so
                     // there is none yet to serve buckets from.
                     None,
+                    self.plugin_databases(),
                     prepared,
                 )
                 .await?

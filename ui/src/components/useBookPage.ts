@@ -49,6 +49,8 @@ import { isAudioFormat } from "@/lib/formats";
 import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
 import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
+import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
+import { mergePrices, type PriceAnswer } from "@/lib/storeSearch";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { formatOfTitle, hasEdition, openingFormat, workIn } from "@/lib/versions";
 
@@ -468,9 +470,13 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
           sources: detail.sources ?? [],
         })
       : "";
+  // A store that was late is asked again, and its offer joins the others.
+  const shownHints = useLatest(hints ?? detail?.purchase_hints ?? []);
   useEffect(() => {
     if (!priceKey) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let known: PriceAnswer = { hints: [...shownHints.current], best: null };
     const { sources, ...query } = JSON.parse(priceKey) as {
       title: string;
       authors?: string | null;
@@ -483,24 +489,33 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
       query.store_editions.find((e) =>
         sources.some((s) => s.toLowerCase() === e.source.toLowerCase()),
       ) ?? query.store_editions[0];
-    void fetchPurchaseHints({
-      ...query,
-      candidate_source: primary?.source,
-      candidate_product_id: primary?.product_id,
-    })
-      .then((answer) => {
-        if (!cancelled) setHints(answer.hints);
-      })
-      .catch(() => {
-        // The prices the page was opened with stand.
-      })
-      .finally(() => {
-        if (!cancelled) setPricedKey(priceKey);
-      });
+    /** Asks the stores, and again later for the ones that were late. */
+    const ask = async (attempt: number) => {
+      try {
+        const answer = await fetchPurchaseHints({
+          ...query,
+          candidate_source: primary?.source,
+          candidate_product_id: primary?.product_id,
+        });
+        if (cancelled) return;
+        known = mergePrices(known, answer);
+        setHints(known.hints);
+        const wait = answer.incomplete ? PRICE_RETRY_DELAYS_MS[attempt] : undefined;
+        if (wait !== undefined) {
+          retry = setTimeout(() => void ask(attempt + 1), wait);
+          return;
+        }
+      } catch {
+        // The prices the page shows stand.
+      }
+      if (!cancelled) setPricedKey(priceKey);
+    };
+    void ask(0);
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
-  }, [priceKey]);
+  }, [priceKey, shownHints]);
 
   const recordingHeld = work !== null && (otherFormat || !found.otherRecording);
   const formatHeld =

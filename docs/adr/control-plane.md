@@ -406,7 +406,10 @@ scope `plugin_instance`, namespace `config`, schema version 1. The effective
 `CONFIG` binding for a spawn is the schema defaults with the document's
 settings on top. A `secret` setting is never stored in the document: the
 value is sealed into `encrypted_secrets` (`kind = plugin_instance`) and the
-document carries only a ref name; the guest receives it in `SECRETS`.
+document carries only a ref name; the guest receives it in `SECRETS`. The
+sealed value is written in the same atomic batch as the revision that names
+it, so a guest that starts on a revision reads that revision's secrets, and
+a refused write leaves the stored secrets as they were.
 Unknown keys, type mismatches, enum values outside `values`, and plain values
 for a secret are rejected at write time. Compare-and-swap uses the same
 revision and receipt path as `core.events`. `[vars]` stays the declaration

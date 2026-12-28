@@ -19,7 +19,7 @@ const BATCH_BYTES_EIGHTHS: usize = 7;
 /// Bytes of the plugin's `maxRequestBytes` a request holding one statement
 /// leaves free. That request is sized whole, so only the request hash and
 /// deadline, which are empty while sizing, still need room.
-const SINGLE_STATEMENT_HEADROOM: usize = 256;
+pub(crate) const SINGLE_STATEMENT_HEADROOM: usize = 256;
 
 /// Splits write statements into atomic batches the database plugin accepts.
 ///
@@ -384,7 +384,7 @@ fn set_encoded_len(values: &[bookclerk_plugin_abi::DbValue]) -> Result<usize> {
 ///
 /// Returns an error when the statements cannot be encoded (a NUL in the SQL
 /// or a text bind).
-fn encoded_len(statements: &[TypedDbStatement]) -> Result<usize> {
+pub(crate) fn encoded_len(statements: &[TypedDbStatement]) -> Result<usize> {
     let req = ExecuteRequest {
         operation_id: format!("{SIZING_PREFIX}{}", uuid::Uuid::nil()),
         request_hash: String::new(),

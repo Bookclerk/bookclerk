@@ -101,10 +101,11 @@ second row of tabs under them.
 Type a title, an author, a narrator or a series. Accents, punctuation and
 small typing mistakes don't matter, and the start of a word is enough.
 
-When the library has an embedding model, you can also describe what you are
-after ("a slow mystery in a small town"). The same box finds books about
-that, whatever words their descriptions use, and puts the best matches of
-either kind first.
+You can also type what you remember of a book, such as a character or a
+place, or paste a whole description: the same box looks in the books'
+descriptions. When the library has an embedding model, it also finds books
+about what you ask for ("a slow mystery in a small town"), whatever words
+their descriptions use.
 
 To look in one place only, write `author:`, `narrator:`, `series:`,
 `title:`, `asin:` or `isbn:` before a word. Put quotes around words that
