@@ -112,6 +112,7 @@ async fn add_node(store: &LibraryStore, node_id: &str, kind: &str, owner: Option
         labels_json: Set("[]".into()),
         kind: Set(kind.into()),
         owner_user_id: Set(owner),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -167,7 +168,8 @@ async fn finish(store: &LibraryStore, claimed: &RoutedJobClaim) {
 }
 
 /// A Member's Host claims only its owner's account. Another user's job and
-/// a scan-all are refused until the owner is promoted, then both are claimed.
+/// a scan-all are refused until the owner is promoted and confirms the branch,
+/// then both are claimed.
 async fn host_trust_follows_its_owners_role(owner_db: LibraryStore, host_db: LibraryStore) {
     let riley = user(&owner_db, UserRole::Member, "Riley").await;
     let sam = user(&owner_db, UserRole::Member, "Sam").await;
@@ -200,10 +202,34 @@ async fn host_trust_follows_its_owners_role(owner_db: LibraryStore, host_db: Lib
         .expect("still trusted at handoff");
     finish(&host_db, &kept).await;
 
+    // It joined as a Member's branch: a promotion alone widens nothing.
+    nodes::Entity::update_many()
+        .col_expr(nodes::Column::OwnerConfirmed, Expr::value(0_i64))
+        .filter(nodes::Column::NodeId.eq(HOST))
+        .exec(owner_db.db())
+        .await
+        .unwrap();
+    assert!(matches!(
+        confirm_branch(&owner_db, HOST, Some(riley)).await,
+        Err(LibraryError::Invalid(_))
+    ));
     owner_db
         .set_user_role(riley, UserRole::Administrator)
         .await
         .unwrap();
+    assert_eq!(
+        node_trust(&host_db, HOST, Claimant::Remote).await.unwrap(),
+        NodeTrust::OwnedBy(riley)
+    );
+    assert!(claim(&host_db, HOST, Claimant::Remote).await.is_none());
+    assert!(
+        matches!(
+            confirm_branch(&owner_db, HOST, Some(sam)).await,
+            Err(LibraryError::Forbidden(_))
+        ),
+        "only its owner or the operator confirms it"
+    );
+    confirm_branch(&owner_db, HOST, Some(riley)).await.unwrap();
     assert_eq!(
         node_trust(&host_db, HOST, Claimant::Remote).await.unwrap(),
         NodeTrust::All
@@ -216,7 +242,7 @@ async fn host_trust_follows_its_owners_role(owner_db: LibraryStore, host_db: Lib
     claimed.sort();
     let mut expected = vec![all, sams];
     expected.sort();
-    assert_eq!(claimed, expected, "promotion lets the host claim both");
+    assert_eq!(claimed, expected, "confirmed, the host claims both");
 }
 
 /// A demotion that lands after the claim but before handoff denies: the job

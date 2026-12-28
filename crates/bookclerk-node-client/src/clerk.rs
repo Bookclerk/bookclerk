@@ -384,6 +384,7 @@ mod tests {
                 "origin": "https://library.example",
                 "transport": "tls",
                 "enrollment": false,
+                "library_key": bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
                 "software_version": "1.0.0",
             }))
             .expect("info"),

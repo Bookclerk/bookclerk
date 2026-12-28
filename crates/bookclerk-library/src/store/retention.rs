@@ -1,6 +1,7 @@
 //! Retention for the tables no other duty prunes: expired credentials,
 //! spent invitation and enrollment tokens, finished uploads, abandoned
-//! storage-scan inventories, old audit rows, and old notifications.
+//! storage-scan inventories, old audit rows, old notifications, and sign-in
+//! counts that are over.
 //!
 //! Each [`RecordPruneStep`] is one bounded delete keyed on a timestamp the
 //! table already carries, so a step needs no index beyond the table's own
@@ -16,11 +17,13 @@
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
 
+use super::sign_in_throttle::{SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD};
 use super::LibraryStore;
 use crate::entities::{
     bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes, copy_grants,
     edition_files, node_enrollment_links, node_upload_sessions, nodes, oidc_auth_codes,
-    oidc_refresh_tokens, portal_sessions, security_audit_events, user_invites,
+    oidc_refresh_tokens, portal_sessions, security_audit_events, sign_in_clients, sign_in_counts,
+    user_invites,
 };
 use crate::error::{LibraryError, Result};
 
@@ -90,11 +93,16 @@ pub enum RecordPruneStep {
     /// [`crate::notifications::ACCOUNT_MAIL_RETENTION_DAYS`] that are no
     /// longer pending, and expired email-verification links.
     AccountMail,
+    /// Sign-in counts without an attempt for [`SIGN_IN_QUIET_PERIOD`],
+    /// once their lockout is over.
+    SignInCounts,
+    /// Clients an account has not seen for [`SIGN_IN_CLIENT_TTL`].
+    SignInClients,
 }
 
 impl RecordPruneStep {
     /// Every step, in the order a maintenance pass runs them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::OidcAuthCodes,
         Self::OidcRefreshTokens,
         Self::PortalSessions,
@@ -109,6 +117,8 @@ impl RecordPruneStep {
         Self::ConfigurationChanges,
         Self::Notifications,
         Self::AccountMail,
+        Self::SignInCounts,
+        Self::SignInClients,
     ];
 }
 
@@ -299,6 +309,27 @@ impl LibraryStore {
             }
             RecordPruneStep::Notifications => return self.prune_notifications(now).await,
             RecordPruneStep::AccountMail => return self.prune_account_mail(now).await,
+            RecordPruneStep::SignInCounts => {
+                let quiet = (now - SIGN_IN_QUIET_PERIOD).timestamp_millis();
+                sign_in_counts::Entity::delete_many()
+                    .filter(sign_in_counts::Column::LastAttemptMs.lte(quiet))
+                    .filter(
+                        Condition::any()
+                            .add(sign_in_counts::Column::LockedUntilMs.is_null())
+                            .add(
+                                sign_in_counts::Column::LockedUntilMs.lte(now.timestamp_millis()),
+                            ),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
+            RecordPruneStep::SignInClients => {
+                let unseen = (now - SIGN_IN_CLIENT_TTL).timestamp_millis();
+                sign_in_clients::Entity::delete_many()
+                    .filter(sign_in_clients::Column::LastUsedMs.lte(unseen))
+                    .exec(&self.db)
+                    .await
+            }
         };
         Ok(deleted.map_err(LibraryError::Orm)?.rows_affected)
     }

@@ -145,6 +145,10 @@ domains = ["api.example.com", "cdn.example.com"]
 reason = "Shared credentials."
 paths = ["~/.example"]
 
+[capabilities.media_hosts]
+reason = "Cover images."
+hosts = ["img.example.com"]
+
 [capabilities.host_env]
 reason = "Credential chain."
 names = ["EXAMPLE_PROFILE", "EXAMPLE_TOKEN"]

@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["libro", "9781501924200"]],
+      "data": {
+        "title": "Holes"
+      }
+    },
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["isbn", "9780261102218"]],
+      "data": {
+        "title": "Holes"
+      }
+    },
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["libro", "9781501924200"]],
+      "data": {
+        "title": "Le  Petit​ Prince"
+      }
+    },
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["libro", "9781501924200"]],
+      "data": {
+        "title": "Holes",
+        "published": "2012-13"
+      }
+    }
+  ]
+}

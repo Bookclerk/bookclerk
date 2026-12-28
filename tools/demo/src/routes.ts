@@ -126,6 +126,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/config/branches", "allow"],
   ["PUT", "/api/config/branches", "deny"],
   ["POST", "/api/config/branches/titles/remove", "deny"],
+  ["POST", "/api/config/branches/confirm", "deny"],
   ["PUT", "/api/config/branches/members-books", "deny"],
   // Asking a branch for a book acquires it there: never from the demo.
   ["POST", "/api/branch-requests", "deny"],
@@ -357,6 +358,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Playback: a visitor's own listening state. The demo never acquires, so
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
+  // An ebook is a copy of the book to keep: never from the demo.
+  ["GET", "/api/library/editions/{id}/ebook", "deny"],
   ["GET", "/api/library/editions/{id}/patrons", "allow"],
   ["GET", "/api/library/editions/{id}/history", "allow"],
   ["GET", "/api/playback/queue", "allow"],
@@ -380,6 +383,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/playback/sessions/{id}/sync", "allow"],
   ["POST", "/api/playback/sessions/{id}/close", "allow"],
   ["GET", "/api/playback/sessions/{id}/tracks/{index}", "allow"],
+  ["GET", "/api/playback/sessions/{id}/tracks/{index}/captions", "allow"],
 
   // Notifications. Visitors may read settings, the catalog, the delivery
   // log and their inbox, and change routing choices. Anything that adds,

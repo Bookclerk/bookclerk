@@ -47,6 +47,7 @@ async fn add_branch(store: &LibraryStore, node_id: &str, owner: i64) {
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -468,6 +469,7 @@ async fn a_branch_sends_a_requested_members_book_to_the_library_that_asked() {
             owner_origin: Set("https://x.example".into()),
             remote_node_id: Set("node-x".into()),
             spki_pin: Set(None),
+            library_key: Set(bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]).to_string()),
             state: Set("active".into()),
             enrolled_at: Set(Utc::now().to_rfc3339()),
             share_books: Set(1),
@@ -653,6 +655,7 @@ async fn a_library_that_acquires_all_members_books_is_sent_every_listed_one() {
             owner_origin: Set("https://x.example".into()),
             remote_node_id: Set("node-x".into()),
             spki_pin: Set(None),
+            library_key: Set(bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]).to_string()),
             state: Set("active".into()),
             enrolled_at: Set(Utc::now().to_rfc3339()),
             share_books: Set(1),

@@ -17020,7 +17020,8 @@ var LIBRARY_METHODS = [
   "shelves",
   "shelf",
   "fingerprints",
-  "fingerprint"
+  "fingerprint",
+  "listings"
 ];
 function fromBase64(text2) {
   return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
@@ -17037,6 +17038,7 @@ function libraryTransport(post) {
     shelves: (patronId) => post("/discover/shelves", { patronId }),
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
+    listings: (query) => post("/library/listings", query),
     fingerprint: async (read) => {
       const answer = await post("/library/fingerprint", read);
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -17067,6 +17069,11 @@ function libraryBinding(call3, scopes) {
     binding.fingerprints = Object.freeze({
       list: async (query = {}) => await call3("fingerprints", query),
       get: async (read) => await call3("fingerprint", { ...read, offset: read.offset ?? 0 })
+    });
+  }
+  if (scopes.includes("library.listings:read")) {
+    binding.listings = Object.freeze({
+      list: async (query = {}) => await call3("listings", query)
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;

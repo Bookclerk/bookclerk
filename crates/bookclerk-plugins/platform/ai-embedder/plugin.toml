@@ -15,9 +15,9 @@ serves = ["textEmbeddings"]
 key = "model"
 label = "Model"
 type = "enum"
-default = "bekko-a8m"
+default = "bookclerk-a8m-1"
 required = true
-values = [{ id = "bekko-a8m", label = "Bekko" }]
+values = [{ id = "bookclerk-a8m-1", label = "Bookclerk 1" }]
 description = "The model that turns text into vectors for Discover and search. Each node downloads the chosen model once; changing it embeds the library again in the background."
 
 [capabilities.network]

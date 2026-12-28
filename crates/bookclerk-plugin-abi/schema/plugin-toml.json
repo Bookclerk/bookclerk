@@ -497,7 +497,35 @@
       "additionalProperties": false,
       "required": ["network"],
       "properties": {
-        "network": { "$ref": "#/$defs/NetworkCapabilities" }
+        "network": { "$ref": "#/$defs/NetworkCapabilities" },
+        "media_hosts": { "$ref": "#/$defs/MediaHosts" }
+      }
+    },
+    "MediaHosts": {
+      "type": "object",
+      "description": "Hosts beyond the plugin's network grant that its cover, picture and sample addresses may name. The plugin itself never reaches them. Shown on the consent form; the operator may refuse.",
+      "additionalProperties": false,
+      "required": ["hosts", "reason"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "description": "Exact hosts or *. wildcards (never *).",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(\\*\\.)?[^*\\s,/:%@?#\\\\]+$"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "description": "One line for the operator on what these hosts serve.",
+          "minLength": 1,
+          "maxLength": 300,
+          "pattern": "^[^\\r\\n]+$"
+        }
       }
     },
     "NetworkCapabilities": {
@@ -693,7 +721,8 @@
               "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
               "properties": { "access": { "items": { "const": "read" } } }
             },
-            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" }
+            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" },
+            "listings": { "$ref": "#/$defs/LookupBindingRow" }
           }
         },
         "activity": {

@@ -2723,10 +2723,11 @@ export interface Patrons {
 
 /**
  * `LIBRARY` binding: looks up the books the library knows, how far their
- * downloads are, who has them and what their stored audio sounds like, and asks
- * for a download. Each part belongs to one consent scope (`library.books`,
- * `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
- * scope the operator did not approve answers `forbidden`.
+ * downloads are, who has them, what their stored audio sounds like and what the
+ * stores say about them, and asks for a download. Each part belongs to one
+ * consent scope (`library.books`, `library.downloads`, `library.holdings`,
+ * `library.fingerprints`, `library.listings`); a call whose scope the operator
+ * did not approve answers `forbidden`.
  */
 export interface Library {
   /**
@@ -2790,6 +2791,14 @@ export interface Library {
    * @returns {@link FingerprintBytesReply}
    */
   fingerprint(params: FingerprintRead): Promise<FingerprintBytesReply>;
+  /**
+   * What the stores say about the editions the library's store accounts hold,
+   * store by store. Needs `library.listings:read`.
+   *
+   * @param params - The page.
+   * @returns {@link ListingPageReply}
+   */
+  listings(params: ListingQuery): Promise<ListingPageReply>;
 }
 
 /**
@@ -8394,6 +8403,104 @@ export interface FingerprintBytes {
  */
 export type FingerprintBytesReply =
   | { kind: "ok"; value: FingerprintBytes } // The bytes asked for.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.listings`. */
+export interface ListingQuery {
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most listings to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/**
+ * What one store says about an edition of a book. It says neither who holds
+ * the edition nor when they got it.
+ */
+export interface EditionListing {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * The edition. An edition several stores sell has a listing of each, and one
+   * of each marketplace of a store.
+   */
+  editionId: string;
+  /**
+   * The edition's identifiers this store gives. One the library may have from
+   * another store or a lookup is left out.
+   */
+  identifiers: Identifier[];
+  /**
+   * The published package the store's plugin comes from:
+   * `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+   * `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from
+   * a folder or from another registry, whose name says something about this
+   * library.
+   * Omitted when absent (wire zero value).
+   */
+  sourcePackage?: string;
+  /** Audio, ebook or print. */
+  mediaKind: MediaKind;
+  /** Title as the store lists it. */
+  title: string;
+  /**
+   * Subtitle as the store lists it.
+   * Omitted when absent (wire zero value).
+   */
+  subtitle?: string;
+  /** Authors as the store credits them, in its order. */
+  authors: string[];
+  /** Narrators as the store credits them, in its order. */
+  narrators: string[];
+  /** The series the store lists it in. */
+  series: SeriesEntry[];
+  /**
+   * Publisher or imprint.
+   * Omitted when absent (wire zero value).
+   */
+  publisher?: string;
+  /**
+   * When it was published, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  publishedAt?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /**
+   * Language code as the store gives it.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /** Whether the store marks it abridged. */
+  abridgement: Abridgement;
+}
+
+/** Success payload of `Library.listings`. */
+export interface ListingPage {
+  /** The listings, in an order that says nothing about them. */
+  listings: EditionListing[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.listings`. */
+export type ListingPageReply =
+  | { kind: "ok"; value: ListingPage } // One page.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `Discover.search`. */

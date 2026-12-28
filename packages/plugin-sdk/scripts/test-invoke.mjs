@@ -847,6 +847,7 @@ class Ai extends AiEntrypoint {
           failed: await LIBRARY.downloads.list({ state: "failed" }),
           asked: await LIBRARY.downloads.request({ book, forPatron: "7" }),
           prints: await LIBRARY.fingerprints.list(),
+          listings: await LIBRARY.listings.list({ limit: 3 }),
           print: await LIBRARY.fingerprints.get({ digest: "ab" }),
           printEnd: await LIBRARY.fingerprints.get({ digest: "ab", offset: 9 }),
           stores: await DISCOVER.search({ query: "wolf" }),
@@ -1181,6 +1182,7 @@ const granted = {
           "/library/downloads": { downloads: [] },
           "/library/request": { outcome: "queued" },
           "/library/fingerprints": { copies: [{ editionId: "e1" }] },
+          "/library/listings": { listings: [{ editionId: "e1" }] },
           // Bytes travel as base64, and no bytes may be left out.
           "/library/fingerprint":
             JSON.parse(init.body).offset === 0 ? { bytes: "AQD/", size: 9 } : { size: 9 },
@@ -3459,6 +3461,7 @@ const jobParams = (commandType) => ({
       "library.books:read",
       "library.downloads:write",
       "library.fingerprints:read",
+      "library.listings:read",
       "discover.search:read",
       "discover.shelves:read",
     ],
@@ -3466,7 +3469,7 @@ const jobParams = (commandType) => ({
   assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
   assert.deepEqual(calls.library, {
     parts: [
-      ["books", "downloads", "fingerprints"],
+      ["books", "downloads", "fingerprints", "listings"],
       ["search", "shelves"],
     ],
     walked: { books: [{ title: "/library/search" }] },
@@ -3476,6 +3479,7 @@ const jobParams = (commandType) => ({
     failed: { downloads: [] },
     asked: "queued",
     prints: { copies: [{ editionId: "e1" }] },
+    listings: { listings: [{ editionId: "e1" }] },
     print: { bytes: Uint8Array.of(1, 0, 255), size: 9 },
     printEnd: { bytes: new Uint8Array(), size: 9 },
     stores: { books: [{ title: "/discover/search" }] },
@@ -3493,6 +3497,7 @@ const jobParams = (commandType) => ({
       ["/library/downloads", { state: "failed" }],
       ["/library/request", { book, forPatron: "7" }],
       ["/library/fingerprints", {}],
+      ["/library/listings", { limit: 3 }],
       ["/library/fingerprint", { digest: "ab", offset: 0 }],
       ["/library/fingerprint", { digest: "ab", offset: 9 }],
       ["/discover/search", { query: "wolf" }],

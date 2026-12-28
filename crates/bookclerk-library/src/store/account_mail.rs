@@ -18,6 +18,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::notifications::fenced;
 use super::LibraryStore;
 use crate::entities::{
+    sign_in_counts,
     account_mail, account_mail_settings, email_verifications, jobs, password_resets, users,
 };
 use crate::error::{LibraryError, Result};
@@ -1153,6 +1154,11 @@ impl LibraryStore {
                 vec![batch::text(&now.to_rfc3339()), batch::int(user_id)],
             ),
         ];
+        // A new password ends the account's sign-in lockouts.
+        statements.extend(sign_in_counts::FORGET_ACCOUNT_SQL.map(|forget| {
+            let account = sign_in_counts::user_account(user_id);
+            guarded(forget, vec![batch::text(&account)])
+        }));
         if recovering {
             // The patron recovered because they lost their authenticator
             // and passkeys, so those go, and with them every recovery

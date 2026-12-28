@@ -4,13 +4,15 @@
  * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
  * in `books.ts`, `client.ts` and `protocol.ts`; this module only keeps the
  * connection and adapts typed failures to `PluginError`. Its schedule runs
- * `contribute.ts`, which shares neither connection nor key with the lookups.
+ * `claims.ts` and `contribute.ts`, which share neither connection nor key
+ * with the lookups.
  */
 
 import {
   BookclerkEntrypoint,
   MetadataEntrypoint,
   PluginError,
+  normalizeLanguage,
   type HealthOk,
   type MetadataEditions,
   type MetadataEditionsParams,
@@ -26,10 +28,12 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 import { editions, lookup, passages, person, search } from "./books.ts";
+import { claimListings } from "./claims.ts";
 import { CatalogClient } from "./client.ts";
 import { contribute } from "./contribute.ts";
 import { Intake, signerOf } from "./intake.ts";
 import { ProviderFailure } from "./protocol.ts";
+import { RUN_MS } from "./walk.ts";
 
 /** The isolate's connection, so its calls share one sign-in. */
 const client = new CatalogClient({ fetch: (url, init) => fetch(url, init) });
@@ -130,40 +134,61 @@ export default class CatalogPlugin extends BookclerkEntrypoint<Env> {
   }
 
   /**
-   * Contributes audio fingerprints, unless the `contribute` setting is off.
+   * Contributes what stores say about their editions and then audio
+   * fingerprints, unless the `contribute` setting is off. Each needs its own
+   * part of the library, and one that fails does not stop the other.
    *
    * @param fire - The hourly fire; it stops the run when the host cancels it.
+   * @throws What the library failed the first of them with.
    */
   override async scheduled(fire: ScheduledFire): Promise<void> {
     const { CONFIG, KV, LIBRARY, SECRETS } = this.env;
     const secret = SECRETS?.signing_key;
-    const prints = LIBRARY?.fingerprints;
-    if (CONFIG.contribute === false || !KV || !prints || !secret) return;
+    const { fingerprints: prints, listings } = LIBRARY ?? {};
+    if (CONFIG.contribute === false || !KV || !(prints || listings) || !secret) return;
     const signer = await signerOf(secret);
     const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
-    const intake = new Intake({
-      fetch: (url, init) => fetch(url, init),
-      signer,
-      now: Date.now,
-      sleep,
-    });
-    const {
-      end,
-      offered,
-      uploaded,
-      skipped = 0,
-    } = await contribute({
-      intake,
+    const options = {
+      intake: new Intake({
+        fetch: (url, init) => fetch(url, init),
+        signer,
+        now: Date.now,
+        sleep,
+      }),
       key: signer.key,
-      prints,
       notes: KV,
       now: Date.now,
       sleep,
       stopped: () => fire.signal.aborted,
-    });
-    if (end !== "resting")
-      console.info(
-        `contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`,
-      );
+      until: Date.now() + RUN_MS,
+    };
+    const failures: unknown[] = [];
+    if (listings)
+      try {
+        const {
+          end,
+          stated,
+          skipped = 0,
+        } = await claimListings({
+          ...options,
+          listings,
+          language: normalizeLanguage,
+        });
+        if (end !== "resting")
+          console.info(`contributed store facts: ${end}, ${stated} stated, ${skipped} skipped`);
+      } catch (err) {
+        failures.push(err);
+      }
+    if (prints)
+      try {
+        const { end, offered, uploaded, skipped = 0 } = await contribute({ ...options, prints });
+        if (end !== "resting")
+          console.info(
+            `contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`,
+          );
+      } catch (err) {
+        failures.push(err);
+      }
+    if (failures.length > 0) throw failures[0];
   }
 }

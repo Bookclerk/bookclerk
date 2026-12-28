@@ -14,23 +14,24 @@ use crate::generated::{
     FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
     HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook, ListContributorParams,
     ListDealsParams, ListSeriesParams, ListWantedTitlesParams, ListeningProgress,
-    ListeningSessionsParams, ListeningSessionsResult, LoginCompleteParams, LoginParams,
-    LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
-    MetadataEditions, MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed,
-    MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataPassages,
-    MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
-    MetadataSearchParams, NamePage, NameQuery, NotifyRaiseParams, NotifyRaised, NotifySendParams,
-    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
-    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
-    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    ListeningSessionsParams, ListeningSessionsResult, ListingPage, ListingQuery,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
+    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
+    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
+    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataPerson,
+    MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage, NameQuery,
+    NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams,
+    NotifyValidated, ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest,
+    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PatronLinkParams,
+    PatronLinkUrl, PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned,
+    PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams,
+    QualityOffersParams, QualityOffersResult, ReadFeedParams, ReadPersonalStateParams,
+    ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, ShelfList,
+    ShelfQuery, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame,
+    SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage,
+    StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
+    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -838,6 +839,9 @@ pub trait Library {
     /// One fingerprint's bytes, a stretch at a time. Needs
     /// `library.fingerprints:read`.
     async fn fingerprint(&self, params: FingerprintRead) -> Result<FingerprintBytes>;
+    /// What the stores say about the editions the library's store accounts
+    /// hold. Needs `library.listings:read`.
+    async fn listings(&self, params: ListingQuery) -> Result<ListingPage>;
 }
 
 /// Books in the stores and a patron's recommendations, granted on

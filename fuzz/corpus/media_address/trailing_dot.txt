@@ -1,0 +1,2 @@
+m:img.example
+https://img.example./a

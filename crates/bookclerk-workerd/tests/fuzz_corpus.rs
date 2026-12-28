@@ -897,6 +897,11 @@ fn library_route_seeds_are_current() {
                 r#"{"digest":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF","offset":0}"#,
             ),
         ),
+        ("listings.bin", route_seed(11, r#"{"limit":3}"#)),
+        (
+            "listings_too_many.bin",
+            route_seed(11, r#"{"cursor":"c","limit":201}"#),
+        ),
         ("unknown_path.bin", route_seed(255, r#"{}"#)),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/library_route");

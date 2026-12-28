@@ -50,6 +50,7 @@ fn scope_of(binding: &str, first: &str, second: Option<&str>) -> Option<String> 
         | ("LIBRARY", "books", "search" | "get" | "names")
         | ("LIBRARY", "downloads" | "holdings", "list")
         | ("LIBRARY", "fingerprints", "list" | "get")
+        | ("LIBRARY", "listings", "list")
         | ("ACTIVITY", "wishlist" | "follows" | "progress" | "ratings" | "reviews", "list")
         | ("ACTIVITY", "progress", "listStatuses" | "list_statuses") => READ,
         ("LIBRARY", "downloads", "request")

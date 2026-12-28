@@ -189,6 +189,7 @@ __all__ = [
     "LibraryBooks",
     "LibraryDownloads",
     "LibraryFingerprints",
+    "LibraryListings",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -2206,6 +2207,28 @@ class LibraryHoldings:
         return await _settle(self._stub, "holdings", query)
 
 
+class LibraryListings:
+    """``env.LIBRARY.listings``: what the stores say about the editions held.
+
+    It names no account and no patron.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, *, cursor: str | None = None, limit: int | None = None) -> abi.ListingPage:
+        """List what each store says about each edition.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most listings to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that says nothing about the editions.
+        """
+        return await _settle(self._stub, "listings", _sent(cursor=cursor, limit=limit))
+
+
 class LibraryFingerprints:
     """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
 
@@ -2263,6 +2286,7 @@ class LibraryBinding:
         downloads: How far downloads are, and asking for one.
         holdings: Who bought or shared which editions.
         fingerprints: What the stored audio sounds like.
+        listings: What the stores say about the editions held.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2272,10 +2296,12 @@ class LibraryBinding:
         self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
         prints = "library.fingerprints:read" in scopes
         self.fingerprints = LibraryFingerprints(stub) if prints else None
+        listings = "library.listings:read" in scopes
+        self.listings = LibraryListings(stub) if listings else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings, self.fingerprints))
+        return any((self.books, self.downloads, self.holdings, self.fingerprints, self.listings))
 
 
 class DiscoverShelves:
