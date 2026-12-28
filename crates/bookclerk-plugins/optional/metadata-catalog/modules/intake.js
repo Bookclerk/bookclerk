@@ -1,8 +1,9 @@
 /**
  * Contributing to the catalog service: the lasting key, its registration,
- * the two fingerprint routes and the route for what stores say about
- * editions (docs/adr/global-catalog.md#fingerprint-intake and
- * #edition-claims).
+ * the two fingerprint routes and the routes for what stores say about
+ * editions and what was heard in recordings
+ * (docs/adr/global-catalog.md#fingerprint-intake, #edition-claims and
+ * #content-vectors).
  *
  * The contributor key only ever signs contributions. Reads sign in with
  * keys of their own (`client.ts`), so nothing the service sees ties a
@@ -17,6 +18,7 @@ export const INTAKE_PATHS = {
     offer: "/catalog/v1/fingerprints/offer",
     prints: "/catalog/v1/fingerprints",
     claims: "/catalog/v1/claims",
+    heard: "/catalog/v1/content-vectors",
 };
 /** Leading zero bits a registration's hash needs: about 17 million tries. */
 export const REGISTRATION_WORK_BITS = 24;
@@ -26,6 +28,11 @@ export const MAX_OFFERS = 50;
 export const MAX_OFFER_IDS = 8;
 /** Most claims in one request. */
 export const MAX_CLAIMS = 100;
+/**
+ * Most vectors in one request. The library's page holds as many, and never
+ * names more files than fit in one.
+ */
+export const MAX_HEARD = 32;
 /** Largest fingerprint the service takes, in bytes. */
 export const MAX_PRINT_BYTES = 1 + 4 * 3_000_000;
 /**
@@ -45,7 +52,7 @@ const SEED_BYTES = 32;
 const PKCS8_PREFIX = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
-/** What the service answers to one claim. */
+/** What the service answers to one claim or vector. */
 const CLAIM_ANSWERS = ["accepted", "known", "later", "refused"];
 /** What the service answers to one offer. */
 const ANSWERS = ["send", "counted", "full", "later", "refused"];
@@ -314,6 +321,18 @@ export class Intake {
         const body = new TextEncoder().encode(JSON.stringify({ v: 1, claims }));
         const answer = await this.contribute(INTAKE_PATHS.claims, "application/json", body);
         return parseClaimAnswers(answer, claims.length);
+    }
+    /**
+     * Sends what was heard in some recordings.
+     *
+     * @param vectors - 1 to {@link MAX_HEARD} recordings' vectors.
+     * @returns One answer per vector, in order.
+     * @throws {IntakeFailure} When the request is not taken.
+     */
+    async hear(vectors) {
+        const body = new TextEncoder().encode(JSON.stringify({ v: 1, vectors }));
+        const answer = await this.contribute(INTAKE_PATHS.heard, "application/json", body);
+        return parseClaimAnswers(answer, vectors.length);
     }
     /**
      * Uploads a fingerprint the service asked for.

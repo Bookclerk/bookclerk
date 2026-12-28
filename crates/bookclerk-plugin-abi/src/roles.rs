@@ -30,8 +30,8 @@ use crate::generated::{
     RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, ShelfList,
     ShelfQuery, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame,
     SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage,
-    StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
-    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    StoreSearch, VectorPage, VectorQuery, WantedTitles, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -842,6 +842,9 @@ pub trait Library {
     /// What the stores say about the editions the library's store accounts
     /// hold. Needs `library.listings:read`.
     async fn listings(&self, params: ListingQuery) -> Result<ListingPage>;
+    /// What is said in the stored recordings, each as one vector. Needs
+    /// `library.vectors:read`.
+    async fn vectors(&self, params: VectorQuery) -> Result<VectorPage>;
 }
 
 /// Books in the stores and a patron's recommendations, granted on

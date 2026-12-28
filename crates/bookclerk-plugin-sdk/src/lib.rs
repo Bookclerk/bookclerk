@@ -204,8 +204,9 @@ pub use bookclerk_plugin_abi::{
     DownloadState, EditionListing, FingerprintBytes, FingerprintPage, FingerprintQuery,
     FingerprintRead, FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library,
     LibraryBook, LibraryEdition, LibraryName, ListingPage, ListingQuery, NamePage, NameQuery,
-    ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing, StoreSearch,
-    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_STORE_BOOK_PAGE,
+    RecordingVector, ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing,
+    StoreSearch, VectorPage, VectorQuery, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
+    MAX_STORE_BOOK_PAGE, MAX_VECTOR_PAGE,
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,

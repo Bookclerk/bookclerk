@@ -411,6 +411,8 @@ export type BindingsToml = {
     fingerprints?: BindingRowToml;
     /** What the stores say about the editions held; `read` only. */
     listings?: BindingRowToml;
+    /** What is said in the stored recordings, as vectors; `read` only. */
+    vectors?: BindingRowToml;
   };
   /** What patrons do with books, through `env.ACTIVITY`. */
   activity?: {
@@ -456,6 +458,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "library.holdings", writable: false, identity: true },
   { area: "library.fingerprints", writable: false, identity: false },
   { area: "library.listings", writable: false, identity: false },
+  { area: "library.vectors", writable: false, identity: false },
   { area: "activity.wishlist", writable: true, identity: true },
   { area: "activity.follows", writable: true, identity: true },
   { area: "activity.progress", writable: true, identity: true },

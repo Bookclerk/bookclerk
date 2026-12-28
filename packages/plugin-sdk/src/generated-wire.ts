@@ -2507,6 +2507,24 @@ export interface LibraryListingsResults {
 }
 
 /**
+ * Params envelope of `Library.vectors`.
+ *
+ * @internal
+ */
+export interface LibraryVectorsParams {
+  params: T.VectorQuery;
+}
+
+/**
+ * Results envelope of `Library.vectors`.
+ *
+ * @internal
+ */
+export interface LibraryVectorsResults {
+  result: T.VectorPageReply;
+}
+
+/**
  * Params envelope of `Discover.search`.
  *
  * @internal
@@ -18227,6 +18245,152 @@ export const ListingPageReplyCodec: StructCodec<T.ListingPageReply> = {
 };
 
 /**
+ * Wire codec for `VectorQuery` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const VectorQueryCodec: StructCodec<T.VectorQuery> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.cursor !== undefined) {
+      s.setText(0, v.cursor ?? "");
+    }
+    if (v.limit !== undefined) {
+      s.setUint32(0, v.limit ?? 0);
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.VectorQuery = {
+    };
+    const cursorValue = s.getText(0);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    const limitValue = s.getUint32(0);
+    if (!(limitValue === 0)) {
+      out.limit = limitValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RecordingVector` (2 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const RecordingVectorCodec: StructCodec<T.RecordingVector> = {
+  dataWords: 2,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.editionId ?? "");
+    if (v.store !== undefined) {
+      s.setText(1, v.store ?? "");
+    }
+    s.setTextList(2, v.files ?? []);
+    s.setText(3, v.model ?? "");
+    s.setText(4, v.revision ?? "");
+    s.setUint32(0, v.format ?? 0);
+    s.setBool(32, v.sampled ?? false);
+    s.setUint64(1, BigInt(v.coveredMs ?? 0));
+    s.setData(5, v.vector ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.RecordingVector = {
+      editionId: s.getText(0),
+      files: s.getTextList(2),
+      model: s.getText(3),
+      revision: s.getText(4),
+      format: s.getUint32(0),
+      sampled: s.getBool(32),
+      coveredMs: Number(s.getUint64(1)),
+      vector: s.getData(5),
+    };
+    const storeValue = s.getText(1);
+    if (!(storeValue === "")) {
+      out.store = storeValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `VectorPage` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const VectorPageCodec: StructCodec<T.VectorPage> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.vectors ?? [];
+      const items = s.initStructList(0, list.length, 2, 6);
+      for (let i = 0; i < items.length; i++) {
+        RecordingVectorCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.cursor !== undefined) {
+      s.setText(1, v.cursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.VectorPage = {
+      vectors: s.getStructList(0, 2, 6).map((item) => RecordingVectorCodec.read(item, caps)),
+    };
+    const cursorValue = s.getText(1);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `VectorPageReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const VectorPageReplyCodec: StructCodec<T.VectorPageReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          VectorPageCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("VectorPageReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: VectorPageCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("VectorPageReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `StoreSearch` (1 data words, 3 pointers).
  *
  * @internal
@@ -25902,6 +26066,46 @@ export const LibraryListingsResultsCodec: StructCodec<LibraryListingsResults> = 
   read(s, caps) {
     return {
       result: ListingPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Library.vectors` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LibraryVectorsParamsCodec: StructCodec<LibraryVectorsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      VectorQueryCodec.write(s.initStruct(0, 1, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: VectorQueryCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Library.vectors` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LibraryVectorsResultsCodec: StructCodec<LibraryVectorsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      VectorPageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: VectorPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

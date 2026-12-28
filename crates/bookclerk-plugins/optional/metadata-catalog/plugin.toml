@@ -1,7 +1,7 @@
 api_version = 3
 id = "catalog"
 name = "Bookclerk catalog"
-description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
+description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints, store details and what transcribed books are about to it."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["metadata"]
@@ -52,6 +52,11 @@ path = "contribute.js"
 type = "js"
 
 [[modules]]
+name = "heard.js"
+path = "heard.js"
+type = "js"
+
+[[modules]]
 name = "intake.js"
 path = "intake.js"
 type = "js"
@@ -65,7 +70,7 @@ key = "contribute"
 label = "Contribute to the catalog"
 type = "bool"
 default = true
-description = "Sends the shared catalog what your stores say about the books your accounts hold, such as title, narrators and length, and fingerprints of the audiobooks your library got from a store. A fingerprint recognizes a recording and cannot be played. Nothing says whose books they are, and lookups stay anonymous either way."
+description = "Sends the shared catalog what your stores say about the books your accounts hold, such as title, narrators and length, and fingerprints of the audiobooks your library got from a store. A fingerprint recognizes a recording and cannot be played. For those your library transcribed, it also sends numbers that place what the book is about, never the text. Nothing says whose books they are, and lookups stay anonymous either way."
 
 [[settings]]
 key = "signing_key"
@@ -89,6 +94,10 @@ reason = "Contributes what your store audiobooks sound like, so other libraries 
 [bindings.library.listings]
 access = ["read"]
 reason = "Contributes what your stores say about their editions, so other libraries find books that public sources do not describe. Turn it off with the contribute setting."
+
+[bindings.library.vectors]
+access = ["read"]
+reason = "Contributes what your transcribed store audiobooks are about, as numbers and never as text, so libraries that cannot transcribe can find books by what is said in them. Turn it off with the contribute setting."
 
 [media]
 works = ["book"]

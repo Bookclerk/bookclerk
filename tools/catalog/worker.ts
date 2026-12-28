@@ -79,6 +79,18 @@ import {
   type ClaimFoldResult,
 } from "./claim-fold.ts";
 import {
+  MAX_CONTENT_BODY,
+  parseContentRequest,
+  type ContentVector,
+} from "./content-vector.ts";
+import { answerVectors } from "./content-intake.ts";
+import {
+  CONTENT_LEASE,
+  CONTENT_LEASE_SECONDS,
+  foldContent,
+  type ContentFoldResult,
+} from "./content-fold.ts";
+import {
   FOLD_LEASE,
   FOLD_LEASE_SECONDS,
   foldFingerprints,
@@ -137,6 +149,9 @@ export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
 /** Path of edition claims, signed by a registered key. */
 export const CLAIMS_PATH = `${BASE_PATH}/v1/claims`;
 
+/** Path of content vectors, signed by a registered key. */
+export const CONTENT_PATH = `${BASE_PATH}/v1/content-vectors`;
+
 /** Path of the lookup of published prints by digest prefix. */
 export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
 
@@ -151,6 +166,9 @@ export const FOLD_CRON = "17 * * * *";
  * in an invocation of its own: either fold may use up what one is given.
  */
 export const CLAIM_CRON = "47 * * * *";
+
+/** The cron in wrangler.toml that runs the fold of content vectors, every hour. */
+export const CONTENT_CRON = "37 * * * *";
 
 /**
  * The cron that merges layers of the published fingerprint set between
@@ -967,6 +985,32 @@ async function claims(request: Request, env: Env, deps: Deps): Promise<Response>
 }
 
 /**
+ * Takes what libraries' speech models heard in recordings
+ * (content-vector.ts, content-intake.ts).
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: one answer per vector, in order; `refused` for a
+ *   vector that is not valid by itself.
+ */
+async function contentVectors(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_CONTENT_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseContentRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const good = parsed.vectors.filter((vector): vector is ContentVector => !("fault" in vector));
+  const answered = await answerVectors(sent.db, sent.key, good, now);
+  // A vector refused by itself is answered in its place among the rest.
+  let next = 0;
+  const answers = parsed.vectors.map((vector) =>
+    "fault" in vector ? "refused" : answered[next++],
+  );
+  return json({ answers }, 200);
+}
+
+/**
  * Answers which published prints start with some digest prefixes. A node
  * sends the first 20 bits of the digests of files it holds and keeps the
  * rows that are its own, so the Worker learns a group of prints, not the
@@ -1158,6 +1202,33 @@ export async function runClaimFold(
   }
 }
 
+/**
+ * Runs the fold of content vectors once, under its lease.
+ *
+ * @param env - Bindings; the intake database and the claims object must be bound.
+ * @param deps - The bucket and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when a binding is missing.
+ */
+export async function runContentFold(
+  env: Env,
+  deps: Pick<Deps, "bucket" | "now">,
+  holder: string,
+): Promise<ContentFoldResult | undefined> {
+  const lease = runLease(env, deps, holder, CONTENT_LEASE, CONTENT_LEASE_SECONDS);
+  if (env.INTAKE === undefined || lease === undefined) return undefined;
+  try {
+    return await foldContent({
+      db: env.INTAKE,
+      bucket: deps.bucket,
+      now: deps.now(),
+      lease: lease.take,
+    });
+  } finally {
+    await lease.release();
+  }
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
@@ -1168,6 +1239,7 @@ const POST_ROUTES: ReadonlyMap<
   [OFFER_PATH, offerFingerprints],
   [PRINTS_PATH, uploadFingerprint],
   [CLAIMS_PATH, claims],
+  [CONTENT_PATH, contentVectors],
   [PRINT_LOOKUP_PATH, lookupFingerprints],
   [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
@@ -1290,10 +1362,14 @@ export default {
   // a start while a run is going, apart from giving a run whose ticks
   // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // Edition claims two libraries agree on are published by a cron of
-    // their own.
+    // Edition claims, and content vectors, two libraries agree on are
+    // published by a cron of their own.
     if (controller.cron === CLAIM_CRON) {
       await runClaimFold(env, deployedDeps(env), crypto.randomUUID());
+      return;
+    }
+    if (controller.cron === CONTENT_CRON) {
+      await runContentFold(env, deployedDeps(env), crypto.randomUUID());
       return;
     }
     // The hourly cron folds vested fingerprints into the published set,

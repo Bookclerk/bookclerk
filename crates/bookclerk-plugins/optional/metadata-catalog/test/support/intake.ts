@@ -10,7 +10,14 @@ import { createTestKv, type TestKv } from "@bookclerk/plugin-sdk/testkit";
 
 import type { StoredCopy, StoredPrint } from "../../src/contribute.ts";
 import type { StoredListing } from "../../src/claims.ts";
-import { Intake, INTAKE_PATHS, signerOf, type Claim, type Offer } from "../../src/intake.ts";
+import {
+  Intake,
+  INTAKE_PATHS,
+  signerOf,
+  type Claim,
+  type Heard,
+  type Offer,
+} from "../../src/intake.ts";
 import { ORIGIN } from "../../src/protocol.ts";
 import { NOW_MS } from "./service.ts";
 
@@ -28,6 +35,8 @@ export interface Taken {
   readonly offers: readonly Offer[];
   /** Its claims; empty for another route. */
   readonly claims: readonly Claim[];
+  /** Its vectors; absent for another route. */
+  readonly vectors?: readonly Heard[];
 }
 
 /**
@@ -143,6 +152,11 @@ export async function standin(
         const { claims } = JSON.parse(new TextDecoder().decode(body)) as { claims: Claim[] };
         taken.push({ path, offers: [], claims });
         return Response.json({ answers: claims.map(() => "accepted") });
+      }
+      if (path === INTAKE_PATHS.heard) {
+        const { vectors } = JSON.parse(new TextDecoder().decode(body)) as { vectors: Heard[] };
+        taken.push({ path, offers: [], claims: [], vectors });
+        return Response.json({ answers: vectors.map(() => "accepted") });
       }
       const { offers } = JSON.parse(new TextDecoder().decode(body)) as { offers: Offer[] };
       taken.push({ path, offers, claims: [] });

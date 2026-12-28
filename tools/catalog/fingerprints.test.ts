@@ -68,6 +68,7 @@ import { emptyIntake } from "./test-support/intake-db.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, {
   CLAIM_CRON,
+  CONTENT_CRON,
   FOLD_CRON,
   handle,
   MATCH_PATH,
@@ -1279,7 +1280,7 @@ describe("the scheduled fold", () => {
   it("runs under the claims object's lease, and not without its bindings", async () => {
     // The cron the Worker folds on is one wrangler.toml schedules.
     const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
-    assert.ok(crons.includes(FOLD_CRON) && crons.includes(CLAIM_CRON));
+    for (const cron of [FOLD_CRON, CLAIM_CRON, CONTENT_CRON]) assert.ok(crons.includes(cron), cron);
     await witness("isbn:1#0/1", await randomPrint(1), "k1", "k2");
     const deps = { bucket, now: () => NOW };
     assert.equal(await runFold(env(), deps, "run-1"), undefined);
@@ -1339,7 +1340,7 @@ describe("the scheduled fold", () => {
   });
 
   it("does nothing on its crons while the bindings are missing", async () => {
-    for (const cron of [FOLD_CRON, MERGE_CRON, CLAIM_CRON])
+    for (const cron of [FOLD_CRON, MERGE_CRON, CLAIM_CRON, CONTENT_CRON])
       await worker.scheduled({ cron } as ScheduledController, env());
   });
 });

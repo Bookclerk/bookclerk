@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "sequence": 18,
+  "sets": {
+    "bookclerk-a8m-1.1": [
+      {
+        "path": "content-vectors/bookclerk-a8m-1.1-0a-17.parquet",
+        "first": "0a",
+        "size": 4096
+      },
+      {
+        "path": "content-vectors/bookclerk-a8m-1.1-ff-3.parquet",
+        "first": "ff",
+        "size": 700
+      }
+    ],
+    "files": [
+      {
+        "path": "content-vectors/bookclerk-a8m-1.1-0a-17.parquet",
+        "first": "0a",
+        "size": 4096
+      },
+      {
+        "path": "content-vectors/bookclerk-a8m-1.1-ff-3.parquet",
+        "first": "ff",
+        "size": 700
+      }
+    ]
+  },
+  "retired": [
+    {
+      "path": "content-vectors/bookclerk-a8m-1.1-0a-16.parquet",
+      "at": 1796800000
+    }
+  ]
+}

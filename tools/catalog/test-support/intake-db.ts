@@ -27,6 +27,12 @@ const TABLES = [
   "claimed_editions",
   "claim_rows",
   "claim_shards",
+  "content_files",
+  "content_vectors",
+  "content_queue",
+  "content_published",
+  "content_rows",
+  "content_shards",
 ];
 
 /**

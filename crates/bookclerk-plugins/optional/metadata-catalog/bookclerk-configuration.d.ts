@@ -19,7 +19,7 @@ export interface Env extends BookclerkEnv {
   };
   /** `[secrets]` values sealed by the operator (present only when granted). */
   SECRETS: Record<string, string>;
-  /** `[bindings.library]` (fingerprints, listings); absent until an Administrator approves a part. */
+  /** `[bindings.library]` (fingerprints, listings, vectors); absent until an Administrator approves a part. */
   LIBRARY?: LibraryBinding;
   /** `[[kv_namespaces]]` durable KV namespace `kv` (Workers `KVNamespace`-shaped). */
   KV: KvNamespaceBinding;

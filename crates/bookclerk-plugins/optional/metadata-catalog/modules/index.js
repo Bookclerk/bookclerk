@@ -4,14 +4,15 @@
  * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
  * in `books.ts`, `client.ts` and `protocol.ts`; this module only keeps the
  * connection and adapts typed failures to `PluginError`. Its schedule runs
- * `claims.ts` and `contribute.ts`, which share neither connection nor key
- * with the lookups.
+ * `claims.ts`, `contribute.ts` and `heard.ts`, which share neither
+ * connection nor key with the lookups.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
 import { editions, lookup, passages, person, search } from "./books.js";
 import { claimListings } from "./claims.js";
 import { CatalogClient } from "./client.js";
 import { contribute } from "./contribute.js";
+import { contributeHeard } from "./heard.js";
 import { Intake, signerOf } from "./intake.js";
 import { ProviderFailure } from "./protocol.js";
 import { RUN_MS } from "./walk.js";
@@ -105,9 +106,10 @@ export default class CatalogPlugin extends BookclerkEntrypoint {
         return { displayName: "Bookclerk catalog" };
     }
     /**
-     * Contributes what stores say about their editions and then audio
-     * fingerprints, unless the `contribute` setting is off. Each needs its own
-     * part of the library, and one that fails does not stop the other.
+     * Contributes what stores say about their editions, then audio
+     * fingerprints, then what was heard in books, unless the `contribute`
+     * setting is off. Each needs its own part of the library, and one that
+     * fails does not stop the others.
      *
      * @param fire - The hourly fire; it stops the run when the host cancels it.
      * @throws What the library failed the first of them with.
@@ -115,8 +117,8 @@ export default class CatalogPlugin extends BookclerkEntrypoint {
     async scheduled(fire) {
         const { CONFIG, KV, LIBRARY, SECRETS } = this.env;
         const secret = SECRETS?.signing_key;
-        const { fingerprints: prints, listings } = LIBRARY ?? {};
-        if (CONFIG.contribute === false || !KV || !(prints || listings) || !secret)
+        const { fingerprints: prints, listings, vectors } = LIBRARY ?? {};
+        if (CONFIG.contribute === false || !KV || !(prints || listings || vectors) || !secret)
             return;
         const signer = await signerOf(secret);
         const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -135,28 +137,39 @@ export default class CatalogPlugin extends BookclerkEntrypoint {
             until: Date.now() + RUN_MS,
         };
         const failures = [];
+        /** Runs one of them, and logs what it did unless its walk was not due. */
+        const attempt = async (run) => {
+            try {
+                const line = await run();
+                if (line !== undefined)
+                    console.info(line);
+            }
+            catch (err) {
+                failures.push(err);
+            }
+        };
         if (listings)
-            try {
-                const { end, stated, skipped = 0, } = await claimListings({
-                    ...options,
-                    listings,
-                    language: normalizeLanguage,
-                });
-                if (end !== "resting")
-                    console.info(`contributed store facts: ${end}, ${stated} stated, ${skipped} skipped`);
-            }
-            catch (err) {
-                failures.push(err);
-            }
+            await attempt(async () => {
+                const run = { ...options, listings, language: normalizeLanguage };
+                const { end, stated, skipped = 0 } = await claimListings(run);
+                return end === "resting"
+                    ? undefined
+                    : `contributed store facts: ${end}, ${stated} stated, ${skipped} skipped`;
+            });
         if (prints)
-            try {
+            await attempt(async () => {
                 const { end, offered, uploaded, skipped = 0 } = await contribute({ ...options, prints });
-                if (end !== "resting")
-                    console.info(`contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`);
-            }
-            catch (err) {
-                failures.push(err);
-            }
+                return end === "resting"
+                    ? undefined
+                    : `contributed fingerprints: ${end}, ${offered} offered, ${uploaded} uploaded, ${skipped} skipped`;
+            });
+        if (vectors)
+            await attempt(async () => {
+                const { end, sent, skipped = 0 } = await contributeHeard({ ...options, vectors });
+                return end === "resting"
+                    ? undefined
+                    : `contributed what was heard: ${end}, ${sent} sent, ${skipped} skipped`;
+            });
         if (failures.length > 0)
             throw failures[0];
     }

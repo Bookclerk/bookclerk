@@ -16,10 +16,11 @@ use crate::generated::{
     BookLookup, BookPage, BookSearch, DownloadAsk, DownloadFilter, DownloadPage, DownloadQuery,
     DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
     HoldingPage, HoldingQuery, ListingPage, ListingQuery, NamePage, NameQuery, ShelfQuery,
-    StoreBookPage, StoreSearch,
+    StoreBookPage, StoreSearch, VectorPage, VectorQuery,
 };
 use crate::limits::{
     MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
+    MAX_VECTOR_PAGE,
 };
 use crate::{PluginError, Result};
 
@@ -37,6 +38,8 @@ pub enum LibraryArea {
     Fingerprints,
     /// What the stores say about the editions held.
     Listings,
+    /// What is said in the stored recordings, as vectors.
+    Vectors,
     /// Books in the stores.
     Search,
     /// What the library recommends to a patron.
@@ -45,12 +48,13 @@ pub enum LibraryArea {
 
 impl LibraryArea {
     /// The areas of `env.LIBRARY`.
-    pub const LIBRARY: [Self; 5] = [
+    pub const LIBRARY: [Self; 6] = [
         Self::Books,
         Self::Downloads,
         Self::Holdings,
         Self::Fingerprints,
         Self::Listings,
+        Self::Vectors,
     ];
 
     /// The areas of `env.DISCOVER`.
@@ -66,6 +70,7 @@ impl LibraryArea {
             Self::Holdings => "library.holdings",
             Self::Fingerprints => "library.fingerprints",
             Self::Listings => "library.listings",
+            Self::Vectors => "library.vectors",
             Self::Search => "discover.search",
             Self::Shelves => "discover.shelves",
         }
@@ -107,20 +112,20 @@ fn check_page(cursor: Option<&String>, limit: Option<u32>) -> Result<CheckedPage
     })
 }
 
-/// Checks a cursor and a limit of a page of store books.
+/// Checks a cursor and a limit of a page that holds at most `most` entries.
 ///
 /// # Errors
 ///
 /// `invalid_cursor` for a malformed cursor, `invalid_params` for a limit
-/// over the most a page holds.
-fn check_store_page(cursor: Option<&String>, limit: Option<u32>) -> Result<CheckedPage<'_>> {
+/// over `most`.
+fn capped_page(cursor: Option<&String>, limit: Option<u32>, most: u32) -> Result<CheckedPage<'_>> {
     check_cursor(cursor)?;
     let limit = match limit.unwrap_or(0) {
-        0 => MAX_STORE_BOOK_PAGE,
-        limit if limit <= MAX_STORE_BOOK_PAGE => limit,
+        0 => most,
+        limit if limit <= most => limit,
         _ => {
             return Err(PluginError::invalid_params(format!(
-                "limit is at most {MAX_STORE_BOOK_PAGE}"
+                "limit is at most {most}"
             )))
         }
     };
@@ -128,6 +133,16 @@ fn check_store_page(cursor: Option<&String>, limit: Option<u32>) -> Result<Check
         cursor: sent(cursor),
         limit,
     })
+}
+
+/// Checks a cursor and a limit of a page of store books.
+///
+/// # Errors
+///
+/// `invalid_cursor` for a malformed cursor, `invalid_params` for a limit
+/// over the most a page holds.
+fn check_store_page(cursor: Option<&String>, limit: Option<u32>) -> Result<CheckedPage<'_>> {
+    capped_page(cursor, limit, MAX_STORE_BOOK_PAGE)
 }
 
 /// Checks a patron id that may be left out.
@@ -540,6 +555,48 @@ pub fn check_listing_page(page: &ListingPage, asked: u32) -> Result<()> {
                 .source_package
                 .as_deref()
                 .is_none_or(is_public_package)
+    });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(PluginError::internal("malformed library page"))
+    }
+}
+
+/// Checks a lookup of recordings' vectors.
+///
+/// # Errors
+///
+/// `invalid_params` for a limit over `maxVectorPage`; `invalid_cursor` for a
+/// malformed cursor.
+pub fn check_vector_query(params: &VectorQuery) -> Result<CheckedPage<'_>> {
+    capped_page(params.cursor.as_ref(), params.limit, MAX_VECTOR_PAGE)
+}
+
+/// Checks a page of recordings' vectors.
+///
+/// # Errors
+///
+/// `internal` for more entries than `asked`, one without a model or an
+/// edition, one without files, with more than `maxFingerprintFiles` or with a
+/// malformed digest, or a vector that is empty or no row of finite numbers.
+pub fn check_vector_page(page: &VectorPage, asked: u32) -> Result<()> {
+    check_len(page.vectors.len(), asked)?;
+    let well_formed = page.vectors.iter().all(|entry| {
+        let (numbers, rest) = entry.vector.as_chunks::<4>();
+        !entry.edition_id.is_empty()
+            && !entry.model.is_empty()
+            && !entry.files.is_empty()
+            && entry.files.len() <= length(MAX_FINGERPRINT_FILES)
+            && entry
+                .files
+                .iter()
+                .all(|digest| is_fingerprint_digest(digest))
+            && !numbers.is_empty()
+            && rest.is_empty()
+            && numbers
+                .iter()
+                .all(|number| f32::from_le_bytes(*number).is_finite())
     });
     if well_formed {
         Ok(())

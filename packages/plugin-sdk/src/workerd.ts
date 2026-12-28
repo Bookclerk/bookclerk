@@ -250,6 +250,7 @@ export type {
   LibraryDownloads,
   LibraryFingerprints,
   LibraryListings,
+  LibraryVectors,
   LibraryHoldings,
 } from "./library.js";
 export type {

@@ -317,6 +317,9 @@ MAX_FINGERPRINT_FILES: int = 2000
 out of the listing.
 """
 
+MAX_VECTOR_PAGE: int = 32
+"""Most entries in one `VectorPage`; also what a `limit` of 0 asks for."""
+
 MAX_FINGERPRINT_READ_BYTES: int = 131072
 """Most bytes one `Library.fingerprint` call answers."""
 
@@ -1181,6 +1184,7 @@ __all__ = [
     "MAX_STORE_BOOK_PAGE",
     "MAX_SEARCH_TEXT_BYTES",
     "MAX_FINGERPRINT_FILES",
+    "MAX_VECTOR_PAGE",
     "MAX_FINGERPRINT_READ_BYTES",
     "MAX_DATA_POINTS_PER_INVOCATION",
     "DATA_POINTS_PER_MINUTE",

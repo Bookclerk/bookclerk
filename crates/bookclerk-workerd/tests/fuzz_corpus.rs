@@ -877,6 +877,11 @@ fn library_route_seeds_are_current() {
             "listings_too_many.bin",
             route_seed(11, r#"{"cursor":"c","limit":201}"#),
         ),
+        ("vectors.bin", route_seed(12, r#"{"limit":3}"#)),
+        (
+            "vectors_too_many.bin",
+            route_seed(12, r#"{"cursor":"c","limit":33}"#),
+        ),
         ("unknown_path.bin", route_seed(255, r#"{}"#)),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/library_route");

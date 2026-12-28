@@ -2701,6 +2701,7 @@ BINDING_PARTS = {
     "library.holdings": (False, True),
     "library.fingerprints": (False, False),
     "library.listings": (False, False),
+    "library.vectors": (False, False),
     "activity.wishlist": (True, True),
     "activity.follows": (True, True),
     "activity.progress": (True, True),

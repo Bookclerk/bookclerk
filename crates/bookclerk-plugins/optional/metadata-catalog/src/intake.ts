@@ -1,8 +1,9 @@
 /**
  * Contributing to the catalog service: the lasting key, its registration,
- * the two fingerprint routes and the route for what stores say about
- * editions (docs/adr/global-catalog.md#fingerprint-intake and
- * #edition-claims).
+ * the two fingerprint routes and the routes for what stores say about
+ * editions and what was heard in recordings
+ * (docs/adr/global-catalog.md#fingerprint-intake, #edition-claims and
+ * #content-vectors).
  *
  * The contributor key only ever signs contributions. Reads sign in with
  * keys of their own (`client.ts`), so nothing the service sees ties a
@@ -19,6 +20,7 @@ export const INTAKE_PATHS = {
   offer: "/catalog/v1/fingerprints/offer",
   prints: "/catalog/v1/fingerprints",
   claims: "/catalog/v1/claims",
+  heard: "/catalog/v1/content-vectors",
 } as const;
 
 /** Leading zero bits a registration's hash needs: about 17 million tries. */
@@ -32,6 +34,12 @@ export const MAX_OFFER_IDS = 8;
 
 /** Most claims in one request. */
 export const MAX_CLAIMS = 100;
+
+/**
+ * Most vectors in one request. The library's page holds as many, and never
+ * names more files than fit in one.
+ */
+export const MAX_HEARD = 32;
 
 /** Largest fingerprint the service takes, in bytes. */
 export const MAX_PRINT_BYTES = 1 + 4 * 3_000_000;
@@ -115,7 +123,23 @@ export interface Claim {
   readonly data: ClaimData;
 }
 
-/** What the service answers to one claim. */
+/** What was heard in one recording. */
+export interface Heard {
+  /** Digests of its audio files' fingerprints in playing order, base64url. */
+  readonly files: readonly string[];
+  /** The embedding model's id. */
+  readonly model: string;
+  /** How the transcript was cut into the texts embedded. */
+  readonly format: number;
+  /** Whether only parts of the book were listened to. */
+  readonly sampled: boolean;
+  /** How much was listened to, in milliseconds. */
+  readonly covered_ms: number;
+  /** The vector, one signed byte a number, base64. */
+  readonly vector: string;
+}
+
+/** What the service answers to one claim or vector. */
 const CLAIM_ANSWERS = ["accepted", "known", "later", "refused"] as const;
 
 /** One of {@link CLAIM_ANSWERS}. */
@@ -462,6 +486,19 @@ export class Intake {
     const body = new TextEncoder().encode(JSON.stringify({ v: 1, claims }));
     const answer = await this.contribute(INTAKE_PATHS.claims, "application/json", body);
     return parseClaimAnswers(answer, claims.length);
+  }
+
+  /**
+   * Sends what was heard in some recordings.
+   *
+   * @param vectors - 1 to {@link MAX_HEARD} recordings' vectors.
+   * @returns One answer per vector, in order.
+   * @throws {IntakeFailure} When the request is not taken.
+   */
+  async hear(vectors: readonly Heard[]): Promise<ClaimAnswer[]> {
+    const body = new TextEncoder().encode(JSON.stringify({ v: 1, vectors }));
+    const answer = await this.contribute(INTAKE_PATHS.heard, "application/json", body);
+    return parseClaimAnswers(answer, vectors.length);
   }
 
   /**

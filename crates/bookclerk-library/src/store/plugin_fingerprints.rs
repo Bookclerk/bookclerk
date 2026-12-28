@@ -15,9 +15,13 @@ use bookclerk_plugin_abi::{
 };
 use bookclerk_resolve::IdentifierScheme;
 use sea_orm::sea_query::{Expr, ExprTrait as _, Query, SelectStatement};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _};
+use sea_orm::{
+    ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
+};
 
-use super::edition_files::{other_language_files, sort_audio_files, FileOwner, FileRole, ProbedAudioFile};
+use super::edition_files::{
+    other_language_files, sort_audio_files, FileOwner, FileRole, ProbedAudioFile,
+};
 use super::file_fingerprints::FIRST_STREAM;
 use super::library_model::find_chunked_paged;
 use super::patron_activity::refusal;
@@ -40,7 +44,7 @@ const EDITIONS_AT_ONCE: usize = 8;
 const SEGMENTS_AT_ONCE: u32 = 2;
 
 /// The file key a print and its file row share.
-type FileKey = (String, String);
+pub(super) type FileKey = (String, String);
 
 /// A run of one stored print's segments
 /// ([`LibraryStore::fingerprint_segments`]).
@@ -119,7 +123,9 @@ fn audio_fingerprint(row: &prints::Model) -> Option<AudioFingerprint> {
     Some(AudioFingerprint {
         algorithm: row.algorithm.clone(),
         digest: row.digest.clone(),
-        hashes: u32::try_from(row.hashes).ok().filter(|hashes| *hashes > 0)?,
+        hashes: u32::try_from(row.hashes)
+            .ok()
+            .filter(|hashes| *hashes > 0)?,
         duration_ms: u64::try_from(row.duration_ms).ok()?,
     })
 }
@@ -257,7 +263,12 @@ impl LibraryStore {
                     0
                 };
                 let skip = usize::try_from(given).unwrap_or(usize::MAX);
-                for copy in found.remove(edition).unwrap_or_default().into_iter().skip(skip) {
+                for copy in found
+                    .remove(edition)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .skip(skip)
+                {
                     let over = files.saturating_add(copy.files.len()) > most_files;
                     if copies.len() == most_copies || (over && !copies.is_empty()) {
                         let at = if given > 0 {
@@ -286,12 +297,12 @@ impl LibraryStore {
         })
     }
 
-    /// The copies of `edition_ids` a plugin may list, by edition.
-    async fn fingerprinted_copies(
+    /// The audio files of `edition_ids`: whole books, parts and chapters.
+    pub(super) async fn audio_files_of(
         &self,
         edition_ids: &[String],
-    ) -> Result<HashMap<String, Vec<FingerprintedCopy>>> {
-        let rows = find_chunked_paged::<edition_files::Entity, _>(
+    ) -> Result<Vec<edition_files::Model>> {
+        find_chunked_paged::<edition_files::Entity, _>(
             self,
             edition_ids,
             &[
@@ -309,28 +320,42 @@ impl LibraryStore {
                     ]))
             },
         )
-        .await?;
-        let current: HashMap<FileKey, AudioFingerprint> =
-            find_chunked_paged::<prints::Entity, _>(
-                self,
-                edition_ids,
-                &[prints::Column::Destination, prints::Column::StorageKey],
-                |part| {
-                    let mut file = file_of_print();
-                    file.and_where(edition_files::Column::OwnerKind.eq("edition"))
-                        .and_where(
-                            edition_files::Column::OwnerId.is_in(part.iter().cloned()),
-                        );
-                    current_prints(file)
-                },
-            )
-            .await?
-            .into_iter()
-            .filter_map(|row| {
-                let print = audio_fingerprint(&row)?;
-                Some(((row.destination, row.storage_key), print))
-            })
-            .collect();
+        .await
+    }
+
+    /// The print of the bytes now at each audio file of `edition_ids` that
+    /// has one, by file.
+    pub(super) async fn current_prints_of(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<HashMap<FileKey, AudioFingerprint>> {
+        Ok(find_chunked_paged::<prints::Entity, _>(
+            self,
+            edition_ids,
+            &[prints::Column::Destination, prints::Column::StorageKey],
+            |part| {
+                let mut file = file_of_print();
+                file.and_where(edition_files::Column::OwnerKind.eq("edition"))
+                    .and_where(edition_files::Column::OwnerId.is_in(part.iter().cloned()));
+                current_prints(file)
+            },
+        )
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            let print = audio_fingerprint(&row)?;
+            Some(((row.destination, row.storage_key), print))
+        })
+        .collect())
+    }
+
+    /// The copies of `edition_ids` a plugin may list, by edition.
+    async fn fingerprinted_copies(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<HashMap<String, Vec<FingerprintedCopy>>> {
+        let rows = self.audio_files_of(edition_ids).await?;
+        let current = self.current_prints_of(edition_ids).await?;
         let mut identifiers = self.wire_identifiers_of(edition_ids).await?;
         let works = self
             .works_of_editions(edition_ids.iter().cloned().collect())

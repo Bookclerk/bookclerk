@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "vectors": [
+    {
+      "files": [
+        "ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs",
+        "PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0",
+        "Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y"
+      ],
+      "model": "bookclerk-a8m-1",
+      "format": 1,
+      "sampled": true,
+      "covered_ms": 1920000,
+      "vector": "c1kyBNatkIKFmLrlFEBjeX9zWDED1a2QgoWZu+YVQWR5f3NXMALUrI+ChZm85xZBZHp/clcvAdOrj4KGmrzoFkJlen9yVi4B06uOgoabvekXQ2V6fnJVLgDSqo6Bhpu+6RhEZnp+cVUt/9GpjoGGnL7qGURme35xVCz+0KmNgYacv+saRWd7fnBTK/3PqI2Bh53A7BtGZ3t+cFMq/M+ojYGHncHtG0Zoe35wUir7zqeMgYeewe4cR2h7fm9RKfrNpoyBiJ7C7x1IaXx+b1Eo+symjIGIn8PvHklpfH5uUCf5y6WLgYifxPAfSWp8fW5PJvjLpYuBiKDE8SBKanx9bU8l98qki4GJocXyIUtrfH1tTiX2yaOKgYmhxvMhS2t9fW1NJPXIo4qBiaLH9CJMbH19bE0j9MeiioGKosj1I01sfX1sTCL0x6KJgYqjyPUkTW19fWtLIfPGoYmBiqPJ9iVObX18a0sg8sWgiYGLpMr3Jk9ufXxqSiDxxKCIgYul"
+    }
+  ]
+}

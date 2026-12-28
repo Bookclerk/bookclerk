@@ -25,15 +25,16 @@ use bookclerk_plugin_abi::library::{
     check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
     check_fingerprint_read, check_holding_page, check_holding_query, check_listing_page,
     check_listing_query, check_name_page, check_name_query, check_shelf_patron, check_shelf_query,
-    check_store_book_page, check_store_search, CheckedPage, LibraryArea, DOWNLOAD_WRITE_SCOPE,
-    HOLDING_IDENTITY_SCOPE,
+    check_store_book_page, check_store_search, check_vector_page, check_vector_query, CheckedPage,
+    LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE,
 };
 use bookclerk_plugin_abi::{
     BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAskOutcome, DownloadAsked,
     DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery,
     FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery,
     NamePage, NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
-    DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE, MAX_FINGERPRINT_READ_BYTES,
+    VectorPage, VectorQuery, DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
+    MAX_FINGERPRINT_READ_BYTES,
 };
 use bookclerk_plugin_catalog::PluginKey;
 
@@ -443,6 +444,14 @@ impl Library for HostLibrary {
         let page = check_listing_query(&params)?;
         let answer = self.store.plugin_listings(page, public_package).await?;
         check_listing_page(&answer, page.limit)?;
+        Ok(answer)
+    }
+
+    async fn vectors(&self, params: VectorQuery) -> Result<VectorPage> {
+        self.admit_library(&LibraryArea::Vectors.read_scope())?;
+        let page = check_vector_query(&params)?;
+        let answer = self.store.plugin_vectors(page).await?;
+        check_vector_page(&answer, page.limit)?;
         Ok(answer)
     }
 }

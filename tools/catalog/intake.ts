@@ -446,6 +446,32 @@ function queueStatement(db: D1Database, subject: string, now: number): D1Prepare
 }
 
 /**
+ * The statement that queues the copies with one of two files for the fold,
+ * batched with the verdict that the files are one recording: copies that
+ * stood alone may now agree.
+ *
+ * @param db - The intake database.
+ * @param low - One file's digest.
+ * @param high - The other's.
+ * @param now - Current time, whole seconds since the Unix epoch.
+ * @returns The bound statement.
+ */
+function queueCopies(
+  db: D1Database,
+  low: string,
+  high: string,
+  now: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO content_queue (copy, due_day, queued_day, version)
+       SELECT DISTINCT copy, 0, ?3, 0 FROM content_files WHERE digest IN (?1, ?2)
+       ON CONFLICT (copy) DO UPDATE SET due_day = 0, queued_day = ?3, version = version + 1`,
+    )
+    .bind(low, high, dayOf(now));
+}
+
+/**
  * Answers a key's offers and records what follows from them: a witness
  * for each print the catalog already holds, compared with the other prints
  * of the subjects it joins, and an ask for each print it wants sent.
@@ -803,6 +829,7 @@ async function compare(
         .prepare("INSERT OR IGNORE INTO fingerprint_comparisons (low, high, same) VALUES (?, ?, ?)")
         .bind(low, high, same ? 1 : 0),
     );
+    if (same) writes.push(queueCopies(db, low, high, now));
     for (const subject of shared) changed.add(subject);
   }
   for (const subject of changed) writes.push(queueStatement(db, subject, now));

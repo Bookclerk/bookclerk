@@ -187,6 +187,7 @@ async fn a_binding_needs_a_scope_of_its_own() {
         ("library.holdings:read", true, false),
         ("library.fingerprints:read", true, false),
         ("library.listings:read", true, false),
+        ("library.vectors:read", true, false),
         ("discover.search:read", false, true),
         ("discover.shelves:read", false, true),
     ] {
@@ -239,6 +240,7 @@ async fn only_allows(approved: &str) -> Vec<&'static str> {
         "listings",
         host.listings(ListingQuery::default()).await.err(),
     );
+    note("vectors", host.vectors(VectorQuery::default()).await.err());
     note("stores", Discover::search(&host, stores()).await.err());
     note("shelves", host.shelves(patron.to_string()).await.err());
     let shelf = ShelfQuery {
@@ -262,6 +264,7 @@ async fn each_call_needs_its_own_scope() {
             vec!["fingerprints", "fingerprint"],
         ),
         ("library.listings:read", vec!["listings"]),
+        ("library.vectors:read", vec!["vectors"]),
         ("discover.search:read", vec!["stores"]),
         ("discover.shelves:read", vec!["shelves", "shelf"]),
     ] {

@@ -4259,11 +4259,12 @@ class Patrons(Protocol):
 
 class Library(Protocol):
     """`LIBRARY` binding: looks up the books the library knows, how far their
-    downloads are, who has them, what their stored audio sounds like and what the
-    stores say about them, and asks for a download. Each part belongs to one
-    consent scope (`library.books`, `library.downloads`, `library.holdings`,
-    `library.fingerprints`, `library.listings`); a call whose scope the operator
-    did not approve answers `forbidden`.
+    downloads are, who has them, what their stored audio sounds like, what the
+    stores say about them and what is said in them, and asks for a download. Each
+    part belongs to one consent scope (`library.books`, `library.downloads`,
+    `library.holdings`, `library.fingerprints`, `library.listings`,
+    `library.vectors`); a call whose scope the operator did not approve answers
+    `forbidden`.
     """
 
     async def search(self, params: BookSearch) -> BookPageReply:
@@ -4368,6 +4369,18 @@ class Library(Protocol):
 
         Returns:
             ``ListingPageReply``
+        """
+        ...
+
+    async def vectors(self, params: VectorQuery) -> VectorPageReply:
+        """What is said in the stored recordings that have a transcript, each as one
+        vector and never as text. Needs `library.vectors:read`.
+
+        Args:
+            params: The page.
+
+        Returns:
+            ``VectorPageReply``
         """
         ...
 
@@ -12470,6 +12483,103 @@ ListingPageReply = Union[
 """Result union of `Library.listings`."""
 
 
+class VectorQuery(TypedDict):
+    """Params of `Library.vectors`.
+
+    Attributes:
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most entries to return, at most `maxVectorPage`; 0 means that many. A
+            page can hold fewer while more follow. Omitted when absent (wire zero
+            value).
+    """
+
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class RecordingVector(TypedDict):
+    """What is said in one stored copy of an audiobook, as the vector a text
+    embedding model made of its transcript. The text cannot be read back from
+    it.
+
+    Attributes:
+        editionId: The edition the copy is of.
+        store: The store the copy was downloaded from, as its plugin's plain id
+            (`libro`); absent for an upload or when the library does not know. Omitted
+            when absent (wire zero value).
+        files: `AudioFingerprint.digest` of each of its audio files in playing order, at
+            most `maxFingerprintFiles`: which recording it is.
+        model: Full name of the embedding model (`@embedder/<model id>`). Vectors of two
+            models cannot be compared.
+        revision: The model's digest of everything that decides its output.
+        format: How the vector was put together from the transcript. Vectors of two
+            formats cannot be compared.
+        sampled: Whether only samples of the recording were listened to.
+        coveredMs: How much of it was listened to, in milliseconds.
+        vector: The vector's numbers as little-endian 32-bit floats; its length is 1.
+    """
+
+    editionId: str
+    store: NotRequired[str]
+    files: list[str]
+    model: str
+    revision: str
+    format: int
+    sampled: bool
+    coveredMs: int
+    vector: bytes
+
+
+class VectorPage(TypedDict):
+    """Success payload of `Library.vectors`.
+
+    Attributes:
+        vectors: The recordings, by edition id. One without a fingerprint of every file
+            is left out.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    vectors: list[RecordingVector]
+    cursor: NotRequired[str]
+
+
+class VectorPageReplyOk(TypedDict):
+    """``VectorPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: VectorPage
+
+
+class VectorPageReplyErr(TypedDict):
+    """``VectorPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+VectorPageReply = Union[
+    VectorPageReplyOk,
+    VectorPageReplyErr,
+]
+"""Result union of `Library.vectors`."""
+
+
 class StoreSearch(TypedDict):
     """Params of `Discover.search`.
 
@@ -15394,6 +15504,12 @@ __all__ = [
     "ListingPageReplyOk",
     "ListingPageReplyErr",
     "ListingPageReply",
+    "VectorQuery",
+    "RecordingVector",
+    "VectorPage",
+    "VectorPageReplyOk",
+    "VectorPageReplyErr",
+    "VectorPageReply",
     "StoreSearch",
     "StoreListing",
     "StoreBook",

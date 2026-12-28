@@ -49,6 +49,8 @@ pub enum ScopeArea {
     LibraryFingerprints,
     /// `library.listings`: what the stores say about the editions held.
     LibraryListings,
+    /// `library.vectors`: what is said in the stored recordings, as vectors.
+    LibraryVectors,
     /// `activity.wishlist`: wishes.
     ActivityWishlist,
     /// `activity.follows`: followed series, authors and narrators.
@@ -172,6 +174,7 @@ impl ScopeArea {
             Self::LibraryBooks
             | Self::LibraryFingerprints
             | Self::LibraryListings
+            | Self::LibraryVectors
             | Self::DiscoverSearch
             | Self::DiscoverShelves
             | Self::Patrons => false,
@@ -201,6 +204,7 @@ impl ScopeArea {
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
             | Self::LibraryListings
+            | Self::LibraryVectors
             | Self::DiscoverSearch
             | Self::DiscoverShelves
             | Self::Patrons
@@ -263,6 +267,7 @@ impl ScopeArea {
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
             | Self::LibraryListings
+            | Self::LibraryVectors
             | Self::DiscoverSearch
             | Self::DiscoverShelves => false,
         }
@@ -278,6 +283,7 @@ impl ScopeArea {
             Self::LibraryHoldings => "library.holdings".into(),
             Self::LibraryFingerprints => "library.fingerprints".into(),
             Self::LibraryListings => "library.listings".into(),
+            Self::LibraryVectors => "library.vectors".into(),
             Self::ActivityWishlist => "activity.wishlist".into(),
             Self::ActivityFollows => "activity.follows".into(),
             Self::ActivityProgress => "activity.progress".into(),
@@ -299,6 +305,7 @@ impl ScopeArea {
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
             | Self::LibraryListings
+            | Self::LibraryVectors
             | Self::ActivityWishlist
             | Self::ActivityFollows
             | Self::ActivityProgress
@@ -324,6 +331,7 @@ impl ScopeArea {
             "library.holdings" => Self::LibraryHoldings,
             "library.fingerprints" => Self::LibraryFingerprints,
             "library.listings" => Self::LibraryListings,
+            "library.vectors" => Self::LibraryVectors,
             "activity.wishlist" => Self::ActivityWishlist,
             "activity.follows" => Self::ActivityFollows,
             "activity.progress" => Self::ActivityProgress,
@@ -489,6 +497,7 @@ impl Scope {
                 ScopeArea::LibraryBooks
                 | ScopeArea::LibraryFingerprints
                 | ScopeArea::LibraryListings
+                | ScopeArea::LibraryVectors
                 | ScopeArea::ActivityWishlist
                 | ScopeArea::ActivityFollows
                 | ScopeArea::ActivityProgress
@@ -518,6 +527,11 @@ impl Scope {
                 "Read what the stores say about the books your store accounts hold: \
                  titles, people, series, publishers, dates and languages, but not who \
                  holds them"
+                    .into()
+            }
+            (ScopeArea::LibraryVectors, _) => {
+                "Read what is said in your transcribed audiobooks as numbers for \
+                 comparing books, but not the words"
                     .into()
             }
             (ScopeArea::LibraryHoldings, _) => {
@@ -883,6 +897,7 @@ mod tests {
             "library.holdings:read",
             "library.fingerprints:read",
             "library.listings:read",
+            "library.vectors:read",
             "discover.search:read",
             "discover.shelves:read",
             "activity.wishlist.identity:read",
@@ -921,8 +936,10 @@ mod tests {
             "library.holdings:write",
             "library.fingerprints:write",
             "library.listings:write",
+            "library.vectors:write",
             "library.fingerprints.identity:read",
             "library.listings.identity:read",
+            "library.vectors.identity:read",
             "library.downloads.identity:write",
             "discover:read",
             "discover.search:write",

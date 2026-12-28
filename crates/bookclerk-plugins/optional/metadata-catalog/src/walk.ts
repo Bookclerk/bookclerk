@@ -4,8 +4,8 @@
  * answered for yet.
  *
  * Where a walk stands and what is settled is kept in `KV`, so a run that
- * ends early costs nothing. `contribute.ts` walks the fingerprints and
- * `claims.ts` the stores' listings. Like `protocol.ts`, this module names no
+ * ends early costs nothing. `contribute.ts` walks the fingerprints,
+ * `claims.ts` the stores' listings and `heard.ts` the transcripts' vectors. Like `protocol.ts`, this module names no
  * SDK type.
  */
 

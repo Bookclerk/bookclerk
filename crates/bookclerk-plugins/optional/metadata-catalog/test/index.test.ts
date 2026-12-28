@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import { HOBBIT, languageOf, SEED } from "./support/intake.ts";
+import { recording } from "./support/recording.ts";
 import { lookupParams } from "./support/service.ts";
 
 /** Stand-in for the SDK's `PluginError`. */
@@ -168,6 +169,7 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
   };
   const fingerprints = { list: async () => ({ copies: [copy] }) };
   const listings = { list: async () => ({ listings: [HOBBIT] }) };
+  const vectors = { list: async () => ({ vectors: [recording(1)] }) };
   const broken = { list: () => Promise.reject(new Error("disk")) };
   let kv = new Map<string, string>();
   const env = {
@@ -177,13 +179,14 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
       get: async (key: string) => kv.get(key) ?? null,
       put: async (key: string, value: string) => void kv.set(key, value),
     },
-    LIBRARY: { fingerprints, listings },
+    LIBRARY: { fingerprints, listings, vectors },
   };
   const fire = { signal: new AbortController().signal } as never;
   const fired = (change: object) =>
     new Plugin({} as never, { ...env, ...change } as never).scheduled(fire);
   const claims = "https://api.bookclerk.app/catalog/v1/claims";
   const offer = "https://api.bookclerk.app/catalog/v1/fingerprints/offer";
+  const heard = "https://api.bookclerk.app/catalog/v1/content-vectors";
   /** The requests sent since the last call. */
   const sent = (): string[] => seen.splice(0);
   const said = (): unknown[] => {
@@ -201,24 +204,30 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
   await fired({ KV: undefined });
   assert.deepEqual(sent(), []);
   await fired({});
-  assert.deepEqual(sent(), [claims, offer]);
+  assert.deepEqual(sent(), [claims, offer, heard]);
   assert.deepEqual(said(), [
     "contributed store facts: walked, 1 stated, 0 skipped",
     "contributed fingerprints: walked, 1 offered, 0 uploaded, 0 skipped",
+    "contributed what was heard: walked, 1 sent, 0 skipped",
   ]);
   await fired({});
   assert.deepEqual([sent(), said()], [[], []], "the next walks are not due");
-  // Each does without the other's part of the library.
+  // Each does without the others' part of the library.
   kv = new Map();
   await fired({ LIBRARY: { listings } });
   assert.deepEqual(sent(), [claims]);
   await fired({ LIBRARY: { fingerprints } });
   assert.deepEqual(sent(), [offer]);
-  // One that fails is reported, and does not stop the other.
+  await fired({ LIBRARY: { vectors } });
+  assert.deepEqual(sent(), [heard]);
+  // One that fails is reported, and does not stop the others.
   kv = new Map();
   await assert.rejects(fired({ LIBRARY: { fingerprints, listings: broken } }), /disk/);
   assert.deepEqual(sent(), [offer]);
   kv = new Map();
-  await assert.rejects(fired({ LIBRARY: { fingerprints: broken, listings } }), /disk/);
+  await assert.rejects(fired({ LIBRARY: { fingerprints: broken, listings, vectors } }), /disk/);
+  assert.deepEqual(sent(), [claims, heard]);
+  kv = new Map();
+  await assert.rejects(fired({ LIBRARY: { vectors: broken, listings } }), /disk/);
   assert.deepEqual(sent(), [claims]);
 });

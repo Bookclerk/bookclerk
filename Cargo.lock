@@ -2482,6 +2482,7 @@ dependencies = [
  "bookclerk-source",
  "bookclerk-storage",
  "bookclerk-tls",
+ "bookclerk-transcript",
  "bookclerk-workerd",
  "bytes",
  "chrono",

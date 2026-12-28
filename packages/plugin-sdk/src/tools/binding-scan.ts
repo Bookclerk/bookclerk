@@ -24,6 +24,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "library.holdings": ["list"],
   "library.fingerprints": ["list", "get"],
   "library.listings": ["list"],
+  "library.vectors": ["list"],
   "activity.wishlist": ["list", "add", "remove"],
   "activity.follows": ["list", "add", "remove"],
   "activity.progress": [

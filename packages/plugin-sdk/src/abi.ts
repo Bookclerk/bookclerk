@@ -347,6 +347,9 @@ export const MAX_SEARCH_TEXT_BYTES = 256 as const;
  */
 export const MAX_FINGERPRINT_FILES = 2000 as const;
 
+/** Most entries in one `VectorPage`; also what a `limit` of 0 asks for. */
+export const MAX_VECTOR_PAGE = 32 as const;
+
 /** Most bytes one `Library.fingerprint` call answers. */
 export const MAX_FINGERPRINT_READ_BYTES = 131072 as const;
 
