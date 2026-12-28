@@ -1664,6 +1664,8 @@ async fn walk_transcripts(
         }
     };
     let mut totals = Totals::default();
+    // Whether a book could not be heard for want of a media worker.
+    let mut no_worker = false;
     let ending = 'walk: loop {
         if job_cancelled(ctx, &library).await {
             keep_pass(pass);
@@ -1808,6 +1810,14 @@ async fn walk_transcripts(
                     pass.skipped = true;
                 }
                 Heard::Moved => totals.moved += 1,
+                // Nothing can be heard here. Vectors need no audio, so
+                // the transcripts that stand are still embedded.
+                Heard::NoWorker if embedder.is_some() => {
+                    no_worker = true;
+                    pass.stage = Stage::Vectors;
+                    pass.after = None;
+                    continue 'walk;
+                }
                 Heard::NoWorker => break 'walk "no confined media worker",
                 Heard::Paused(Stop::Cancelled) => {
                     keep_pass(pass);
@@ -1835,7 +1845,7 @@ async fn walk_transcripts(
             if let Err(err) = library.prune_orphan_transcript_vectors().await {
                 warn!(error = %err, "could not remove the vectors of transcripts that are gone");
             }
-            !pass.changed && pass.skipped
+            no_worker || (!pass.changed && pass.skipped)
         }
         "no confined media worker" => {
             keep_pass(pass);
@@ -1849,7 +1859,11 @@ async fn walk_transcripts(
     if !walk.fresh {
         set_idle_until(wait.then(|| Instant::now() + IDLE_INTERVAL));
     }
-    Ok(totals.summary(ending))
+    Ok(totals.summary(if no_worker && ending == "done" {
+        "no confined media worker"
+    } else {
+        ending
+    }))
 }
 
 #[cfg(test)]

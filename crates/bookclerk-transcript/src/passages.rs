@@ -247,9 +247,10 @@ pub fn windows_with(
     windows
 }
 
-/// The Euclidean length of `vector`.
-fn length(vector: &[f32]) -> f32 {
-    vector.iter().map(|x| x * x).sum::<f32>().sqrt()
+/// The Euclidean length of `vector`, counted in 64 bits so the squares
+/// of large numbers do not overflow and those of small ones are not lost.
+fn length(vector: impl IntoIterator<Item = f64>) -> f64 {
+    vector.into_iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
 /// One vector of several: each at length 1, added, and made length 1, so
@@ -257,8 +258,9 @@ fn length(vector: &[f32]) -> f32 {
 ///
 /// # Arguments
 ///
-/// * `vectors` - The vectors. One of no length, with a number that is not
-///   finite, or of another size than the first usable one is left out.
+/// * `vectors` - The vectors. One that is all zeros, holds a number that
+///   is not finite, or is of another size than the first usable one is
+///   left out; one that points somewhere counts, however long or short.
 ///
 /// # Returns
 ///
@@ -266,29 +268,33 @@ fn length(vector: &[f32]) -> f32 {
 /// cancel each other out.
 #[must_use]
 pub fn mean<'a>(vectors: impl IntoIterator<Item = &'a [f32]>) -> Option<(Vec<f32>, usize)> {
-    let mut sum: Vec<f32> = Vec::new();
+    let mut sum: Vec<f64> = Vec::new();
     let mut count = 0_usize;
     for vector in vectors {
-        let size = length(vector);
-        if !size.is_finite() || size <= f32::EPSILON || (count > 0 && vector.len() != sum.len()) {
+        let size = length(vector.iter().map(|x| f64::from(*x)));
+        if !size.is_finite() || size == 0.0 || (count > 0 && vector.len() != sum.len()) {
             continue;
         }
         if count == 0 {
             sum = vec![0.0; vector.len()];
         }
         for (into, x) in sum.iter_mut().zip(vector) {
-            *into += x / size;
+            *into += f64::from(*x) / size;
         }
         count += 1;
     }
-    let size = length(&sum);
-    if count == 0 || !size.is_finite() || size <= f32::EPSILON {
+    let size = length(sum.iter().copied());
+    // Unit vectors that cancel out leave only rounding behind.
+    if count == 0 || !size.is_finite() || size <= f64::from(f32::EPSILON) {
         return None;
     }
-    for x in &mut sum {
-        *x /= size;
-    }
-    Some((sum, count))
+    Some((sum.iter().map(|x| narrow(x / size)).collect(), count))
+}
+
+/// `x`, a number between -1 and 1, in 32 bits.
+#[allow(clippy::cast_possible_truncation)] // of a unit vector: rounding, by design
+fn narrow(x: f64) -> f32 {
+    x as f32
 }
 
 #[cfg(test)]
@@ -580,11 +586,20 @@ mod tests {
         let (vector, count) = mean([[10.0_f32, 0.0].as_slice(), &[0.0, 0.5]]).expect("a vector");
         assert_eq!(count, 2);
         assert!((vector[0] - vector[1]).abs() < 1e-6);
-        assert!((length(&vector) - 1.0).abs() < 1e-6);
+        assert!((length(vector.iter().map(|x| f64::from(*x))) - 1.0).abs() < 1e-6);
         // One vector comes back at length 1.
         let (vector, count) = mean([[3.0_f32, 4.0].as_slice()]).expect("a vector");
         assert_eq!(count, 1);
         assert!((vector[0] - 0.6).abs() < 1e-6 && (vector[1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_very_long_or_very_short_vector_still_counts() {
+        for second in [[0.0_f32, 1e-8], [0.0, 1e20], [0.0, 1e-30]] {
+            let (vector, count) = mean([[1.0_f32, 0.0].as_slice(), &second]).expect("a vector");
+            assert_eq!(count, 2, "{second:?}");
+            assert!((vector[0] - vector[1]).abs() < 1e-6, "{vector:?}");
+        }
     }
 
     #[test]

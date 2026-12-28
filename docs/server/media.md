@@ -562,7 +562,12 @@ for the catalog, which later releases build.
 - A transcript made again gets new vectors, and so does every transcript
   when the library changes its embedding model. The text is read from
   the transcript files; no audio is heard again.
-- `media.transcripts = "off"` stops this with the rest of the walk.
+- `media.transcripts = "off"` stops this with the rest of the scheduled
+  walk. A transcript someone asks for is still embedded when it is
+  stored, and a walk someone asks for still makes the vectors that are
+  missing.
+- A node that cannot decode audio (no media worker) still makes the
+  vectors of the transcripts that stand.
 - When a book's audio is removed, the vectors of its transcript are
   removed within the hour, with any setting.
 

@@ -98,18 +98,27 @@ pub(crate) fn silent_spans(rows: &[bookclerk_library::FileTranscript]) -> Vec<(u
         .collect()
 }
 
-/// Embeds `texts` a batch at a time.
+/// Embeds `texts` a batch at a time, asking `pace` before each run of
+/// the model.
 ///
 /// # Returns
 ///
-/// One vector of the embedder's dimensions for each text.
+/// One vector of the embedder's dimensions for each text; the stop when
+/// the job is to give way before they are all made.
 ///
 /// # Errors
 ///
 /// Returns what went wrong with the model as one line.
-async fn embed(embedder: &mut dyn Embedder, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+async fn embed(
+    embedder: &mut dyn Embedder,
+    texts: &[String],
+    pace: &mut Pace<'_>,
+) -> Result<Result<Vec<Vec<f32>>, Stop>, String> {
     let mut vectors = Vec::with_capacity(texts.len());
     for batch in texts.chunks(embedder.max_batch().max(1)) {
+        if let Some(stop) = pace.stop().await {
+            return Ok(Err(stop));
+        }
         let made = embedder.embed(batch).await.map_err(|err| err.to_string())?;
         if made.len() != batch.len()
             || made
@@ -120,7 +129,7 @@ async fn embed(embedder: &mut dyn Embedder, texts: &[String]) -> Result<Vec<Vec<
         }
         vectors.extend(made);
     }
-    Ok(vectors)
+    Ok(Ok(vectors))
 }
 
 /// The window vectors of the write already stored in `space`, by target
@@ -187,6 +196,17 @@ pub(crate) async fn embed_edition(
     let Some(files) = read_files(destination, edition_id, &rows).await else {
         return Ok(Embedded::Skipped);
     };
+    // The files are written over when the transcript is made again: were
+    // that to happen between the read of the rows and of the files, the
+    // text of the new write would be stored under the stamp of the old.
+    let stands = library
+        .edition_transcript(edition_id)
+        .await?
+        .first()
+        .is_some_and(|row| row.write_id == write_id);
+    if !stands {
+        return Ok(Embedded::Skipped);
+    }
     let Ok(dims) = i64::try_from(embedder.dimensions()) else {
         return Ok(Embedded::Skipped);
     };
@@ -218,11 +238,9 @@ pub(crate) async fn embed_edition(
             texts.extend(windows[missing[to]].pieces.iter().cloned());
             to += 1;
         }
-        if let Some(stop) = pace.stop().await {
-            return Ok(Embedded::Paused(stop));
-        }
-        let pieces = match embed(embedder, &texts).await {
-            Ok(pieces) => pieces,
+        let pieces = match embed(embedder, &texts, pace).await {
+            Ok(Ok(pieces)) => pieces,
+            Ok(Err(stop)) => return Ok(Embedded::Paused(stop)),
             Err(error) => {
                 warn!(edition_id, error, "a transcript could not be embedded");
                 return Ok(Embedded::Skipped);
@@ -261,6 +279,9 @@ pub(crate) async fn embed_edition(
         from = to;
     }
     // The book's vector from its windows', in the windows' order.
+    // A window the model gave no direction for (every number zero) has
+    // no vector and is left out like one in which nothing was said: the
+    // model would answer the same on every later walk.
     let ordered: Vec<&[f32]> = targets
         .iter()
         .filter_map(|target| sections.get(target).map(Vec::as_slice))

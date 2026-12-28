@@ -754,6 +754,32 @@ async fn a_new_transcript_is_embedded_at_once() {
         .expect("run");
     assert_eq!(summary, "transcribed (sample)");
     assert_eq!(unembedded(&library, &space).await, vec![book.clone()]);
+
+    // A node that cannot decode audio still embeds the transcripts that
+    // stand, and holds off the next walk as it does with nothing to
+    // embed.
+    model.fails.store(false, Ordering::SeqCst);
+    add_book(&library, storage.path(), "Unheard", "wav", &wav()).await;
+    let no_worker = bookclerk_codecs::in_process_pool();
+    let summary = walk_transcripts(
+        &state,
+        None,
+        &Walk {
+            pool: &no_worker,
+            fresh: false,
+            ..walk
+        },
+    )
+    .await
+    .expect("walk");
+    assert_eq!(
+        summary,
+        "0 book(s) transcribed, 0 could not be decoded, 0 left for later, 0 changed, \
+         1 embedded; no confined media worker"
+    );
+    assert!(unembedded(&library, &space).await.is_empty());
+    assert!(idle());
+    assert_eq!(take_pass(), Pass::default());
     set_idle_until(None);
     keep_pass(Pass::default());
 }
