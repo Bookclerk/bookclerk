@@ -728,8 +728,43 @@ async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibrarySt
         "{on}"
     );
 
+    // A search reads the vectors of standing transcripts, each under its
+    // work.
+    let work = store.work_of_edition(emma).await.unwrap().unwrap();
+    let said = store.transcript_vectors_in(&space).await.unwrap();
+    assert_eq!(said.len(), 1, "{on}");
+    assert_eq!(said[0].0, work, "{on}");
+    let (count, stored) = store.transcript_vector_coverage(&space).await.unwrap();
+    assert_eq!(count, 1, "{on}");
+    assert_eq!(
+        store.transcript_vector_coverage(&next).await.unwrap(),
+        (0, stored),
+        "{on}"
+    );
+    // A vector that takes the place of another is told by its own count,
+    // since the clock of the node that wrote it may be behind.
+    embed(&store, &space, emma).await;
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (1, stored + 1),
+        "{on}"
+    );
+
     // A forgotten transcript leaves vectors of no transcript.
     store.forget_copy_transcript(emma).await.unwrap();
+    assert!(
+        store
+            .transcript_vectors_in(&space)
+            .await
+            .unwrap()
+            .is_empty(),
+        "{on}"
+    );
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (0, stored + 1),
+        "{on}"
+    );
     assert_eq!(
         unembedded(&store, &space).await,
         vec![persuasion.clone()],

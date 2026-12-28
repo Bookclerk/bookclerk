@@ -4078,4 +4078,20 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         requested_at TEXT NOT NULL
     )",
     ),
+    // The words of an edition's transcript and how often each is said, for
+    // the search index every node keeps: the transcript files are only on
+    // the destination that holds the audio. `write_id` is the transcript's
+    // (`edition_file_transcripts.write_id`), and rows whose write is gone
+    // count for nothing. `data` is one segment of the words, in byte order
+    // over `seq` from 0 (`bookclerk_transcript::words`, at most 24 KiB).
+    // Segment 0 is written last, so words with one are whole.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_transcript_words (
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        write_id TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (edition_id, write_id, seq)
+    )",
+    ),
 ];
