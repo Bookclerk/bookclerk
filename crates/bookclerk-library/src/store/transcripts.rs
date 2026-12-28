@@ -19,11 +19,13 @@ use sea_orm::{
 };
 
 use super::edition_files::{stale_write_before, FileRole};
+use super::vectors::{VectorSpace, VECTOR_KIND_SECTION, VECTOR_KIND_TRANSCRIPT};
 use super::{now_str, LibraryStore};
 use crate::column_read::SelectColumnExt;
 use crate::entities::{
     contributors, credits, edition_file_transcripts as transcripts, edition_files,
-    edition_transcript_requests as requests, editions, expressions, series, series_entries, works,
+    edition_transcript_requests as requests, editions, embeddings, expressions, series,
+    series_entries, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
@@ -133,6 +135,10 @@ pub struct FileTranscript {
     pub covered_ms: u64,
     /// Words written for the file.
     pub words: u64,
+    /// Names the write that stored the copy's rows: the same for every
+    /// file of one transcript, and another once the transcript is made
+    /// again. The transcript's vectors carry it as their stamp.
+    pub write_id: String,
     /// When the text was made (RFC 3339).
     pub computed_at: String,
 }
@@ -152,6 +158,7 @@ fn file_transcript(row: transcripts::Model) -> Option<FileTranscript> {
         duration_ms: u64::try_from(row.duration_ms).ok()?,
         covered_ms: u64::try_from(row.covered_ms).ok()?,
         words: u64::try_from(row.words).ok()?,
+        write_id: row.write_id,
         computed_at: row.computed_at,
     })
 }
@@ -317,6 +324,94 @@ impl LibraryStore {
             .all(self.db())
             .await
             .map_err(LibraryError::Orm)
+    }
+
+    /// One page of the editions whose transcript on `destinations` holds
+    /// text and has no book vector in `space`, in id order after `after`.
+    ///
+    /// A transcript's vectors carry its write id as their stamp, so a
+    /// transcript made again (a full one after a sample) is listed again,
+    /// as is every transcript once the library's embedding model changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `destinations` - Destination ids whose files the caller can read.
+    /// * `space` - The space the vectors are wanted in.
+    /// * `after` - The last edition id of the previous page; `None` to
+    ///   start.
+    /// * `limit` - Most ids to return, further capped at the database's
+    ///   result-row limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub async fn transcripts_without_vectors(
+        &self,
+        destinations: &[String],
+        space: &VectorSpace,
+        after: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<String>> {
+        if destinations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = transcripts::Entity::find()
+            .select_only()
+            .column(transcripts::Column::EditionId)
+            .distinct()
+            .filter(transcripts::Column::Complete.eq(1))
+            .filter(transcripts::Column::Status.eq("ok"))
+            .filter(transcripts::Column::Words.gt(0))
+            .filter(transcripts::Column::Destination.is_in(destinations.iter().cloned()))
+            .filter(
+                transcripts::Column::WriteId.not_in_subquery(
+                    Query::select()
+                        .column(embeddings::Column::TextHash)
+                        .from(embeddings::Entity)
+                        .and_where(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+                        .and_where(embeddings::Column::Model.eq(space.model.as_str()))
+                        .and_where(embeddings::Column::Revision.eq(space.revision.as_str()))
+                        .to_owned(),
+                ),
+            )
+            .order_by_asc(transcripts::Column::EditionId)
+            .limit(limit.max(1).min(self.result_row_cap()));
+        if let Some(after) = after {
+            query = query.filter(transcripts::Column::EditionId.gt(after));
+        }
+        query
+            .into_column(transcripts::Column::EditionId)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)
+    }
+
+    /// Deletes the transcript vectors (book and window, every space)
+    /// whose transcript no longer stands: it was made again, forgotten,
+    /// or left with its audio. Answers how many it removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the delete fails.
+    pub async fn prune_orphan_transcript_vectors(&self) -> Result<u64> {
+        Ok(embeddings::Entity::delete_many()
+            .filter(
+                embeddings::Column::TargetKind
+                    .is_in([VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_SECTION]),
+            )
+            .filter(
+                embeddings::Column::TextHash.not_in_subquery(
+                    Query::select()
+                        .column(transcripts::Column::WriteId)
+                        .from(transcripts::Entity)
+                        .and_where(transcripts::Column::Complete.eq(1))
+                        .to_owned(),
+                ),
+            )
+            .exec(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .rows_affected)
     }
 
     /// One page of the editions someone asked a full transcript of that
@@ -718,6 +813,66 @@ impl LibraryStore {
         Ok(rows
             .into_iter()
             .map(|row| (row.storage_key, row.written_at))
+            .collect())
+    }
+
+    /// The authors of the work `edition_id` is an edition of, by name in
+    /// the order they are credited: who an ebook made from the edition's
+    /// transcript is by.
+    ///
+    /// # Returns
+    ///
+    /// At most 32 names; empty for an unknown edition and for a work with
+    /// no author credited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn edition_authors(&self, edition_id: &str) -> Result<Vec<String>> {
+        let Some(edition) = editions::Entity::find_by_id(edition_id.to_owned())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(work_id) = expressions::Entity::find_by_id(edition.expression_id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|expression| expression.work_id)
+        else {
+            return Ok(Vec::new());
+        };
+        let credited: Vec<String> = credits::Entity::find()
+            .select_only()
+            .column(credits::Column::ContributorId)
+            .filter(credits::Column::TargetKind.eq("work"))
+            .filter(credits::Column::TargetId.eq(work_id.as_str()))
+            .filter(credits::Column::Role.eq("author"))
+            .order_by_asc(credits::Column::Position)
+            .order_by_asc(credits::Column::ContributorId)
+            .limit(MAX_NAMES_OF_A_KIND)
+            .into_column(credits::Column::ContributorId)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if credited.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = contributors::Entity::find()
+            .filter(contributors::Column::Id.is_in(credited.iter().cloned()))
+            .order_by_asc(contributors::Column::Id)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(credited
+            .iter()
+            .filter_map(|id| {
+                rows.iter()
+                    .find(|row| &row.id == id)
+                    .map(|row| row.name.clone())
+            })
             .collect())
     }
 

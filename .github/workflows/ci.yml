@@ -489,6 +489,7 @@ jobs:
             crates/bookclerk-plugins/optional/metadata-hardcover/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
             crates/bookclerk-plugins/optional/metadata-wikipedia/package-lock.json
+            crates/bookclerk-plugins/optional/notifier-discord-webhook/package-lock.json
             crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
             crates/bookclerk-plugins/optional/observability-azure-monitor/package-lock.json

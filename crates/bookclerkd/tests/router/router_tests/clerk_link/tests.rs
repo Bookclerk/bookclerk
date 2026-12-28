@@ -420,6 +420,7 @@ async fn a_library_this_install_joined_is_refused_and_members_cannot_sign_in() {
             owner_origin: origin.clone(),
             remote_node_id: "node-1".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )
@@ -2412,6 +2413,10 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
         .unwrap()
         .id;
     hold(&branch_store, pat, "pat-acct", "B0PATRON10").await;
+    let library_key = bookclerk_control_plane::library_identity(&library_store)
+        .await
+        .unwrap()
+        .key();
     record_library_link(
         &branch_store,
         &NewLibraryLink {
@@ -2419,6 +2424,7 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
             owner_origin: origin.clone(),
             remote_node_id: "node-branch".into(),
             spki_pin: None,
+            library_key,
         },
         &LibraryLinkKeys::generate(),
     )
@@ -2584,6 +2590,7 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
             owner_origin: format!("http://127.0.0.1:{port}"),
             remote_node_id: "node-branch".into(),
             spki_pin: None,
+            library_key: bookclerk_node_proto::LibraryKey::of_seed(&[7; 32]),
         },
         &LibraryLinkKeys::generate(),
     )

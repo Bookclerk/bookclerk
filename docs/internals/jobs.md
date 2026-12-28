@@ -254,7 +254,7 @@ stateDiagram-v2
 | `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
-| `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts)); the walk is queued at priority -10, a job someone asked for at 0 |
+| `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts), and, when the node also serves the text embedding model, embeds each stored transcript into `transcript` and `section` vectors); the walk is queued at priority -10, a job someone asked for at 0 |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -357,14 +357,22 @@ another.
 A `transcribe` job is pinned to one node too. Unless `media.transcripts`
 is `off`, the heartbeat queues a walk every other beat while a plugin on
 the node serves the library's speech-to-text model and a destination
-deployed on it holds a book with no transcript; with the default `idle`
+deployed on it holds a book with no transcript, or a plugin on it serves
+the text embedding model and a destination holds a transcript with no
+vectors in that model's space; with the default `idle`
 it does so only while other work uses under 35 % of the node's
 processors. The walk starts no further book after two minutes of work,
 and with `idle` it measures the processors every 20 seconds and stops in
 the middle of a book when they are busy. What it heard of that book is
 kept in a checkpoint file under the cache folder (`cache/transcribe/`,
-dropped after 30 days), and the next walk continues from it. After a
-walk that transcribed nothing, the node waits a day. A job for one
+dropped after 30 days), and the next walk continues from it. A walk
+reads three lists in turn: the books a full transcript was asked of, the
+books with none, and the transcripts with no vectors; when it reaches
+the end it removes the vectors of transcripts that are gone. The
+node's heartbeat removes them too, once an hour and whatever
+`media.transcripts` says, since a book that left a library with nothing
+else to do would queue no walk. After a
+walk that got nothing done, the node waits a day. A job for one
 edition, queued by `POST /api/library/editions/{id}/transcript` or
 `bookclerk library transcribe`, has `payload.title` set to the edition
 and runs to its end whatever else the node is doing. So does a walk
@@ -440,6 +448,17 @@ matches earlier pages used, and is refused under another query or other
 filters. Relevance is computed again for each page, so a work indexed or
 dropped between two requests can make the next page repeat or skip a
 match.
+
+## New-book notices
+
+Every daemon registers one consumer, `host:new-books`, for `book_acquired`,
+and the catalog folds the registrations into one subscriber, so each arrival
+is handled once in the library. It takes the deliveries that are ready (up to
+64) together and raises the
+[new-book notifications](../server/notifications.md#new-books). When no
+channel is routed and no patron asked for them, it acknowledges the
+deliveries without reading the books. A failed read or write is retried up to
+five times; a book already named is not named again by the retry.
 
 ## Library index
 
@@ -1231,7 +1250,7 @@ refused before it deletes anything.
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
 | `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
-| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan that brought titles runs it too |
+| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan runs it too, while it goes on and after it brought titles |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than
@@ -1250,6 +1269,8 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Sign-in counts (`sign_in_counts`) | 24 hours after the last miss, once any lockout is over |
+| Clients an account knows (`sign_in_clients`) | 30 days after their last completed sign-in |
 | Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 

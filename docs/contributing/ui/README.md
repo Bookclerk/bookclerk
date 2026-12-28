@@ -468,11 +468,13 @@ Everything that speaks D-Bus (the tray, opening the app again, the keyring,
 `mpris-server` and `notify-rust`) is on zbus 6, so the window adds no second
 D-Bus stack.
 
-The window has three exceptions of its own in
-[`osv-scanner.toml`](../../../osv-scanner.toml), for zbus 5's `zvariant`,
-`zbus_names` and `zvariant_derive`, which are unmaintained. They come from the
-Linux half of `tauri-plugin-single-instance`, which `Cargo.lock` lists although
-only Windows and macOS builds use the plugin, so no build contains them.
+The window has four exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml): one for zbus 5, which has no
+release that fixes RUSTSEC-2026-0724 (zbus 6.9 does), and three for its
+`zvariant`, `zbus_names` and `zvariant_derive`, which are unmaintained. They
+come from the Linux half of `tauri-plugin-single-instance`, which `Cargo.lock`
+lists although only Windows and macOS builds use the plugin, so no build
+contains them.
 
 Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),

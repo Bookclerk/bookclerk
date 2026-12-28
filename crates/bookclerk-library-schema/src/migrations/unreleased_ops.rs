@@ -1740,7 +1740,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         catalog_pass_started_at TEXT,
         catalog_synced_at TEXT,
         catalog_full_pass_at TEXT,
-        acquire_members_books INTEGER NOT NULL DEFAULT 0 CHECK (acquire_members_books IN (0, 1))
+        acquire_members_books INTEGER NOT NULL DEFAULT 0 CHECK (acquire_members_books IN (0, 1)),
+        owner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (owner_confirmed IN (0, 1))
     )",
     ),
     // Who holds a store listing (docs/adr/library-data-model.md): a store
@@ -1765,7 +1766,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // `refused_digest` / `refused_at` an upload of that digest refused for
     // good (asked for again a day later or once the manifest changes); its
     // `seen_pass` is the branch's catalog pass. Account holdings leave them
-    // empty.
+    // empty. `vouched` is 1 when the scan that last listed an account holding
+    // is one the library trusts for everyone (its own, or one by an Owner's
+    // or Administrator's branch): only those open a book a patron's reading limit hides
+    // (docs/adr/patron-scopes.md).
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS holdings (
         id TEXT PRIMARY KEY NOT NULL,
@@ -1780,6 +1784,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         access TEXT NOT NULL DEFAULT 'available' CHECK (access IN ('available', 'ended')),
         purchased_at TEXT,
         seen_pass TEXT,
+        vouched INTEGER NOT NULL DEFAULT 0 CHECK (vouched IN (0, 1)),
         share_ref TEXT,
         share_title TEXT,
         share_digest TEXT,
@@ -2078,7 +2083,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS node_enrollment_links (
         link_id TEXT PRIMARY KEY NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
+        invite_key TEXT NOT NULL UNIQUE,
         for_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         label TEXT NOT NULL DEFAULT '',
         created_by TEXT NOT NULL,
@@ -2087,7 +2092,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         redeemed_at TEXT,
         redeemed_node_id TEXT,
         revoked_at TEXT,
-        bring_accounts INTEGER NOT NULL DEFAULT 0
+        bring_accounts INTEGER NOT NULL DEFAULT 0,
+        owner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (owner_confirmed IN (0, 1))
     )",
     ),
     MigrationOp::Schema(
@@ -2110,6 +2116,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         owner_origin TEXT NOT NULL,
         remote_node_id TEXT NOT NULL,
         spki_pin TEXT,
+        library_key TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('active', 'revoked', 'left')),
         enrolled_at TEXT NOT NULL,
         share_books INTEGER NOT NULL DEFAULT 1 CHECK (share_books IN (0, 1)),
@@ -2670,6 +2677,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state_hash TEXT PRIMARY KEY NOT NULL,
         owner_origin TEXT NOT NULL,
         spki_pin TEXT,
+        library_key TEXT NOT NULL,
         parent_library_id TEXT NOT NULL,
         library_name TEXT NOT NULL,
         branch_name TEXT NOT NULL,
@@ -3158,9 +3166,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
-    // the instance's own settings point at (`user_id` NULL, `address_json`
-    // empty) or one patron's personal address (the fields the notifier's
-    // `[[notifier.address_fields]]` declare). Consecutive permanent failures
+    // the instance's own settings point at (`user_id` NULL, no
+    // address) or one patron's personal address (the fields the notifier's
+    // `[[notifier.address_fields]]` declare). An address can hold a secret
+    // (a webhook link), so it is sealed with the library key. Consecutive permanent failures
     // are counted, and the destination is paused after too many.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_destinations (
@@ -3169,10 +3178,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         kind TEXT NOT NULL CHECK (kind IN ('channel', 'personal')),
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         label TEXT NOT NULL,
-        address_json TEXT NOT NULL DEFAULT '',
+        address_sealed TEXT NOT NULL DEFAULT '',
+        address_nonce TEXT NOT NULL DEFAULT '',
         failure_count INTEGER NOT NULL DEFAULT 0,
         paused_at TEXT,
         paused_reason TEXT,
+        last_place TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )",
@@ -3216,11 +3227,13 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Which notifier instances patrons may use for each patron type, and
     // whether a patron who has not chosen gets it there by default.
+    // `min_role` is the lowest role the offer is open to.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_patron_offers (
         notification_type TEXT NOT NULL,
         plugin_instance_id TEXT NOT NULL,
         default_on INTEGER NOT NULL DEFAULT 0,
+        min_role TEXT NOT NULL DEFAULT 'member' CHECK (min_role IN ('member', 'administrator', 'owner')),
         created_at TEXT NOT NULL,
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
@@ -3270,6 +3283,19 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at)",
     ),
+    // The works a notice of new books announces, so none is announced twice
+    // and another plugin that posts to the same channel can be told. `work_id` is no foreign key: the
+    // record of what was said outlives a work that is removed.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notification_works (
+        notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        PRIMARY KEY (notification_id, work_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notification_works_work ON notification_works(work_id)",
+    ),
     // The delivery log: one row per notification and destination, written
     // by the router and finished by that row's `notify_send` job.
     MigrationOp::Schema(
@@ -3281,6 +3307,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'dropped')),
         attempts INTEGER NOT NULL DEFAULT 0,
         provider_id TEXT,
+        place TEXT,
         reason TEXT,
         job_id TEXT,
         created_at TEXT NOT NULL,
@@ -3952,6 +3979,46 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         data BLOB NOT NULL,
         PRIMARY KEY (destination, storage_key, stream_index, seq),
         FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    // Sign-in attempts that missed, per account and step
+    // (`store::sign_in_throttle`, `docs/server/sign-in.md`), shared by every
+    // host of the library. `account` is `user:<id>`, or a numbered slot for
+    // a name nobody has or an integration's account. `client` is empty for
+    // the count all unknown clients share, else the keyed hash of a client
+    // the account knows. `failures` counts since the last lockout ended and
+    // `lockouts` how many ended before; `run` changes whenever `failures`
+    // starts over, `revision` with every write.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_counts (
+        account TEXT NOT NULL,
+        step TEXT NOT NULL,
+        client TEXT NOT NULL,
+        run TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        failures INTEGER NOT NULL CHECK (failures >= 0),
+        lockouts INTEGER NOT NULL CHECK (lockouts >= 0),
+        last_attempt_ms INTEGER NOT NULL,
+        locked_until_ms INTEGER,
+        PRIMARY KEY (account, step, client)
+    )",
+    ),
+    // Clients that completed a sign-in to an account, as keyed hashes.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_clients (
+        account TEXT NOT NULL,
+        client TEXT NOT NULL,
+        last_used_ms INTEGER NOT NULL,
+        PRIMARY KEY (account, client)
+    )",
+    ),
+    // The time step of the last authenticator code each user used, so no
+    // host takes that code or an earlier one again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_code_steps (
+        user_id INTEGER PRIMARY KEY NOT NULL,
+        last_step INTEGER NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",
     ),
     // What the `transcribe` job made of one stored audio file

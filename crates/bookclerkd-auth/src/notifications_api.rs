@@ -17,11 +17,11 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use bookclerk_library::notifications::{
-    host_notification_type, qualified_plugin_type, DeliveryRecord, Destination, DestinationKind,
-    InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer, Route,
+    host_notification_type, lowest_role, qualified_plugin_type, DeliveryRecord, Destination,
+    DestinationKind, InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer, Route,
     HOST_NOTIFICATION_TYPES, TEST_NOTIFICATION_TYPE,
 };
-use bookclerk_library::{LibraryError, LibraryStore, NotifyCursor};
+use bookclerk_library::{LibraryError, LibraryStore, NotifyCursor, UserRole};
 use bookclerk_plugin_abi::notifications::{
     check_address_against_fields, check_validated, is_qualified_notification_type,
     parse_address_document, AddressFieldRule, NotifyAddress,
@@ -173,6 +173,20 @@ pub struct NotificationTypeJson {
     /// The plugin that raises it; empty for a host type.
     #[schema(example = "ntfy_relay")]
     pub source: String,
+    /// The lowest role a patron type's offers may be open to: `member`,
+    /// `administrator` or `owner`. `null` for an operational type, which
+    /// goes to channels and is not offered.
+    #[schema(example = "member")]
+    pub lowest_role: Option<String>,
+}
+
+/// The lowest role offers for a type may be open to; `None` unless patrons
+/// choose the type.
+fn lowest_offer_role(audience: NotificationAudience, id: &str) -> Option<String> {
+    match audience {
+        NotificationAudience::Patron => Some(lowest_role(id).as_str().to_string()),
+        NotificationAudience::Operational | NotificationAudience::Account => None,
+    }
 }
 
 /// One field a patron fills in for a personal destination.
@@ -269,6 +283,7 @@ async fn catalog(
             severity: t.severity.wire_name().to_string(),
             title: t.title.to_string(),
             source: String::new(),
+            lowest_role: lowest_offer_role(t.audience, t.id),
         })
         .collect();
     let config = state.config.read().await.clone();
@@ -295,8 +310,10 @@ async fn catalog(
     for plugin in &discovered {
         let manifest = &plugin.manifest;
         for t in &manifest.notifications.types {
+            let id = qualified_plugin_type(&manifest.id, &t.id);
             plugin_types.push(NotificationTypeJson {
-                id: qualified_plugin_type(&manifest.id, &t.id),
+                lowest_role: lowest_offer_role(t.audience, &id),
+                id,
                 audience: t.audience.wire_name().to_string(),
                 severity: t.severity.wire_name().to_string(),
                 title: t.title.clone(),
@@ -1233,6 +1250,13 @@ pub struct OfferJson {
     /// Whether a patron who chose nothing gets the type there.
     #[schema(example = true)]
     default_on: bool,
+    /// The lowest role it is open to: `member` (everyone), `administrator`
+    /// (Administrators and Owners) or `owner`. Left out of a request, it is
+    /// the lowest the type allows: `administrator` for `staff_alerts`, else
+    /// `member`. Always present in an answer.
+    #[serde(default)]
+    #[schema(example = "member")]
+    min_role: Option<String>,
 }
 
 /// Every patron offer, by type.
@@ -1240,7 +1264,7 @@ pub struct OfferJson {
 #[doc(hidden)]
 pub struct OfferTable {
     /// Type id to its offers.
-    #[schema(example = json!({"discover:new_book": [{"plugin_instance_id": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "default_on": true}]}))]
+    #[schema(example = json!({"discover:new_book": [{"plugin_instance_id": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "default_on": true, "min_role": "member"}]}))]
     offers: BTreeMap<String, Vec<OfferJson>>,
 }
 
@@ -1295,6 +1319,7 @@ pub fn offer_json(o: PatronOffer) -> OfferJson {
     OfferJson {
         plugin_instance_id: o.plugin_instance_id,
         default_on: o.default_on,
+        min_role: Some(o.min_role.as_str().to_string()),
     }
 }
 
@@ -1309,7 +1334,7 @@ pub fn offer_json(o: PatronOffer) -> OfferJson {
     request_body = OffersBody,
     responses(
         (status = 204, description = "The offers are replaced."),
-        (status = 400, description = "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, or more than 32.", body = ErrorMessage, example = json!({"error": "plugin instance 3f9c2b7e does not send to patrons"})),
+        (status = 400, description = "An unknown or operational type (either may still be cleared with no offers, to remove offers left from before the type changed), an instance that is not a personal notifier, a repeat, more than 32, or a role that is unknown or below the lowest the type allows.", body = ErrorMessage, example = json!({"error": "plugin instance 3f9c2b7e does not send to patrons"})),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
         (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can manage notifications"})),
         (status = 500, description = "The offers could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read or changed"})),
@@ -1343,14 +1368,22 @@ pub async fn put_offers(
             )));
         }
     }
-    let offers: Vec<PatronOffer> = body
-        .offers
-        .into_iter()
-        .map(|o| PatronOffer {
-            plugin_instance_id: o.plugin_instance_id,
-            default_on: o.default_on,
-        })
-        .collect();
+    let offers: Vec<PatronOffer> =
+        body.offers
+            .into_iter()
+            .map(|o| {
+                let min_role = match o.min_role.as_deref() {
+                    None => lowest_role(&notification_type),
+                    Some(role) => UserRole::parse(role)
+                        .ok_or_else(|| bad(format!("`{role}` is not a role")))?,
+                };
+                Ok(PatronOffer {
+                    plugin_instance_id: o.plugin_instance_id,
+                    default_on: o.default_on,
+                    min_role,
+                })
+            })
+            .collect::<Result<_, ApiError>>()?;
     library
         .set_patron_offers(&notification_type, &offers)
         .await
@@ -1368,6 +1401,10 @@ pub async fn put_offers(
 pub struct DeliveryQuery {
     /// Only this destination's deliveries.
     pub destination_id: Option<String>,
+    /// Only deliveries to library channels (`channel`), or only those to
+    /// patrons' own addresses (`personal`). Any other value is refused with a
+    /// plain-text 400.
+    pub kind: Option<DestinationKind>,
     /// `next_cursor` of the previous page.
     pub cursor: Option<String>,
     /// Page size (default 50): a whole number, where 0 is read as 1 and
@@ -1408,6 +1445,9 @@ pub(crate) struct DeliveryJson {
     /// The service's id for the delivered message.
     #[schema(example = "1700000000.000200")]
     provider_id: Option<String>,
+    /// Where the message landed in the service, when its notifier says.
+    #[schema(example = "discord:channel:112233445566778899")]
+    place: Option<String>,
     /// The last failure or retry reason.
     #[schema(example = "rate_limited: slow down")]
     reason: Option<String>,
@@ -1431,6 +1471,7 @@ impl From<DeliveryRecord> for DeliveryJson {
             state: d.state.as_str().to_string(),
             attempts: d.attempts,
             provider_id: d.provider_id,
+            place: d.place,
             reason: d.reason,
             created_at: d.created_at,
             updated_at: d.updated_at,
@@ -1460,7 +1501,7 @@ pub struct DeliveryPage {
     params(DeliveryQuery),
     responses(
         (status = 200, description = "One page of deliveries.", body = DeliveryPage),
-        (status = 400, description = "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).", content(
+        (status = 400, description = "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `kind` is not a known kind, or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).", content(
             (ErrorMessage = "application/json", example = json!({"error": "invalid page cursor"})),
             (String = "text/plain", example = json!("Failed to deserialize query string: limit: invalid digit found in string")),
         )),
@@ -1484,7 +1525,12 @@ pub async fn list_deliveries(
         .clamp(1, bookclerk_library::MAX_NOTIFY_PAGE);
     let library = state.library_snapshot().await;
     let page = library
-        .notify_deliveries(query.destination_id.as_deref(), before.as_ref(), limit)
+        .notify_deliveries(
+            query.destination_id.as_deref(),
+            query.kind,
+            before.as_ref(),
+            limit,
+        )
         .await
         .map_err(|err| store_error("list_deliveries", err))?;
     let rows = page.items;
@@ -1556,6 +1602,39 @@ pub struct PatronSettings {
     notifiers: Vec<NotifierJson>,
 }
 
+/// The offers open to user `user`'s role, by type; a type with none is left
+/// out.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `user` - The signed-in library user.
+/// * `route` - The route, for the log line of a failed read.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn offers_open_to(
+    library: &LibraryStore,
+    user: i64,
+    route: &'static str,
+) -> Result<BTreeMap<String, Vec<PatronOffer>>, ApiError> {
+    let role = library
+        .get_user(user)
+        .await
+        .map_err(|err| store_error(route, err))?
+        .map(|user| user.role);
+    let mut offers = library
+        .patron_offers()
+        .await
+        .map_err(|err| store_error(route, err))?;
+    offers.retain(|_, type_offers| {
+        type_offers.retain(|offer| role.is_some_and(|role| role.reaches(offer.min_role)));
+        !type_offers.is_empty()
+    });
+    Ok(offers)
+}
+
 /// Reads the caller's notification settings: the types they can receive
 /// beyond the inbox, what they chose, and their destinations.
 ///
@@ -1582,10 +1661,7 @@ pub async fn get_my_settings(
     let user = patron(&caller)?;
     let library = state.library_snapshot().await;
     let catalog = catalog(&state, &library).await?;
-    let offers = library
-        .patron_offers()
-        .await
-        .map_err(|err| store_error("get_my_settings", err))?;
+    let offers = offers_open_to(&library, user, "get_my_settings").await?;
     let choices: BTreeMap<String, PatronChoice> = library
         .patron_choices(user)
         .await
@@ -1833,10 +1909,8 @@ pub async fn post_my_destination(
         })?;
     // An address is only useful on a notifier offered for some type:
     // routing sends patrons nowhere else.
-    let offered = library
-        .patron_offers()
-        .await
-        .map_err(|err| store_error("post_my_destination", err))?
+    let offered = offers_open_to(&library, user, "post_my_destination")
+        .await?
         .iter()
         .filter(|(type_id, _)| catalog.patron_type(type_id).is_some())
         .flat_map(|(_, type_offers)| type_offers)
@@ -1873,6 +1947,7 @@ pub async fn post_my_destination(
             )),
         )
     })?;
+    crate::notify_jobs::register_address_secrets(notifier.as_ref(), &address_json);
     // Only a host-chosen category is logged: a notifier's own message may
     // repeat the address it was sent, which can hold a secret.
     let unreachable = |category: &str| {
@@ -1913,13 +1988,15 @@ pub async fn post_my_destination(
     };
     let (normalised, label) = accept_validated(validated, &rules, body.label, &notifier_info.name)
         .map_err(|()| unreachable("the notifier's answer was refused"))?;
+    let address_json = normalised.to_json();
+    crate::notify_jobs::register_address_secrets(notifier.as_ref(), &address_json);
     let created = library
         .create_notify_destination(&NewDestination {
             plugin_instance_id: body.plugin_instance_id,
             kind: DestinationKind::Personal,
             user_id: Some(user),
             label,
-            address_json: normalised.to_json(),
+            address_json,
         })
         .await
         .map_err(|err| store_error("post_my_destination", err))?;

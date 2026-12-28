@@ -87,6 +87,7 @@ use bookclerk_node_client::{
     HostJobError, HostJobRunner,
 };
 use bookclerk_node_proto::Body;
+use bookclerkd_core::job_alerts::JobFailure;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -163,8 +164,9 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
 /// was cancelled, [`bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE`] when its
 /// guest refused a sign-in a branch keeps,
 /// [`bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED`] when it needed a
-/// Widevine device service the account's owner has not allowed, otherwise
-/// `handler`.
+/// Widevine device service the account's owner has not allowed,
+/// [`bookclerk_node_proto::STORE_SIGN_IN_REFUSED`] when the store turned down
+/// the account's saved sign-in, otherwise `handler`.
 fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
     if cancelled {
         "cancelled"
@@ -176,7 +178,10 @@ fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
     } else if err.downcast_ref::<host_jobs::CdmServiceRefused>().is_some() {
         bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED
     } else {
-        "handler"
+        match JobFailure::of(err) {
+            JobFailure::SignInRefused => bookclerk_node_proto::STORE_SIGN_IN_REFUSED,
+            JobFailure::Other => "handler",
+        }
     }
 }
 

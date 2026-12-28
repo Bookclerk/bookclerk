@@ -16,6 +16,7 @@ use bookclerk_plugin_sdk::{
     MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
 };
 
+use super::named_media::NamedMedia;
 use crate::discover::DiscoveredPlugin;
 use crate::rpc_session::{PluginSession, SessionServices, HOST_SHARED_ACCOUNT};
 use crate::Result;
@@ -111,6 +112,8 @@ pub struct ExternalIntegration {
     /// Model tasks the manifest declares under `[ai].serves`; models of
     /// any other task are dropped from the plugin's listing.
     ai_serves: Vec<bookclerk_plugin_sdk::AiTask>,
+    /// Keys of the `[[notifier.address_fields]]` that are not secrets.
+    plain_address_fields: Vec<String>,
     /// The `[observability]` table cut to the granted signals, for an
     /// observability destination; `None` otherwise.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
@@ -168,6 +171,7 @@ impl ExternalIntegration {
             plugin: self.session.id(),
             media: &self.session.describe_snapshot().media,
             source_ids: self.session.source_ids(),
+            named: NamedMedia::of(&self.session),
         }
     }
 
@@ -304,6 +308,14 @@ impl ExternalIntegration {
             user_poll: crate::user_poll::PollGeneration::default(),
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
+            plain_address_fields: plugin
+                .manifest
+                .notifier
+                .iter()
+                .flat_map(|notifier| &notifier.address_fields)
+                .filter(|field| !field.secret)
+                .map(|field| field.key.clone())
+                .collect(),
             observability,
             lookup: None,
         }
@@ -1090,6 +1102,10 @@ impl Integration for ExternalIntegration {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
     }
 
+    fn plain_address_fields(&self) -> Vec<String> {
+        self.plain_address_fields.clone()
+    }
+
     fn observability_destination(
         &self,
     ) -> Option<bookclerk_plugin_manifest::ObservabilityManifest> {
@@ -1402,7 +1418,7 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataPersonParams,
     ) -> bookclerk_integrations::Result<Option<MetadataPerson>> {
-        Ok(self
+        let person = self
             .session
             .metadata(move |provider| async move {
                 match provider.person(params).await {
@@ -1413,7 +1429,8 @@ impl Integration for ExternalIntegration {
                     Err(err) => Err(err),
                 }
             })
-            .await?)
+            .await?;
+        Ok(person.map(|person| NamedMedia::of(&self.session).person(person)))
     }
 
     fn supports_credential_login(&self) -> bool {

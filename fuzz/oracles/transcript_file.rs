@@ -16,11 +16,19 @@
 //!   says so) are in order inside the stretch with no white space;
 //! - an accepted file writes back to bytes that read to the same
 //!   transcript, and its text has one line per stretch and never covers
-//!   more audio than the file is long.
+//!   more audio than the file is long;
+//! - the windows an accepted file is embedded in
+//!   (`bookclerk_transcript::passages::windows`) are in order and apart,
+//!   each inside what was listened to, their pieces are never empty nor
+//!   longer than a model reads, and together they hold every word of the
+//!   text in order.
 
+use bookclerk_transcript::captions::{self, LINE_CHARS};
+use bookclerk_transcript::ebook;
 use bookclerk_transcript::file::{
     Transcript, TranscriptError, MAX_COVERED_SPANS, MAX_FILE_BYTES, MAX_LINE_BYTES, MAX_STRETCHES,
 };
+use bookclerk_transcript::passages::{self, CopyFile, MIN_WINDOW_MS, PIECE_CHARS, WINDOW_MS};
 use serde_json::Value;
 
 /// Longest audio a transcript describes, in milliseconds: 1,000 hours.
@@ -126,4 +134,190 @@ pub fn check(data: &[u8]) {
         transcript.stretches.len()
     );
     assert!(transcript.covered_ms() <= transcript.header.duration_ms);
+    check_windows(&transcript);
+    check_captions(&transcript);
+    check_ebook(&transcript);
+}
+
+/// Checks the windows an accepted file is embedded in.
+fn check_windows(transcript: &Transcript) {
+    let windows = passages::windows(
+        &[CopyFile {
+            offset_ms: 0,
+            transcript,
+        }],
+        PIECE_CHARS,
+    );
+    let mut after_ms = 0;
+    for window in &windows {
+        assert!(after_ms <= window.start_ms && window.start_ms < window.end_ms);
+        assert!(window.end_ms - window.start_ms < WINDOW_MS + MIN_WINDOW_MS);
+        assert!(
+            transcript
+                .header
+                .covered
+                .iter()
+                .any(|(from, to)| *from <= window.start_ms && window.end_ms <= *to),
+            "a window outside what was listened to"
+        );
+        after_ms = window.end_ms;
+        assert!(!window.pieces.is_empty());
+        for piece in &window.pieces {
+            assert!(!piece.is_empty() && piece.chars().count() <= PIECE_CHARS);
+        }
+    }
+    // A piece is cut only at white space or inside a word longer than a
+    // piece, so the text without its white space is the same.
+    let squeezed = |texts: &mut dyn Iterator<Item = &str>| -> String {
+        texts
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let said = squeezed(&mut transcript.stretches.iter().map(|s| s.text.as_str()));
+    let embedded = squeezed(
+        &mut windows
+            .iter()
+            .flat_map(|window| window.pieces.iter().map(String::as_str)),
+    );
+    assert_eq!(said, embedded);
+}
+
+/// Checks the captions an accepted file is shown as: cues in order that
+/// do not overlap and are never of no length, every word of the file in
+/// exactly one of them, and a WebVTT file that says no more than the
+/// cues do.
+fn check_captions(transcript: &Transcript) {
+    let cues = captions::cues(transcript);
+    let mut after_ms = 0;
+    for cue in &cues {
+        assert!(after_ms <= cue.start_ms && cue.start_ms < cue.end_ms);
+        after_ms = cue.end_ms;
+        assert!((1..=2).contains(&cue.lines.len()));
+        assert!(cue
+            .lines
+            .iter()
+            .all(|line| !line.is_empty() && !line.contains('\n')));
+        // A line is longer than a line holds only when it is one word
+        // and the whole cue.
+        assert!(cue.lines.iter().all(|line| {
+            line.chars().count() <= LINE_CHARS || (cue.lines.len() == 1 && !line.contains(' '))
+        }));
+    }
+    let said: Vec<&str> = transcript
+        .stretches
+        .iter()
+        .flat_map(|stretch| {
+            if stretch.words.is_empty() {
+                stretch.text.split_whitespace().collect::<Vec<_>>()
+            } else {
+                stretch.words.iter().map(|word| word.0.as_str()).collect()
+            }
+        })
+        .collect();
+    let shown: Vec<String> = cues.iter().map(captions::Cue::text).collect();
+    let shown: Vec<&str> = shown.iter().flat_map(|text| text.split(' ')).collect();
+    assert_eq!(said, shown);
+    // The file: a header, then for each cue a blank line, a timing line
+    // and its text, in which no markup and no arrow can start.
+    let vtt = captions::to_vtt(&cues);
+    let mut lines = vtt.lines();
+    assert_eq!(lines.next(), Some("WEBVTT"));
+    for cue in &cues {
+        assert_eq!(lines.next(), Some(""));
+        let timing = lines.next().expect("a timing line");
+        assert_eq!(timing.matches(" --> ").count(), 1, "{timing}");
+        for _ in &cue.lines {
+            let text = lines.next().expect("a line of text");
+            assert!(!text.is_empty() && !text.contains(['<', '>']), "{text}");
+        }
+    }
+    assert_eq!(lines.next(), None);
+}
+
+/// Checks the ebook an accepted file is written as: every word of the
+/// file in exactly one paragraph and in order, whatever the chapters, and
+/// pages in which what was heard is text and never markup.
+fn check_ebook(transcript: &Transcript) {
+    // A page shows no control character; a word of nothing else is not
+    // written.
+    let shown = |word: &str| -> String {
+        let kept: String = word
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+            .collect();
+        kept.trim().to_owned()
+    };
+    let said: Vec<String> = transcript
+        .stretches
+        .iter()
+        .flat_map(|stretch| {
+            if stretch.words.is_empty() {
+                stretch
+                    .text
+                    .split_whitespace()
+                    .map(shown)
+                    .collect::<Vec<_>>()
+            } else {
+                stretch.words.iter().map(|word| shown(&word.0)).collect()
+            }
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    let half = transcript.header.duration_ms / 2;
+    let chapters = [
+        ebook::Chapter {
+            title: "<a>".into(),
+            start_ms: 0,
+        },
+        ebook::Chapter {
+            title: "b & c".into(),
+            start_ms: half,
+        },
+    ];
+    for chapters in [&chapters[..0], &chapters[..]] {
+        let files = [(0, transcript.clone()), (half, transcript.clone())];
+        let sections = ebook::sections(&files, chapters, "title");
+        assert_eq!(sections.len(), chapters.len().max(1));
+        let written: Vec<&str> = sections
+            .iter()
+            .flat_map(|section| section.paragraphs.iter().map(String::as_str))
+            .collect();
+        assert!(written.iter().all(|paragraph| !paragraph.is_empty()));
+        assert_eq!(
+            written.join(" "),
+            [said.join(" "), said.join(" ")].join(" ").trim()
+        );
+        let book = ebook::Book {
+            identifier: "urn:x:1",
+            title: "title",
+            authors: &[],
+            language: transcript.header.language.as_deref(),
+            modified: "2026-01-01T00:00:00Z",
+        };
+        let paragraphs = written.len();
+        let mut pages = 0;
+        for (path, text) in ebook::documents(&book, &sections) {
+            assert!(!text.chars().any(|c| c != '\n' && c.is_control()), "{path}");
+            // An ampersand only ever starts one of the escapes.
+            for (at, _) in text.match_indices('&') {
+                let rest = &text[at..];
+                assert!(
+                    ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;"]
+                        .iter()
+                        .any(|escape| rest.starts_with(escape)),
+                    "{path}"
+                );
+            }
+            for line in text.lines().filter(|line| line.starts_with("<p>")) {
+                let inner = line
+                    .strip_prefix("<p>")
+                    .and_then(|line| line.strip_suffix("</p>"))
+                    .expect("a whole paragraph on one line");
+                assert!(!inner.is_empty() && !inner.contains(['<', '>']), "{path}");
+                pages += 1;
+            }
+        }
+        assert_eq!(pages, paragraphs);
+    }
 }

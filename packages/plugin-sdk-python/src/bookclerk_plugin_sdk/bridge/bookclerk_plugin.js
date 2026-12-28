@@ -7724,11 +7724,14 @@ var NotifySendParamsCodec = {
 };
 var NotifySentCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
     if (v.providerId !== void 0) {
       s.setText(0, v.providerId ?? "");
+    }
+    if (v.place !== void 0) {
+      s.setText(1, v.place ?? "");
     }
   },
   read(s, caps) {
@@ -7737,6 +7740,10 @@ var NotifySentCodec = {
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
       out.providerId = providerIdValue;
+    }
+    const placeValue = s.getText(1);
+    if (!(placeValue === "")) {
+      out.place = placeValue;
     }
     return out;
   }
@@ -7749,7 +7756,7 @@ var NotifySendReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 0, 2), v.value, caps);
         }
         break;
       case "err":
@@ -7766,7 +7773,7 @@ var NotifySendReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 1), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 2), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -17010,7 +17017,8 @@ var LIBRARY_METHODS = [
   "shelves",
   "shelf",
   "fingerprints",
-  "fingerprint"
+  "fingerprint",
+  "listings"
 ];
 function fromBase64(text2) {
   return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
@@ -17027,6 +17035,7 @@ function libraryTransport(post) {
     shelves: (patronId) => post("/discover/shelves", { patronId }),
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
+    listings: (query) => post("/library/listings", query),
     fingerprint: async (read) => {
       const answer = await post("/library/fingerprint", read);
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -17057,6 +17066,11 @@ function libraryBinding(call3, scopes) {
     binding.fingerprints = Object.freeze({
       list: async (query = {}) => await call3("fingerprints", query),
       get: async (read) => await call3("fingerprint", { ...read, offset: read.offset ?? 0 })
+    });
+  }
+  if (scopes.includes("library.listings:read")) {
+    binding.listings = Object.freeze({
+      list: async (query = {}) => await call3("listings", query)
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
@@ -17417,8 +17431,10 @@ var okAiRun = (value) => {
 };
 var okNotifySent = (value) => {
   const v = value ?? {};
-  const providerId = v.providerId === void 0 || v.providerId === null ? "" : String(v.providerId);
-  return okValue(providerId ? { providerId } : {});
+  const text2 = (field) => field === void 0 || field === null ? "" : String(field);
+  const providerId = text2(v.providerId);
+  const place = text2(v.place);
+  return okValue({ ...providerId ? { providerId } : {}, ...place ? { place } : {} });
 };
 var okNotifyValidated = (value) => {
   const v = value ?? {};

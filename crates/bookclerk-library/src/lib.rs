@@ -396,7 +396,12 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    set_dispatch_chunk_for_test, sort_audio_files,
+    set_dispatch_chunk_for_test,
+    sign_in_throttle::{
+        SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, SignInWithdrawal,
+        MAX_SIGN_IN_CLIENTS, SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD,
+    },
+    sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
@@ -459,9 +464,10 @@ pub use store::{
     WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
-    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
-    VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
-    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+    passage_backoff, section_target, NewVector, PassageWork, SpaceCoverage, StampedVector,
+    StoredPassage, VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF,
+    PASSAGE_REFRESH, VECTOR_KIND_NARRATIVE, VECTOR_KIND_SECTION, VECTOR_KIND_TEXT,
+    VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use store::{series_tracks, sort_entries};
 pub use store::{
@@ -480,3 +486,6 @@ pub use token_hash::{
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
+
+// Who reports a scan's titles, which decides what the library believes.
+pub use store::ScanReporter;

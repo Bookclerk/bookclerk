@@ -75,7 +75,7 @@ describe("Settings addresses", () => {
 
 describe("what a session sees", () => {
   it("gives a Member their own pages only", () => {
-    expect(pages("member")).toEqual(["account", "devices", "linked"]);
+    expect(pages("member")).toEqual(["account", "devices", "notifications", "linked"]);
   });
 
   it("adds Branches for a Member who looks after one", () => {
@@ -84,7 +84,7 @@ describe("what a session sees", () => {
 
   it("gives an Administrator the patrons but no server page", () => {
     const seen = pages("administrator");
-    expect(seen).toEqual(expect.arrayContaining(["patrons", "rules", "signin"]));
+    expect(seen).toEqual(expect.arrayContaining(["patrons", "rules", "signin", "channels"]));
     expect(seen).not.toContain("plugins");
   });
 
@@ -102,6 +102,7 @@ describe("what a session sees", () => {
     );
     expect(access.operator).toBe(false);
     expect(access.ownAccount).toBe(false);
+    expect(canSeeSettingsPage("notifications", access)).toBe(false);
     expect(canSeeSettingsPage("plugins", access)).toBe(false);
   });
 });

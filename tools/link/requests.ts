@@ -1,20 +1,29 @@
 // Parsers for everything the relay reads from the network: a library's
-// session registration, the return URL inside it, Hardcover's callback
-// query, the pickup secret, and session ids in paths. They are sans-IO
-// (strings in, typed values out) so the fuzz tests drive the same code the
-// Worker runs.
+// session registration, Hardcover's callback query, a library's pickup
+// request with the finish code a person typed there, the pickup secret,
+// and session ids in paths. They are sans-IO (strings in, typed values
+// out) so the fuzz tests drive the same code the Worker runs.
 
 /** Largest registration body accepted, in UTF-16 code units. */
 export const MAX_REGISTRATION = 4096;
-
-/** Largest return URL accepted, in characters. */
-export const MAX_RETURN_URL = 2048;
 
 /** Largest callback query string accepted, in characters. */
 export const MAX_CALLBACK_QUERY = 4096;
 
 /** Largest authorization code or error text relayed, in characters. */
 export const MAX_CODE = 1024;
+
+/** Largest pickup request body accepted, in UTF-16 code units. */
+export const MAX_PICKUP_REQUEST = 256;
+
+/**
+ * Letters of a finish code: consonants only, so a code spells no word and
+ * has no letter a person reads as a digit (RFC 8628 section 6.1).
+ */
+export const FINISH_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
+
+/** Letters in a finish code: 8 of 20, about 34 bits. */
+export const FINISH_CODE_LENGTH = 8;
 
 /** Bytes of a pickup key: a raw uncompressed P-384 point (0x04 || x || y). */
 export const PICKUP_KEY_BYTES = 97;
@@ -33,21 +42,6 @@ export const HARDCOVER_SCOPES: readonly string[] = [
   "write:reviews",
 ];
 
-/** How the authorization code reaches the library that asked for it. */
-export type Mode =
-  | {
-      /** The browser is sent back to the library. */
-      readonly kind: "redirect";
-      /** Where the browser goes, a canonical URL that passed {@link parseReturnUrl}. */
-      readonly returnUrl: string;
-    }
-  | {
-      /** The relay keeps the code, sealed, for the library to fetch. */
-      readonly kind: "pickup";
-      /** The library's ECDH P-384 public key, raw uncompressed (97 bytes). */
-      readonly pickupKey: Uint8Array;
-    };
-
 /** A validated session registration. */
 export interface Registration {
   /** Which provider the sign-in is for. */
@@ -56,8 +50,11 @@ export interface Registration {
   readonly challenge: string;
   /** Requested scopes, each from {@link HARDCOVER_SCOPES}, distinct, in the order given. */
   readonly scopes: readonly string[];
-  /** Delivery mode. */
-  readonly mode: Mode;
+  /**
+   * The ECDH P-384 public key the code is sealed to, raw uncompressed (97
+   * bytes). Only the library holds the private half.
+   */
+  readonly pickupKey: Uint8Array;
 }
 
 /** A parse result: the value, or the reason it was refused. */
@@ -77,15 +74,7 @@ export type Parsed<T, R extends string> =
 
 /** Why a registration was refused. */
 export type RegistrationRefusal =
-  | "too_long"
-  | "json"
-  | "shape"
-  | "provider"
-  | "challenge"
-  | "scopes"
-  | "mode"
-  | "return_url"
-  | "pickup_key";
+  "too_long" | "json" | "shape" | "provider" | "challenge" | "scopes" | "pickup_key";
 
 /** Base64url without padding, as RFC 7636 and RFC 4648 section 5 spell it. */
 const BASE64URL = /^[A-Za-z0-9_-]*$/;
@@ -144,13 +133,24 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Whether an object has exactly the given keys.
+ *
+ * @param value - The object.
+ * @param keys - The keys, sorted.
+ * @returns True when no key is missing and none is extra.
+ */
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(value).sort();
+  return own.length === keys.length && own.every((key, i) => key === keys[i]);
+}
+
+/**
  * Parses a library's session registration.
  *
  * The body is a JSON object with exactly these keys: `provider`
  * (`"hardcover"`), `challenge` (the PKCE S256 challenge), `scopes` (one to
- * seven distinct allowed scopes) and `mode`, plus `returnUrl` when `mode` is
- * `"redirect"` or `pickupKey` (a raw uncompressed P-384 public key, 97
- * bytes, base64url) when it is `"pickup"`.
+ * seven distinct allowed scopes) and `pickupKey` (a raw uncompressed P-384
+ * public key, 97 bytes, base64url).
  *
  * @param body - The request body.
  * @returns The registration, or why it was refused.
@@ -164,16 +164,7 @@ export function parseRegistration(body: string): Parsed<Registration, Registrati
     return { ok: false, reason: "json" };
   }
   if (!isObject(value)) return { ok: false, reason: "shape" };
-  const mode = value["mode"];
-  const expected =
-    mode === "redirect"
-      ? ["challenge", "mode", "provider", "returnUrl", "scopes"]
-      : mode === "pickup"
-        ? ["challenge", "mode", "pickupKey", "provider", "scopes"]
-        : undefined;
-  if (expected === undefined) return { ok: false, reason: "mode" };
-  const keys = Object.keys(value).sort();
-  if (keys.length !== expected.length || keys.some((key, i) => key !== expected[i]))
+  if (!hasExactKeys(value, ["challenge", "pickupKey", "provider", "scopes"]))
     return { ok: false, reason: "shape" };
   if (value["provider"] !== "hardcover") return { ok: false, reason: "provider" };
   const challenge = value["challenge"];
@@ -188,20 +179,6 @@ export function parseRegistration(body: string): Parsed<Registration, Registrati
       return { ok: false, reason: "scopes" };
     seen.add(scope);
   }
-  if (mode === "redirect") {
-    const returnUrl = value["returnUrl"];
-    const parsed = typeof returnUrl === "string" ? parseReturnUrl(returnUrl) : undefined;
-    if (parsed === undefined || !parsed.ok) return { ok: false, reason: "return_url" };
-    return {
-      ok: true,
-      value: {
-        provider: "hardcover",
-        challenge,
-        scopes: [...seen],
-        mode: { kind: "redirect", returnUrl: parsed.value.href },
-      },
-    };
-  }
   const pickupKey = value["pickupKey"];
   const key =
     typeof pickupKey === "string" && isBase64Url(pickupKey, PICKUP_KEY_BYTES)
@@ -210,109 +187,39 @@ export function parseRegistration(body: string): Parsed<Registration, Registrati
   if (key === undefined || key[0] !== 4) return { ok: false, reason: "pickup_key" };
   return {
     ok: true,
-    value: {
-      provider: "hardcover",
-      challenge,
-      scopes: [...seen],
-      mode: { kind: "pickup", pickupKey: key },
-    },
+    value: { provider: "hardcover", challenge, scopes: [...seen], pickupKey: key },
   };
 }
 
-/** Why a return URL was refused. */
-export type ReturnUrlRefusal = "too_long" | "url" | "not_canonical" | "scheme" | "path";
-
-/** A validated return URL. */
-export interface ReturnUrl {
-  /** The URL, exactly as given (it is canonical). */
-  readonly href: string;
-  /** Its host (with port), for the confirm page. */
-  readonly host: string;
-}
+/** Why a pickup request was refused. */
+export type PickupRefusal = "too_long" | "json" | "shape" | "code";
 
 /**
- * The path a return URL must end in: the library's sign-in route
- * (`/api/portal/sign-in/<32 hex token>`), optionally under a path prefix
- * (a library served below a reverse proxy's sub-path), then optionally more
- * of the guest's own sign-in path.
- */
-const SIGN_IN_PATH =
-  /^(?:\/[A-Za-z0-9._~-]+)*\/api\/portal\/sign-in\/[0-9a-f]{32}(?:\/[A-Za-z0-9._~-]*)*$/;
-
-/**
- * A host name or IPv4 address as the URL parser prints it: dot-separated
- * labels of lowercase letters, digits and hyphens. The URL Standard also
- * lets through characters DNS never resolves (`,`, `_`, `*` and others);
- * those are refused.
- */
-const HOST_NAME = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
-
-/** IPv4 dotted quad. */
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-
-/** Host name suffixes that only resolve inside a private network. */
-const PRIVATE_SUFFIXES = [".local", ".internal", ".lan", ".home.arpa", ".localhost"];
-
-/**
- * Whether a URL host (as `URL.hostname` spells it) names a machine only a
- * nearby browser can reach: loopback, a private or link-local address, or
- * a private-network name. Plain http is allowed only to such hosts.
+ * Parses a library's pickup request: a JSON object whose one key, `code`,
+ * is the finish code the person typed into the library, as
+ * {@link FINISH_CODE_LENGTH} letters of {@link FINISH_CODE_ALPHABET}. The
+ * library drops the hyphen and upper-cases what was typed.
  *
- * @param hostname - The hostname, IPv6 in brackets.
- * @returns True for a private host.
+ * @param body - The request body.
+ * @returns The finish code, or why the request was refused.
  */
-export function isPrivateHost(hostname: string): boolean {
-  if (hostname === "localhost" || PRIVATE_SUFFIXES.some((s) => hostname.endsWith(s))) return true;
-  const v4 = IPV4.exec(hostname);
-  if (v4 !== null) {
-    const a = Number(v4[1]);
-    const b = Number(v4[2]);
-    return (
-      a === 127 ||
-      a === 10 ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 169 && b === 254) ||
-      (a === 100 && b >= 64 && b <= 127)
-    );
-  }
-  if (hostname.startsWith("[") && hostname.endsWith("]")) {
-    const v6 = hostname.slice(1, -1);
-    return v6 === "::1" || /^f[cd][0-9a-f]{0,2}:/.test(v6) || /^fe[89ab][0-9a-f]?:/.test(v6);
-  }
-  return false;
-}
-
-/**
- * Parses the URL a library asks the browser to be sent back to.
- *
- * It must be canonical (equal to its own WHATWG serialization), carry no
- * user, password, query or fragment, name a DNS host or an IP address, use
- * https (or http to a private host,
- * {@link isPrivateHost}), and point at the library's sign-in route.
- *
- * @param text - The URL as the library sent it.
- * @returns The URL, or why it was refused.
- */
-export function parseReturnUrl(text: string): Parsed<ReturnUrl, ReturnUrlRefusal> {
-  if (text.length > MAX_RETURN_URL) return { ok: false, reason: "too_long" };
-  let url: URL;
+export function parsePickupRequest(body: string): Parsed<string, PickupRefusal> {
+  if (body.length > MAX_PICKUP_REQUEST) return { ok: false, reason: "too_long" };
+  let value: unknown;
   try {
-    url = new URL(text);
+    value = JSON.parse(body);
   } catch {
-    return { ok: false, reason: "url" };
+    return { ok: false, reason: "json" };
   }
-  if (url.href !== text) return { ok: false, reason: "not_canonical" };
-  // An empty query or fragment ("…/callback?") leaves `search` and `hash`
-  // empty but stays in `href`, so look for the characters themselves.
-  if (url.username !== "" || url.password !== "" || text.includes("?") || text.includes("#"))
-    return { ok: false, reason: "url" };
-  if (!(url.protocol === "https:" || (url.protocol === "http:" && isPrivateHost(url.hostname))))
-    return { ok: false, reason: "scheme" };
-  if (!HOST_NAME.test(url.hostname) && !url.hostname.startsWith("["))
-    return { ok: false, reason: "url" };
-  if (!SIGN_IN_PATH.test(url.pathname)) return { ok: false, reason: "path" };
-  return { ok: true, value: { href: url.href, host: url.host } };
+  if (!isObject(value) || !hasExactKeys(value, ["code"])) return { ok: false, reason: "shape" };
+  const code = value["code"];
+  if (
+    typeof code !== "string" ||
+    code.length !== FINISH_CODE_LENGTH ||
+    [...code].some((letter) => !FINISH_CODE_ALPHABET.includes(letter))
+  )
+    return { ok: false, reason: "code" };
+  return { ok: true, value: code };
 }
 
 /** What Hardcover sent back to the relay's redirect URI. */

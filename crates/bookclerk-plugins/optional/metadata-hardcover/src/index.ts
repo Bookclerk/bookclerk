@@ -62,7 +62,10 @@ import { VERSION } from "./version.ts";
 const LINK: LinkOptions = {
   fetch: (url, init) => fetch(url, init),
   version: VERSION,
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  timer: (ms, fire) => {
+    const id = setTimeout(fire, ms);
+    return () => clearTimeout(id);
+  },
   now: () => Date.now(),
 };
 
@@ -230,21 +233,21 @@ export class Storefront extends StorefrontEntrypoint<Env> {
    * Registers a sign-in with the relay.
    *
    * @param params - The host's sign-in offer.
-   * @returns The session and the relay's confirm page.
+   * @returns The session and the plugin's own page, under the host's path.
    */
   override loginStart(params: LoginParams): Promise<LoginStartResult> {
-    return guarded(() => start(LINK, { path: params.signIn.path, origin: params.signIn.origin }));
+    return guarded(() => start(LINK, params.signIn.path));
   }
 
   /**
-   * Answers the browser the relay sends back with the code.
+   * Serves the page that leads to Hardcover and takes the finish code.
    *
    * @param params - One browser request under the sign-in path.
-   * @returns A "you can close this tab" page, or 404.
+   * @returns The page, or 404 for an unknown sign-in.
    */
-  override loginRequest(params: SignInRequest): Promise<SignInResponse> {
-    const answer = request(params.sessionId, params.target);
-    return Promise.resolve({
+  override async loginRequest(params: SignInRequest): Promise<SignInResponse> {
+    const answer = await request(LINK, params.sessionId, params);
+    return {
       status: answer.status,
       headers: [
         { name: "content-type", value: "text/html; charset=utf-8" },
@@ -252,7 +255,7 @@ export class Storefront extends StorefrontEntrypoint<Env> {
       ],
       body: answer.body,
       finished: answer.finished,
-    });
+    };
   }
 
   /**

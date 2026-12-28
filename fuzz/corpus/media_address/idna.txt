@@ -1,0 +1,2 @@
+m:*.bücher.example
+https://img.Bücher.example/a

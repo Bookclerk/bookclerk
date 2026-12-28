@@ -4259,10 +4259,11 @@ class Patrons(Protocol):
 
 class Library(Protocol):
     """`LIBRARY` binding: looks up the books the library knows, how far their
-    downloads are, who has them and what their stored audio sounds like, and asks
-    for a download. Each part belongs to one consent scope (`library.books`,
-    `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
-    scope the operator did not approve answers `forbidden`.
+    downloads are, who has them, what their stored audio sounds like and what the
+    stores say about them, and asks for a download. Each part belongs to one
+    consent scope (`library.books`, `library.downloads`, `library.holdings`,
+    `library.fingerprints`, `library.listings`); a call whose scope the operator
+    did not approve answers `forbidden`.
     """
 
     async def search(self, params: BookSearch) -> BookPageReply:
@@ -4355,6 +4356,18 @@ class Library(Protocol):
 
         Returns:
             ``FingerprintBytesReply``
+        """
+        ...
+
+    async def listings(self, params: ListingQuery) -> ListingPageReply:
+        """What the stores say about the editions the library's store accounts hold,
+        store by store. Needs `library.listings:read`.
+
+        Args:
+            params: The page.
+
+        Returns:
+            ``ListingPageReply``
         """
         ...
 
@@ -8241,9 +8254,14 @@ class NotifySent(TypedDict):
     Attributes:
         providerId: The service's id for the delivered message, when it gives one.
             Omitted when absent (wire zero value).
+        place: Where the message landed, as `service:kind:id` (`discord:channel:1234`),
+            when the service says. The library keeps it so another plugin that posts
+            there can tell what is already there. Never a secret, and never the address
+            the message was sent through. Omitted when absent (wire zero value).
     """
 
     providerId: NotRequired[str]
+    place: NotRequired[str]
 
 
 class NotifySendReplyOk(TypedDict):
@@ -12342,6 +12360,116 @@ FingerprintBytesReply = Union[
 """
 
 
+class ListingQuery(TypedDict):
+    """Params of `Library.listings`.
+
+    Attributes:
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most listings to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class EditionListing(TypedDict):
+    """What one store says about an edition of a book. It says neither who holds
+    the edition nor when they got it.
+
+    Attributes:
+        workId: The book; absent only while the edition moves between works. Omitted
+            when absent (wire zero value).
+        editionId: The edition. An edition several stores sell has a listing of each,
+            and one of each marketplace of a store.
+        identifiers: The edition's identifiers this store gives. One the library may
+            have from another store or a lookup is left out.
+        sourcePackage: The published package the store's plugin comes from:
+            `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+            `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from a
+            folder or from another registry, whose name says something about this
+            library. Omitted when absent (wire zero value).
+        mediaKind: Audio, ebook or print.
+        title: Title as the store lists it.
+        subtitle: Subtitle as the store lists it. Omitted when absent (wire zero value).
+        authors: Authors as the store credits them, in its order.
+        narrators: Narrators as the store credits them, in its order.
+        series: The series the store lists it in.
+        publisher: Publisher or imprint. Omitted when absent (wire zero value).
+        publishedAt: When it was published, as the store writes it. Omitted when absent
+            (wire zero value).
+        lengthMinutes: Length in minutes. Omitted when absent (wire zero value).
+        language: Language code as the store gives it. Omitted when absent (wire zero
+            value).
+        abridgement: Whether the store marks it abridged.
+    """
+
+    workId: NotRequired[str]
+    editionId: str
+    identifiers: list[Identifier]
+    sourcePackage: NotRequired[str]
+    mediaKind: MediaKind
+    title: str
+    subtitle: NotRequired[str]
+    authors: list[str]
+    narrators: list[str]
+    series: list[SeriesEntry]
+    publisher: NotRequired[str]
+    publishedAt: NotRequired[str]
+    lengthMinutes: NotRequired[int]
+    language: NotRequired[str]
+    abridgement: Abridgement
+
+
+class ListingPage(TypedDict):
+    """Success payload of `Library.listings`.
+
+    Attributes:
+        listings: The listings, in an order that says nothing about them.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    listings: list[EditionListing]
+    cursor: NotRequired[str]
+
+
+class ListingPageReplyOk(TypedDict):
+    """``ListingPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: ListingPage
+
+
+class ListingPageReplyErr(TypedDict):
+    """``ListingPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ListingPageReply = Union[
+    ListingPageReplyOk,
+    ListingPageReplyErr,
+]
+"""Result union of `Library.listings`."""
+
+
 class StoreSearch(TypedDict):
     """Params of `Discover.search`.
 
@@ -15260,6 +15388,12 @@ __all__ = [
     "FingerprintBytesReplyOk",
     "FingerprintBytesReplyErr",
     "FingerprintBytesReply",
+    "ListingQuery",
+    "EditionListing",
+    "ListingPage",
+    "ListingPageReplyOk",
+    "ListingPageReplyErr",
+    "ListingPageReply",
     "StoreSearch",
     "StoreListing",
     "StoreBook",

@@ -52,7 +52,10 @@ up and paste it in.
 6. **On by default with the plugin.** Installing the `catalog` plugin is
    optional, and its consent screen names the fingerprints. The
    `contribute` setting turns sending off and leaves lookups as they are.
-   One setting covers every later kind of contribution.
+   One setting covers every later kind of contribution. The first is
+   [what stores say about editions](global-catalog.md#edition-claims), read
+   through a binding of its own (`library.listings:read`), which an
+   Administrator approves apart. Each works without the other.
 7. **The contributor key never reads.** Lookups sign in with a throwaway
    key each time. The key's proof of work (about a minute, once) is done
    only after the catalog answers that it does not know the key, so a

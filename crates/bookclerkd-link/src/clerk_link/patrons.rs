@@ -364,7 +364,7 @@ async fn branch_name(state: &AppState) -> String {
         )),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session has no patron (`user_required`).", body = crate::http_error::ErrorDetail, example = json!({"error": "user_required", "detail": "linked libraries belong to a patron: sign in with your account"})),
-        (status = 409, description = "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate (`origin_mismatch`, `fingerprint_unconfirmed`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_linkable", "detail": "this branch is not joined to that library"})),
+        (status = 409, description = "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate or key (`origin_mismatch`, `fingerprint_unconfirmed`, `library_key_changed`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_linkable", "detail": "this branch is not joined to that library"})),
         (status = 413, description = "The body is over 4 KiB (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "the body is at most 4096 bytes"})),
         (status = 415, description = "The body is not sent as JSON (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "send the body with Content-Type: application/json"})),
         (status = 502, description = "The library could not be reached (`unreachable`), or answered with an error (`library_error`).", body = crate::http_error::ErrorDetail, example = json!({"error": "unreachable", "detail": "owner unreachable: Connection refused (os error 111)"})),
@@ -426,6 +426,7 @@ pub async fn post_linked_library_start(
         &library,
         &branch.parent_library_id,
         branch.spki_pin.as_deref(),
+        branch.library_key.as_ref(),
         Replacing::PatronLink,
     ) {
         return refused;
