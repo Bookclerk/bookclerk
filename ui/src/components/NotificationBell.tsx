@@ -3,6 +3,7 @@ import { Bell, BellOff, BellRing, CheckCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDeviceAlerts } from "@/components/useDeviceAlerts";
 import { fetchInbox, markInboxRead, type AppView } from "@/lib/api";
+import { useLoad } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
 import { AlertTracker, safeLinkPath, showAlert, type InboxEntryView } from "@/lib/notifications";
 import { viewFromPath } from "@/lib/routes";
@@ -91,6 +92,7 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
     }
   }, [sink, follow]);
 
+  useLoad(refresh);
   useLiveRefresh(["notifications"], refresh, { pollMs: POLL_MS });
 
   useEffect(() => {

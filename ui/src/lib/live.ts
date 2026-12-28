@@ -488,6 +488,10 @@ export function watchLive(
  * change between renders without reconnecting. A slow server is asked less
  * often ({@link paced}).
  *
+ * It does not make the panel's first read: a socket that opens skips the
+ * topics that did not change since the page asked who is signed in, so the
+ * panel reads for itself when it mounts (`useLoad`).
+ *
  * @param topics - Topics that should trigger a refresh.
  * @param refresh - Re-reads the panel's routes.
  * @param options - Poll intervals, and `enabled` (default true).
