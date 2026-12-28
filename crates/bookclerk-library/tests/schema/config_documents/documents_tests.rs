@@ -1,6 +1,7 @@
 use sea_orm::EntityTrait;
 
 use super::*;
+use crate::secrets::EncryptedSecretRecord;
 use crate::test_support::{sqlite, uncapped, Profile};
 
 /// A JSON document of about `bytes` bytes, multibyte so a piece's byte
@@ -460,4 +461,194 @@ async fn a_document_missing_a_piece_is_read_again_then_refused() {
     .unwrap();
     let err = load_document(&store, &key).await.unwrap_err();
     assert!(matches!(err, LibraryError::Unavailable(_)), "{err:?}");
+}
+
+/// A row that stands for one instance secret sealed as `ciphertext`.
+fn sealed_row(name: &str, ciphertext: &[u8]) -> EncryptedSecretRecord {
+    EncryptedSecretRecord {
+        id: None,
+        kind: "plugin_instance".into(),
+        provider: Some("path:test".into()),
+        account_type: "plugin_instance".into(),
+        account_id: Some("instance-1".into()),
+        name: name.into(),
+        format: "sealed-v2".into(),
+        ciphertext: ciphertext.to_vec(),
+        kdf_algorithm: None,
+        kdf_salt: None,
+        kdf_m_cost: None,
+        kdf_t_cost: None,
+        kdf_p_cost: None,
+        cipher_algorithm: Some("xchacha20poly1305".into()),
+        cipher_nonce: Some(vec![7; 24]),
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// The stored ciphertext of the row [`sealed_row`] names.
+async fn stored_ciphertext(store: &LibraryStore, name: &str) -> Option<Vec<u8>> {
+    uncapped(crate::secrets::get_secret(
+        store.db(),
+        "plugin_instance",
+        Some("path:test"),
+        "plugin_instance",
+        Some("instance-1"),
+        name,
+    ))
+    .await
+    .unwrap()
+    .map(|record| record.ciphertext)
+}
+
+#[tokio::test]
+async fn secrets_are_written_exactly_when_their_document_is_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = format!("{profile:?}");
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let key = DocumentKey::plugin_instance("instance-1");
+        import_if_absent(store, &operator(), &key, 1, "{}", "op-import")
+            .await
+            .unwrap();
+        let actor = operator();
+        let write = |revision, operation_id, secrets| {
+            apply_document_replacement(
+                store,
+                &actor,
+                DocumentReplacement {
+                    key: &key,
+                    schema_version: 1,
+                    expected_revision: revision,
+                    document_json: "{}",
+                    secrets,
+                    operation_id,
+                },
+            )
+        };
+
+        let first = [sealed_row("a", b"a1"), sealed_row("b", b"b1")];
+        let outcome = write(1, "op-first", &first).await.unwrap();
+        assert!(matches!(outcome, ReplaceOutcome::Applied(_)), "{name}");
+        assert_eq!(stored_ciphertext(store, "a").await.unwrap(), b"a1");
+        assert_eq!(stored_ciphertext(store, "b").await.unwrap(), b"b1");
+
+        // Replaced in place, while a secret the write leaves out stays.
+        let second = [sealed_row("a", b"a2")];
+        let outcome = write(2, "op-second", &second).await.unwrap();
+        assert!(matches!(outcome, ReplaceOutcome::Applied(_)), "{name}");
+        assert_eq!(stored_ciphertext(store, "a").await.unwrap(), b"a2");
+        assert_eq!(stored_ciphertext(store, "b").await.unwrap(), b"b1");
+
+        // A stale revision and a retry of an earlier write change nothing.
+        let late = [sealed_row("a", b"late"), sealed_row("c", b"late")];
+        let outcome = write(2, "op-stale", &late).await.unwrap();
+        assert_eq!(
+            outcome,
+            ReplaceOutcome::Conflict {
+                current_revision: 3
+            },
+            "{name}"
+        );
+        let outcome = write(1, "op-first", &first).await.unwrap();
+        assert_eq!(outcome, ReplaceOutcome::Replayed { revision: 2 }, "{name}");
+        // The same operation id cannot be used for other secrets.
+        let err = write(1, "op-first", &late).await.unwrap_err();
+        assert!(matches!(err, LibraryError::Conflict(_)), "{name}: {err:?}");
+
+        // Neither the document nor a secret goes in when the batch fails.
+        kit.aim_faults_at(Some("INSERT OR IGNORE INTO bookclerk_slots"));
+        kit.lock_next_requests(1);
+        let err = write(3, "op-failed", &late).await.unwrap_err();
+        kit.aim_faults_at(None);
+        assert!(
+            matches!(err, LibraryError::Unavailable(_)),
+            "{name}: {err:?}"
+        );
+        let loaded = load_document(store, &key).await.unwrap().unwrap();
+        assert_eq!(loaded.revision, 3, "{name}");
+        assert_eq!(stored_ciphertext(store, "a").await.unwrap(), b"a2");
+        assert!(stored_ciphertext(store, "c").await.is_none(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_loses_at_the_swap_leaves_the_secrets() {
+    for profile in Profile::ALL {
+        let name = format!("{profile:?}");
+        let store = sqlite::memory(profile).await.into_store();
+        let key = DocumentKey::plugin_instance("instance-1");
+        import_if_absent(&store, &operator(), &key, 1, "{}", "op-import")
+            .await
+            .unwrap();
+        let actor = operator();
+        let write = |operation_id, secrets| {
+            apply_document_replacement(
+                &store,
+                &actor,
+                DocumentReplacement {
+                    key: &key,
+                    schema_version: 1,
+                    expected_revision: 1,
+                    document_json: "{}",
+                    secrets,
+                    operation_id,
+                },
+            )
+        };
+        // Both read revision 1; only the first to commit may write a secret.
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        arm_staged_pause(EmptyReceiptPause {
+            operation_id: "op-secret-lost".into(),
+            arrived: arrived_tx,
+            release: release_rx,
+        })
+        .await;
+        let (lost, won) = ([sealed_row("a", b"lost")], [sealed_row("a", b"won")]);
+        let (loser, ()) = tokio::join!(write("op-secret-lost", &lost), async {
+            arrived_rx.await.expect("the losing write reads revision 1");
+            let outcome = write("op-secret-won", &won).await.unwrap();
+            assert!(matches!(outcome, ReplaceOutcome::Applied(_)), "{name}");
+            release_tx.send(()).expect("release the losing write");
+        });
+        assert_eq!(
+            loser.unwrap(),
+            ReplaceOutcome::Conflict {
+                current_revision: 2
+            },
+            "{name}"
+        );
+        assert_eq!(stored_ciphertext(&store, "a").await.unwrap(), b"won");
+    }
+}
+
+#[tokio::test]
+async fn secrets_too_large_for_one_request_are_refused_before_anything_is_saved() {
+    let store = sqlite::memory(Profile::Minimum).await.into_store();
+    let key = DocumentKey::plugin_instance("instance-1");
+    import_if_absent(&store, &operator(), &key, 1, "{}", "op-import")
+        .await
+        .unwrap();
+    let secrets: Vec<_> = (0..16)
+        .map(|n| sealed_row(&format!("s{n}"), &[1; 17 * 1024]))
+        .collect();
+    let err = apply_document_replacement(
+        &store,
+        &operator(),
+        DocumentReplacement {
+            key: &key,
+            schema_version: 1,
+            expected_revision: 1,
+            document_json: "{}",
+            secrets: &secrets,
+            operation_id: "op-large",
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, LibraryError::Invalid(_)), "{err:?}");
+    let loaded = load_document(&store, &key).await.unwrap().unwrap();
+    assert_eq!(loaded.revision, 1);
+    assert!(stored_ciphertext(&store, "s0").await.is_none());
 }

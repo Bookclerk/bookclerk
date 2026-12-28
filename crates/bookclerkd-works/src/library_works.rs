@@ -379,11 +379,13 @@ impl From<HoldingAccess> for HoldingAccessJson {
 pub struct WorksQuery {
     /// Search text. It finds works by their titles, authors, narrators,
     /// series and store ids, forgiving case, accents, punctuation and small
-    /// typing mistakes, and, when `GET /api/library/works/meaning` says so,
-    /// by what they are about. `author:`, `narrator:`, `series:`, `title:`,
-    /// `asin:` and `isbn:` look in one place, quotes keep words together,
-    /// `-word` leaves out and `OR` takes either side; no text is refused.
-    /// Works then come best match of the text first and `sort` is not used.
+    /// typing mistakes, by the words of their descriptions, and, when
+    /// `GET /api/library/works/meaning` says so, by their meaning.
+    /// `author:`, `narrator:`, `series:`, `title:`, `asin:` and `isbn:` look
+    /// in one place, quotes keep words together, `-word` leaves out and `OR`
+    /// takes either side; in a text of more than 32 words, such as a pasted
+    /// description, these are only words. No text is refused. Works then
+    /// come best match of the text first and `sort` is not used.
     pub(crate) q: Option<String>,
     /// Order of the page (default `title`).
     #[param(inline)]
@@ -1351,7 +1353,9 @@ enum Order {
     Blend,
 }
 
-/// Every work `q` finds by its words and its meaning, best first.
+/// Every work `q` finds, best first, and what put them in that order: its
+/// words and its meaning, or its words alone when it asks for names only or
+/// its meaning cannot be read now.
 ///
 /// # Arguments
 ///
@@ -1359,41 +1363,52 @@ enum Order {
 /// * `library` - The library searched.
 /// * `q` - The query as typed.
 /// * `dir` - Directory of the works index.
-/// * `later_page` - Whether an earlier page was ordered this way, so the
-///   answer is worth waiting for.
+/// * `went_by` - What earlier pages were ordered by; `None` for a first
+///   page.
 ///
 /// # Returns
 ///
-/// `None` when the query asks for names only or its meaning cannot be read
-/// now: the words order the page then.
+/// `None` when earlier pages went by the meaning and it cannot be read now.
 ///
 /// # Errors
 ///
 /// Returns the index's error.
-async fn blended_ids(
+async fn found_ids(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
     q: &str,
     dir: std::path::PathBuf,
-    later_page: bool,
-) -> bookclerk_search::Result<Option<Vec<String>>> {
+    went_by: Option<Order>,
+) -> bookclerk_search::Result<Option<(Vec<String>, Order)>> {
     use crate::library_meaning::{about, ready_model, BRIEFLY, PATIENTLY};
     let text = SearchText::parse(q);
-    let Some(meaning) = text.meaning.clone() else {
-        return Ok(None);
-    };
-    let Some(model) = ready_model(state, library).await else {
-        return Ok(None);
+    let asked = match &text.meaning {
+        Some(meaning) if went_by != Some(Order::Words) => ready_model(state, library)
+            .await
+            .map(|model| (model, meaning.clone())),
+        _ => None,
     };
     let words = WorkSearchIndex::cached_ranking(dir, text).await?;
-    let patience = if words.every_word && !later_page {
-        BRIEFLY
-    } else {
-        PATIENTLY
+    let meant = match asked {
+        Some((model, meaning)) => {
+            let patience = if words.every_word && went_by.is_none() {
+                BRIEFLY
+            } else {
+                PATIENTLY
+            };
+            about(state, library, model, &meaning, patience).await
+        }
+        None => None,
     };
-    Ok(about(state, library, model, &meaning, patience)
-        .await
-        .map(|found| bookclerk_search::blend(&words, &found)))
+    let (found, order) = match meant {
+        Some(meant) => (bookclerk_search::blend(&words, &meant), Order::Blend),
+        None if went_by == Some(Order::Blend) => return Ok(None),
+        None => (bookclerk_search::blend(&words, &[]), Order::Words),
+    };
+    Ok(Some((
+        found.into_iter().map(|work| work.work_id).collect(),
+        order,
+    )))
 }
 
 /// One page of `q`'s matches that pass `filters`, best first.
@@ -1546,38 +1561,16 @@ async fn search_from(
             )
         }
     };
-    /// A fixed generation of candidates, read in batches only as filters require.
-    enum Candidates {
-        /// Stored document addresses from this generation of the keyword index.
-        Words(bookclerk_search::WorkMatchWindow),
-        /// The works in blended order.
-        Blend(Vec<String>),
-    }
     let dir = state.config.read().await.paths().search_index_dir.clone();
-    let blended = match went_by {
-        Some(Order::Words) => None,
-        Some(Order::Blend) | None => blended_ids(state, library, q, dir.clone(), went_by.is_some())
-            .await
-            .map_err(search_error)?,
+    let Some((candidates, order)) = found_ids(state, library, q, dir, went_by)
+        .await
+        .map_err(search_error)?
+    else {
+        return Err(crate::library_meaning::unavailable(
+            "the embedding model did not answer; try again shortly",
+        ));
     };
-    let (candidates, total, order) = match blended {
-        Some(ids) => {
-            let total = ids.len();
-            (Candidates::Blend(ids), total, Order::Blend)
-        }
-        None if went_by == Some(Order::Blend) => {
-            return Err(crate::library_meaning::unavailable(
-                "the embedding model did not answer; try again shortly",
-            ));
-        }
-        None => {
-            let window = WorkSearchIndex::cached_window(dir, q.into(), start, SEARCH_SCAN_BUDGET)
-                .await
-                .map_err(search_error)?;
-            let total = window.total;
-            (Candidates::Words(window), total, Order::Words)
-        }
-    };
+    let total = candidates.len();
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
     let budget = SEARCH_SCAN_BUDGET.min(total.saturating_sub(start));
     let mut consumed = 0;
@@ -1585,20 +1578,10 @@ async fn search_from(
     let mut rows = Vec::new();
     while rows.len() < limit && consumed < budget {
         let take = size.min(budget - consumed);
-        let ids = match &candidates {
-            Candidates::Words(window) => window.ids(consumed, take).await.map_err(search_error)?,
-            Candidates::Blend(ids) => ids
-                .iter()
-                .skip(start + consumed)
-                .take(take)
-                .cloned()
-                .collect(),
-        };
-        if ids.is_empty() {
-            break;
-        }
+        let from = start.saturating_add(consumed);
+        let ids = &candidates[from..from + take];
         let (found, used) = fill_search_page(
-            &ids,
+            ids,
             limit - rows.len(),
             ids.len(),
             |row: &LibraryWorkRow| row.work_id.as_str(),

@@ -1204,6 +1204,47 @@ async fn sealed_secret_reaches_spawn_and_a_dangling_ref_does_not() {
     }
     assert_eq!(secret_value(&probe.spawns.lock().unwrap()[0]), secret);
 
+    // A replaced secret goes in with the revision that restarts the plugin,
+    // so a pass that runs right after the write starts it on the new value.
+    let replaced = "replaced-token-value";
+    let current = load_instance_config(&world.store, &world.instance_id)
+        .await
+        .unwrap();
+    bookclerk_control_plane::replace_instance_config_and_secrets(
+        &world.store,
+        &ConfigActor::Operator {
+            id: "operator".into(),
+        },
+        &world.key,
+        bookclerk_control_plane::InstanceConfigWrite {
+            instance_id: &world.instance_id,
+            schema: &fixture_schema(),
+            expected_revision: current.revision,
+            body: &body,
+            operation_id: "replace-secret",
+        },
+        &[bookclerk_control_plane::InstanceSecretValue {
+            name: "device_token",
+            plaintext: replaced,
+        }],
+    )
+    .await
+    .unwrap();
+    reconcile_local_deployments(
+        &world.store,
+        &world.config,
+        &world.node_id,
+        &packages(&world),
+        &probe,
+    )
+    .await
+    .unwrap();
+    {
+        let spawns = probe.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 2, "a replaced secret restarts the plugin");
+        assert_eq!(secret_value(&spawns[1]), replaced);
+    }
+
     let dangling = open_world(true).await;
     let mut body = mode_body("device");
     body.secret_refs.push(InstanceSecretRefV1 {

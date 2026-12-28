@@ -53,6 +53,8 @@ impl WindowSession {
         if raw.is_empty() {
             return None;
         }
+        // For the life of the process, as the window's jar may hold it. There
+        // is one per sign-in.
         bookclerk_config::register_secret(raw);
         Some(Self(Zeroizing::new(raw.to_owned())))
     }

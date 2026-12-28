@@ -12,6 +12,10 @@ use crate::format_out::{emit, err_line, line, OutputFormat};
 /// `bookclerk import` subcommands: native `.tar.gz` restore or classic Libation Files.
 pub enum ImportCommand {
     /// Restore a native Bookclerk `.tar.gz` backup into the files directory.
+    ///
+    /// Stop `bookclerkd` first. An archive that holds anything `export
+    /// native` doesn't write, such as a key file or a link, is refused
+    /// before a file changes.
     Native {
         /// Archive path.
         #[arg(long = "from", value_name = "ARCHIVE")]

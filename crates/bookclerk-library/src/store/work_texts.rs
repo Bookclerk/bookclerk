@@ -29,8 +29,9 @@
 use std::collections::BTreeMap;
 
 use bookclerk_plugin_abi::TypedDbStatement;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
+use super::chapters::edition_field_event;
 use super::library_model::find_chunked_paged;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
@@ -133,6 +134,19 @@ pub const PUBLISH_SQL: &str = "UPDATE works SET description = ?, subjects = ?, c
 /// Room in the publication batch for the statement that drops unnamed
 /// versions: its SQL and its binds.
 const DROP_ROOM: usize = 512;
+
+/// Room in the publication batch for the event a new description
+/// publishes: its SQL and its binds.
+const EVENT_ROOM: usize = 2_048;
+
+/// The `fields` entry of the event a new description publishes.
+const DESCRIPTION_FIELD: &str = "description";
+
+/// Whether writing `texts` over `row` can change the description. A stored
+/// description in pieces is not at hand here and counts as another one.
+fn describes_anew(row: &works::Model, texts: &WorkTexts) -> bool {
+    row.text_version.is_some() || row.description != texts.description
+}
 
 /// Bytes `value` takes in a cell, unescaped.
 fn width(value: Option<&str>) -> usize {
@@ -316,7 +330,40 @@ impl LibraryStore {
         )))
     }
 
+    /// An edition of `work_id`, or of an episode of it, that someone holds:
+    /// what an event about the work's own texts names. `None` for a work
+    /// the library only knows of, whose texts no index or plugin follows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn held_edition_of_work(&self, work_id: &str) -> Result<Option<String>> {
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT e.id AS edition_id FROM works w \
+             JOIN expressions x ON x.work_id = w.id \
+             JOIN editions e ON e.expression_id = x.id \
+             JOIN store_listings l ON l.edition_id = e.id \
+             JOIN holdings h ON h.listing_id = l.id \
+             WHERE w.id = ? OR w.parent_work_id = ? \
+             ORDER BY e.id LIMIT 1",
+            [Value::from(work_id), Value::from(work_id)],
+        )
+        .await
+        .map_err(LibraryError::from_db_err)?;
+        rows.first()
+            .map(|row| {
+                row.try_get("", "edition_id")
+                    .map_err(LibraryError::from_db_err)
+            })
+            .transpose()
+    }
+
     /// Writes `texts` over `row`, as stored when read, if it is unchanged.
+    ///
+    /// A new description of a held work is announced in the same batch with
+    /// an `edition_updated` event, so the search index of every node reads
+    /// it.
     ///
     /// # Returns
     ///
@@ -328,6 +375,11 @@ impl LibraryStore {
     /// Returns the database error.
     #[doc(hidden)]
     pub async fn swap_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Result<bool> {
+        let announced = if describes_anew(row, texts) {
+            self.held_edition_of_work(&row.id).await?
+        } else {
+            None
+        };
         let placed = self.place_work_texts(row, texts);
         let mut batches = WriteBatches::new(self.db_capabilities(), "work text piece")
             .folding_repeats(self.db_capabilities());
@@ -398,6 +450,16 @@ impl LibraryStore {
                     vec![batch::text(&row.id), batch::text(&stamp)],
                     1,
                 ),
+            ));
+        }
+        if let Some(edition_id) = &announced {
+            statements.push(edition_field_event(
+                edition_id,
+                DESCRIPTION_FIELD,
+                DESCRIPTION_FIELD,
+                &stamp,
+                "EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
+                &[batch::text(&row.id), batch::text(&stamp)],
             ));
         }
         match self
@@ -476,12 +538,17 @@ impl LibraryStore {
         } else {
             0
         };
+        let event_room = if describes_anew(row, texts) {
+            EVENT_ROOM
+        } else {
+            0
+        };
         let mut budget = [
             cap(caps.max_result_bytes, 0),
             cap(caps.max_payload_bytes, PUBLISH_SQL.len()),
             cap(
                 caps.max_request_bytes,
-                PUBLISH_SQL.len() + DROP_ROOM + cover_bump_room,
+                PUBLISH_SQL.len() + DROP_ROOM + cover_bump_room + event_room,
             ),
         ]
         .into_iter()
