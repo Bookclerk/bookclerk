@@ -27,7 +27,9 @@ use crate::auth::{
     issue_portal_session, require_portal_identity, require_recent_portal_reauth, too_many_requests,
     CallerRefusal, ClientIp, OperatorAuthState,
 };
-use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
+use bookclerkd_core::account_throttle::{
+    release_code_step, AccountAttempt, AccountRefusal, SignInAccount, SignInStep,
+};
 
 /// Pending enroll secret name (replaced on confirm).
 #[doc(hidden)]
@@ -633,11 +635,12 @@ async fn login_verify_counted(
     let res = match issue_portal_session(state, library, &user, headers, "totp_login").await {
         Ok(res) => res,
         Err(status) => {
-            auth.release_code_step(uid, time_step).await;
+            release_code_step(library, uid, time_step).await;
             return Err(status);
         }
     };
-    auth.remember_sign_in_client(account, client_key).await;
+    auth.remember_sign_in_client(library, account, client_key)
+        .await;
     Ok((res, true))
 }
 
@@ -646,7 +649,7 @@ async fn login_verify_counted(
 pub(crate) enum CodeCheck {
     /// The code was right and is now used up; the account's count for the
     /// step was cleared. Carries the code's time step, to release it
-    /// ([`OperatorAuthState::release_code_step`]) if what it was for fails.
+    /// ([`release_code_step`]) if what it was for fails.
     Right(u64),
     /// The code was wrong or already used, or the user has no authenticator;
     /// the miss was counted.
@@ -669,8 +672,8 @@ pub(crate) enum CodeCheck {
 ///
 /// # Errors
 ///
-/// Returns 500 when the secret cannot be read or decoded; that does not
-/// count as a miss.
+/// Returns 500 when the attempt cannot be counted, or the secret cannot be
+/// read or decoded; that does not count as a miss.
 pub(crate) async fn check_code_counted(
     auth: &OperatorAuthState,
     library: &LibraryStore,
@@ -680,9 +683,13 @@ pub(crate) async fn check_code_counted(
     client: &str,
 ) -> Result<CodeCheck, StatusCode> {
     let account = SignInAccount::User(user.id);
-    let attempt = match auth.begin_account_attempt(account, step, client).await {
+    let attempt = match auth
+        .begin_account_attempt(library, account, step, client)
+        .await
+    {
         Ok(attempt) => attempt,
-        Err(retry_after) => return Ok(CodeCheck::Locked(retry_after)),
+        Err(AccountRefusal::Locked(retry_after)) => return Ok(CodeCheck::Locked(retry_after)),
+        Err(AccountRefusal::Unavailable) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
     let time_step = check_admitted_code(auth, library, user, code, step, &attempt).await?;
     Ok(time_step.map_or(CodeCheck::Wrong, CodeCheck::Right))
@@ -707,8 +714,9 @@ pub(crate) async fn check_code_counted(
 ///
 /// # Errors
 ///
-/// Returns 500 when the secret cannot be read or decoded; the attempt is
-/// withdrawn then.
+/// Returns 500 when the secret cannot be read or decoded, or the library
+/// cannot tell whether the code was used before; the attempt is withdrawn
+/// then.
 pub(crate) async fn check_admitted_code(
     auth: &OperatorAuthState,
     library: &LibraryStore,
@@ -720,14 +728,23 @@ pub(crate) async fn check_admitted_code(
     let time_step = match verify_user_totp(library, user, code).await {
         Ok(time_step) => time_step,
         Err(status) => {
-            auth.withdraw_account_attempt(attempt).await;
+            auth.withdraw_account_attempt(library, attempt).await;
             return Err(status);
         }
     };
     if let Some(time_step) = time_step {
-        if auth.use_code_step(user.id, time_step).await {
-            auth.account_attempt_succeeded(attempt).await;
-            return Ok(Some(time_step));
+        match library.use_sign_in_code_step(user.id, time_step).await {
+            Ok(true) => {
+                auth.account_attempt_succeeded(library, attempt).await;
+                return Ok(Some(time_step));
+            }
+            // Someone used it before.
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "an authenticator code could not be used up");
+                auth.withdraw_account_attempt(library, attempt).await;
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
         }
     }
     let account = SignInAccount::User(user.id);

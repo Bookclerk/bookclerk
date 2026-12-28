@@ -738,6 +738,36 @@
       "error": null
     },
     {
+      "name": "media hosts with a reason",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = [\"img.example.com\", \"*.cdn.example\"]\nreason = \"Covers.\"\n",
+      "error": null
+    },
+    {
+      "name": "media hosts star",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = [\"*\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: capabilities.media_hosts.hosts entry `*` must be a hostname or `*.` wildcard (`*` is not allowed)"
+    },
+    {
+      "name": "media hosts with port",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = [\"img.example.com:443\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: capabilities.media_hosts.hosts entry `img.example.com:443` must be a hostname or `*.` wildcard (`*` is not allowed)"
+    },
+    {
+      "name": "media hosts empty",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = []\nreason = \"r\"\n",
+      "error": "plugin.toml: capabilities.media_hosts.hosts must list between 1 and 32 hosts"
+    },
+    {
+      "name": "media hosts repeated",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = [\"a.example\", \"a.example\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: capabilities.media_hosts.hosts lists `a.example` more than once"
+    },
+    {
+      "name": "media hosts blank reason",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[capabilities.media_hosts]\nhosts = [\"a.example\"]\nreason = \" \"\n",
+      "error": "plugin.toml: capabilities.media_hosts.reason must be one line of 1 to 300 characters"
+    },
+    {
       "name": "metadata files plugin with dialects",
       "top": "runtime = \"workerd\"\nentrypoints = [\"metadataFiles\"]\n",
       "tables": "[[metadata_files.dialects]]\nid = \"abs_metadata_json\"\nname = \"Audiobookshelf metadata.json\"\nfile_names = [\"metadata.json\"]\nfields = [\"title\", \"credits\"]\ncredit_roles = [\"author\", \"narrator\"]\nwrites = true\n\n[[metadata_files.dialects]]\nid = \"opf\"\nname = \"OPF\"\nfields = [\"title\", \"publishedAt\"]\nsuffixes = [\".opf\"]\n",

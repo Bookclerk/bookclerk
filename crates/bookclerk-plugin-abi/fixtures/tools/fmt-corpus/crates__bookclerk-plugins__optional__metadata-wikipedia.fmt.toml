@@ -74,3 +74,7 @@ hosts = [
     "commons.wikimedia.org",
 ]
 reason = "Wikimedia's API policy asks every client to name itself and a contact in the User-Agent, and limits clients that do not, so the plugin sends its own with the contact email setting."
+
+[capabilities.media_hosts]
+hosts = ["upload.wikimedia.org"]
+reason = "Wikimedia Commons serves its pictures of authors and narrators from this host."

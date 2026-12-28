@@ -8010,6 +8010,7 @@ test_visible_mod! {
     mod scan_state;
     mod series_books;
     mod series_siblings;
+    mod sign_in_throttle;
     mod storage_scan;
     mod store_entities;
     mod stats_request;

@@ -62,6 +62,8 @@ url.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+# A library whose answers a test can lose, for the sign-in throttle.
+bookclerk-db-testkit-store.workspace = true
 bookclerk-library = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 # Moves a queued job's clock in the store sync tests.

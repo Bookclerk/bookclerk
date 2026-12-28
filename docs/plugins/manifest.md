@@ -191,6 +191,10 @@ supports_suspend = true
   `[capabilities.host_files]` (`paths`, `reason`) ask for read-only values
   from the computer the plugin runs on. See
   [Values from the host](capabilities.md#values-from-the-host).
+- `[capabilities.media_hosts]` (`hosts`, `reason`) lists the hosts, beyond
+  the plugin's network grant, that serve the covers, pictures and samples
+  its replies name. See
+  [Covers and samples on other hosts](capabilities.md#covers-and-samples-on-other-hosts).
 
 ### `credentials` (storefronts)
 
