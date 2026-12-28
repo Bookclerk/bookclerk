@@ -110,6 +110,10 @@ pub struct EditionMatchTurn {
     /// The last edition dealt with, when more are left: the next turn's
     /// `after`. `None` once the scope is done.
     pub next: Option<String>,
+    /// Set when the turn ended because a provider asked to be called less
+    /// often: how long to wait before the next one, which goes on with the
+    /// edition it was asked about.
+    pub pause: Option<Duration>,
     /// Whether the turn ended because nobody it asks answers now.
     pub silent: bool,
     /// The library or client error that ended the turn. What the turn did
@@ -137,8 +141,8 @@ impl StepSilence {
 }
 
 /// Matches the editions of `scope` that come after `after`, until the scope
-/// is done, the turn's limit is reached, nobody asked answers any more or
-/// `stop` says so.
+/// is done, the turn's limit is reached, a provider asks to be left alone
+/// for a while, nobody asked answers any more or `stop` says so.
 ///
 /// With no provider deployed nothing is read or asked. A provider or catalog
 /// failure is counted; a library failure ends the turn and is its
@@ -219,10 +223,10 @@ async fn run_turn(
             }
             // An empty cursor sorts before every edition: a turn that ends
             // at once is still not the end of the scope.
-            let here = || Some(after.clone().unwrap_or_default());
+            let here = Some(after.clone().unwrap_or_default());
             let audible_off = opts.audible_min_confidence.is_none() || audible.given_up();
             if audible_off && (!opts.fill_gaps || metadata.given_up()) {
-                turn.next = here();
+                turn.next = here;
                 turn.silent = true;
                 return Ok(());
             }
@@ -234,7 +238,7 @@ async fn run_turn(
                 continue;
             }
             if stop() || opts.max_editions.is_some_and(|max| turn.asked >= max) {
-                turn.next = here();
+                turn.next = here;
                 return Ok(());
             }
             sleep(opts.min_interval).await;
@@ -253,6 +257,12 @@ async fn run_turn(
                     return Err(err);
                 }
                 tracing::debug!(edition_id = %id, error = %err, "edition gone while matched");
+            }
+            if let Some(pause) = asked.pause {
+                turn.asked -= 1;
+                turn.next = here;
+                turn.pause = Some(pause);
+                return Ok(());
             }
             if let Some(answered) = asked.audible {
                 audible.note(answered);
@@ -288,6 +298,8 @@ struct Asked {
     audible: Option<bool>,
     /// The missing details.
     metadata: Option<bool>,
+    /// How long a provider asked to be left alone, which ended the ask.
+    pause: Option<Duration>,
 }
 
 /// Whom a turn asks, and where it records the asks.
@@ -328,6 +340,10 @@ impl Asker<'_> {
                 min_confidence,
             )
             .await?;
+            if let AudibleMatch::Paused(pause) = found {
+                asked.pause = Some(pause);
+                return Ok(());
+            }
             asked.audible = Some(found != AudibleMatch::Unanswered);
             // How the ask is recorded: whether everybody answered, and what
             // came of it.
@@ -349,7 +365,7 @@ impl Asker<'_> {
                 }
                 AudibleMatch::Unmatched => Some((true, EnrichAttemptOutcome::Unmatched)),
                 AudibleMatch::Unsettled => Some((false, EnrichAttemptOutcome::Unmatched)),
-                AudibleMatch::Unanswered => None,
+                AudibleMatch::Unanswered | AudibleMatch::Paused(_) => None,
             };
             if let Some((settled, outcome)) = record {
                 self.audible
@@ -359,10 +375,12 @@ impl Asker<'_> {
         }
         if steps.fill && wants_fill(&book) {
             let found = fill_edition(self.library, self.providers, &book, &self.metadata).await?;
-            asked.metadata = Some(found != GapFill::Unanswered);
-            if found == GapFill::Filled {
-                turn.filled += 1;
+            match found {
+                GapFill::Filled => turn.filled += 1,
+                GapFill::Paused(pause) => asked.pause = Some(pause),
+                GapFill::Unfilled | GapFill::Unanswered => {}
             }
+            asked.metadata = Some(found != GapFill::Unanswered);
         }
         Ok(())
     }

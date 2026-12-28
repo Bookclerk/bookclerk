@@ -5,6 +5,8 @@
 //! then confidence scoring (duration / title / author), with ISBN / narrator
 //! / subtitle signals when available. No Audible account is required.
 
+use std::time::Duration;
+
 use bookclerk_library::{
     AcquireTitle, EditionAsin, EditionEnrichment, EnrichCandidate, LibraryStore, NewBook,
 };
@@ -180,6 +182,8 @@ struct CatalogMatch {
     /// Whether any provider answered for any candidate; true when there was
     /// no candidate to ask about.
     answered: bool,
+    /// Longest wait a failed provider asked for before its next call.
+    pause: Option<Duration>,
 }
 
 impl CatalogMatch {
@@ -189,6 +193,7 @@ impl CatalogMatch {
             best: None,
             coverage: ProviderCoverage::Complete,
             answered: true,
+            pause: None,
         }
     }
 }
@@ -264,6 +269,7 @@ async fn match_by_metadata(
         let answer = records_for_asin(providers, &asin, &region).await;
         found.coverage = found.coverage.and(answer.coverage);
         found.answered |= answer.answered;
+        found.pause = found.pause.max(answer.pause);
         let candidates = answer
             .records
             .into_iter()
@@ -476,6 +482,9 @@ pub enum AudibleMatch {
     Unsettled,
     /// The catalog search failed, or every provider did.
     Unanswered,
+    /// No candidate was sure enough, and a provider that might have known
+    /// better asked to be left alone for this long.
+    Paused(Duration),
 }
 
 /// Whether the Audible match considers `edition`.
@@ -568,6 +577,9 @@ pub async fn match_edition_to_audible(
         min_confidence,
         "no Audible metadata match above confidence threshold"
     );
+    if let Some(pause) = found.pause {
+        return Ok(AudibleMatch::Paused(pause));
+    }
     Ok(match (found.answered, found.coverage) {
         (false, _) => AudibleMatch::Unanswered,
         (true, ProviderCoverage::Complete) => AudibleMatch::Unmatched,
@@ -651,6 +663,8 @@ struct AsinAnswer {
     coverage: ProviderCoverage,
     /// Whether any provider answered.
     answered: bool,
+    /// Longest wait a failed provider asked for before its next call.
+    pause: Option<Duration>,
 }
 
 /// Every provider record for `asin`, in provider order, without those that
@@ -694,6 +708,7 @@ async fn records_for_asin(
     }
     let coverage = answer.coverage();
     let answered = answer.failures.len() < providers.provider_keys().len();
+    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
     let records = answer
         .records
         .into_iter()
@@ -707,6 +722,7 @@ async fn records_for_asin(
         records,
         coverage,
         answered,
+        pause,
     }
 }
 

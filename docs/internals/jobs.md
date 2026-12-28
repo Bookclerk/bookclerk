@@ -387,7 +387,7 @@ Reserved classes (no worker in this release): `media`, `transcription`,
 
 `edition_match` asks the metadata providers about held editions, whoever
 holds them, so a library with no store account is matched too. Three things
-queue it, each only when a metadata provider is installed:
+queue it, each only when a metadata provider is deployed on some node:
 
 - the end of an `ingest_batch` that stored a book, for that batch's
   editions (`payload.ingest_batch`);
@@ -402,7 +402,10 @@ minute with its place as its checkpoint, so other jobs run and the providers
 see a low, steady rate. The checkpoint names the providers asked, and the
 match starts over when they change. When three editions in a row get no
 answer the turn stops asking, and the job ends; the daily sweep asks again.
-A node that runs no provider passes the job on up to ten times.
+A provider that asks to be called less often ends the turn, and the job waits
+as long as it asked, then goes on with the same edition; a batch's job leaves
+that wait to the match of the whole library. A node that runs no provider
+passes the job on up to ten times.
 
 An edition whose ask left it unmatched is recorded in
 `edition_enrich_attempts` under the enricher and the providers asked (such

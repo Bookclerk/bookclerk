@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use bookclerk_control_plane::{batch_members, IngestBatchId, MemberOutcome};
+use bookclerk_control_plane::{any_deployed, batch_members, IngestBatchId, MemberOutcome};
 use bookclerk_discover::{match_editions, EditionMatchOptions, EditionMatchScope, MatchedEdition};
 use bookclerk_enrich::MetadataProviders as _;
 use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
@@ -46,6 +46,10 @@ const TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(60);
 /// that does can take it.
 const MAX_HANDOVERS: usize = 10;
 
+/// Most pauses in a row a job waits out for a provider that answers nothing
+/// in between.
+const MAX_PAUSES: usize = 5;
+
 /// Version of [`MatchPlace`] as a job checkpoint.
 const MATCH_PLACE_VERSION: u32 = 1;
 
@@ -65,6 +69,9 @@ struct MatchPlace {
     filled: usize,
     /// Times in a row a node without providers passed the job on.
     handovers: usize,
+    /// Times in a row a provider asked for a pause before it answered about
+    /// any edition.
+    pauses: usize,
 }
 
 impl MatchPlace {
@@ -97,11 +104,19 @@ impl MatchPlace {
     }
 }
 
-/// Whether a metadata provider is deployed here, or installed in the
-/// library for another node to run.
-async fn has_provider(state: &AppState) -> bool {
-    let here = !state.integrations.read().await.provider_keys().is_empty();
-    here || !metadata_provider_keys(state).await.is_empty()
+/// Whether a metadata provider runs here or is deployed on another node.
+/// One that is only installed answers nobody.
+async fn has_provider(state: &AppState, library: &LibraryStore) -> bool {
+    if !state.integrations.read().await.provider_keys().is_empty() {
+        return true;
+    }
+    let installed = metadata_provider_keys(state).await;
+    any_deployed(library, &installed)
+        .await
+        .unwrap_or_else(|err| {
+            warn!(error = %err, "could not read where the metadata providers are deployed");
+            false
+        })
 }
 
 /// Admits a match of the editions `batch` stored, or of the whole library.
@@ -158,7 +173,7 @@ async fn batch_editions(
 }
 
 /// Queues a match of the editions a finished ingest batch stored, when it
-/// stored any and a metadata provider is installed. Best effort: the books
+/// stored any and a metadata provider is deployed. Best effort: the books
 /// are stored either way, and the daily match covers them too.
 ///
 /// # Arguments
@@ -171,7 +186,7 @@ pub(crate) async fn queue_batch_match(
     library: &LibraryStore,
     batch: &IngestBatchId,
 ) {
-    if !has_provider(state).await {
+    if !has_provider(state, library).await {
         return;
     }
     let queued = match batch_editions(library, batch).await {
@@ -183,11 +198,11 @@ pub(crate) async fn queue_batch_match(
 }
 
 /// Queues a match of the whole library after a store scan, when a metadata
-/// provider is installed. Best effort: the daily match covers what this one
+/// provider is deployed. Best effort: the daily match covers what this one
 /// would have.
 #[doc(hidden)]
 pub async fn queue_library_match(state: &AppState) {
-    if has_provider(state).await {
+    if has_provider(state, &state.library_snapshot().await).await {
         log_unqueued(enqueue_edition_match(state, None).await);
     }
 }
@@ -315,9 +330,9 @@ pub async fn run_edition_match(
         keys.sort();
         if keys.is_empty() {
             place.handovers += 1;
-            let elsewhere = place.handovers <= MAX_HANDOVERS && has_provider(state).await;
+            let elsewhere = place.handovers <= MAX_HANDOVERS && has_provider(state, &library).await;
             return match ctx.filter(|_| elsewhere) {
-                Some(ctx) => step_aside(&library, ctx, &place).await,
+                Some(ctx) => step_aside(&library, ctx, &place, TURN_PAUSE).await,
                 None => Ok(format!(
                     "{}; no metadata provider runs here",
                     place.summary()
@@ -355,13 +370,38 @@ pub async fn run_edition_match(
             return Ok(format!("{}; no provider answers now", place.summary()));
         }
         place.after = Some(next);
+        let mut wait = TURN_PAUSE;
+        match turn.pause {
+            Some(pause) => {
+                let moved = turn.asked > 0 || !turn.matched.is_empty();
+                place.pauses = if moved { 1 } else { place.pauses + 1 };
+                if place.pauses > MAX_PAUSES || ctx.is_none() {
+                    return Ok(format!(
+                        "{}; a metadata provider asked for a pause",
+                        place.summary()
+                    ));
+                }
+                if payload.ingest_batch.is_some() {
+                    // One job waits for the library, rather than one per
+                    // batch, each holding a place in the queue.
+                    log_unqueued(enqueue_edition_match(state, None).await);
+                    return Ok(format!(
+                        "{}; a metadata provider asked for a pause, so the match of the whole \
+                         library goes on",
+                        place.summary()
+                    ));
+                }
+                wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
+            }
+            None => place.pauses = 0,
+        }
         if let Some(ctx) = ctx {
-            return step_aside(&library, ctx, &place).await;
+            return step_aside(&library, ctx, &place, wait).await;
         }
     }
 }
 
-/// Parks the job at `place` for [`TURN_PAUSE`].
+/// Parks the job at `place` for `wait`.
 ///
 /// # Returns
 ///
@@ -374,8 +414,9 @@ async fn step_aside(
     library: &LibraryStore,
     ctx: &JobExecCtx,
     place: &MatchPlace,
+    wait: chrono::Duration,
 ) -> anyhow::Result<String> {
-    let wake = Utc::now() + TURN_PAUSE;
+    let wake = Utc::now() + wait;
     anyhow::ensure!(
         library
             .suspend_job(&ctx.fence, &place.checkpoint()?, wake)

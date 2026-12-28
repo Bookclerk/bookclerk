@@ -97,7 +97,7 @@ about its books:
   whose files name neither stays as it is.
 
 This needs no store account and no scan. With no metadata provider
-installed, no job is queued and the book keeps what its files say.
+running, no job is queued and the book keeps what its files say.
 
 Every file ends with one outcome:
 

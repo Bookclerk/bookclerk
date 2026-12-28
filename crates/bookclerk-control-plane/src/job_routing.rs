@@ -505,6 +505,26 @@ pub async fn common_deployment_nodes(
     Ok(common.unwrap_or_default())
 }
 
+/// True when an instance of one of the plugins `plugin_keys` is deployed to
+/// run on some node.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub async fn any_deployed(store: &LibraryStore, plugin_keys: &BTreeSet<String>) -> Result<bool> {
+    if plugin_keys.is_empty() {
+        return Ok(false);
+    }
+    for instance in list_all_plugin_instances(store).await? {
+        if plugin_keys.contains(&instance.plugin_key)
+            && deployed_somewhere(store, &instance.id).await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// True when some node has a deployment of `instance` that should run.
 async fn deployed_somewhere(store: &LibraryStore, instance: &PluginInstanceId) -> Result<bool> {
     Ok(list_deployments_for_instance(store, instance)

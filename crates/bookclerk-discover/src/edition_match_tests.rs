@@ -21,6 +21,8 @@ struct Known {
     keys: Vec<String>,
     /// How many of them fail, from the last.
     down: usize,
+    /// The pause those ask for.
+    pause: Option<Duration>,
     /// What was asked, in order.
     asks: Mutex<Vec<String>>,
 }
@@ -30,6 +32,7 @@ impl Known {
         Self {
             keys: keys.iter().map(ToString::to_string).collect(),
             down: 0,
+            pause: None,
             asks: Mutex::default(),
         }
     }
@@ -44,7 +47,7 @@ impl Known {
             .map(|key| ProviderFailure {
                 provider: key.clone(),
                 message: "down".into(),
-                retry_after: None,
+                retry_after: self.pause,
             })
             .collect();
         MetadataAnswer {
@@ -326,6 +329,30 @@ async fn an_ask_one_provider_failed_waits_too() {
         let done = turn(&store, &providers, 9, EditionMatchScope::Library, None).await;
         assert_eq!((done.asked, done.unanswered), (asked, 0));
     }
+}
+
+/// A provider that asks for a pause ends the turn before the edition, which
+/// is not recorded, so the next turn goes on with it.
+#[tokio::test]
+async fn a_pause_ends_the_turn_and_keeps_the_place() {
+    let (store, _) = uploads(&["B00NONE001"]).await;
+    let mut providers = Known::new(&["audnexus", "catalog"]);
+    providers.down = 1;
+    providers.pause = Some(Duration::from_secs(90));
+    for fill_gaps in [false, true] {
+        let opts = EditionMatchOptions {
+            audible_min_confidence: (!fill_gaps).then_some(90),
+            fill_gaps,
+            ..opts(9)
+        };
+        let scope = EditionMatchScope::Library;
+        let done = match_editions(&store, &providers, &opts, scope, None, &|| false).await;
+        assert_eq!((done.asked, done.pause), (0, providers.pause));
+        assert_eq!(done.next.as_deref(), Some(""));
+    }
+    providers.down = 0;
+    let done = turn(&store, &providers, 9, EditionMatchScope::Library, None).await;
+    assert_eq!((done.asked, done.pause), (1, None));
 }
 
 /// A lower bar asks again about the books a higher one left unmatched.

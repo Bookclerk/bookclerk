@@ -22,6 +22,7 @@
 //! an ask a provider failed the wait is shorter, and one every provider
 //! failed is not recorded, so the next run asks again.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use bookclerk_enrich::{
@@ -204,8 +205,11 @@ pub async fn enrich_books_from_metadata(
             }
             sleep(opts.min_interval).await;
             requests += 1;
-            if fill_edition(library, providers, &book, &attempts).await? == GapFill::Filled {
-                enriched += 1;
+            match fill_edition(library, providers, &book, &attempts).await? {
+                GapFill::Filled => enriched += 1,
+                GapFill::Unfilled | GapFill::Unanswered => {}
+                // The next run goes on with this edition.
+                GapFill::Paused(_) => break 'pages,
             }
         }
         match page.next {
@@ -260,6 +264,9 @@ pub(crate) enum GapFill {
     Unfilled,
     /// Every provider failed.
     Unanswered,
+    /// No record filled a gap, and a provider that might have had one asked
+    /// to be left alone for this long.
+    Paused(Duration),
 }
 
 /// Asks the deployed metadata providers about one edition and fills what
@@ -267,7 +274,8 @@ pub(crate) enum GapFill {
 ///
 /// An ask that leaves gaps open is recorded, so the edition waits for its
 /// retry: a shorter wait when some provider failed, which might have had the
-/// record, and none when every provider did.
+/// record, and none when every provider did. Nothing is recorded while a
+/// provider asks to be called less often.
 ///
 /// # Arguments
 ///
@@ -350,7 +358,8 @@ pub(crate) async fn fill_edition(
         None => Some(EnrichAttemptOutcome::Unmatched),
     };
     let answered = answer.failures.len() < providers.provider_keys().len();
-    if let Some(outcome) = outcome.filter(|_| answered) {
+    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
+    if let Some(outcome) = outcome.filter(|_| answered && pause.is_none()) {
         let settled = answer.failures.is_empty();
         attempts
             .record(library, &book.edition_id, settled, outcome)
@@ -358,6 +367,8 @@ pub(crate) async fn fill_edition(
     }
     Ok(if filled.is_some() {
         GapFill::Filled
+    } else if let Some(pause) = pause {
+        GapFill::Paused(pause)
     } else if answered {
         GapFill::Unfilled
     } else {
@@ -393,29 +404,57 @@ fn first_title_match(
 
 /// Whether `record` credits one of `book`'s authors, or no author at all.
 fn shares_an_author(book: &EnrichCandidate, record: &MetadataRecord) -> bool {
-    let ours: Vec<_> = book
-        .authors
-        .as_deref()
-        .unwrap_or_default()
-        .split([',', ';', '&'])
-        .filter_map(author_key)
-        .collect();
+    let ours = author_keys(book.authors.as_deref().unwrap_or_default());
     let mut credited = record
         .credits
         .iter()
         .filter(|credit| credit.role == bookclerk_plugin_sdk::CreditRole::Author)
-        .filter_map(|credit| author_key(&credit.name))
+        .map(|credit| author_keys(&credit.name))
+        .filter(|keys| !keys.is_empty())
         .peekable();
-    credited.peek().is_none() || credited.any(|name| ours.contains(&name))
+    credited.peek().is_none() || credited.any(|keys| !keys.is_disjoint(&ours))
 }
 
-/// An author's first initial and last name, lower-cased: `J.R.R. Tolkien`
-/// and `John Ronald Reuel Tolkien` compare equal.
-fn author_key(name: &str) -> Option<(char, String)> {
-    let name = normalized_title(name);
-    let initial = name.chars().next()?;
-    let last = name.split(' ').next_back()?.to_string();
-    Some((initial, last))
+/// Words that follow a name without being its last name.
+const NAME_SUFFIXES: [&str; 9] = ["jr", "sr", "ii", "iii", "iv", "phd", "md", "dds", "esq"];
+
+/// The keys of the authors `authors` names: the first initial and the last
+/// name of each, lower-cased and without accents, so `J.R.R. Tolkien`,
+/// `John Ronald Reuel Tolkien` and `Tolkien, J.R.R.` share one.
+///
+/// A comma may separate two authors or a last name from a first one, so
+/// both readings give a key unless each side is a full name. Suffixes such as `Jr.` are left out.
+fn author_keys(authors: &str) -> HashSet<(char, String)> {
+    let mut keys = HashSet::new();
+    let mut add = |words: &[String]| {
+        if let (Some(first), Some(last)) = (words.first(), words.last()) {
+            keys.extend(first.chars().next().map(|initial| (initial, last.clone())));
+        }
+    };
+    let lower = authors.to_lowercase();
+    for group in lower.split([';', '&']).flat_map(|part| part.split(" and ")) {
+        let names: Vec<Vec<String>> = group
+            .split(',')
+            .map(|name| {
+                normalized_title(&bookclerk_resolve::normalize::clean_author(name))
+                    .split(' ')
+                    .filter(|word| !word.is_empty() && !NAME_SUFFIXES.contains(word))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .filter(|words: &Vec<String>| !words.is_empty())
+            .collect();
+        for name in &names {
+            add(name);
+        }
+        // Initials aside: `Le Guin, Ursula K.` is one person.
+        let single = |name: &[String]| name.iter().filter(|w| w.chars().count() > 1).count() <= 1;
+        let inverted = |pair: &&[Vec<String>]| single(&pair[0]) || single(&pair[1]);
+        for pair in names.windows(2).filter(inverted) {
+            add(&[pair[1].as_slice(), pair[0].as_slice()].concat());
+        }
+    }
+    keys
 }
 
 /// `title` lower-cased, with punctuation dropped and whitespace collapsed,
@@ -1120,6 +1159,24 @@ mod tests {
     fn helpers() {
         assert_eq!(primary_author(" & Ann; Bob"), Some("Ann"));
         assert_eq!(primary_author(" , "), None);
+        for (ours, theirs, same) in [
+            ("J.R.R. Tolkien", "John Ronald Reuel Tolkien", true),
+            ("Tolkien, J.R.R.", "J. R. R. Tolkien", true),
+            ("Martin Luther King, Jr.", "Martin Luther King, Jr.", true),
+            ("Martin Luther King", "Martin Luther King Jr.", true),
+            ("Neil Gaiman and Terry Pratchett", "Terry Pratchett", true),
+            ("Ann Author, Ned Second", "Ned Second", true),
+            ("Gabriel García Márquez", "Gabriel Garcia Marquez", true),
+            ("Плато́н", "ПЛАТОН", true),
+            ("Le Guin, Ursula K.", "Ursula K. Le Guin", true),
+            ("Ann Author", "Bea Author", false),
+            ("Ann Author, Bob Other", "Bea Author", false),
+            ("Ann Author", "Ann Other", false),
+            ("Ann Author", "", false),
+        ] {
+            let shared = !author_keys(ours).is_disjoint(&author_keys(theirs));
+            assert_eq!(shared, same, "{ours} / {theirs}");
+        }
         let answer = MetadataAnswer {
             records: vec![ProvidedRecord {
                 provider: "p".into(),
