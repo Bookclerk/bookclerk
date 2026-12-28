@@ -1617,18 +1617,29 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/ap/password"))
-            .and(body_string_contains("password=pw"))
+            .and(body_string_contains(format!("password={}", password())))
             .respond_with(after_password)
             .mount(&server)
             .await;
         server
     }
 
+    /// The password these tests sign in with, made for each run.
+    fn password() -> &'static str {
+        static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        PASSWORD.get_or_init(|| format!("pw{}", rand::random::<u64>()))
+    }
+
     async fn sign_in(server: &wiremock::MockServer, email: &str) -> SignedIn {
         let jar = bookclerk_plugin_sdk::http::CookieJar::new();
-        sign_in_with(jar, &format!("{}/ap/signin", server.uri()), email, "pw")
-            .await
-            .unwrap()
+        sign_in_with(
+            jar,
+            &format!("{}/ap/signin", server.uri()),
+            email,
+            password(),
+        )
+        .await
+        .unwrap()
     }
 
     /// The email and password go to Amazon's two pages, and its own message

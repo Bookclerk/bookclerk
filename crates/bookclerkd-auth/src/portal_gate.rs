@@ -193,9 +193,11 @@ mod tests {
     /// too many are held back without touching the library's own sign-in.
     #[tokio::test]
     async fn a_store_form_never_gets_a_login_of_the_library() {
-        let (state, library) = crate::test_support::phase2_state_unseeded("operator-token").await;
+        let [operator_token, riley_password, sam_password, guess] =
+            std::array::from_fn(|_| uuid::Uuid::new_v4().to_string());
+        let (state, library) = crate::test_support::phase2_state_unseeded(&operator_token).await;
         let mut identities = Vec::new();
-        for (name, password) in [("riley", "riley-password"), ("sam", "sam-password")] {
+        for (name, password) in [("riley", &riley_password), ("sam", &sam_password)] {
             let user = library
                 .create_user(UserRole::Member, Some(name), None)
                 .await
@@ -218,26 +220,25 @@ mod tests {
         let gate = PortalSignInGate { state };
         let riley = identities[0];
         for (username, password, own) in [
-            (None, "riley-password", true),
-            (Some("a@example.com"), "riley-password", true),
-            (Some("sam"), "sam-password", true),
-            (Some("a@example.com"), "sam-password", false),
+            (None, &riley_password, true),
+            (Some("a@example.com"), &riley_password, true),
+            (Some("sam"), &sam_password, true),
+            (Some("a@example.com"), &sam_password, false),
         ] {
             assert_eq!(
                 gate.is_library_login(riley, username, password).await,
-                Ok(own),
-                "{username:?}"
+                Ok(own)
             );
         }
         let sam = identities[1];
         assert_eq!(
-            gate.is_library_login(sam, None, "operator-token").await,
+            gate.is_library_login(sam, None, &operator_token).await,
             Ok(true)
         );
         let mut held = false;
         for _ in 0..100 {
             if matches!(
-                gate.is_library_login(riley, None, "guess").await,
+                gate.is_library_login(riley, None, &guess).await,
                 Err(LoginCheckRefused::TooMany(_))
             ) {
                 held = true;
@@ -246,7 +247,7 @@ mod tests {
         }
         assert!(held, "guesses are never held back");
         assert_eq!(
-            gate.is_library_login(sam, None, "guess").await,
+            gate.is_library_login(sam, None, &guess).await,
             Ok(false),
             "each person has a count of their own"
         );
