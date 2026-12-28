@@ -140,7 +140,7 @@ impl ExportRow {
 
     /// True when `id` names this title: its holding id, product id, ISBN
     /// or ASIN (case-insensitive).
-    fn matches(&self, id: &str) -> bool {
+    pub(crate) fn matches(&self, id: &str) -> bool {
         id.eq_ignore_ascii_case(&self.holding_id)
             || id.eq_ignore_ascii_case(&self.product_id)
             || self
