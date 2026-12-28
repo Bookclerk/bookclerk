@@ -409,8 +409,9 @@ turn. With every step given up the job ends, and the daily sweep asks again.
 A provider that asks to be called less often ends the turn, even when another
 one answered. The job waits as long as it asked, then goes on with the same
 edition; the sixth such pause in a row that brought nothing ends the job. A
-batch's job queues a match of the whole library instead of waiting, and waits
-itself only when the queue has no room. A match that took several turns makes
+batch's job leaves the wait to a match of the whole library, which it queues
+when none is waiting. It waits itself when that match is running right now, or
+when the queue has no room. A match that took several turns makes
 another pass at its end, for the books that came in behind it.
 
 A node that runs no provider passes the job on up to ten times.

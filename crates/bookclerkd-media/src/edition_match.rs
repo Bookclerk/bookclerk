@@ -26,7 +26,7 @@ use tracing::warn;
 use crate::api::AppState;
 use crate::job_handler::JobExecCtx;
 use crate::jobs::{
-    admit, job_cancelled, metadata_provider_keys, queue_limits, AdmitJob,
+    admit, job_cancelled, metadata_provider_keys, queue_limits, starts_too_soon, AdmitJob,
     JOB_SUSPENDED_DETAIL_PREFIX,
 };
 
@@ -404,18 +404,20 @@ pub async fn run_edition_match(
                 }
                 // One job waits for the library, rather than one per batch,
                 // each holding a place in the queue. One that is past these
-                // books makes another pass at its end. A batch whose hand-over
-                // found no place waits for itself.
+                // books makes another pass at its end, except when it runs
+                // now: that may be its last turn. Then, and when the queue
+                // has no room, the batch waits for itself.
                 if payload.ingest_batch.is_some() {
-                    let queued = enqueue_edition_match(state, None).await;
-                    if matches!(queued, Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_))) {
-                        return Ok(format!(
-                            "{}; a metadata provider asked for a pause, so the match of the \
-                             whole library goes on",
-                            place.summary()
-                        ));
+                    match enqueue_edition_match(state, None).await {
+                        Ok(queued) if !starts_too_soon(&library, &queued).await? => {
+                            return Ok(format!(
+                                "{}; a metadata provider asked for a pause, so the match of \
+                                 the whole library goes on",
+                                place.summary()
+                            ));
+                        }
+                        queued => log_unqueued(queued),
                     }
-                    log_unqueued(queued);
                 }
                 wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
             }

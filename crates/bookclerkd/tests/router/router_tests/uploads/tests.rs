@@ -1145,11 +1145,13 @@ async fn the_library_is_matched_a_turn_at_a_time_without_a_scan() {
     assert_eq!(asked, [true, false]);
 }
 
-/// When a provider asks to be called less often, a batch's match leaves the
-/// wait to the match of the library, which parks for as long as it asked.
-#[tokio::test]
-async fn a_throttled_provider_parks_one_match() {
-    use bookclerk_library::{JobKind, JobResourceClass};
+/// A daemon whose only provider asks to be called less often, with one
+/// uploaded book. The second value holds the daemon's folders.
+async fn throttled_upload() -> (
+    std::sync::Arc<crate::api::AppState>,
+    [tempfile::TempDir; 2],
+    bookclerk_library::LibraryStore,
+) {
     bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
     let (state, app, library) = phase2_harness(TOKEN).await;
     let files = tempfile::tempdir().unwrap();
@@ -1169,6 +1171,15 @@ async fn a_throttled_provider_parks_one_match() {
             throttled: true,
         }));
     upload_books(&state, &app, &[KNOWN_ASIN.to_string()], 75).await;
+    (state, [files, storage], library)
+}
+
+/// When a provider asks to be called less often, a batch's match leaves the
+/// wait to the match of the library, which parks for as long as it asked.
+#[tokio::test]
+async fn a_throttled_provider_parks_one_match() {
+    use bookclerk_library::{JobKind, JobResourceClass};
+    let (state, _dirs, library) = throttled_upload().await;
 
     let mut summaries = Vec::new();
     while summaries.len() < 2 {
@@ -1203,4 +1214,39 @@ async fn a_throttled_provider_parks_one_match() {
     assert!(summaries[1].starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX));
     let book = library.enrich_candidates_page(None, 10).await.unwrap();
     assert_eq!(book.candidates[0].asin, None);
+}
+
+/// A library match that runs now may be past the batch's books in its last
+/// turn, so the paused batch waits for itself.
+#[tokio::test]
+async fn a_paused_batch_waits_beside_a_running_match() {
+    use bookclerk_library::{JobKind, JobResourceClass};
+    let (state, _dirs, library) = throttled_upload().await;
+    crate::edition_match::queue_library_match(&state).await;
+    let mut batch = None;
+    let mut whole = None;
+    while batch.is_none() || whole.is_none() {
+        let job = library
+            .claim_next_job(JobResourceClass::Network, "test", 600)
+            .await
+            .unwrap()
+            .expect("a match is claimable");
+        match (job.kind, job.payload.ingest_batch.is_some()) {
+            (JobKind::EditionMatch, true) => batch = Some(job),
+            (JobKind::EditionMatch, false) => whole = Some(job),
+            _ => {}
+        }
+    }
+    let batch = batch.unwrap();
+    let ctx = claimed(&batch);
+    let summary = crate::edition_match::run_edition_match(&state, &batch.payload, Some(&ctx))
+        .await
+        .unwrap();
+    assert!(
+        summary.starts_with(crate::jobs::JOB_SUSPENDED_DETAIL_PREFIX),
+        "{summary}"
+    );
+    let parked = library.get_job(&batch.id).await.unwrap().unwrap();
+    let wait = parked.run_after - chrono::Utc::now();
+    assert!(wait > chrono::Duration::minutes(9), "{wait}");
 }

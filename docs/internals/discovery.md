@@ -672,9 +672,10 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
   requests are spent
 - An edition with an ISBN is looked up by ISBN; one without is searched by title
   and author, and only a result with the same title (ignoring case and
-  punctuation) and one of the book's authors, or no author at all, is used.
-  A book with neither an ISBN nor an author is not asked about. The first record that fills a gap wins, and the
-  work only takes the fields it lacks
+  punctuation) and one of the book's authors is used. A record that credits
+  no author is not. A book with neither an ISBN nor an author is not asked
+  about. The first record that fills a gap wins, and the work only takes the
+  fields it lacks
 - Only editions with a gap are asked. The work, expression and cover are
   written first, each taking only the fields it lacks, and the edition is
   marked last (`enrich_source` `metadata:<provider>`). A failure before

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use bookclerk_enrich::{ChaptersAnswer, MetadataAnswer, ProvidedRecord, ProviderFailure};
 use bookclerk_library::{NewBook, UserRole};
 use bookclerk_plugin_sdk::{
-    Identifier, IdentifierScheme, MediaKind, MetadataChaptersParams, MetadataLookupParams,
-    MetadataRecord, MetadataSearchParams,
+    Credit, CreditRole, Identifier, IdentifierScheme, MediaKind, MetadataChaptersParams,
+    MetadataLookupParams, MetadataRecord, MetadataSearchParams,
 };
 use bookclerk_resolve as resolve;
 
@@ -95,6 +95,11 @@ impl MetadataProviders for Known {
         let record = MetadataRecord {
             title: params.title.clone(),
             language: Some("eng".into()),
+            credits: vec![Credit {
+                name: "Ann Author".into(),
+                role: CreditRole::Author,
+                ..Credit::default()
+            }],
             ..MetadataRecord::default()
         };
         let known = params.title == ASIN;

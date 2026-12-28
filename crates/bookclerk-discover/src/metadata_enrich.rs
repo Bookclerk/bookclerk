@@ -393,7 +393,8 @@ pub(crate) async fn fill_edition(
 ///
 /// Titles must be equal, not merely overlap: `Foundation` must not take the
 /// blurb, cover and work id of `Foundation and Empire`. Different books share
-/// a title, so an author must match too, unless the record credits none.
+/// a title, so an author must match too: a record that credits none proves
+/// nothing and is left alone.
 fn first_title_match(
     answer: &MetadataAnswer,
     book: &EnrichCandidate,
@@ -414,17 +415,14 @@ fn first_title_match(
         .cloned()
 }
 
-/// Whether `record` credits one of `book`'s authors, or no author at all.
+/// Whether `record` credits one of `book`'s authors.
 fn shares_an_author(book: &EnrichCandidate, record: &MetadataRecord) -> bool {
     let ours = author_keys(book.authors.as_deref().unwrap_or_default());
-    let mut credited = record
+    record
         .credits
         .iter()
         .filter(|credit| credit.role == bookclerk_plugin_sdk::CreditRole::Author)
-        .map(|credit| author_keys(&credit.name))
-        .filter(|keys| !keys.is_empty())
-        .peekable();
-    credited.peek().is_none() || credited.any(|keys| !keys.is_disjoint(&ours))
+        .any(|credit| !author_keys(&credit.name).is_disjoint(&ours))
 }
 
 /// Words that follow a name without being its last name.
@@ -897,10 +895,18 @@ mod tests {
         let mut namesake = ol_record("Foundation");
         namesake.description = Some("Another book's blurb".into());
         namesake.credits = vec![author("Bea Author"), author("A. Other")];
+        let mut uncredited = ol_record("Foundation");
+        uncredited.description = Some("Who knows whose blurb".into());
         let mut wanted = ol_record(" FOUNDATION. ");
         wanted.credits = vec![author("A. Author")];
         let providers = Fixed {
-            search: vec![ol_record("Something Else"), sequel, namesake, wanted],
+            search: vec![
+                ol_record("Something Else"),
+                sequel,
+                namesake,
+                uncredited,
+                wanted,
+            ],
             ..Fixed::default()
         };
         let n = enrich_books_from_metadata(&store, &providers, &opts(5))
