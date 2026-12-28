@@ -274,7 +274,7 @@ pub use store::work_detail::{
     genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,
     HoldingHolder, ListingHolding, Readership, StoreGenres, WorkDetail, WorkGenre,
 };
-pub use store::work_search::WorkSearchDoc;
+pub use store::work_search::{plain_description, WorkSearchDoc};
 pub use store::work_tags::{
     normalize_work_tags, parse_work_tags_request, WorkTag, WorkTagSource, WorkTagsBody,
     WorkTagsRequest, MAX_WORK_TAGS, MAX_WORK_TAG_BYTES,
@@ -307,7 +307,7 @@ pub use store::{
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
-        TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
+        SeriesPlace, TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
         MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
@@ -328,8 +328,7 @@ pub use store::{
         WorkEnrichment,
     },
     library_stats::{
-        FurthestPlace, PatronRating, PlayingNow, ReviewedWork, SeriesShelf, ShelfWork,
-        WorkFacetValue,
+        FurthestPlace, PatronRating, PlayingNow, ReviewedWork, ShelfWork, WorkFacetValue,
     },
     link_codes::{
         parse_link_code_request, LinkCodePlugin, LinkCodeRequest, NewLinkCode, RedeemedLinkCode,
@@ -422,19 +421,20 @@ pub use store::{
     ActivityJob, AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyLabel,
     CopyState, DestinationFeed, DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy,
     EditionEnrichment, EditionFile, EditionLanguage, EditionLookup, EditionLookupOutcome,
-    EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FeedWork,
-    FileOwner, FileProbe, FileRole, Follow, FollowChoice, FollowKind, FollowRow, FollowSet,
-    FollowedWorks, HeldEdition, HeldIdentifiers, HeldTracks, HoldingSelection, JobBook,
-    LibraryStore, LinkedStreams, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
-    NewTitleRequestSource, NodeHoldingSelection, PersonLink, PersonOutboxPage, PersonReceipt,
-    PlacedFeedWork, ProbedAudioFile, QueueRank, RecordedFile, RecordingKind, RecordingTrack,
-    SavedFilterRecord, ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreCallKind, StoreFeed,
-    StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank, StreamCursor, TasteBase,
-    TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication, TastePublished,
-    TasteRevision, TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile,
-    UserBookFields, WishWork, WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER,
-    COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, EDITION_LOOKUP_REFRESH, MAX_COPY_ATTEMPTS,
-    MAX_FOLLOWS, MAX_LOOKUP_AUDIO_ISBNS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
+    EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, EntitiesJoined, FeedGuard,
+    FeedState, FeedWork, FileOwner, FileProbe, FileRole, Follow, FollowChoice, FollowKind,
+    FollowRow, FollowSet, FollowedWorks, HeldEdition, HeldIdentifiers, HeldTracks,
+    HoldingSelection, JobBook, LibraryStore, LinkedStreams, LostCopies, NewBook,
+    NewListeningProgress, NewTitleRequest, NewTitleRequestSource, NodeHoldingSelection, PersonLink,
+    PersonOutboxPage, PersonReceipt, PlacedFeedWork, ProbedAudioFile, QueueRank, RecordedFile,
+    RecordingKind, RecordingTrack, SavedFilterRecord, ScannedTitle, SeedScope, SeenObject,
+    SeriesBooks, SeriesCount, StoreCallHit, StoreCallKind, StoreFeed, StoredCandidate,
+    StoredDiscoverTaste, StoredFeed, StoredQueueRank, StreamCursor, TasteBase, TasteGeneration,
+    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
+    TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork,
+    WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER, COPY_RETRY_BASE_DELAY,
+    COPY_RETRY_MAX_DELAY, EDITION_LOOKUP_REFRESH, MAX_COPY_ATTEMPTS, MAX_FOLLOWS,
+    MAX_LOOKUP_AUDIO_ISBNS, MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
 pub use store::{
     linked_source, linked_store_key, parse_linked_store_key, LinkedRow, LINKED_CARD_TTL,
@@ -467,6 +467,7 @@ pub use store::{
     VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
     VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };
+pub use store::{series_tracks, sort_entries};
 pub use store::{
     CompletedRecovery, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,
     RECOVERY_NOTICE_INTERVAL,

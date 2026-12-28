@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { fetchPurchaseHints, type PurchaseHint, type PurchaseHintsQuery } from "@/lib/api";
-import { formatShelfBestPrice } from "@/lib/catalogTitle";
 import { watchNearScreen } from "@/lib/nearScreen";
-import { mergePrices, type TitlePrices } from "@/lib/storeSearch";
-
-/** Times a title asks again for prices the server had not finished. */
-const PRICING_RETRIES = 2;
-/** Wait before asking again for unfinished prices, in milliseconds. */
-const PRICING_RETRY_MS = 15_000;
+import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
+import { cheapestHint, mergePrices, type TitlePrices } from "@/lib/storeSearch";
 
 /** The prices of one lookup, kept with what they were asked for. */
 type Lookup = TitlePrices & {
@@ -19,8 +14,8 @@ type Lookup = TitlePrices & {
 
 /**
  * Looks up what the stores ask for a title, once it is wanted. Titles that
- * ask at the same moment share a request, and one the server could not
- * finish is asked again a little later.
+ * ask at the same moment share a request, and one some store had not
+ * answered is asked again a few times ({@link PRICE_RETRY_DELAYS_MS}).
  *
  * @param query - The title; null for one whose price is of no use (the
  *   library holds it).
@@ -40,7 +35,7 @@ export function useTitlePrices(
     key,
     attempt: 0,
     hints: [...seeds],
-    best: seeds.find((hint) => formatShelfBestPrice(hint)) ?? seeds[0] ?? null,
+    best: cheapestHint(seeds),
     loading: key !== "",
   });
   const [state, setState] = useState(fresh);
@@ -58,11 +53,10 @@ export function useTitlePrices(
     };
     fetchPurchaseHints(JSON.parse(asked) as PurchaseHintsQuery)
       .then((answer) => {
-        const incomplete = answer.incomplete === true;
-        const again = incomplete && attempt < PRICING_RETRIES;
-        update((prev) => ({ ...mergePrices(prev, answer, incomplete), loading: again }));
-        if (again && !cancelled) {
-          retry = setTimeout(() => update(() => ({ attempt: attempt + 1 })), PRICING_RETRY_MS);
+        const wait = answer.incomplete ? PRICE_RETRY_DELAYS_MS[attempt] : undefined;
+        update((prev) => ({ ...mergePrices(prev, answer), loading: wait !== undefined }));
+        if (wait !== undefined && !cancelled) {
+          retry = setTimeout(() => update(() => ({ attempt: attempt + 1 })), wait);
         }
       })
       // The hints that came with the title stand.

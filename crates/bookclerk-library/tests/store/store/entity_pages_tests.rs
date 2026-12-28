@@ -112,7 +112,11 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 
         let page = store.series_page_rows(&id).await.unwrap().unwrap();
         assert_eq!(page.series.name, "The Expanse");
-        let positions: Vec<_> = page.entries.iter().map(|e| e.position.clone()).collect();
+        let positions: Vec<_> = page
+            .entries
+            .iter()
+            .map(|e| e.place_in(None).position)
+            .collect();
         assert_eq!(
             positions,
             [Some("1".to_string()), Some("2".to_string())],
@@ -149,7 +153,7 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
         let pool = store.pool_listings_of_works(&works).await.unwrap();
         assert_eq!(pool.len(), 2, "{profile:?}");
         assert!(pool.values().all(|ids| ids.len() == 1));
-        let groups = store.series_of_works(&works).await.unwrap();
+        let groups = store.series_of_works(&works, None).await.unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].entity.id, id);
         assert_eq!(groups[0].work_ids.len(), 2);

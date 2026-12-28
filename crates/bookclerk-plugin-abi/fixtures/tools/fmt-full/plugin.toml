@@ -134,9 +134,6 @@ aggregation = "histogram"
 [[metrics.datasets.doubles]]
 name = "count"
 
-[work_fs]
-binding = "WORK"
-
 [oauth]
 binding = "AUTH"
 

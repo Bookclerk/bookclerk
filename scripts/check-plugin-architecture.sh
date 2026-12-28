@@ -333,18 +333,26 @@ else
   fail "postgres still returns ambient TCP URLs under nested jail without SOCKET_PROXY"
 fi
 
-if grep -A35 'fn open_granted_binding_databases' crates/bookclerkd/src/jobs.rs \
+# A plugin's own databases open when its guest starts, from the grant the
+# session was spawned under; the spawn looks that grant up by PluginKey.
+if grep -A35 'pub(crate) async fn open_granted' \
+    crates/bookclerk-plugin-host/src/host/database.rs \
+    | grep -q 'granted_database_bindings(owner.grant())' \
+    && grep -q 'spawn_grant(&config.paths().files_dir, plugin)' \
+      crates/bookclerk-plugin-host/src/spawn_stdio.rs \
+    && grep -A20 'pub fn require_grant' crates/bookclerk-plugin-host/src/consent.rs \
     | grep -q 'get_by_plugin_key'; then
-  ok "plugin_copy bindings look up grants by PluginKey"
+  ok "plugin databases open from the session's PluginKey grant"
 else
-  fail "plugin_copy still uses alias PluginGrantStore::get"
+  fail "plugin databases do not open from the session's PluginKey grant"
 fi
 
-if grep -A40 'fn open_granted_binding_databases' crates/bookclerkd/src/jobs.rs \
-    | grep -q 'owner.id()'; then
-  ok "plugin_copy bindings are owned by the session PluginKey"
+if grep -A35 'pub(crate) async fn open_granted' \
+    crates/bookclerk-plugin-host/src/host/database.rs \
+    | grep -q '&self.store, owner.id()'; then
+  ok "plugin databases are owned by the session PluginKey"
 else
-  fail "plugin_copy still keys plugin databases on the job's plugin_id string"
+  fail "plugin databases are not keyed on the session PluginKey"
 fi
 
 # Session lookups match through `SlotGuest::matches`, which compares the

@@ -259,7 +259,7 @@ export type Manifest = {
    * elsewhere to a patron, or connect something for the whole library.
    */
   link_codes?: LinkCodesToml;
-  /** `[work_fs]` — scratch filesystem binding (default name `WORK_FS`). */
+  /** `[work_fs]`: native plugins only; refused with `runtime = "workerd"`. */
   work_fs?: { binding?: string };
   /**
    * `[oauth]` — browser sign-in (default name `OAUTH`): the host serves the
@@ -3232,6 +3232,12 @@ function validateBindings(m: Manifest): void {
   // error that includes it is logged as clear text.
   const named: Array<[string, string, number]> = [];
   if (m.secrets) named.push(["secrets", m.secrets.binding || "SECRETS", 0]);
+  if (m.work_fs && m.runtime === "workerd") {
+    throw new Error(
+      "plugin.toml: [work_fs] is not available to a workerd plugin: the host has no file store " +
+        "to hand it. Use [[buckets]] for files and [[databases]] or [[kv_namespaces]] for state",
+    );
+  }
   if (m.work_fs) named.push(["work_fs", m.work_fs.binding || "WORK_FS", 0]);
   if (m.oauth) named.push(["oauth", m.oauth.binding || "OAUTH", 0]);
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);

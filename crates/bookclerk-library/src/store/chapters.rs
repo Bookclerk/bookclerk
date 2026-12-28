@@ -1822,14 +1822,36 @@ fn chapters_event(
     guard: &str,
     guard_binds: &[bookclerk_plugin_abi::DbValue],
 ) -> bookclerk_plugin_abi::TypedDbStatement {
+    let change = format!("chapters:{revision}");
+    edition_field_event(edition_id, "chapters", &change, now, guard, guard_binds)
+}
+
+/// The outbox insert of an `edition_updated` event that names the one field
+/// that changed, written only when `guard` (bound with `guard_binds`) holds.
+///
+/// # Arguments
+///
+/// * `edition_id` - The edition the change shows on.
+/// * `field` - The payload's `fields` entry.
+/// * `change` - What tells this change from others in the dedup key, for a
+///   person reading the outbox.
+/// * `now` - RFC 3339 write time.
+pub(super) fn edition_field_event(
+    edition_id: &str,
+    field: &str,
+    change: &str,
+    now: &str,
+    guard: &str,
+    guard_binds: &[bookclerk_plugin_abi::DbValue],
+) -> bookclerk_plugin_abi::TypedDbStatement {
     // Every applied change is its own event; a retried batch is replayed
     // from its receipt, not sent again.
     let dedup_key = format!(
-        "edition_updated:{edition_id}:chapters:{revision}:{}",
+        "edition_updated:{edition_id}:{change}:{}",
         uuid::Uuid::new_v4()
     );
     let payload =
-        serde_json::json!({ "editionId": edition_id, "fields": ["chapters"] }).to_string();
+        serde_json::json!({ "editionId": edition_id, "fields": [field] }).to_string();
     batch::exec(
         &format!(
             "INSERT OR IGNORE INTO domain_events (\

@@ -142,9 +142,6 @@ hint = "Type /link and the code."
 name = "Chat server"
 hint = "Type /pair and the code."
 
-[work_fs]
-binding = "WORK"
-
 [oauth]
 binding = "AUTH"
 

@@ -7034,7 +7034,7 @@ mod tests {
             &SourceRegistry::new(),
             Some(&library),
             &[query],
-            4,
+            crate::purchase::StoreWait::AllStores,
         )
         .await;
         let stores: std::collections::BTreeSet<String> = answered[0]
@@ -9692,7 +9692,7 @@ mod tests {
             .await
             .unwrap();
         assert!(series.rows.is_empty(), "nothing is held");
-        let by_work = library.series_of_works(&[]).await.unwrap();
+        let by_work = library.series_of_works(&[], None).await.unwrap();
         assert!(by_work.is_empty());
         // The series' id, through the work's names.
         let listing = library
@@ -9710,7 +9710,7 @@ mod tests {
             .remove(0);
         let work = listing.work_id.clone().unwrap();
         let series_id = library
-            .series_of_works(&[work])
+            .series_of_works(&[work], None)
             .await
             .unwrap()
             .remove(0)

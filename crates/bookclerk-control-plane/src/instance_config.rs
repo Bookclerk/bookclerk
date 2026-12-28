@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::documents::{
-    import_if_absent, load_document, replace_document, ConfigActor, DocumentKey, ReplaceOutcome,
-    StoredDocument,
+    apply_document_replacement, import_if_absent, load_document, ConfigActor, DocumentKey,
+    DocumentReplacement, ReplaceOutcome, StoredDocument,
 };
 use super::instances::{list_plugin_instances_for_key, load_plugin_instance, PluginInstanceId};
 use crate::error::{LibraryError, Result};
@@ -45,7 +45,7 @@ pub const MAX_INSTANCE_SETTING_BYTES: usize = 1024;
 
 /// Maximum UTF-8 size of one secret: room for a small key file in base64,
 /// such as a Widevine device file. As a JSON string it may be twice this
-/// ([`seal_instance_secret`]), so [`MAX_INSTANCE_SECRET_REFS`] of the largest
+/// ([`replace_instance_config_and_secrets`]), so [`MAX_INSTANCE_SECRET_REFS`] of the largest
 /// still fit in one node frame, whatever characters they escape.
 pub const MAX_INSTANCE_SECRET_BYTES: usize = 16 * 1024;
 
@@ -273,7 +273,7 @@ pub fn set_secret_ref(body: &mut PluginInstanceConfigV1, key: &str) {
 ///
 /// Enum and string settings take the text as given; `bool` accepts
 /// `true`/`false`; `integer` a signed decimal. Secrets are rejected here:
-/// seal them with [`seal_instance_secret`] and add a ref.
+/// add a ref and pass the value to [`replace_instance_config_and_secrets`].
 ///
 /// # Errors
 ///
@@ -488,16 +488,123 @@ pub async fn replace_instance_config(
     body: &PluginInstanceConfigV1,
     operation_id: &str,
 ) -> Result<InstanceConfigReplace> {
-    body.validate(schema)?;
-    let json = body.to_json()?;
-    match replace_document(
+    write_instance_config(
         store,
         actor,
-        &DocumentKey::plugin_instance(instance_id.as_str()),
-        PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
-        expected_revision,
-        &json,
-        operation_id,
+        InstanceConfigWrite {
+            instance_id,
+            schema,
+            expected_revision,
+            body,
+            operation_id,
+        },
+        &[],
+    )
+    .await
+}
+
+/// One replacement of an instance document.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceConfigWrite<'a> {
+    /// Instance whose document is replaced.
+    pub instance_id: &'a PluginInstanceId,
+    /// Settings the plugin declares; the body must fit them.
+    pub schema: &'a SettingsSchema,
+    /// Revision the caller read; the write is a conflict unless it is still
+    /// current.
+    pub expected_revision: i64,
+    /// New document.
+    pub body: &'a PluginInstanceConfigV1,
+    /// Idempotency key of the write.
+    pub operation_id: &'a str,
+}
+
+/// Plaintext of one secret to seal with an instance document.
+#[derive(Clone, Copy)]
+pub struct InstanceSecretValue<'a> {
+    /// Name of the sealed row, as a secret ref of the document names it.
+    pub name: &'a str,
+    /// The value: 1 to [`MAX_INSTANCE_SECRET_BYTES`] bytes.
+    pub plaintext: &'a str,
+}
+
+impl std::fmt::Debug for InstanceSecretValue<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstanceSecretValue")
+            .field("name", &self.name)
+            .field("plaintext", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Replaces the instance document when its expected revision is current, and
+/// seals its new secret values in the same atomic write.
+///
+/// The new revision is what restarts a running plugin, so a plugin that
+/// starts on it always reads the new values. A conflict, a refused value or
+/// a failed write changes neither the document nor a stored secret.
+///
+/// # Arguments
+///
+/// * `plugin_key` - Canonical key of the instance's plugin, which the sealed
+///   rows are bound to.
+/// * `secrets` - Values to seal. Each name must be one a secret ref of the
+///   document uses.
+///
+/// # Errors
+///
+/// As [`replace_instance_config`], and when a value is empty or too large,
+/// has no ref in the document, or cannot be sealed, or when the values are
+/// too large together for one database request.
+pub async fn replace_instance_config_and_secrets(
+    store: &LibraryStore,
+    actor: &ConfigActor,
+    plugin_key: &str,
+    write: InstanceConfigWrite<'_>,
+    secrets: &[InstanceSecretValue<'_>],
+) -> Result<InstanceConfigReplace> {
+    let mut records = Vec::with_capacity(secrets.len());
+    for secret in secrets {
+        if !write.body.secret_refs.iter().any(|r| r.name == secret.name) {
+            return Err(invalid(&format!(
+                "secret `{}` is not named by the document",
+                secret.name
+            )));
+        }
+        records.push(sealed_instance_secret(
+            write.instance_id,
+            plugin_key,
+            secret.name,
+            secret.plaintext,
+        )?);
+    }
+    write_instance_config(store, actor, write, &records).await
+}
+
+/// Validates and writes one instance document with its sealed secrets.
+///
+/// # Errors
+///
+/// Returns an error when validation, authorization, or the compare-and-swap fails.
+async fn write_instance_config(
+    store: &LibraryStore,
+    actor: &ConfigActor,
+    write: InstanceConfigWrite<'_>,
+    secrets: &[EncryptedSecretRecord],
+) -> Result<InstanceConfigReplace> {
+    write.body.validate(write.schema)?;
+    let json = write.body.to_json()?;
+    match apply_document_replacement(
+        store,
+        actor,
+        DocumentReplacement {
+            key: &DocumentKey::plugin_instance(write.instance_id.as_str()),
+            schema_version: PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
+            expected_revision: write.expected_revision,
+            document_json: &json,
+            secrets,
+            operation_id: write.operation_id,
+        },
     )
     .await?
     {
@@ -782,7 +889,11 @@ pub async fn resolve_instance_bindings_with(
     })
 }
 
-/// Seals one instance secret with the library DEK.
+/// Seals and stores one instance secret, leaving the document as it is.
+///
+/// A plugin that runs already keeps the value it started with, because the
+/// document's revision does not move. To set or change a value, use
+/// [`replace_instance_config_and_secrets`].
 ///
 /// The plaintext is not written to `configuration_documents` or `configuration_audit`.
 ///
@@ -798,6 +909,23 @@ pub async fn seal_instance_secret(
     name: &str,
     plaintext: &str,
 ) -> Result<()> {
+    let record = sealed_instance_secret(instance_id, plugin_key, name, plaintext)?;
+    upsert_secret(store.db(), &record).await
+}
+
+/// Checks one secret value and seals it as the row `name` of an instance.
+///
+/// # Errors
+///
+/// Returns an error when the value is empty, is longer than
+/// [`MAX_INSTANCE_SECRET_BYTES`] or escapes to more than twice that as JSON,
+/// or when the seal fails.
+fn sealed_instance_secret(
+    instance_id: &PluginInstanceId,
+    plugin_key: &str,
+    name: &str,
+    plaintext: &str,
+) -> Result<EncryptedSecretRecord> {
     validate_key(name, "secret name")?;
     if plaintext.is_empty() || plaintext.len() > MAX_INSTANCE_SECRET_BYTES {
         return Err(invalid("secret value must be 1 to 16384 bytes"));
@@ -814,7 +942,7 @@ pub async fn seal_instance_secret(
         name,
     )?;
     debug_assert_eq!(record.format, FORMAT_SEALED_V2);
-    upsert_secret(store.db(), &record).await
+    Ok(record)
 }
 
 /// Unseals secret refs into the `SECRETS` object.
@@ -896,7 +1024,7 @@ async fn instance_secret_row(
     .await
 }
 
-/// Unseals a plugin instance's secret and registers it with redaction.
+/// Unseals a plugin instance's secret, which also registers it with redaction.
 ///
 /// # Errors
 ///
@@ -910,7 +1038,6 @@ fn open_instance_secret(row: &EncryptedSecretRecord, name: &str) -> Result<Strin
     })?;
     let text = String::from_utf8(plaintext)
         .map_err(|_| invalid(&format!("secret ref `{name}` is not UTF-8")))?;
-    bookclerk_config::register_secret(&text);
     Ok(text)
 }
 
@@ -949,7 +1076,6 @@ async fn generated_secret(
         random.as_mut_slice(),
     );
     let text = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
-    bookclerk_config::register_secret(&text);
     let record = build_sealed_record(
         text.as_bytes(),
         secret_kind::PLUGIN_INSTANCE,
