@@ -202,11 +202,11 @@ pub use bookclerk_plugin_abi::{
     library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
     AudioFingerprint, BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk,
     DownloadAskOutcome, DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery,
-    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook,
-    LibraryEdition, LibraryName, NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook,
-    StoreBookPage, StoreListing, StoreSearch, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
-    MAX_STORE_BOOK_PAGE,
+    DownloadState, EditionListing, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library,
+    LibraryBook, LibraryEdition, LibraryName, ListingPage, ListingQuery, NamePage, NameQuery,
+    ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing, StoreSearch,
+    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_STORE_BOOK_PAGE,
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,

@@ -9,7 +9,8 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { createTestKv, type TestKv } from "@bookclerk/plugin-sdk/testkit";
 
 import type { StoredCopy, StoredPrint } from "../../src/contribute.ts";
-import { Intake, INTAKE_PATHS, signerOf, type Offer } from "../../src/intake.ts";
+import type { StoredListing } from "../../src/claims.ts";
+import { Intake, INTAKE_PATHS, signerOf, type Claim, type Offer } from "../../src/intake.ts";
 import { ORIGIN } from "../../src/protocol.ts";
 import { NOW_MS } from "./service.ts";
 
@@ -25,6 +26,8 @@ export interface Taken {
   readonly path: string;
   /** Its offers; empty for another route. */
   readonly offers: readonly Offer[];
+  /** Its claims; empty for another route. */
+  readonly claims: readonly Claim[];
 }
 
 /**
@@ -118,7 +121,7 @@ export async function standin(
         const text = `bookclerk-catalog-register:v1:${url}:${key}:${at}:${nonce}`;
         if (Number(v) !== 1 || !sha256(text, "hex").startsWith("0")) return answer("work", 403);
         if (!signed(key ?? "", text, sig ?? "")) return answer("signature", 403);
-        taken.push({ path, offers: [] });
+        taken.push({ path, offers: [], claims: [] });
         keys.add(key ?? "");
         return Response.json({ key: sha256(Buffer.from(key ?? "", "base64url"), "base64url") });
       }
@@ -132,12 +135,17 @@ export async function standin(
         return answer("signature", 403);
       if (path === INTAKE_PATHS.prints) {
         if (headers.get("content-type") !== "application/octet-stream") return answer("type", 415);
-        taken.push({ path, offers: [] });
+        taken.push({ path, offers: [], claims: [] });
         held.set(digest, body);
         return Response.json({ accepted: true });
       }
+      if (path === INTAKE_PATHS.claims) {
+        const { claims } = JSON.parse(new TextDecoder().decode(body)) as { claims: Claim[] };
+        taken.push({ path, offers: [], claims });
+        return Response.json({ answers: claims.map(() => "accepted") });
+      }
       const { offers } = JSON.parse(new TextDecoder().decode(body)) as { offers: Offer[] };
-      taken.push({ path, offers });
+      taken.push({ path, offers, claims: [] });
       return Response.json({
         answers: offers.map((offer) => (held.has(offer.digest) ? "counted" : "send")),
       });
@@ -245,6 +253,39 @@ export class Library {
     return { bytes: bytes.slice(read.offset, read.offset + 5), size: bytes.length };
   }
 }
+
+/**
+ * Reads the languages these tests use, as the SDK's `normalizeLanguage` does.
+ *
+ * @param raw - The store's text.
+ * @returns The code.
+ */
+export function languageOf(raw: string): string | undefined {
+  return new Map([
+    ["English", "en"],
+    ["Quenya", "quenya"],
+  ]).get(raw);
+}
+
+/** What an Audible listing says, with every fact. */
+export const HOBBIT: StoredListing = {
+  identifiers: [
+    { scheme: "isbn", value: "9780593135204" },
+    { scheme: "asin", value: "B0036I54I6" },
+  ],
+  sourcePackage: "bookclerk/bookclerk-plugin-source-audible",
+  mediaKind: "audio",
+  title: "The Hobbit",
+  subtitle: "Or There and Back Again",
+  authors: ["J. R. R. Tolkien"],
+  narrators: ["Rob Inglis"],
+  series: [{ name: "Middle-earth", position: "1" }],
+  publisher: "Recorded Books",
+  publishedAt: "2012-10-08T00:00:00Z",
+  lengthMinutes: 666,
+  language: "English",
+  abridgement: "unabridged",
+};
 
 /**
  * A valid ISBN-13.

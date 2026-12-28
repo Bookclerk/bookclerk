@@ -35,6 +35,7 @@ boundary extends it.
 | `egress_bridge`              | The workerd egress gate (`bridge/egress.js`) every workerd guest's `fetch()` and `connect()` goes through, run in an embedded JavaScript engine against `EgressPolicy`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-workerd` bridge                                                                                                                                                                                                                                                                                                                                                                                  |
 | `plugin_manifest`            | `plugin.toml` parse, validation, derived egress and consent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-plugin-manifest`                                                                                                                                                                                                                                                                                                                                                                                 |
 | `setting_destination`        | Operator-entered values of network settings: the one destination each grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-manifest::derive_setting_destination`                                                                                                                                                                                                                                                                                                                                                     |
+| `media_address`              | The cover, picture and sample addresses a plugin's replies name, each held to the hosts that plugin was approved for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-manifest::MediaAddresses`                                                                                                                                                                                                                                                                                                                                                                 |
 | `cron_schedule`              | `[triggers] crons` parse and fire-time search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-manifest::CronSchedule`                                                                                                                                                                                                                                                                                                                                                                   |
 | `host_file_target`           | Where an operator points a requested host file instead (the consent form's "Read from" field), before the host judges the resolved path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-manifest::HostPath::parse_target`                                                                                                                                                                                                                                                                                                                                                         |
 | `genre_labels`               | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres`                                                                                                                                                                                                                                                                                                                                                    |
@@ -330,6 +331,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   names exactly its port), and its scope agrees with an independent
   reading of the host. The shared oracle is
   `fuzz/oracles/setting_destination.rs`, replayed from
+  `bookclerk-plugin-manifest`.
+- **`media_address`**: leading `d:`, `t:` and `m:` lines are the naming
+  plugin's fetch, TCP and media hosts; the rest is the address. An accepted
+  address, read by hand rather than with a URL parser, is `https` with
+  nothing but a host name in its authority (no credentials, port, IP
+  literal or loopback name), an approved pattern covers that host label by
+  label, and checking it again gives it back unchanged. The shared oracle
+  is `fuzz/oracles/media_address.rs`, replayed from
   `bookclerk-plugin-manifest`.
 - **`egress_bridge`**: for a policy the host can emit (every pattern
   already normalized, every CIDR in its `network/prefix` form), each probe
@@ -3247,6 +3256,24 @@ The tests and corpora live in `tools/catalog/` (see the
     seconds of what the hashes span; subjects in one spelling. A body
     yields one entry per offer it lists, a bad offer is refused in its
     place, and bodies built only from valid values are accepted whole.
+- **Edition claims** (`parseClaimRequest` in `edition-claim.ts`). It reads
+  what a plugin says its stores say, which is published to every library
+  once two agree.
+  - Test and corpus: `edition-claim.fuzz.test.ts`, `corpus/edition_claim/`.
+  - Oracle: an independent reading of the format's limits. Every accepted
+    claim has a source of a public form, one to eight identifiers that are
+    fixed points of normalization with the leading one first, and only known
+    facts within their bounds, and its stored text reads back the same. A
+    bad claim is refused in its place, and bodies built only from valid
+    values are accepted whole.
+- **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
+  reads `contributed/manifest.json`, which the claim fold writes and the
+  fold and every lookup read back from the bucket.
+  - Test and corpus: `claim-manifest.fuzz.test.ts`,
+    `corpus/claim_manifest/`.
+  - Oracle: an independent reading. Every file has a path of its set and
+    shard and a positive size, shards rise without repeats, and what is
+    accepted is written back to a manifest that reads the same.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
@@ -4476,6 +4503,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
   catalog sent when it is a known one and `refused` when it is not, so a
   malformed answer never asks for an upload.
+- **Claim answers** (`parseClaimAnswers` in `src/intake.ts`). Corpus
+  `fuzz/claim_answer/`. Oracle: one answer per claim, each the word the
+  catalog sent when it is a known one and `refused` when it is not.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4493,7 +4523,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
 `corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
-guest's contributions against the Worker's intake.
+guest's contributions against the Worker's intake, and makes claims of
+altered store listings: whatever a store wrote, the Worker's parser must
+accept the claim and read the same facts.
 
 ### Audiobookshelf guest
 

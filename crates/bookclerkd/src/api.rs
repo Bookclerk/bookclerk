@@ -896,6 +896,11 @@ pub struct PluginGrantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shared AWS credentials and profiles.")]
     host_files_reason: Option<String>,
+    /// The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`:
+    /// what the `media_host:<host>` hosts in [`Self::bindings`] serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "The catalog's cover images.")]
+    media_hosts_reason: Option<String>,
     /// The blob names each `metrics:<BINDING>` dataset declares, from
     /// `plugin.toml`: their values leave the machine as metric attributes.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1016,6 +1021,7 @@ impl PluginGrantView {
             own_user_agent_reason: grant.own_user_agent_reason.clone(),
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
+            media_hosts_reason: grant.media_hosts_reason.clone(),
             metrics_blobs: grant.metrics_blobs.clone(),
             host_file_targets: grant.host_file_targets.clone(),
             bucket_targets: grant

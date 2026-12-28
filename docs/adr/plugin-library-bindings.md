@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-23). `env.LIBRARY` later gained
   `fingerprints` ([Contributing audio fingerprints](fingerprint-contribution.md))
+  and `listings` ([Edition claims](global-catalog.md#edition-claims))
 - **Date:** 2026-12-23
 - **Related:** [Plugin activity bindings](plugin-activity-bindings.md),
   [Plugin consent scopes](plugin-consent-scopes.md),

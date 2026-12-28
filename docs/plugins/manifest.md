@@ -195,6 +195,10 @@ supports_suspend = true
   `[capabilities.host_files]` (`paths`, `reason`) ask for read-only values
   from the computer the plugin runs on. See
   [Values from the host](capabilities.md#values-from-the-host).
+- `[capabilities.media_hosts]` (`hosts`, `reason`) lists the hosts, beyond
+  the plugin's network grant, that serve the covers, pictures and samples
+  its replies name. See
+  [Covers and samples on other hosts](capabilities.md#covers-and-samples-on-other-hosts).
 
 ### `credentials` (storefronts)
 
@@ -743,8 +747,8 @@ reason = "Answers /book in your chat."
 - The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
   and `reviews`. `patrons` has no parts, and no `identity`: it always names
   someone.
-- The parts of `library` are `books`, `downloads`, `holdings` and
-  `fingerprints`, and those
+- The parts of `library` are `books`, `downloads`, `holdings`,
+  `fingerprints` and `listings`, and those
   of `discover` are `search` and `shelves`. All of them only take `read`,
   except `library.downloads`, whose `write` asks for downloads.
 - A row and an [event](#events-events-a-plugin-receives-and-sends) of the

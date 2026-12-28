@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.media_address]
+crate = "bookclerk-plugin-manifest"
+boundary = "Cover, picture and sample addresses a plugin names, held to its approved hosts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.setting_destination]
 crate = "bookclerk-plugin-manifest"
 boundary = "Operator-entered network setting values and the destination each grants"

@@ -374,7 +374,7 @@ impl LibraryStore {
     /// Each edition's own identifiers as plugins name them, in the order of
     /// their schemes and values. A stored scheme this build does not know is
     /// left out.
-    async fn wire_identifiers_of(
+    pub(super) async fn wire_identifiers_of(
         &self,
         edition_ids: &[String],
     ) -> Result<HashMap<String, Vec<Identifier>>> {

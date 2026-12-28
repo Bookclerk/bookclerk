@@ -29,7 +29,7 @@ export const MAX_KEY_PRINTS = 2;
 export const RAMP_DAYS = 30;
 
 /** Most values bound into one statement, under D1's limit of 100. */
-const MAX_BOUND = 90;
+export const MAX_BOUND = 90;
 
 /**
  * What the catalog answers to one offer:
@@ -850,6 +850,52 @@ export function keyTrust(upheld: number, contradicted: number): number {
  */
 export function keyWeight(registered: number, today: number, trust: number = 1): number {
   return Math.min(1, Math.max(0, today - registered) / RAMP_DAYS) * trust;
+}
+
+/**
+ * Reads what the word of each key behind some prints or claims counts for.
+ *
+ * @param db - The intake database.
+ * @param keys - The keys.
+ * @param today - The current day, in whole days since the Unix epoch.
+ * @param trust - What each key keeps of its weight (keyTrust), by key. Keys
+ *   it lacks are read and added; 0 is a key that lost all of it.
+ * @returns The weights, by key; none for a key that is not registered.
+ */
+export async function keyWeights(
+  db: D1Database,
+  keys: ReadonlySet<string>,
+  today: number,
+  trust: Map<string, number>,
+): Promise<Map<string, number>> {
+  for (const run of runs([...keys].filter((key) => !trust.has(key)))) {
+    const { results } = await db
+      .prepare(
+        // An edition with one part upheld and another contradicted is one
+        // edition, and a contradicted one.
+        `SELECT key_id, COUNT(DISTINCT edition) AS editions,
+                COUNT(DISTINCT CASE WHEN contradicted = 1 THEN edition END) AS against
+           FROM fingerprint_key_marks WHERE key_id IN (${marks(run.length)})
+          GROUP BY key_id`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; editions: number; against: number }>();
+    for (const key of run) trust.set(key, 1);
+    for (const row of results)
+      trust.set(row.key_id, keyTrust(row.editions - row.against, row.against));
+  }
+  const weights = new Map<string, number>();
+  for (const run of runs([...keys])) {
+    const { results } = await db
+      .prepare(
+        `SELECT key_id, registered_day FROM contributor_keys WHERE key_id IN (${marks(run.length)})`,
+      )
+      .bind(...run)
+      .all<{ key_id: string; registered_day: number }>();
+    for (const row of results)
+      weights.set(row.key_id, keyWeight(row.registered_day, today, trust.get(row.key_id)));
+  }
+  return weights;
 }
 
 /** One key's witness of one print, for one subject. */

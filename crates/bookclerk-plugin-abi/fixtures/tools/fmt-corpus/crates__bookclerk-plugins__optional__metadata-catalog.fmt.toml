@@ -1,7 +1,7 @@
 api_version = 3
 id = "catalog"
 name = "Bookclerk catalog"
-description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints to it."
+description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["metadata"]
@@ -37,6 +37,16 @@ path = "protocol.js"
 type = "js"
 
 [[modules]]
+name = "walk.js"
+path = "walk.js"
+type = "js"
+
+[[modules]]
+name = "claims.js"
+path = "claims.js"
+type = "js"
+
+[[modules]]
 name = "contribute.js"
 path = "contribute.js"
 type = "js"
@@ -53,6 +63,10 @@ crons = ["17 * * * *"]
 access = ["read"]
 reason = "Contributes what your store audiobooks sound like, so other libraries can recognize the same recordings. Turn it off with the contribute setting."
 
+[bindings.library.listings]
+access = ["read"]
+reason = "Contributes what your stores say about their editions, so other libraries find books that public sources do not describe. Turn it off with the contribute setting."
+
 [vars]
 
 [[settings]]
@@ -60,7 +74,7 @@ key = "contribute"
 label = "Contribute to the catalog"
 type = "bool"
 default = true
-description = "Sends the shared catalog fingerprints of the audiobooks your library got from a store, with each book's ISBN, ASIN or Open Library id. A fingerprint recognizes a recording and cannot be played. Lookups stay anonymous either way."
+description = "Sends the shared catalog what your stores say about the books your accounts hold, such as title, narrators and length, and fingerprints of the audiobooks your library got from a store. A fingerprint recognizes a recording and cannot be played. Nothing says whose books they are, and lookups stay anonymous either way."
 
 [[settings]]
 key = "signing_key"
@@ -88,3 +102,7 @@ editions = ["librivox"]
 [capabilities.network]
 mode = "outbound"
 domains = ["api.bookclerk.app"]
+
+[capabilities.media_hosts]
+hosts = ["covers.openlibrary.org"]
+reason = "The catalog names each book's Open Library cover, which is on this host."

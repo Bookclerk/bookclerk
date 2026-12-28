@@ -303,6 +303,8 @@ export type Manifest = {
     host_env?: { names: string[]; reason: string };
     /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
     host_files?: { paths: string[]; reason: string };
+    /** Hosts beyond the network grant that serve the covers, pictures and samples the plugin's replies name. */
+    media_hosts?: { hosts: string[]; reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -415,6 +417,8 @@ export type BindingsToml = {
     holdings?: IdentityBindingRowToml;
     /** What the stored audio sounds like; `read` only. */
     fingerprints?: BindingRowToml;
+    /** What the stores say about the editions held; `read` only. */
+    listings?: BindingRowToml;
   };
   /** What patrons do with books, through `env.ACTIVITY`. */
   activity?: {
@@ -459,6 +463,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "library.downloads", writable: true, identity: false },
   { area: "library.holdings", writable: false, identity: true },
   { area: "library.fingerprints", writable: false, identity: false },
+  { area: "library.listings", writable: false, identity: false },
   { area: "activity.wishlist", writable: true, identity: true },
   { area: "activity.follows", writable: true, identity: true },
   { area: "activity.progress", writable: true, identity: true },
@@ -2642,6 +2647,9 @@ function validateAcquire(m: Manifest): void {
 /** Most hosts one `[capabilities.network.own_user_agent]` table may list. */
 const MAX_OWN_USER_AGENT_HOSTS = 32;
 
+/** Most hosts one `[capabilities.media_hosts]` table may list. */
+const MAX_MEDIA_HOSTS = 32;
+
 /** Longest `own_user_agent.reason`, in characters. */
 const MAX_OWN_USER_AGENT_REASON_CHARS = 300;
 
@@ -2990,11 +2998,12 @@ const HOST_FILE_RULE =
   `${MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder`;
 
 /**
- * Validates one of `[capabilities.host_env]` / `[capabilities.host_files]`.
+ * Validates one of `[capabilities.host_env]`, `[capabilities.host_files]` and
+ * `[capabilities.media_hosts]`.
  *
  * @param src - The table, when present.
- * @param table - `host_env` or `host_files`.
- * @param key - The list key, `names` or `paths`.
+ * @param table - `host_env`, `host_files` or `media_hosts`.
+ * @param key - The list key, `names`, `paths` or `hosts`.
  * @param limit - Most entries the list may hold.
  * @param valid - Predicate for one entry.
  * @param rule - What a valid entry looks like, for the error message.
@@ -3003,7 +3012,7 @@ const HOST_FILE_RULE =
 function validateHostList(
   src: Record<string, unknown> | undefined,
   table: string,
-  key: string,
+  key: "names" | "paths" | "hosts",
   limit: number,
   valid: (entry: string) => boolean,
   rule: string,
@@ -3015,7 +3024,7 @@ function validateHostList(
     throw new Error(`${field}: unknown field \`${unknown[0]}\` (expected ${key}, reason)`);
   }
   const entries = Array.isArray(src[key]) ? (src[key] as unknown[]) : [];
-  const noun = key === "names" ? "variables" : "paths";
+  const noun = key === "names" ? "variables" : key;
   if (entries.length === 0 || entries.length > limit) {
     throw new Error(`${field}.${key} must list between 1 and ${limit} ${noun}`);
   }
@@ -3031,11 +3040,11 @@ function validateHostList(
 }
 
 /**
- * Validates `[capabilities.host_env]` and `[capabilities.host_files]` the way
- * the host does.
+ * Validates `[capabilities.host_env]`, `[capabilities.host_files]` and
+ * `[capabilities.media_hosts]` the way the host does.
  *
  * @param m - Manifest under validation.
- * @throws {Error} When either table is present and malformed.
+ * @throws {Error} When any of the tables is present and malformed.
  */
 function validateHostGrants(m: Manifest): void {
   validateHostList(
@@ -3053,6 +3062,14 @@ function validateHostGrants(m: Manifest): void {
     MAX_HOST_FILE_PATHS,
     isValidHostFilePath,
     HOST_FILE_RULE,
+  );
+  validateHostList(
+    m.capabilities?.media_hosts as Record<string, unknown> | undefined,
+    "media_hosts",
+    "hosts",
+    MAX_MEDIA_HOSTS,
+    isOwnUserAgentHost,
+    "a hostname or `*.` wildcard (`*` is not allowed)",
   );
 }
 
