@@ -171,11 +171,15 @@ transcript files.
   book has a window for each of its samples and a book heard whole has
   one for every two minutes. An end shorter than 30 seconds joins the
   window before it. A window in which nothing was said has no vector.
-- **A window's text is read whole.** The model reads at most 512 tokens
+- **A window's text is read whole.** A model reads only so many tokens
   of a text, and two minutes of speech can be more, so the text is cut
-  between stretches into pieces of at most 1,600 characters. The
-  window's vector is its pieces' vectors, each at length 1, added and
-  made length 1.
+  between stretches into pieces: three characters for each token the
+  model says it reads, and never more than 1,600 (1,536 for a model
+  that reads 512 tokens). The window's vector is its pieces' vectors,
+  each at length 1, added and made length 1. Three characters a token
+  holds for languages written in an alphabet; a script that takes a
+  token for every character needs its own count before a speech model
+  that writes it is shipped.
 - **The book's vector is its windows' vectors as one**, made the same
   way, so every window counts the same. The number of windows that went
   into it is the number of window vectors stored.
@@ -185,7 +189,11 @@ transcript files.
 
 Both are rows of `embeddings` stamped with the transcript's write, so a
 transcript made again (a full one after a sample) is embedded again and
-the earlier vectors are removed. How they are made has a version number
+the earlier vectors are removed. A window's row is also keyed by the
+write, so two nodes at work on two writes of one edition never mix
+their windows. Windows are stored a run of the model at a time, and the
+job gives way between runs as it does between stretches of audio; when
+it continues, it makes only the windows that are missing. How they are made has a version number
 (`VECTOR_FORMAT` in `bookclerk-transcript`), which the catalog
 contribution will send with them.
 

@@ -540,7 +540,7 @@ async fn embed(store: &LibraryStore, space: &crate::VectorSpace, edition: &str) 
     let write_id = store.edition_transcript(edition).await.unwrap()[0]
         .write_id
         .clone();
-    let section = crate::section_target(edition, 0);
+    let section = crate::section_target(edition, &write_id, 0);
     let vector = 1.0_f32.to_le_bytes();
     for (kind, target_id) in [
         (crate::VECTOR_KIND_SECTION, section.as_str()),
@@ -707,8 +707,8 @@ async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibrarySt
         0,
         "{on}"
     );
-    let section = crate::section_target(emma, 0);
-    assert_eq!(section, format!("{emma}:0"), "{on}");
+    let section = crate::section_target(emma, &second_write, 0);
+    assert_eq!(section, format!("{emma}:{second_write}:0"), "{on}");
     let kept = store
         .vector_text_hashes(crate::VECTOR_KIND_SECTION, &space, &[section])
         .await

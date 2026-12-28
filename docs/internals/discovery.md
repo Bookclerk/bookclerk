@@ -743,7 +743,7 @@ A row is one of five kinds:
   [Plot summaries](#plot-summaries)).
 - `transcript`: the vector of what an edition's stored transcript says,
   keyed by the edition's id, and `section`: the vector of one two-minute
-  window of it, keyed by `<edition id>:<start in milliseconds>`. The
+  window of it, keyed by `<edition id>:<write id>:<start in milliseconds>`. The
   `transcribe` job writes both (see
   [Vectors of a transcript](../server/media.md#vectors-of-a-transcript));
   no ranking reads them yet.

@@ -15,7 +15,7 @@ use bookclerk_plugin_abi::{
     AiModel, AiModelList, AiOutput, AiRunOk, AiTextEmbeddingsOutput, DomainEvent, EventResult,
     PluginError,
 };
-use bookclerk_transcript::passages::WINDOW_MS;
+use bookclerk_transcript::passages::{piece_chars, WINDOW_MS};
 
 use super::tests::{add_book, busy_from, wav, FakeSpeech, PLUGIN, WALKS};
 use super::*;
@@ -371,7 +371,7 @@ async fn the_walk_embeds_stored_transcripts() {
         &library,
         VECTOR_KIND_SECTION,
         &space,
-        &section_target(&sea, 0),
+        &section_target(&sea, &write_id, 0),
     )
     .await
     .expect("the first window");
@@ -388,7 +388,7 @@ async fn the_walk_embeds_stored_transcripts() {
         &library,
         VECTOR_KIND_SECTION,
         &space,
-        &section_target(&sea, WINDOW_MS),
+        &section_target(&sea, &write_id, WINDOW_MS),
     )
     .await
     .expect("the second window");
@@ -397,7 +397,7 @@ async fn the_walk_embeds_stored_transcripts() {
         &library,
         VECTOR_KIND_SECTION,
         &space,
-        &section_target(&sea, 2 * WINDOW_MS)
+        &section_target(&sea, &write_id, 2 * WINDOW_MS)
     )
     .await
     .is_none());
@@ -441,7 +441,7 @@ async fn the_walk_embeds_stored_transcripts() {
         &library,
         VECTOR_KIND_SECTION,
         &space,
-        &section_target(&sea, WINDOW_MS)
+        &section_target(&sea, &write_id, WINDOW_MS)
     )
     .await
     .is_none());
@@ -457,6 +457,39 @@ async fn the_walk_embeds_stored_transcripts() {
     assert!(vector(&library, VECTOR_KIND_TRANSCRIPT, &next, &sea)
         .await
         .is_some());
+
+    // A long transcript is embedded a run of the model at a time, each
+    // run's windows stored as they are made: a walk that gives way in
+    // the middle leaves the rest, and the next makes only those.
+    let long_book = add_book(&library, storage.path(), "Long", "wav", &audio).await;
+    let stretches: Vec<(u64, &str)> = (0..20).map(|n| (n * WINDOW_MS, "sea land")).collect();
+    let whole = said(20 * WINDOW_MS, &stretches);
+    store_transcript(&library, storage.path(), &long_book, "Long", &whole).await;
+    let before = model.texts.load(Ordering::SeqCst);
+    let summary = walk_transcripts(&state, None, &walk_with(None, Some(busy_from(2))))
+        .await
+        .expect("walk");
+    assert!(
+        summary.ends_with("the node is busy; more remain"),
+        "{summary}"
+    );
+    assert_eq!(model.texts.load(Ordering::SeqCst) - before, 16);
+    assert!(vector(&library, VECTOR_KIND_TRANSCRIPT, &next, &long_book)
+        .await
+        .is_none());
+    let summary = walk_transcripts(&state, None, &walk_with(Some(Duration::ZERO), None))
+        .await
+        .expect("walk");
+    assert!(summary.ends_with("; more remain"), "{summary}");
+    let summary = walk_transcripts(&state, None, &walk_with(None, None))
+        .await
+        .expect("walk");
+    assert!(summary.ends_with("1 embedded; done"), "{summary}");
+    assert_eq!(model.texts.load(Ordering::SeqCst) - before, 20);
+    let (stored, _) = vector(&library, VECTOR_KIND_TRANSCRIPT, &next, &long_book)
+        .await
+        .expect("the book");
+    assert!(close(&stored, &unit(&vector_of("sea land"))));
 
     // A transcript file that is gone, or is no transcript, is left for a
     // later walk.
@@ -481,11 +514,20 @@ async fn the_walk_embeds_stored_transcripts() {
     let destinations = owner_destinations(&state).await.expect("destinations");
     let router = Arc::clone(&state.deployment_runtime().ai);
     let mut embedder = ModelEmbedder::current(&router).await.expect("the model");
-    let never = || false;
+    let mut pace = Pace::new(None, &library, &asked);
+    let chars = piece_chars(embedder.max_tokens());
+    assert_eq!(chars, 1536);
     assert_eq!(
-        embed_edition(&library, &destinations, &mut embedder, "no-such", &never)
-            .await
-            .expect("read"),
+        embed_edition(
+            &library,
+            &destinations,
+            &mut embedder,
+            chars,
+            "no-such",
+            &mut pace
+        )
+        .await
+        .expect("read"),
         Embedded::Gone
     );
     let silent = add_book(&library, storage.path(), "Silent", "wav", &audio).await;
@@ -516,25 +558,27 @@ async fn the_walk_embeds_stored_transcripts() {
         .await
         .expect("store"));
     assert_eq!(
-        embed_edition(&library, &destinations, &mut embedder, &silent, &never)
-            .await
-            .expect("read"),
+        embed_edition(
+            &library,
+            &destinations,
+            &mut embedder,
+            chars,
+            &silent,
+            &mut pace
+        )
+        .await
+        .expect("read"),
         Embedded::Skipped
     );
     assert_eq!(
-        embed_edition(&library, &[], &mut embedder, &sea, &never)
+        embed_edition(&library, &[], &mut embedder, chars, &sea, &mut pace)
             .await
             .expect("read"),
         Embedded::Skipped
-    );
-    assert_eq!(
-        embed_edition(&library, &destinations, &mut embedder, &sea, &|| true)
-            .await
-            .expect("read"),
-        Embedded::Cancelled
     );
 
-    // A cancelled job stops the walk before the next transcript.
+    // A cancelled job stops the walk before the next transcript, and in
+    // the middle of one.
     enqueue_transcribe(&state, "node-a", None, JobTrigger::Scheduler)
         .await
         .expect("admit");
@@ -566,6 +610,21 @@ async fn the_walk_embeds_stored_transcripts() {
         .await
         .expect_err("cancelled");
     assert_eq!(failed.to_string(), "cancelled");
+    std::fs::write(&sidecar, again.to_bytes().expect("a transcript")).expect("write");
+    let mut pace = Pace::new(Some(&ctx), &library, &asked);
+    assert_eq!(
+        embed_edition(
+            &library,
+            &destinations,
+            &mut embedder,
+            chars,
+            &land,
+            &mut pace
+        )
+        .await
+        .expect("read"),
+        Embedded::Paused(Stop::Cancelled)
+    );
     set_idle_until(None);
     keep_pass(Pass::default());
 }
@@ -633,7 +692,7 @@ async fn a_new_transcript_is_embedded_at_once() {
         &library,
         VECTOR_KIND_SECTION,
         &space,
-        &section_target(&book, 0)
+        &section_target(&book, &write_id, 0)
     )
     .await
     .is_some());

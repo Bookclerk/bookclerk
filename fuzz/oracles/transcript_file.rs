@@ -137,10 +137,13 @@ pub fn check(data: &[u8]) {
 
 /// Checks the windows an accepted file is embedded in.
 fn check_windows(transcript: &Transcript) {
-    let windows = passages::windows(&[CopyFile {
-        offset_ms: 0,
-        transcript,
-    }]);
+    let windows = passages::windows(
+        &[CopyFile {
+            offset_ms: 0,
+            transcript,
+        }],
+        PIECE_CHARS,
+    );
     let mut after_ms = 0;
     for window in &windows {
         assert!(after_ms <= window.start_ms && window.start_ms < window.end_ms);

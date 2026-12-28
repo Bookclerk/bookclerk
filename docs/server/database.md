@@ -1618,7 +1618,7 @@ library holds as works, expressions and editions:
   to decide how much of a copy to hear.
 - A transcript's vectors are rows of `embeddings` with `target_kind`
   `transcript` (the book, `target_id` the edition's id) and `section`
-  (one two-minute window, `target_id` `<edition id>:<start_ms>`), in the
+  (one two-minute window, `target_id` `<edition id>:<write_id>:<start_ms>`), in the
   space of the library's text-embedding model. Their `text_hash` holds
   the transcript's `write_id`, so the job finds the transcripts that
   have no vectors yet and removes the vectors of a write that is gone.

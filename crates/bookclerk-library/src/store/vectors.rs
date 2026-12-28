@@ -9,7 +9,8 @@
 //! the SHA-256 of the text, so every candidate with the same text shares
 //! one vector), and what a stored transcript says: the book
 //! ([`VECTOR_KIND_TRANSCRIPT`], keyed by `editions.id`) and each
-//! two-minute window of it ([`VECTOR_KIND_SECTION`]).
+//! two-minute window of it ([`VECTOR_KIND_SECTION`], keyed by
+//! [`section_target`]).
 //!
 //! See `docs/adr/ai-models.md`, *Vectors are stored once and searched in
 //! memory*, and `docs/internals/discovery.md`, *Embeddings*.
@@ -50,12 +51,16 @@ pub const VECTOR_KIND_TRANSCRIPT: &str = "transcript";
 /// the text hash is the transcript's write id.
 pub const VECTOR_KIND_SECTION: &str = "section";
 
-/// The target id of the [`VECTOR_KIND_SECTION`] vector of the window of
-/// `edition_id` that starts `start_ms` milliseconds into the copy's
-/// running time.
+/// The target id of the [`VECTOR_KIND_SECTION`] vector of the window
+/// that starts `start_ms` milliseconds into the copy's running time, in
+/// the transcript of `edition_id` that `write_id` stored.
+///
+/// The write is part of the id, so the windows of a transcript made
+/// again never take the place of those of the one before: two nodes
+/// embedding two writes of one edition at once each store their own.
 #[must_use]
-pub fn section_target(edition_id: &str, start_ms: u64) -> String {
-    format!("{edition_id}:{start_ms}")
+pub fn section_target(edition_id: &str, write_id: &str, start_ms: u64) -> String {
+    format!("{edition_id}:{write_id}:{start_ms}")
 }
 
 /// What made a set of vectors. Vectors of two different spaces are never

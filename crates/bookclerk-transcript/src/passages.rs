@@ -18,10 +18,34 @@ pub const WINDOW_MS: u64 = 120_000;
 /// sentence does not count as much in the book's vector as two minutes.
 pub const MIN_WINDOW_MS: u64 = WINDOW_MS / 4;
 
-/// Most characters in one piece of a window's text. A model reads at most
-/// 512 tokens of a text, about 2,000 characters of English, so a piece of
-/// this length is read whole.
+/// Most characters in one piece of a window's text, whatever the model:
+/// a model that reads 512 tokens of a text reads about 2,000 characters
+/// of English, so a piece of this length is read whole.
 pub const PIECE_CHARS: usize = 1600;
+
+/// Characters counted for each token a model reads. English runs to
+/// about four characters a token; three leaves room for the other
+/// languages written in an alphabet. A script that takes a token or more
+/// for every character needs a count of its own, which no speech model
+/// the library ships writes yet.
+pub const CHARS_PER_TOKEN: usize = 3;
+
+/// Fewest characters in a piece, however little a model says it reads.
+pub const MIN_PIECE_CHARS: usize = 64;
+
+/// Most characters in one piece of text for a model that reads at most
+/// `max_tokens` tokens of a text: [`CHARS_PER_TOKEN`] for each token,
+/// between [`MIN_PIECE_CHARS`] and [`PIECE_CHARS`]; [`PIECE_CHARS`] for a
+/// model that lists no limit.
+#[must_use]
+pub fn piece_chars(max_tokens: Option<u32>) -> usize {
+    max_tokens.map_or(PIECE_CHARS, |tokens| {
+        usize::try_from(tokens)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(CHARS_PER_TOKEN)
+            .clamp(MIN_PIECE_CHARS, PIECE_CHARS)
+    })
+}
 
 /// Most windows one copy is given: more than 1,000 hours of audio. What
 /// follows them is left out.
@@ -30,8 +54,8 @@ pub const MAX_WINDOWS: usize = 32_768;
 /// Version of how a transcript's vectors are made: how long a window is,
 /// which text it holds, how the text is cut into pieces and how the
 /// pieces' vectors are put together. A vector is comparable only with
-/// vectors made the same way. Raise it with any change to [`windows`] or
-/// [`mean`], together with a migration that removes the stored
+/// vectors made the same way. Raise it with any change to [`windows`],
+/// [`piece_chars`] or [`mean`], together with a migration that removes the stored
 /// `transcript` and `section` vectors, which do not say which version
 /// made them.
 pub const VECTOR_FORMAT: u32 = 1;
@@ -54,8 +78,8 @@ pub struct Window {
     /// Where it ends; after it starts.
     pub end_ms: u64,
     /// The text of the stretches that start in the window, in spoken
-    /// order, in pieces of at most [`PIECE_CHARS`] characters; never
-    /// empty, and no piece is empty.
+    /// order, in pieces of at most the characters [`windows`] was given;
+    /// never empty, and no piece is empty.
     pub pieces: Vec<String>,
 }
 
@@ -103,13 +127,13 @@ fn cut(span: (u64, u64), into: &mut Vec<(u64, u64)>) {
 }
 
 /// Adds `text` to `pieces`: onto the last piece while it stays within
-/// [`PIECE_CHARS`] characters, else as new pieces, cut at a space where a
-/// text longer than a piece has one in its second half.
-fn add(pieces: &mut Vec<String>, last_chars: &mut usize, text: &str) {
+/// `limit` characters, else as new pieces, cut at a space where a text
+/// longer than a piece has one in its second half.
+fn add(pieces: &mut Vec<String>, last_chars: &mut usize, text: &str, limit: usize) {
     let mut rest = text.trim();
     while !rest.is_empty() {
         let length = rest.chars().count();
-        if *last_chars > 0 && *last_chars + 1 + length <= PIECE_CHARS {
+        if *last_chars > 0 && *last_chars + 1 + length <= limit {
             if let Some(last) = pieces.last_mut() {
                 last.push(' ');
                 last.push_str(rest);
@@ -117,22 +141,22 @@ fn add(pieces: &mut Vec<String>, last_chars: &mut usize, text: &str) {
                 return;
             }
         }
-        if length <= PIECE_CHARS {
+        if length <= limit {
             pieces.push(rest.to_owned());
             *last_chars = length;
             return;
         }
-        let limit = rest
+        let end = rest
             .char_indices()
-            .nth(PIECE_CHARS)
+            .nth(limit)
             .map_or(rest.len(), |(at, _)| at);
-        let at = rest[..limit]
+        let at = rest[..end]
             .rfind(' ')
-            .filter(|at| rest[..*at].chars().count() >= PIECE_CHARS / 2)
-            .unwrap_or(limit);
+            .filter(|at| rest[..*at].chars().count() >= limit / 2)
+            .unwrap_or(end);
         pieces.push(rest[..at].trim_end().to_owned());
         // A whole piece: the next text starts another.
-        *last_chars = PIECE_CHARS;
+        *last_chars = limit;
         rest = rest[at..].trim_start();
     }
 }
@@ -149,8 +173,11 @@ fn add(pieces: &mut Vec<String>, last_chars: &mut usize, text: &str) {
 ///
 /// * `files` - The copy's transcripts, each with where its file starts.
 ///   Any order.
+/// * `piece_chars` - Most characters in one piece of a window's text
+///   ([`piece_chars`]); at least 1 is used.
 #[must_use]
-pub fn windows(files: &[CopyFile<'_>]) -> Vec<Window> {
+pub fn windows(files: &[CopyFile<'_>], piece_chars: usize) -> Vec<Window> {
+    let piece_chars = piece_chars.max(1);
     let mut bounds = Vec::new();
     for span in listened(files) {
         cut(span, &mut bounds);
@@ -178,7 +205,7 @@ pub fn windows(files: &[CopyFile<'_>]) -> Vec<Window> {
         let mut pieces = Vec::new();
         let mut last_chars = 0;
         while let Some((_, text)) = stretches.get(next).filter(|(at, _)| *at < end_ms) {
-            add(&mut pieces, &mut last_chars, text);
+            add(&mut pieces, &mut last_chars, text, piece_chars);
             next += 1;
         }
         if !pieces.is_empty() {
@@ -295,10 +322,13 @@ mod tests {
                 (299_000, "four"),
             ],
         );
-        let windows = windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         assert_eq!(
             plain(&windows),
             vec![
@@ -316,17 +346,23 @@ mod tests {
             &[(0, 140_000)],
             &[(1_000, "start"), (139_000, "end")],
         );
-        let windows = windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         assert_eq!(plain(&windows), vec![(0, 140_000, vec!["start end"])]);
         // An end of a quarter window stands alone.
         let heard = transcript(150_000, &[(0, 150_000)], &[(1_000, "a"), (149_000, "b")]);
-        let windows = super::windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = super::windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         assert_eq!(
             plain(&windows),
             vec![(0, 120_000, vec!["a"]), (120_000, 150_000, vec!["b"])]
@@ -347,16 +383,19 @@ mod tests {
             &[(0, 60_000)],
             &[(5_000, "gamma"), (59_000, "delta")],
         );
-        let windows = windows(&[
-            CopyFile {
-                offset_ms: 400_000,
-                transcript: &second,
-            },
-            CopyFile {
-                offset_ms: 0,
-                transcript: &first,
-            },
-        ]);
+        let windows = windows(
+            &[
+                CopyFile {
+                    offset_ms: 400_000,
+                    transcript: &second,
+                },
+                CopyFile {
+                    offset_ms: 0,
+                    transcript: &first,
+                },
+            ],
+            PIECE_CHARS,
+        );
         assert_eq!(
             plain(&windows),
             vec![
@@ -373,12 +412,15 @@ mod tests {
             &[(0, 120_000), (240_000, 360_000), (240_000, 240_000)],
             &[(130_000, "stray"), (250_000, "kept")],
         );
-        let windows = windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         assert_eq!(plain(&windows), vec![(240_000, 360_000, vec!["kept"])]);
-        assert!(super::windows(&[]).is_empty());
+        assert!(super::windows(&[], PIECE_CHARS).is_empty());
     }
 
     #[test]
@@ -386,10 +428,13 @@ mod tests {
         let sentence = "word ".repeat(100);
         let said: Vec<(u64, &str)> = (0..5).map(|n| (n * 10_000, sentence.as_str())).collect();
         let heard = transcript(120_000, &[(0, 120_000)], &said);
-        let windows = windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         let [window] = windows.as_slice() else {
             panic!("one window");
         };
@@ -418,10 +463,13 @@ mod tests {
                 (3_000, "tail"),
             ],
         );
-        let windows = windows(&[CopyFile {
-            offset_ms: 0,
-            transcript: &heard,
-        }]);
+        let windows = windows(
+            &[CopyFile {
+                offset_ms: 0,
+                transcript: &heard,
+            }],
+            PIECE_CHARS,
+        );
         let pieces = &windows[0].pieces;
         assert!(pieces
             .iter()
@@ -435,6 +483,30 @@ mod tests {
         assert_eq!(joined, said);
         // The short text after a cut one continues its last piece.
         assert!(pieces.last().is_some_and(|last| last.ends_with("x tail")));
+    }
+
+    #[test]
+    fn a_piece_is_as_long_as_the_model_reads() {
+        assert_eq!(piece_chars(None), PIECE_CHARS);
+        assert_eq!(piece_chars(Some(512)), 1536);
+        assert_eq!(piece_chars(Some(8192)), PIECE_CHARS);
+        assert_eq!(piece_chars(Some(4)), MIN_PIECE_CHARS);
+        assert_eq!(piece_chars(Some(u32::MAX)), PIECE_CHARS);
+        let heard = transcript(
+            120_000,
+            &[(0, 120_000)],
+            &[(0, "one two three"), (1_000, "four five"), (2_000, "six")],
+        );
+        let file = [CopyFile {
+            offset_ms: 0,
+            transcript: &heard,
+        }];
+        assert_eq!(
+            plain(&windows(&file, 13)),
+            vec![(0, 120_000, vec!["one two three", "four five six"])]
+        );
+        // A limit of nothing is a limit of one character.
+        assert_eq!(windows(&file, 0)[0].pieces.len(), 22);
     }
 
     #[test]

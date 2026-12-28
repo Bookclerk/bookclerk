@@ -10,19 +10,26 @@
 //! book in `embeddings`. The vectors carry the transcript's write id, so
 //! a transcript made again is embedded again, and they are made in the
 //! library's own space, so they compare with every other vector there.
+//! A window's vector is stored under its transcript's write, so two
+//! nodes at work on two writes of one edition never mix their windows,
+//! and a job that gave way finds the windows it had done.
 //!
 //! Nothing here leaves the node: the text goes to the model plugin
 //! deployed on it and the vectors to the library's database.
 
-use bookclerk_discover::{vector_to_bytes, Embedder};
+use std::collections::HashMap;
+
+use bookclerk_discover::{bytes_to_vector, vector_to_bytes, Embedder};
 use bookclerk_library::{
-    section_target, LibraryStore, NewVector, VECTOR_KIND_SECTION, VECTOR_KIND_TRANSCRIPT,
+    section_target, LibraryStore, NewVector, VectorSpace, VECTOR_KIND_SECTION,
+    VECTOR_KIND_TRANSCRIPT,
 };
 use bookclerk_transcript::file::Transcript;
 use bookclerk_transcript::passages::{self, CopyFile};
 use tracing::{debug, warn};
 
 use crate::node_api::uploads::OwnerDestination;
+use crate::transcribe::{Pace, Stop};
 
 /// What became of one edition's transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +42,9 @@ pub(crate) enum Embedded {
     Skipped,
     /// The edition has no transcript any more.
     Gone,
-    /// The job was cancelled before the vectors were made.
-    Cancelled,
+    /// The job stopped before the vectors were all made; the window
+    /// vectors it stored are kept.
+    Paused(Stop),
 }
 
 /// Reads the transcript files of `rows` from `destination`.
@@ -77,22 +85,14 @@ async fn read_files(
 ///
 /// # Returns
 ///
-/// One vector of the embedder's dimensions for each text; `Ok(None)` when
-/// `cancelled` said so between two batches.
+/// One vector of the embedder's dimensions for each text.
 ///
 /// # Errors
 ///
 /// Returns what went wrong with the model as one line.
-async fn embed(
-    embedder: &mut dyn Embedder,
-    texts: &[String],
-    cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<Vec<Vec<f32>>>, String> {
+async fn embed(embedder: &mut dyn Embedder, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
     let mut vectors = Vec::with_capacity(texts.len());
     for batch in texts.chunks(embedder.max_batch().max(1)) {
-        if cancelled() {
-            return Ok(None);
-        }
         let made = embedder.embed(batch).await.map_err(|err| err.to_string())?;
         if made.len() != batch.len()
             || made
@@ -103,14 +103,39 @@ async fn embed(
         }
         vectors.extend(made);
     }
-    Ok(Some(vectors))
+    Ok(vectors)
+}
+
+/// The window vectors of the write already stored in `space`, by target
+/// id: what an earlier slice of the job, or another node, made of the
+/// same transcript.
+///
+/// # Errors
+///
+/// Returns the library error of a failed read.
+async fn stored_sections(
+    library: &LibraryStore,
+    space: &VectorSpace,
+    targets: &[String],
+    write_id: &str,
+    dimensions: usize,
+) -> bookclerk_library::Result<HashMap<String, Vec<f32>>> {
+    Ok(library
+        .stamped_vectors(VECTOR_KIND_SECTION, space, targets)
+        .await?
+        .into_iter()
+        .filter(|(_, stored)| stored.stamp == write_id)
+        .map(|(target, stored)| (target, bytes_to_vector(&stored.vector)))
+        .filter(|(_, vector)| vector.len() == dimensions)
+        .collect())
 }
 
 /// Makes and stores the vectors of the transcript of `edition_id`.
 ///
-/// The window vectors are written before the book's, and the walk looks
-/// for transcripts without a book vector, so vectors half written are
-/// written again.
+/// The windows are embedded a few at a time and each group's vectors
+/// are stored before the next is made, so a job that gives way in the
+/// middle of a long book continues where it stopped. The book's vector
+/// is written last, and the walk looks for transcripts without one.
 ///
 /// # Arguments
 ///
@@ -118,9 +143,10 @@ async fn embed(
 /// * `destinations` - This node's destinations; the transcript files are
 ///   read from the one that holds them.
 /// * `embedder` - The library's text-embedding model on this node.
+/// * `piece_chars` - Most characters of text the model is given at once
+///   ([`passages::piece_chars`]).
 /// * `edition_id` - The edition.
-/// * `cancelled` - Whether the job was cancelled, asked between two runs
-///   of the model.
+/// * `pace` - When to stop, asked before each run of the model.
 ///
 /// # Errors
 ///
@@ -129,8 +155,9 @@ pub(crate) async fn embed_edition(
     library: &LibraryStore,
     destinations: &[OwnerDestination],
     embedder: &mut dyn Embedder,
+    piece_chars: usize,
     edition_id: &str,
-    cancelled: &(dyn Fn() -> bool + Sync),
+    pace: &mut Pace<'_>,
 ) -> bookclerk_library::Result<Embedded> {
     let rows = library.edition_transcript(edition_id).await?;
     let Some(first) = rows.first() else {
@@ -143,6 +170,9 @@ pub(crate) async fn embed_edition(
     let Some(files) = read_files(destination, edition_id, &rows).await else {
         return Ok(Embedded::Skipped);
     };
+    let Ok(dims) = i64::try_from(embedder.dimensions()) else {
+        return Ok(Embedded::Skipped);
+    };
     let copy: Vec<CopyFile<'_>> = files
         .iter()
         .map(|(offset_ms, transcript)| CopyFile {
@@ -150,55 +180,78 @@ pub(crate) async fn embed_edition(
             transcript,
         })
         .collect();
-    let windows = passages::windows(&copy);
-    let texts: Vec<String> = windows
+    let windows = passages::windows(&copy, piece_chars);
+    let targets: Vec<String> = windows
         .iter()
-        .flat_map(|window| window.pieces.iter().cloned())
+        .map(|window| section_target(edition_id, &write_id, window.start_ms))
         .collect();
-    let pieces = match embed(embedder, &texts, cancelled).await {
-        Ok(Some(pieces)) => pieces,
-        Ok(None) => return Ok(Embedded::Cancelled),
-        Err(error) => {
-            warn!(edition_id, error, "a transcript could not be embedded");
-            return Ok(Embedded::Skipped);
+    let space = embedder.space().clone();
+    let mut sections =
+        stored_sections(library, &space, &targets, &write_id, embedder.dimensions()).await?;
+    let missing: Vec<usize> = (0..windows.len())
+        .filter(|at| !sections.contains_key(&targets[*at]))
+        .collect();
+    // Whole windows, about one run of the model at a time.
+    let batch = embedder.max_batch().max(1);
+    let mut from = 0;
+    while from < missing.len() {
+        let mut to = from;
+        let mut texts: Vec<String> = Vec::new();
+        while to < missing.len() && (texts.is_empty() || texts.len() < batch) {
+            texts.extend(windows[missing[to]].pieces.iter().cloned());
+            to += 1;
         }
-    };
-    // Each window's vector from its pieces', in the windows' order.
-    let mut sections: Vec<(String, Vec<f32>)> = Vec::with_capacity(windows.len());
-    let mut next = 0;
-    for window in &windows {
-        let own = pieces
-            .get(next..next + window.pieces.len())
-            .unwrap_or_default();
-        next += window.pieces.len();
-        if let Some((vector, _)) = passages::mean(own.iter().map(Vec::as_slice)) {
-            sections.push((section_target(edition_id, window.start_ms), vector));
+        if let Some(stop) = pace.stop().await {
+            return Ok(Embedded::Paused(stop));
         }
+        let pieces = match embed(embedder, &texts).await {
+            Ok(pieces) => pieces,
+            Err(error) => {
+                warn!(edition_id, error, "a transcript could not be embedded");
+                return Ok(Embedded::Skipped);
+            }
+        };
+        let mut made: Vec<(&str, Vec<f32>)> = Vec::with_capacity(to - from);
+        let mut next = 0;
+        for at in &missing[from..to] {
+            let count = windows[*at].pieces.len();
+            let own = pieces.get(next..next + count).unwrap_or_default();
+            next += count;
+            if let Some((vector, _)) = passages::mean(own.iter().map(Vec::as_slice)) {
+                made.push((targets[*at].as_str(), vector));
+            }
+        }
+        let bytes: Vec<Vec<u8>> = made
+            .iter()
+            .map(|(_, vector)| vector_to_bytes(vector))
+            .collect();
+        let rows: Vec<NewVector<'_>> = made
+            .iter()
+            .zip(&bytes)
+            .map(|((target_id, _), vector)| NewVector {
+                target_id,
+                vector,
+                text_hash: &write_id,
+            })
+            .collect();
+        library
+            .put_vectors(VECTOR_KIND_SECTION, &space, dims, &rows)
+            .await?;
+        sections.extend(
+            made.into_iter()
+                .map(|(target, vector)| (target.to_owned(), vector)),
+        );
+        from = to;
     }
-    let Some((book, _)) = passages::mean(sections.iter().map(|(_, vector)| vector.as_slice()))
-    else {
+    // The book's vector from its windows', in the windows' order.
+    let ordered: Vec<&[f32]> = targets
+        .iter()
+        .filter_map(|target| sections.get(target).map(Vec::as_slice))
+        .collect();
+    let Some((book, count)) = passages::mean(ordered) else {
         debug!(edition_id, "a transcript holds no text to embed");
         return Ok(Embedded::Skipped);
     };
-    let Ok(dims) = i64::try_from(embedder.dimensions()) else {
-        return Ok(Embedded::Skipped);
-    };
-    let space = embedder.space().clone();
-    let stored: Vec<(&str, Vec<u8>)> = sections
-        .iter()
-        .map(|(target, vector)| (target.as_str(), vector_to_bytes(vector)))
-        .collect();
-    let rows: Vec<NewVector<'_>> = stored
-        .iter()
-        .map(|(target_id, vector)| NewVector {
-            target_id,
-            vector,
-            text_hash: &write_id,
-        })
-        .collect();
-    library
-        .put_vectors(VECTOR_KIND_SECTION, &space, dims, &rows)
-        .await?;
     library
         .put_vectors(
             VECTOR_KIND_TRANSCRIPT,
@@ -211,5 +264,5 @@ pub(crate) async fn embed_edition(
             }],
         )
         .await?;
-    Ok(Embedded::Stored(sections.len()))
+    Ok(Embedded::Stored(count))
 }

@@ -557,6 +557,8 @@ for the catalog, which later releases build.
   theirs.
 - A node with the embedding model and no speech model makes vectors
   only. It needs a destination that holds the transcript files.
+- The job gives way in the middle of a long book as it does while
+  listening, and continues with the windows it had not reached.
 - A transcript made again gets new vectors, and so does every transcript
   when the library changes its embedding model. The text is read from
   the transcript files; no audio is heard again.

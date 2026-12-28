@@ -60,6 +60,7 @@ use bookclerk_transcript::audio::Resampler;
 use bookclerk_transcript::check::{suspicion, Suspicion};
 use bookclerk_transcript::cut::{self, Cutter, StretchLimits};
 use bookclerk_transcript::file::{self, Transcript, Word};
+use bookclerk_transcript::passages::piece_chars;
 use bookclerk_transcript::plan::{copy_spans, FileSpan, Mode};
 use bookclerk_transcript::{samples_ms, SAMPLES_PER_MS};
 use bookclerkd_works::embedding::ModelEmbedder;
@@ -532,7 +533,7 @@ impl From<MediaError> for Unheard {
 
 /// Why a job stops listening before a copy is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     /// The job was cancelled.
     Cancelled,
     /// The slice is over.
@@ -542,7 +543,7 @@ enum Stop {
 }
 
 /// When a job stops listening.
-struct Pace<'a> {
+pub(crate) struct Pace<'a> {
     /// The running job, when there is one to cancel.
     ctx: Option<&'a JobExecCtx>,
     /// Where a cancel request is read from.
@@ -583,7 +584,7 @@ impl<'a> Pace<'a> {
 
     /// Why the job should stop now, when it should. Measures the load at
     /// most once in `load_every`, the first time at once.
-    async fn stop(&mut self) -> Option<Stop> {
+    pub(crate) async fn stop(&mut self) -> Option<Stop> {
         if self.cancelled() {
             return Some(Stop::Cancelled);
         }
@@ -1528,11 +1529,16 @@ async fn transcribe_edition(
                 // The transcript stands whatever becomes of its vectors:
                 // the next walk makes those that are missing.
                 if let Some(mut embedder) = ModelEmbedder::current(&router).await {
-                    let embedded =
-                        embed_edition(&library, &destinations, &mut embedder, edition_id, &|| {
-                            pace.cancelled()
-                        })
-                        .await;
+                    let piece_chars = piece_chars(embedder.max_tokens());
+                    let embedded = embed_edition(
+                        &library,
+                        &destinations,
+                        &mut embedder,
+                        piece_chars,
+                        edition_id,
+                        &mut pace,
+                    )
+                    .await;
                     if let Err(err) = embedded {
                         warn!(edition_id, error = %err, "could not store a transcript's vectors");
                     }
@@ -1574,6 +1580,7 @@ async fn walk_transcripts(
     let router = Arc::clone(&state.deployment_runtime().ai);
     let speech = Speech::current(&router).await;
     let mut embedder = ModelEmbedder::current(&router).await;
+    let piece_chars = piece_chars(embedder.as_ref().and_then(ModelEmbedder::max_tokens));
     if speech.is_none() && embedder.is_none() {
         if !walk.fresh {
             set_idle_until(Some(Instant::now() + IDLE_INTERVAL));
@@ -1658,20 +1665,15 @@ async fn walk_transcripts(
                 break "done";
             };
             for edition_id in &page {
-                match pace.stop().await {
-                    Some(Stop::Cancelled) => {
-                        keep_pass(pass);
-                        anyhow::bail!("cancelled");
-                    }
-                    Some(Stop::SliceOver) => break 'walk "more remain",
-                    Some(Stop::Busy) => break 'walk "the node is busy; more remain",
-                    None => {}
-                }
-                let embedded =
-                    embed_edition(&library, &destinations, embedder, edition_id, &|| {
-                        pace.cancelled()
-                    })
-                    .await;
+                let embedded = embed_edition(
+                    &library,
+                    &destinations,
+                    embedder,
+                    piece_chars,
+                    edition_id,
+                    &mut pace,
+                )
+                .await;
                 match embedded {
                     Ok(Embedded::Stored(_)) => {
                         totals.embedded += 1;
@@ -1682,9 +1684,14 @@ async fn walk_transcripts(
                         pass.skipped = true;
                     }
                     Ok(Embedded::Gone) => {}
-                    Ok(Embedded::Cancelled) => {
+                    Ok(Embedded::Paused(Stop::Cancelled)) => {
                         keep_pass(pass);
                         anyhow::bail!("cancelled");
+                    }
+                    // The next slice continues this edition.
+                    Ok(Embedded::Paused(Stop::SliceOver)) => break 'walk "more remain",
+                    Ok(Embedded::Paused(Stop::Busy)) => {
+                        break 'walk "the node is busy; more remain"
                     }
                     Err(error) => {
                         // The next slice starts again at this edition.
@@ -1712,16 +1719,28 @@ async fn walk_transcripts(
                     // The new text is embedded at once; what fails here
                     // the walk's last list makes up for.
                     if let Some(embedder) = embedder.as_mut() {
-                        let embedded =
-                            embed_edition(&library, &destinations, embedder, edition_id, &|| {
-                                pace.cancelled()
-                            })
-                            .await;
+                        let embedded = embed_edition(
+                            &library,
+                            &destinations,
+                            embedder,
+                            piece_chars,
+                            edition_id,
+                            &mut pace,
+                        )
+                        .await;
+                        pass.after = Some(edition_id.clone());
                         match embedded {
                             Ok(Embedded::Stored(_)) => totals.embedded += 1,
-                            Ok(Embedded::Skipped | Embedded::Gone | Embedded::Cancelled) => {}
+                            Ok(Embedded::Skipped | Embedded::Gone) => {}
+                            Ok(Embedded::Paused(Stop::Cancelled)) => {
+                                keep_pass(pass);
+                                anyhow::bail!("cancelled");
+                            }
+                            Ok(Embedded::Paused(Stop::SliceOver)) => break 'walk "more remain",
+                            Ok(Embedded::Paused(Stop::Busy)) => {
+                                break 'walk "the node is busy; more remain"
+                            }
                             Err(error) => {
-                                pass.after = Some(edition_id.clone());
                                 keep_pass(pass);
                                 return Err(error.into());
                             }

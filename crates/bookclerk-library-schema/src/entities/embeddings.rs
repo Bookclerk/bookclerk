@@ -15,8 +15,9 @@ pub struct Model {
     /// says) or `section` (one two-minute window of it).
     pub target_kind: String,
     /// Id of the embedded target within `target_kind`: the work id, the
-    /// SHA-256 hex of the text, the edition id, or the edition id, `:`
-    /// and the window's start in milliseconds.
+    /// SHA-256 hex of the text, the edition id, or the edition id, the
+    /// transcript's write id and the window's start in milliseconds with
+    /// `:` between them.
     pub target_id: String,
     /// What made `vector`: `@<plugin id>/<model id>`, or `local-hash-v1`
     /// for the stand-in.

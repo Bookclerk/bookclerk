@@ -2080,7 +2080,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   header says so, in order, inside their stretch and without white space.
   It writes back to bytes that read to the same transcript. The windows
   it is embedded in are in order, apart and inside what was listened to,
-  their pieces are never empty nor over 1,600 characters, and together
+  their pieces are never empty nor over 1,600 characters (the limit the
+  oracle asks for), and together
   they hold all of the text in order. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is

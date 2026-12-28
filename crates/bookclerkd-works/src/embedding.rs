@@ -159,6 +159,8 @@ pub struct ModelEmbedder {
     space: VectorSpace,
     /// Numbers in each vector.
     dimensions: usize,
+    /// Most tokens of one text the model reads, when it lists a limit.
+    max_tokens: Option<u32>,
 }
 
 impl ModelEmbedder {
@@ -189,6 +191,7 @@ impl ModelEmbedder {
             },
             name,
             dimensions,
+            max_tokens: routed.model.max_tokens,
         })
     }
 }
@@ -298,6 +301,13 @@ impl ModelEmbedder {
                 self.name
             ))
         })
+    }
+
+    /// Most tokens of one text the model reads, when it lists a limit;
+    /// what follows them in a text takes no part in its vector.
+    #[must_use]
+    pub fn max_tokens(&self) -> Option<u32> {
+        self.max_tokens
     }
 
     /// The space of this model's vectors.
