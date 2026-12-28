@@ -12,8 +12,8 @@ preview_urls = false
 # It must be the model the catalog's vectors were made with; a test holds it
 # to the one the embedder plugin offers.
 [vars]
-MODEL = "bekko-a8m"
-MODEL_SHA256 = "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd"
+MODEL = "bookclerk-a8m-1"
+MODEL_SHA256 = "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1"
 
 # Not created yet: nothing deploys this Worker.
 [[r2_buckets]]

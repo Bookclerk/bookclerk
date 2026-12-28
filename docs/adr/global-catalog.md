@@ -645,8 +645,8 @@ service binding to its `SearchWords` entrypoint.
   (19 MB) on its first call and reads the 101 MB token table 4 KB at a time,
   only where the words need it. Every file and block is checked against its
   SHA-256.
-- Measured in the local Workers runtime with bekko-a8m: 15 to 35 ms for a
-  phrase, about 0.3 s for an isolate's first call and for the longest search
+- Measured in the local Workers runtime with bookclerk-a8m-1: 10 to 25 ms for
+  a phrase, about 0.3 s for an isolate's first call and for the longest search
   it takes (1,600 characters). Nothing has run on Cloudflare yet.
 - It is apart from the catalog Worker because of its memory: about 60 of the
   128 MB an isolate gets.
@@ -708,12 +708,14 @@ Copies of one book (same title and first author) are answered once.
   still found by whole words and by meaning; text without spaces between
   words, such as Chinese, only by meaning.
 
-**Measured** on 22,402 Open Library works with 40 themes, leaving the
-subjects out of the text and counting a result as right when its subjects
-name the theme. Of the first ten results 60% were right by words alone, 65%
-by meaning alone and 68% by both. Reading only the nearest 128 works by
-meaning (0.6% of them, more than the 0.4% that 8,192 are of 2 million) still
-gave 66%. With made-up files the size of 2 million works a search took about
+**Measured** on 22,402 Open Library works with 40 themes and
+bookclerk-a8m-1, leaving the subjects out of the text and counting a result
+as right when its subjects name the theme. Of the first ten results 60% were
+right by words alone, 74% by meaning alone and 72% by both; the last two are
+too close for 40 themes to tell apart, and words also find what someone
+quotes exactly. With bekko-a8m, the model before it, it was 65% by meaning
+and 68% by both. Reading only the nearest 128 works by meaning (0.6% of them,
+more than the 0.4% that 8,192 are of 2 million) still gave 69%. With made-up files the size of 2 million works a search took about
 30 ms of computing, and 0.9 s when every read waited 80 ms and six ran at a
 time. Nothing has run on Cloudflare or on the whole catalog yet.
 

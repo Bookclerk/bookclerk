@@ -41,7 +41,7 @@ pub enum WordsError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Files {
-    /// The model's id, such as `bekko-a8m`.
+    /// The model's id, such as `bookclerk-a8m-1`.
     pub model: String,
     /// The model's revision without language packs, as the `embedder`
     /// plugin reports it.
