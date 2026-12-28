@@ -9,6 +9,7 @@ import {
   answerOffers,
   ASK_SECONDS,
   inboxKey,
+  keyTrust,
   keyWeight,
   MAX_KEY_PRINTS,
   MAX_OPEN_ASKS,
@@ -694,9 +695,19 @@ describe("vesting", () => {
     const never = (): boolean => false;
     const full = (): number => 1;
     const one = [{ digest: "p", keyId: "a" }];
-    assert.deepEqual(standing(one, never, full), { vested: [], conflict: false });
+    assert.deepEqual(standing(one, never, full), {
+      vested: [],
+      conflict: false,
+      upheld: [],
+      contradicted: [],
+    });
     const two = [...one, { digest: "p", keyId: "b" }];
-    assert.deepEqual(standing(two, never, full), { vested: [["p"]], conflict: false });
+    assert.deepEqual(standing(two, never, full), {
+      vested: [["p"]],
+      conflict: false,
+      upheld: ["a", "b"],
+      contradicted: [],
+    });
     // Two new keys do not add up to one; a new key beside an old one does.
     assert.deepEqual(standing(two, never, () => 0.4).vested, []);
     // Thirtieths that make one whole but sum, as floats, to a hair less.
@@ -707,6 +718,56 @@ describe("vesting", () => {
     assert.deepEqual(standing(two, never, (key) => (key === "a" ? 1 : 0)).vested, [["p"]]);
     // One key twice is one witness.
     assert.deepEqual(standing([...one, { digest: "q", keyId: "a" }], () => true, full).vested, []);
+  });
+
+  it("cuts a key's weight by the share of its editions it was contradicted on", () => {
+    assert.equal(keyTrust(0, 0), 1);
+    assert.equal(keyTrust(500, 0), 1);
+    assert.equal(keyTrust(99, 1), 0.96);
+    assert.equal(keyTrust(7, 1), 0.5);
+    assert.equal(keyTrust(3, 1), 0);
+    assert.equal(keyTrust(0, 1), 0);
+    assert.equal(keyTrust(-5, 1), 0);
+    assert.equal(keyWeight(100, 100 + RAMP_DAYS, 0.5), 0.5);
+    assert.equal(keyWeight(100, 100 + RAMP_DAYS / 2, 0.5), 0.25);
+  });
+
+  it("marks as contradicted only keys a quorum outnumbers", () => {
+    const never = (): boolean => false;
+    const full = (): number => 1;
+    const on = (digest: string, ...keys: string[]): { digest: string; keyId: string }[] =>
+      keys.map((keyId) => ({ digest, keyId }));
+    // Two keys vest a print, but do not make a third key wrong.
+    const pair = standing([...on("p", "a", "b"), ...on("q", "z")], never, full);
+    assert.deepEqual([pair.upheld, pair.contradicted], [["a", "b"], []]);
+    // Three do, of keys whose own recording did not vest.
+    const young = (key: string): number => (["x", "y", "z"].includes(key) ? 0.1 : 1);
+    const three = standing([...on("p", "a", "b", "c"), ...on("q", "y", "z")], never, young);
+    assert.deepEqual(three.vested, [["p"]]);
+    assert.deepEqual(
+      [three.upheld, three.contradicted],
+      [
+        ["a", "b", "c"],
+        ["y", "z"],
+      ],
+    );
+    // Two recordings that both vest are two editions under one number.
+    const both = standing([...on("p", "a", "b", "c"), ...on("q", "x", "y", "z")], never, full);
+    assert.deepEqual(both.contradicted, []);
+    assert.equal(both.upheld.length, 6);
+    // A recording as widely witnessed as the vested one is not wrong for
+    // being young, nor is a key that also witnessed the vested one.
+    const even = standing([...on("p", "a", "b", "c"), ...on("q", "x", "y", "z")], never, young);
+    assert.deepEqual([even.vested, even.contradicted], [[["p"]], []]);
+    const half = (key: string): number => (key === "c" ? 0.5 : young(key));
+    const twice = standing([...on("p", "a", "b", "c"), ...on("q", "c", "z")], never, half);
+    assert.deepEqual(twice.contradicted, ["z"]);
+    // A barred key is not one of the two a recording needs, but what it
+    // witnessed can be upheld by others.
+    const barred = (key: string): boolean => key === "z";
+    assert.deepEqual(standing(on("p", "a", "z"), never, full, barred).vested, []);
+    const back = standing(on("p", "a", "b", "z"), never, full, barred);
+    assert.deepEqual([back.vested, back.upheld], [[["p"]], ["a", "b", "z"]]);
   });
 
   it("counts prints of one recording together and flags the rest", () => {

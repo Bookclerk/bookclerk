@@ -125,6 +125,7 @@ windows-sys = { version = "0.101", features = [
 libc = "0.2"
 
 [dev-dependencies]
+bookclerk-transcript.workspace = true
 # Runs media jobs in the test process. Tests only: a host never links the
 # codecs (docs/contributing/licensing.md).
 bookclerk-codecs.workspace = true

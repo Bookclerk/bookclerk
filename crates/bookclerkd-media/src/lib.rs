@@ -31,6 +31,7 @@ pub mod file_probes;
 pub mod intake;
 pub mod library_chapters;
 pub mod library_evidence;
+pub mod library_transcripts;
 pub mod patron_places;
 pub mod playback;
 pub mod playback_languages;
@@ -40,6 +41,7 @@ pub mod samples;
 pub mod stats;
 pub mod stored_files;
 pub mod stream_views;
+pub mod transcribe;
 pub mod up_next;
 pub mod uploads;
 

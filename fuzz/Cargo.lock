@@ -1143,6 +1143,7 @@ dependencies = [
  "bookclerk-storage",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "bookclerk-tray",
  "bookclerk-window-policy",
  "bookclerk-workerd",
@@ -1229,6 +1230,7 @@ dependencies = [
  "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-transcript",
  "chrono",
  "chrono-tz",
  "email_address",
@@ -1725,6 +1727,16 @@ version = "0.1.0"
 dependencies = [
  "rustls",
  "ureq",
+]
+
+[[package]]
+name = "bookclerk-transcript"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-plugin-abi",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
