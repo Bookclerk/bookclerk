@@ -165,6 +165,7 @@ POST /api/database/migrate Operator require_operator_auth
 GET /api/diagnostics/reports Operator require_operator_auth
 DELETE /api/diagnostics/reports/{id} Operator require_operator_auth
 GET /api/diagnostics/reports/{id} Operator require_operator_auth
+POST /api/discover/price-history OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/purchase-hints OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/purchase-hints/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/discover/recommendations OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
