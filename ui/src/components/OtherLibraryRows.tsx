@@ -77,7 +77,7 @@ function remoteWork(entry: WindowEntryView) {
       : null,
     stores: [...new Set(entry.editions.map((e) => e.store))],
     formats: windowEntryFormats(entry)
-      .map((format) => (format === "pdf" ? "PDF" : "Audio"))
+      .map((format) => (format === "pdf" ? "PDF" : "Audiobook"))
       .join(", "),
     where:
       ask?.from === "branch"
@@ -155,7 +155,10 @@ export function RemoteWorkTile({ entry }: { entry: WindowEntryView }) {
         <CoverThumb className="h-full w-full rounded-none bg-transparent shadow-none" />
         {yours ? <Badge className="absolute bottom-2 left-2 bg-ink text-paper">Yours</Badge> : null}
       </div>
-      <h3 className="mt-2 truncate font-semibold leading-snug text-ink" title={first.title}>
+      <h3
+        className="mt-2 line-clamp-2 break-words font-semibold leading-snug text-ink"
+        title={first.title}
+      >
         {first.title}
       </h3>
       {first.authors ? <p className="truncate text-sm text-ink/70">{first.authors}</p> : null}

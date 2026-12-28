@@ -2478,8 +2478,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // holdings. A library-wide event consumer refreshes a work's row when
     // its editions or holdings change; `refreshed_at` is when that refresh
     // read the model, and a refresh never overwrites one that read later.
-    // `media_kinds` is the sorted, comma-joined set of the work's edition
-    // media kinds; `acquire_status` the furthest state any edition reached.
+    // `formats` is the comma-joined set of what the work's editions are read
+    // or listened to as (`WorkFormat`), `held_formats` those of them the
+    // library has; `acquire_status` the furthest state any edition reached.
     // `sort_series`, `length_minutes` and `purchased_at` are sort keys:
     // series then position (works with no series last), the longest held
     // edition's runtime (0 when unknown) and the newest purchase time
@@ -2501,7 +2502,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         series TEXT,
         series_position TEXT,
         cover_edition_id TEXT,
-        media_kinds TEXT NOT NULL,
+        formats TEXT NOT NULL,
+        held_formats TEXT NOT NULL,
         acquire_status TEXT NOT NULL CHECK (acquire_status IN ('not_acquired', 'queued', 'downloading', 'acquired', 'error')),
         edition_count INTEGER NOT NULL,
         holding_count INTEGER NOT NULL,

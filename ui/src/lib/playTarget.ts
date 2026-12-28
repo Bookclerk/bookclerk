@@ -5,6 +5,7 @@
  * @module
  */
 import type { Edition, WorkDetail, WorkSummary } from "@/lib/api";
+import { isAudioFormat } from "@/lib/formats";
 import type { PlaybackProgress, ProgressPage } from "@/lib/playback";
 import type { PlayTarget } from "@/lib/player";
 
@@ -19,7 +20,7 @@ import type { PlayTarget } from "@/lib/player";
  * @returns True when the row should show play.
  */
 export function rowOffersPlay(work: WorkSummary): boolean {
-  return work.acquire_status === "acquired" && work.media_kinds.includes("audio");
+  return work.acquire_status === "acquired" && work.held_formats.some(isAudioFormat);
 }
 
 /**

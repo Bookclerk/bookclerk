@@ -158,6 +158,11 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: "List", exact: true }).click();
     },
   },
+  // A tab that is not listened to: other lists, words and filters.
+  { name: "library-ebooks", viewer: "owner", path: "/library?format=ebook" },
+  // A book in three formats, two of them here, with several recordings.
+  { name: "book-page-formats", viewer: "owner", path: "/books/w-dracula?from=library" },
+  { name: "book-page-ebook", viewer: "owner", path: "/books/w-dracula?from=library&format=ebook" },
   { name: "book-page", viewer: "owner", path: "/books/w-hound?from=library" },
   {
     name: "book-page-tools",

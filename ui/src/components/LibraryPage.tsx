@@ -16,7 +16,13 @@ import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
 import { useLayoutPreference } from "@/components/layoutPreference";
 import { useCoverWidth } from "@/components/libraryLayoutState";
 import { LibraryShelf } from "@/components/LibraryShelf";
-import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
+import {
+  BrowseSelect,
+  LibraryHeading,
+  LibraryToolbar,
+  SortSelect,
+} from "@/components/LibraryToolbar";
+import { useLibraryFormats } from "@/components/useLibraryFormats";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
 import { WorkTile } from "@/components/WorkTile";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
@@ -37,6 +43,7 @@ import {
   type LibraryLayout,
   type ListeningStage,
   type StatusResponse,
+  type WorkFormat,
   type WorkSort,
   type WorkSummary,
   type WorksFilters,
@@ -58,6 +65,7 @@ import {
   type WindowBooks,
   type WindowEntryView,
 } from "@/lib/join";
+import { browseChoices, formatTabs, isAudioFormat, titlesNoun } from "@/lib/formats";
 import {
   comparePageEnds,
   mergeLibraryList,
@@ -89,12 +97,8 @@ const NO_FILTERS: WorksFilters = {};
 /** No values of a filter. */
 const NO_VALUES: readonly string[] = [];
 
-/** Books that are here and not started: the shelf of what to listen to next. */
-const NOT_STARTED: WorksFilters = {
-  status: ["acquired"],
-  media_kind: ["audio"],
-  progress: ["not_started"],
-};
+/** Titles that are here and not started: the shelf of what to listen to next. */
+const NOT_STARTED: WorksFilters = { status: ["acquired"], progress: ["not_started"] };
 
 /** Books a store has that nobody downloaded yet. */
 const WAITING: WorksFilters = { status: ["not_acquired"] };
@@ -112,6 +116,10 @@ type ShownAs = LibraryLayout | null;
  * library this server is a branch of or holds a library card for are in
  * the same list: a book this library has too gets an "Also in" line, and
  * one only they hold gets a row of its own in the list's order.
+ *
+ * A library with titles in several formats has a tab for each; a tab narrows
+ * everything on the page, the series and people too, and the address keeps
+ * it. A book in two formats is one title under both.
  *
  * The titles show as the viewer likes: shelves by theme over all of them,
  * covers, or a list. A search or a filter always answers with one list, so
@@ -170,6 +178,7 @@ export function LibraryPage({
     saveFailed: layoutUnsaved,
   } = useLayoutPreference("library_layout");
   const [coverPx, setCoverPx] = useCoverWidth();
+  const [format, setFormat] = useState<WorkFormat | null>(opened.format);
   // Set by See all on Recently added: every title, in the shelf's order.
   const [everything, setEverything] = useState(opened.everything);
   // How many works pass the filters; null while the server has not said.
@@ -179,6 +188,7 @@ export function LibraryPage({
   const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
+  const formats = formatTabs(useLibraryFormats(facetReads), format);
   const openBook = useOpenBook();
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -213,6 +223,7 @@ export function LibraryPage({
     addressOwed.current = bookFromPath(pathname) !== null;
     if (addressOwed.current) return;
     const next = writeLibraryAddress(search, {
+      format,
       browse,
       q: debouncedQ,
       filters,
@@ -223,7 +234,7 @@ export function LibraryPage({
     if (next !== search) {
       window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }
-  }, [browse, debouncedQ, filters, place, sortKey, everything]);
+  }, [format, browse, debouncedQ, filters, place, sortKey, everything]);
   useEffect(writeAddress, [writeAddress]);
   useEffect(() => {
     const onPop = () => {
@@ -235,9 +246,8 @@ export function LibraryPage({
     return () => window.removeEventListener("popstate", onPop);
   }, [writeAddress]);
   const [visibleIds, setVisibleIds] = useState("");
-  const media = filters.media_kind ?? NO_VALUES;
-  const narrowed = filterCount(filters) > media.length;
-  const standalone = showsStandaloneLinkedBooks({ place, media, narrowed });
+  const narrowed = filterCount(filters) > 0;
+  const standalone = showsStandaloneLinkedBooks({ place, format, narrowed });
   // A local search hit may have a linked edition with a different title.
   // Check candidate ids before hiding rows the visibility observer cannot see.
   const filterByAttachment =
@@ -460,6 +470,7 @@ export function LibraryPage({
             since: kind === "reload" ? (revisionRef.current ?? "") : "",
             q: debouncedQ || undefined,
             sort: sortKey,
+            format: format ?? undefined,
             filters,
           },
           wanted,
@@ -531,7 +542,7 @@ export function LibraryPage({
         }
       }
     },
-    [debouncedQ, sortKey, filters, clearWorks],
+    [debouncedQ, sortKey, format, filters, clearWorks],
   );
   // Declared before the effects that load, so a queued load runs the
   // version for the current search and filter.
@@ -686,7 +697,7 @@ export function LibraryPage({
         {
           sort: sortKey,
           q: debouncedQ,
-          media,
+          format,
           narrowed,
           place: shownPlace,
           complete: loaded && nextCursor === null && attachmentsReady,
@@ -708,7 +719,7 @@ export function LibraryPage({
       otherLibraries.through,
       sortKey,
       debouncedQ,
-      media,
+      format,
       narrowed,
       shownPlace,
       loaded,
@@ -745,6 +756,8 @@ export function LibraryPage({
   const searching = Boolean(debouncedQ);
   const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);
   const results = searching || filtersOn > 0 || everything;
+  // What the shelves of what to listen to hold; null in a tab with nothing to.
+  const audio = format === null ? "audiobook" : isAudioFormat(format) ? format : null;
   const shownAs: ShownAs = layout === "shelves" && results ? "covers" : layout;
   const clearFilters = () => {
     setFilters(NO_FILTERS);
@@ -777,7 +790,7 @@ export function LibraryPage({
       <>
         {counted === null && more
           ? `${items.length} shown, more as you scroll`
-          : `${here} ${here === 1 ? "book" : "books"}`}
+          : `${here} ${titlesNoun(format, here)}`}
         {counted !== null || !more
           ? elsewhere > 0
             ? moreLinked
@@ -855,19 +868,30 @@ export function LibraryPage({
     onLogout();
   }
 
+  /** Shows one format's titles, or every one, as the page now shows them. */
+  function pickFormat(next: WorkFormat | null) {
+    setFormat(next);
+    // Not every tab lists the same people.
+    if (!browseChoices(next).some(({ value }) => value === browse)) setBrowse("titles");
+  }
+
   const handlers = {
     busy: busyKey !== null,
-    onOpen: (work: WorkSummary) => openBook({ work: work.id }, { title: titleFromWork(work) }),
+    onOpen: (work: WorkSummary) =>
+      openBook({ work: work.id }, { title: titleFromWork(work), format: format ?? undefined }),
     onPlay: canPlay ? (work: WorkSummary) => void onPlayWork(work) : undefined,
     onAcquire: acquires ? (work: WorkSummary) => void onAcquireWork(work) : undefined,
   };
+  // With one format in the library, and one for the book, a mark says nothing.
+  const marked = (work: WorkSummary) => formats.length > 0 || work.formats.length > 1;
   const tile = (work: WorkSummary) => (
-    <WorkTile {...handlers} work={work} status={statusOf(work)} />
+    <WorkTile {...handlers} work={work} status={statusOf(work)} marked={marked(work)} />
   );
   const elsewhereNote = (entries: WindowEntryView[]) =>
     entries.length > 0 ? <ElsewhereNote entries={entries} /> : undefined;
   const filterPanel = (
     <LibraryFilters
+      format={format}
       filters={filters}
       onChange={setFilters}
       place={shownPlace}
@@ -890,6 +914,9 @@ export function LibraryPage({
       <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
         <main className={cn("flex flex-col gap-4", pageWidthClass)}>
           <LibraryHeading
+            formats={formats}
+            format={format}
+            onFormat={pickFormat}
             browse={browse}
             onBrowse={setBrowse}
             layout={layout}
@@ -931,12 +958,19 @@ export function LibraryPage({
             </div>
           ) : null}
           {browse !== "titles" ? (
-            <CoversNearScreen value={true}>
-              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
-            </CoversNearScreen>
+            <>
+              <div className="md:hidden">
+                <BrowseSelect format={format} browse={browse} onBrowse={setBrowse} />
+              </div>
+              <CoversNearScreen value={true}>
+                <EntityBrowseGrid key={browse} kind={browse} format={format} reload={gridReloads} />
+              </CoversNearScreen>
+            </>
           ) : (
             <>
               <LibraryToolbar
+                format={format}
+                onBrowse={setBrowse}
                 q={q}
                 onQ={setQ}
                 findsByMeaning={findsByMeaning}
@@ -974,11 +1008,12 @@ export function LibraryPage({
                 <div className="min-w-0 flex-1">
                   {shownAs === "shelves" ? (
                     <div className="mb-6 flex flex-col gap-6">
-                      {canPlay ? <ContinueListening /> : null}
+                      {canPlay && audio ? <ContinueListening /> : null}
                       <LibraryShelf
                         id="shelf-added"
                         title="Recently added"
                         sort="added"
+                        format={format}
                         onSeeAll={() => {
                           setSortKey("added");
                           setEverything(true);
@@ -986,13 +1021,15 @@ export function LibraryPage({
                       >
                         {tile}
                       </LibraryShelf>
-                      {canListen ? (
+                      {canListen && audio ? (
                         <LibraryShelf
                           id="shelf-not-started"
                           title="Not started"
                           sort="added"
+                          format={audio}
                           filters={NOT_STARTED}
                           onSeeAll={() => {
+                            setFormat(audio);
                             setSortKey("added");
                             setFilters(NOT_STARTED);
                           }}
@@ -1005,6 +1042,7 @@ export function LibraryPage({
                           id="shelf-waiting"
                           title="Waiting to be acquired"
                           sort="added"
+                          format={format}
                           filters={WAITING}
                           onSeeAll={() => {
                             setSortKey("added");
@@ -1015,7 +1053,7 @@ export function LibraryPage({
                         </LibraryShelf>
                       ) : null}
                       <h2 className="-mb-3 font-display text-xl font-semibold tracking-tight text-ink">
-                        All books
+                        All {titlesNoun(format, 2)}
                       </h2>
                     </div>
                   ) : layout === "shelves" ? (
@@ -1077,7 +1115,7 @@ export function LibraryPage({
                         </div>
                       ) : listState === "failed" ? null : listState === "empty" ? (
                         <p className="col-span-full px-4 py-16 text-center text-sm text-ink/70">
-                          No books match this view.
+                          No {titlesNoun(format, 2)} match this view.
                           {canAcquire
                             ? " Run a scan or adjust filters."
                             : " Link a store under Accounts."}
@@ -1104,6 +1142,7 @@ export function LibraryPage({
                                 {...handlers}
                                 work={item.work}
                                 status={statusOf(item.work)}
+                                marked={marked(item.work)}
                                 note={elsewhereNote(item.elsewhere)}
                               />
                             ) : (
@@ -1113,6 +1152,7 @@ export function LibraryPage({
                                 listed
                                 work={item.work}
                                 status={statusOf(item.work)}
+                                marked={marked(item.work)}
                                 note={elsewhereNote(item.elsewhere)}
                               />
                             ),
@@ -1133,11 +1173,20 @@ export function LibraryPage({
                 <FiltersScreen
                   done={
                     counted === null
-                      ? "Show books"
-                      : `Show ${counted} ${counted === 1 ? "book" : "books"}`
+                      ? `Show ${titlesNoun(format, 2)}`
+                      : `Show ${counted} ${titlesNoun(format, counted)}`
                   }
                   onClose={() => setFiltersOpen(false)}
                 >
+                  {shownAs === "shelves" ? null : (
+                    <SortSelect
+                      sort={sortKey}
+                      onSort={setSortKey}
+                      personal={canListen}
+                      searching={searching}
+                      className="pb-3 md:hidden"
+                    />
+                  )}
                   {filterPanel}
                 </FiltersScreen>
               ) : null}

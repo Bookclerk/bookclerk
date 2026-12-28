@@ -8,9 +8,11 @@ import {
   MAX_WORKS_FILTER_VALUES,
   type EntityKind,
   type WorkFacet,
+  type WorkFormat,
   type WorkSort,
   type WorksFilters,
 } from "@/lib/api";
+import { browseChoices, parseFormat } from "@/lib/formats";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import { FILTER_LISTS, NAMED_VALUES, filterCost } from "@/lib/libraryWorks";
 
@@ -19,6 +21,8 @@ export type BrowseMode = "titles" | EntityKind;
 
 /** The part of the Library's state that the address holds. */
 export interface LibraryAddress {
+  /** The tab: the only format whose titles show, or `null` for every one. */
+  format: WorkFormat | null;
   /** What is listed. */
   browse: BrowseMode;
   /** The search text; empty for none. */
@@ -55,6 +59,7 @@ const MAX_VALUE_BYTES = 256;
 
 /** The address parameters the Library owns; each filter is one by its facet's name. */
 export const LIBRARY_PARAMS: readonly string[] = [
+  "format",
   "browse",
   "q",
   "place",
@@ -103,8 +108,14 @@ export function readLibraryAddress(search: string): LibraryAddress {
     });
     if (values.length > 0) filters[facet] = values;
   }
+  const format = parseFormat(params.get("format"));
   return {
-    browse: ENTITY_KINDS.find((kind) => kind === browse) ?? "titles",
+    format,
+    browse:
+      ENTITY_KINDS.find(
+        (kind) =>
+          kind === browse && browseChoices(format).some((choice) => choice.value === browse),
+      ) ?? "titles",
     q: params.get("q") ?? "",
     filters,
     place:
@@ -126,6 +137,7 @@ export function readLibraryAddress(search: string): LibraryAddress {
 export function writeLibraryAddress(search: string, state: LibraryAddress): string {
   const params = new URLSearchParams(search);
   for (const name of LIBRARY_PARAMS) params.delete(name);
+  if (state.format) params.set("format", state.format);
   if (state.browse !== "titles") params.set("browse", state.browse);
   if (state.q) params.set("q", state.q);
   for (const { facet } of FILTER_LISTS) {

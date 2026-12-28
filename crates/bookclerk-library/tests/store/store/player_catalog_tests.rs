@@ -8,6 +8,7 @@ use crate::store::NewBook;
 use crate::test_support::{sqlite::memory, Profile};
 use crate::NewPlaybackSession;
 use crate::PlayerKind;
+use crate::WorkFormat;
 
 /// Scans `asin` onto `acct` with `author` and `narrator`, acquires it when
 /// `acquired`, and answers its work and edition.
@@ -220,7 +221,7 @@ fn player_query_envelope(
 fn player_queries_pass_canonical_grammar_and_the_proxy_type_checker() {
     use sea_orm::DbBackend;
     let filters = WorkPageQuery {
-        media_kind: Some(MediaKind::Audio),
+        format: Some(WorkFormat::Audiobook),
         status: Some(AcquireStatus::Acquired),
         ..WorkPageQuery::default()
     };
@@ -344,7 +345,7 @@ async fn player_facets_match_late_keys_literally_and_totals_follow_scope() {
                 exclude: vec![(WorkFacet::Author, "zz hidden%".into())],
                 ..WorkScope::default()
             }),
-            media_kind: Some(MediaKind::Audio),
+            format: Some(WorkFormat::Audiobook),
             status: Some(AcquireStatus::Acquired),
             ..WorkPageQuery::default()
         };
@@ -391,9 +392,9 @@ async fn player_runtime_includes_works_past_the_former_stats_cap() {
          SELECT id,id,'audio','Title',200000,'','' FROM expressions",
         "INSERT INTO edition_acquisitions(edition_id,status,holding_id,updated_at) \
          SELECT id,'acquired',id,'' FROM editions",
-        "INSERT INTO library_work_rows(work_id,kind,title,sort_title,sort_author,media_kinds,acquire_status, \
+        "INSERT INTO library_work_rows(work_id,kind,title,sort_title,sort_author,formats,held_formats,acquire_status, \
          edition_count,holding_count,added_at,sort_series,length_minutes,purchased_at,refreshed_at) \
-         SELECT id,kind,title,title,'','audio','acquired',1,1,'','',2,'','' FROM works",
+         SELECT id,kind,title,title,'','audiobook','audiobook','acquired',1,1,'','',2,'','' FROM works",
     ] {
         store.db().execute_unprepared(seed).await.unwrap();
     }

@@ -21,6 +21,7 @@ function edition(id: string, over: Partial<Edition> = {}): Edition {
     language: "en",
     abridgement: "unabridged",
     media_kind: "audio",
+    format: "audiobook",
     title: `Edition ${id}`,
     subtitle: null,
     published_at: null,
@@ -62,18 +63,28 @@ function progress(editionId: string, over: Partial<PlaybackProgress> = {}): Play
 
 describe("rowOffersPlay", () => {
   const row = (over: Partial<WorkSummary>) =>
-    ({ acquire_status: "acquired", media_kinds: ["audio"], ...over }) as WorkSummary;
+    ({
+      acquire_status: "acquired",
+      formats: ["audiobook"],
+      held_formats: ["audiobook"],
+      ...over,
+    }) as WorkSummary;
 
   it("offers play for acquired audio only", () => {
     expect(rowOffersPlay(row({}))).toBe(true);
     expect(rowOffersPlay(row({ acquire_status: "queued" }))).toBe(false);
-    expect(rowOffersPlay(row({ media_kinds: ["ebook"] }))).toBe(false);
+    expect(rowOffersPlay(row({ held_formats: ["ebook"] }))).toBe(false);
   });
 });
 
 describe("rowOffersAcquire", () => {
   const row = (over: Partial<WorkSummary>) =>
-    ({ acquire_status: "acquired", media_kinds: ["audio"], ...over }) as WorkSummary;
+    ({
+      acquire_status: "acquired",
+      formats: ["audiobook"],
+      held_formats: ["audiobook"],
+      ...over,
+    }) as WorkSummary;
 
   it("offers acquire while a held edition is left, whatever the summed state", () => {
     expect(rowOffersAcquire(row({ acquirable_editions: 1 }))).toBe(true);
@@ -91,7 +102,7 @@ describe("rowOffersAcquire", () => {
 
 describe("playableEdition", () => {
   const w = work("w1", [
-    edition("e-book", { media_kind: "ebook" }),
+    edition("e-book", { media_kind: "ebook", format: "ebook" }),
     edition("pending", { acquire_status: "not_acquired" }),
     edition("a"),
     edition("b"),
@@ -110,7 +121,9 @@ describe("playableEdition", () => {
   });
 
   it("answers nothing when no audio is acquired", () => {
-    expect(playableEdition(work("w2", [edition("e", { media_kind: "print" })]))).toBeNull();
+    expect(
+      playableEdition(work("w2", [edition("e", { media_kind: "print", format: "print" })])),
+    ).toBeNull();
   });
 });
 

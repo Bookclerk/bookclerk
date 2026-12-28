@@ -564,8 +564,11 @@ values (`{"genre":["fantasy","horror"],"status":["acquired"]}`): a work
 passes when it has any value of every facet named. The first page of a
 browse says how many works pass in all (`total`).
 `GET /api/library/works/facets/{facet}` pages a facet's values with how
-many held works have each; `status`, `media_kind` and `kind` are counted
-from the rows themselves.
+many held works have each; `status` and `format` are counted from the rows
+themselves. `format` (`audiobook`, `podcast`, `ebook`, `comic` or `print`) is
+a parameter of its own on the works list, beside `filters`, and of the series,
+author and narrator lists: it keeps the works the library has in that format
+(see [Work formats and shared pages](../adr/work-formats.md)).
 
 Tags and progress are per person, so they are read from the caller's own
 rows instead: `user_work_tags`, `user_title_state` (finished),

@@ -232,7 +232,7 @@ impl LibraryStore {
                     .column_as(C::WorkId, "key")
                     .column(C::AddedAt)
                     .column(C::LengthMinutes)
-                    .filter(C::WorkId.in_subquery(held_works_in_scope(scope))),
+                    .filter(C::WorkId.in_subquery(held_works_in_scope(scope, None))),
                 C::WorkId,
             )
             .await?;
@@ -251,7 +251,7 @@ impl LibraryStore {
                             .to(editions::Column::ExpressionId)
                             .into(),
                     )
-                    .filter(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+                    .filter(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope, None)))
                     .filter(editions::Column::PublishedAt.is_not_null())
                     .filter(editions::Column::PublishedAt.ne(""))
                     .group_by(expressions::Column::WorkId),
@@ -336,7 +336,7 @@ impl LibraryStore {
         };
         let held: Vec<SeriesCount> = self
             .read_by_key(
-                counted().filter(S::WorkId.in_subquery(held_works_in_scope(scope))),
+                counted().filter(S::WorkId.in_subquery(held_works_in_scope(scope, None))),
                 S::SeriesId,
             )
             .await?;

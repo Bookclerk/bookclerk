@@ -1999,7 +1999,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   key by key. It is accepted exactly when every key is a facet, written
   once, naming a list of strings: for a text facet at most 256 bytes once
   the white space around them is dropped (and empty only under `series`),
-  for `progress`, `status`, `media_kind`, `kind` and `match` one of the
+  for `progress`, `status` and `match` one of the
   names each has, and at most 40 in all once repeats are dropped, where each `,`,
   `;`, `|` and `>` inside a `genre` value counts as one more (a store's
   label can name several genres). The same text is read as a store

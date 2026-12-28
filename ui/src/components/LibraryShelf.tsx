@@ -1,6 +1,12 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { fetchWorks, type WorkSort, type WorkSummary, type WorksFilters } from "@/lib/api";
+import {
+  fetchWorks,
+  type WorkFormat,
+  type WorkSort,
+  type WorkSummary,
+  type WorksFilters,
+} from "@/lib/api";
 import { useLoad, useNewestRead } from "@/lib/hooks";
 import { useLiveRefresh, type LiveTopic } from "@/lib/live";
 
@@ -50,14 +56,16 @@ export function ShelfHeading({
  * one order and filter, read again when the library or the person's
  * progress changes. Renders nothing while it has none.
  *
- * @param props - The shelf's id and name, which works it holds (`filters`
- *   must keep its identity between renders), how each one is shown, and
+ * @param props - The shelf's id and name, which works it holds (`format`
+ *   is `null` for every one, and `filters` must keep its identity between
+ *   renders), how each one is shown, and
  *   what See all does.
  */
 export function LibraryShelf({
   id,
   title,
   sort,
+  format,
   filters,
   children,
   onSeeAll,
@@ -65,6 +73,7 @@ export function LibraryShelf({
   id: string;
   title: string;
   sort: WorkSort;
+  format: WorkFormat | null;
   filters?: WorksFilters;
   children: (work: WorkSummary) => ReactNode;
   onSeeAll: () => void;
@@ -74,12 +83,17 @@ export function LibraryShelf({
   const refresh = useCallback(async () => {
     const isNewest = startRead();
     try {
-      const page = await fetchWorks({ sort, filters, limit: SHELF_BOOKS });
+      const page = await fetchWorks({
+        sort,
+        format: format ?? undefined,
+        filters,
+        limit: SHELF_BOOKS,
+      });
       if (isNewest()) setWorks(page.works);
     } catch {
       // The full list below says when the library cannot be read.
     }
-  }, [sort, filters, startRead]);
+  }, [sort, format, filters, startRead]);
   useLoad(refresh);
   useLiveRefresh(SHELF_TOPICS, refresh, { pollMs: 0 });
 

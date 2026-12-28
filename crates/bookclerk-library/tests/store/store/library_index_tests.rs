@@ -1,7 +1,7 @@
 //! Page index tests against a store under the kit; the paging and
 //! rebuild tests run under every database profile.
 
-use bookclerk_resolve::{MediaKind, WorkKind};
+use bookclerk_resolve::{MediaKind, WorkFormat, WorkKind};
 
 use super::{
     facet_key, FacetValuesOf, WorkCursor, WorkFacet, WorkFilter, WorkPageQuery, WorkScope, WorkSort,
@@ -205,7 +205,8 @@ async fn a_refresh_writes_one_row_per_held_work_and_pages_by_title_under(profile
     let row = &rows[2];
     assert_eq!(row.work_id, hobbit);
     assert_eq!(row.kind, WorkKind::Book);
-    assert_eq!(row.media_kinds, vec![MediaKind::Audio]);
+    assert_eq!(row.formats, vec![WorkFormat::Audiobook]);
+    assert_eq!(row.held_formats, vec![WorkFormat::Audiobook]);
     assert_eq!(row.holding_count, 2);
     assert_eq!(row.acquire_status, AcquireStatus::NotAcquired);
     assert!(
@@ -294,19 +295,19 @@ async fn filters_narrow_the_page() {
     assert_eq!(walk(&store, held_by("acct-2")).await, ["Beta"]);
     assert!(walk(&store, held_by("nobody")).await.is_empty());
     let audio = WorkPageQuery {
-        media_kind: Some(MediaKind::Audio),
+        format: Some(WorkFormat::Audiobook),
         limit: 10,
         ..WorkPageQuery::default()
     };
     assert_eq!(walk(&store, audio).await.len(), 2);
     let ebooks = WorkPageQuery {
-        media_kind: Some(MediaKind::Ebook),
+        format: Some(WorkFormat::Ebook),
         limit: 10,
         ..WorkPageQuery::default()
     };
     assert!(walk(&store, ebooks).await.is_empty());
     let podcasts = WorkPageQuery {
-        kind: Some(WorkKind::Podcast),
+        format: Some(WorkFormat::Podcast),
         limit: 10,
         ..WorkPageQuery::default()
     };
@@ -1874,6 +1875,7 @@ async fn a_work_names_the_narrators_of_its_held_recordings_only() {
             None,
             10,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2433,8 +2435,7 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
         ),
         (
             WorkFilter::All(vec![
-                WorkFilter::AnyMedia(vec![MediaKind::Audio, MediaKind::Ebook]),
-                WorkFilter::AnyKind(vec![WorkKind::Book]),
+                WorkFilter::AnyFormat(vec![WorkFormat::Audiobook, WorkFormat::Ebook]),
                 WorkFilter::Any(vec![
                     any(WorkFacet::Publisher, &["Bloomsbury"]),
                     any(WorkFacet::Genre, &["classics"]),
@@ -2442,8 +2443,8 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
             ]),
             vec!["Dune Messiah", "Piranesi"],
         ),
-        (WorkFilter::AnyMedia(vec![MediaKind::Print]), vec![]),
-        (WorkFilter::AnyKind(vec![WorkKind::Podcast]), vec![]),
+        (WorkFilter::AnyFormat(vec![WorkFormat::Print]), vec![]),
+        (WorkFilter::AnyFormat(vec![]), vec![]),
         (WorkFilter::Any(vec![]), vec![]),
     ] {
         assert_eq!(
@@ -2492,13 +2493,8 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
         "{profile:?}"
     );
     assert_eq!(
-        counts(FacetValuesOf::Media).await,
-        [("audio".to_string(), 4)],
-        "{profile:?}"
-    );
-    assert_eq!(
-        counts(FacetValuesOf::Kind).await,
-        [("book".to_string(), 4)],
+        counts(FacetValuesOf::Format).await,
+        [("audiobook".to_string(), 4)],
         "{profile:?}"
     );
 

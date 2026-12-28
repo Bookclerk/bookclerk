@@ -32,7 +32,7 @@ pub use identifiers::{
 };
 pub use kinds::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
-    MediaKind, Strength, WorkKind,
+    MediaKind, Strength, WorkFormat, WorkKind,
 };
 pub use labels::{clean_series_name, series_key, strip_edition_marker};
 pub use listing::{

@@ -1,3 +1,5 @@
+use bookclerk_resolve::{ExpressionKind, WorkFormat, WorkKind};
+
 use super::*;
 
 #[test]
@@ -318,10 +320,12 @@ fn a_row_sums_the_works_editions_and_holdings() {
         ],
         tags: Vec::new(),
         collections: Vec::new(),
+        expression_kinds: HashMap::from([("x1".into(), ExpressionKind::Narration)]),
     };
     let row = build_work_row(&inputs, "now").unwrap();
     assert_eq!(row.sort_title, "dispossessed");
-    assert_eq!(row.media_kinds, "audio,ebook");
+    assert_eq!(row.formats, "audiobook,ebook");
+    assert_eq!(row.held_formats, "audiobook,ebook");
     assert_eq!(
         row.acquire_status, "queued",
         "queued is further than a failure"
@@ -347,6 +351,45 @@ fn a_row_sums_the_works_editions_and_holdings() {
         "the failed held edition can be acquired again; the queued one is on its way \
              and the unheld one is not the patron's"
     );
+}
+
+#[test]
+fn a_row_tells_the_formats_the_library_has_from_those_that_exist() {
+    let mut comic = edition("e4", "ebook", false);
+    comic.expression_id = "x-comic".into();
+    let mut inputs = WorkRowInputs {
+        work: Some(work("w1")),
+        editions: vec![
+            edition("e1", "audio", false),
+            edition("e2", "ebook", false),
+            edition("e3", "print", false),
+            comic,
+        ],
+        expression_kinds: HashMap::from([
+            ("x1".into(), ExpressionKind::Narration),
+            ("x-comic".into(), ExpressionKind::Graphic),
+        ]),
+        listing_editions: HashMap::from([("l1".into(), "e1".into())]),
+        holdings: vec![holding("h1", "l1", "2026-02-01T00:00:00Z")],
+        // Its holding ended, but the file is still in the library.
+        acquisitions: vec![
+            acquisition("e2", AcquireStatus::Acquired),
+            acquisition("e3", AcquireStatus::Error),
+        ],
+        ..WorkRowInputs::default()
+    };
+    let row = build_work_row(&inputs, "now").unwrap();
+    assert_eq!(row.formats, "audiobook,ebook,comic,print");
+    assert_eq!(row.held_formats, "audiobook,ebook");
+
+    // Whatever a show's episodes come as, it is a podcast.
+    inputs.work = inputs.work.map(|mut w| {
+        w.kind = "podcast".into();
+        w
+    });
+    let row = build_work_row(&inputs, "now").unwrap();
+    assert_eq!(row.formats, "podcast");
+    assert_eq!(row.held_formats, "podcast");
 }
 
 #[test]
@@ -497,7 +540,8 @@ fn stored_rows_read_back_typed() {
         series: None,
         series_position: None,
         cover_edition_id: None,
-        media_kinds: "audio,unknown".into(),
+        formats: "podcast,comic,unknown".into(),
+        held_formats: "podcast".into(),
         acquire_status: "downloading".into(),
         edition_count: 2,
         holding_count: -1,
@@ -512,7 +556,8 @@ fn stored_rows_read_back_typed() {
     let row = LibraryWorkRow::from_model(model.clone()).unwrap();
     assert_eq!(row.acquirable_editions, 0, "a negative count reads as none");
     assert_eq!(row.kind, WorkKind::Podcast);
-    assert_eq!(row.media_kinds, vec![MediaKind::Audio]);
+    assert_eq!(row.formats, vec![WorkFormat::Podcast, WorkFormat::Comic]);
+    assert_eq!(row.held_formats, vec![WorkFormat::Podcast]);
     assert_eq!(row.acquire_status, AcquireStatus::Downloading);
     assert_eq!(row.holding_count, 0);
     let bad = library_work_rows::Model {

@@ -29,9 +29,13 @@ pub struct Model {
     pub series_position: Option<String>,
     /// The edition whose cover the list shows (`editions.id`).
     pub cover_edition_id: Option<String>,
-    /// Sorted, comma-joined media kinds of the work's editions
-    /// (`MediaKind::as_str`), such as `audio,ebook`.
-    pub media_kinds: String,
+    /// Comma-joined formats of all the work's editions
+    /// (`WorkFormat::as_str`), in the order of the tabs, such as
+    /// `audiobook,ebook`.
+    pub formats: String,
+    /// Those of [`Self::formats`] the library has: an edition of the format
+    /// has a holding or was acquired. The Library's tabs filter by it.
+    pub held_formats: String,
     /// The furthest acquire state any edition of the work reached
     /// (`AcquireStatus::as_str`).
     pub acquire_status: String,

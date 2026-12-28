@@ -290,6 +290,7 @@ export const NAV: NavSpec[] = [
       "adr/sealed-report-lifetimes",
       "adr/diagnostics-mcp",
       "adr/entity-identity",
+      "adr/work-formats",
       "adr/observability-destinations",
       "adr/store-personal-state",
       "adr/storefront-feeds",

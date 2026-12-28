@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{
-    caller_scope, caller_view, read_failed, summaries, summaries_with_covers, WorkSummaryJson,
-    WorksError,
+    caller_scope, caller_view, read_failed, summaries, summaries_with_covers, WorkFormatJson,
+    WorkSummaryJson, WorksError,
 };
 use crate::taste_match::{average, match_cards, shown};
 use crate::taste_radar::{taste_in_scope, KeptProfile};
@@ -460,6 +460,10 @@ pub struct BrowseQuery {
     cursor: Option<String>,
     /// Tiles per page, 1 to 200 (default 60).
     limit: Option<u64>,
+    /// Count only the works the library has in this format, and leave out
+    /// a series or person with none.
+    #[param(inline)]
+    format: Option<WorkFormatJson>,
 }
 
 /// One tile of a Library browse list.
@@ -1669,7 +1673,13 @@ async fn browse(
     let library = state.library_snapshot().await;
     let scope = caller_scope(state, &library, headers, route).await?;
     let (page, taste) = tokio::join!(
-        library.library_entities_page(kind, after.as_ref(), limit, scope.as_ref()),
+        library.library_entities_page(
+            kind,
+            after.as_ref(),
+            limit,
+            scope.as_ref(),
+            query.format.map(Into::into),
+        ),
         taste_in_scope(state, &library, headers, scope.as_ref(), route),
     );
     let page = page.map_err(|e| match e {

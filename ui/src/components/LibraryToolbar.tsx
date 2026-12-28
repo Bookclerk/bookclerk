@@ -11,20 +11,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { MAX_COVER_PX, MIN_COVER_PX } from "@/components/libraryLayoutState";
+import { FormatTabs } from "@/components/FormatTabs";
 import { LayoutSwitch, type LayoutOption } from "@/components/LayoutSwitch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { type LibraryLayout, type ListeningStage, type WorkSort } from "@/lib/api";
+import { type LibraryLayout, type ListeningStage, type WorkFormat, type WorkSort } from "@/lib/api";
+import { browseChoices, underwayLabel } from "@/lib/formats";
 import type { BrowseMode } from "@/lib/libraryAddress";
 import { cn } from "@/lib/utils";
-
-/** The Library's browse modes, in the order the tabs show them. */
-const BROWSE_MODES: { value: BrowseMode; label: string }[] = [
-  { value: "titles", label: "Titles" },
-  { value: "series", label: "Series" },
-  { value: "authors", label: "Authors" },
-  { value: "narrators", label: "Narrators" },
-];
 
 /** Page orders; a search orders by relevance instead. */
 const SORT_OPTIONS: { value: WorkSort; label: string }[] = [
@@ -37,13 +31,24 @@ const SORT_OPTIONS: { value: WorkSort; label: string }[] = [
   { value: "length", label: "Duration" },
 ];
 
-/** The quick choices of the person's own progress. */
-const STAGES: { value: ListeningStage | null; label: string }[] = [
-  { value: null, label: "All" },
-  { value: "listening", label: "Listening" },
-  { value: "not_started", label: "Not started" },
-  { value: "finished", label: "Finished" },
-];
+/** The quick choices of the person's own progress, in order. */
+const STAGES: readonly (ListeningStage | null)[] = [null, "listening", "not_started", "finished"];
+
+/** What a quick choice is called in a tab. */
+function stageLabel(stage: ListeningStage | null, format: WorkFormat | null): string {
+  switch (stage) {
+    case null:
+      return "All";
+    case "listening":
+      return underwayLabel(format);
+    case "not_started":
+      return "Not started";
+    case "finished":
+      return "Finished";
+    case "not_finished":
+      return "Not finished";
+  }
+}
 
 /** The Library's layouts, in the order the switch shows them. */
 const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
@@ -53,15 +58,136 @@ const LAYOUTS: readonly LayoutOption<LibraryLayout>[] = [
 ];
 
 /**
- * The Library's name, its tabs, what can be done to the whole library, and
- * the layout switch. A phone shows the buttons' icons alone and the tabs
- * on a row of their own.
+ * What a tab lists: its titles, or the series and people of them. A phone
+ * has {@link BrowseSelect} instead.
  *
- * @param props - The tab and layout shown with what changes them, and the
+ * @param props - The tab's format (`null` for every one), the list shown,
+ *   what picks another, and classes for the row.
+ */
+export function BrowseTabs({
+  format,
+  browse,
+  onBrowse,
+  className,
+}: {
+  format: WorkFormat | null;
+  browse: BrowseMode;
+  onBrowse: (mode: BrowseMode) => void;
+  className?: string;
+}) {
+  return (
+    <div role="group" aria-label="Show" className={cn("hidden md:flex", className)}>
+      {browseChoices(format).map((choice) => (
+        <button
+          key={choice.value}
+          type="button"
+          aria-pressed={browse === choice.value}
+          onClick={() => onBrowse(choice.value)}
+          className={cn(
+            "border-b-2 px-3 py-2 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
+            browse === choice.value
+              ? "border-teal font-semibold text-ink"
+              : "border-transparent text-ink/70 hover:text-ink",
+          )}
+        >
+          {choice.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** How a menu of the toolbar looks. */
+const selectClass =
+  "rounded-md border border-ink/15 bg-card-strong px-2 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
+
+/**
+ * As {@link BrowseTabs}, as a phone's menu.
+ *
+ * @param props - The tab's format (`null` for every one), the list shown,
+ *   and what picks another.
+ */
+export function BrowseSelect({
+  format,
+  browse,
+  onBrowse,
+}: {
+  format: WorkFormat | null;
+  browse: BrowseMode;
+  onBrowse: (mode: BrowseMode) => void;
+}) {
+  return (
+    <select
+      value={browse}
+      onChange={(e) => onBrowse(e.target.value as BrowseMode)}
+      className={cn(selectClass, "min-h-10 shrink-0 md:hidden")}
+      aria-label="Show"
+    >
+      {browseChoices(format).map((choice) => (
+        <option key={choice.value} value={choice.value}>
+          {choice.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * The order of the titles.
+ *
+ * @param props - The order, what changes it, whether the viewer has a taste
+ *   of their own to order by, whether a search orders the list instead, and
+ *   classes for the label.
+ */
+export function SortSelect({
+  sort,
+  onSort,
+  personal,
+  searching,
+  className,
+}: {
+  sort: WorkSort;
+  onSort: (next: WorkSort) => void;
+  personal: boolean;
+  searching: boolean;
+  className?: string;
+}) {
+  return (
+    <label className={cn("flex shrink-0 items-center gap-2 text-sm text-ink/75", className)}>
+      Sort
+      <select
+        value={searching ? "relevance" : sort}
+        onChange={(e) => onSort(e.target.value as WorkSort)}
+        className={selectClass}
+        aria-label="Sort by"
+        disabled={searching}
+      >
+        {searching ? <option value="relevance">Best match</option> : null}
+        {SORT_OPTIONS.filter((opt) => personal || opt.value !== "for_you").map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/**
+ * The Library's name, its tabs, what can be done to the whole library, and
+ * the layout switch. The formats have a row of tabs when there are several,
+ * and what a tab lists goes under them. A phone shows the buttons' icons
+ * alone.
+ *
+ * @param props - The formats with a tab and the one chosen (`null` for
+ *   all), the list and layout shown with what changes them, and the
  *   actions. `canScan` is for those who may scan and acquire, everyone else
  *   gets Refresh; `canAcquire` also needs a library with storage.
  */
 export function LibraryHeading({
+  formats,
+  format,
+  onFormat,
   browse,
   onBrowse,
   layout,
@@ -74,6 +200,9 @@ export function LibraryHeading({
   onAcquirePending,
   onRefresh,
 }: {
+  formats: readonly WorkFormat[];
+  format: WorkFormat | null;
+  onFormat: (next: WorkFormat | null) => void;
   browse: BrowseMode;
   onBrowse: (mode: BrowseMode) => void;
   layout: LibraryLayout | null;
@@ -87,33 +216,18 @@ export function LibraryHeading({
   onRefresh: () => void;
 }) {
   const acquireLabel = pending > 0 ? `Acquire ${pending} pending` : "Acquire pending";
-  return (
+  const tabs = { format, browse, onBrowse };
+  const heading = (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
       <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl short:text-xl">
         Library
       </h1>
-      <div
-        role="group"
-        aria-label="Show"
-        className="order-last -mx-1 flex w-full overflow-x-auto border-b border-ink/10 lg:order-none lg:mx-0 lg:w-auto lg:border-0"
-      >
-        {BROWSE_MODES.map((mode) => (
-          <button
-            key={mode.value}
-            type="button"
-            aria-pressed={browse === mode.value}
-            onClick={() => onBrowse(mode.value)}
-            className={cn(
-              "border-b-2 px-3 py-2 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
-              browse === mode.value
-                ? "border-teal font-semibold text-ink"
-                : "border-transparent text-ink/70 hover:text-ink",
-            )}
-          >
-            {mode.label}
-          </button>
-        ))}
-      </div>
+      {formats.length === 0 ? (
+        <BrowseTabs
+          {...tabs}
+          className="order-last w-full border-b border-ink/10 lg:order-none lg:w-auto lg:border-0"
+        />
+      ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {canScan ? (
           <>
@@ -135,6 +249,16 @@ export function LibraryHeading({
         ) : null}
       </div>
     </div>
+  );
+  if (formats.length === 0) return heading;
+  return (
+    <>
+      {heading}
+      <div className="flex flex-col gap-1">
+        <FormatTabs formats={formats} format={format} onFormat={onFormat} />
+        <BrowseTabs {...tabs} />
+      </div>
+    </>
   );
 }
 
@@ -171,6 +295,10 @@ function HeadingAction({
 
 /** What {@link LibraryToolbar} shows and changes. */
 export type LibraryToolbarProps = {
+  /** The format of the tab; `null` for every one. */
+  format: WorkFormat | null;
+  /** Lists the series or people instead of the titles. */
+  onBrowse: (mode: BrowseMode) => void;
   /** The search box's text. */
   q: string;
   /** Changes it. */
@@ -205,11 +333,15 @@ export type LibraryToolbarProps = {
 
 /**
  * The row over the Library's books: search, filters, order, the quick
- * progress choices, the count, and how large covers are.
+ * progress choices, the count, and how large covers are. A phone has what
+ * the tab lists, the filters and the count under the search, and finds the
+ * order and the progress among the filters.
  *
  * @param props - What it shows and changes.
  */
 export function LibraryToolbar({
+  format,
+  onBrowse,
   q,
   onQ,
   findsByMeaning,
@@ -248,7 +380,8 @@ export function LibraryToolbar({
           />
         </div>
       </div>
-      <div className="-mx-3 flex min-w-0 items-center gap-2 overflow-x-auto px-3 py-0.5 sm:-mx-5 sm:px-5 md:mx-0 md:px-0.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <BrowseSelect format={format} browse="titles" onBrowse={onBrowse} />
         <Button
           variant="secondary"
           className="shrink-0"
@@ -265,29 +398,19 @@ export function LibraryToolbar({
           ) : null}
         </Button>
         {sort ? (
-          <label className="flex shrink-0 items-center gap-2 text-sm text-ink/75">
-            Sort
-            <select
-              value={searching ? "relevance" : sort}
-              onChange={(e) => onSort(e.target.value as WorkSort)}
-              className="rounded-md border border-ink/15 bg-card-strong px-2 py-2 text-sm text-ink shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30"
-              aria-label="Sort by"
-              disabled={searching}
-            >
-              {searching ? <option value="relevance">Best match</option> : null}
-              {SORT_OPTIONS.filter((opt) => personal || opt.value !== "for_you").map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SortSelect
+            sort={sort}
+            onSort={onSort}
+            personal={personal}
+            searching={searching}
+            className="hidden md:flex"
+          />
         ) : null}
         {onStage ? (
-          <div role="group" aria-label="My progress" className="flex shrink-0 gap-1.5">
-            {STAGES.map(({ value, label }) => (
+          <div role="group" aria-label="My progress" className="hidden shrink-0 gap-1.5 md:flex">
+            {STAGES.map((value) => (
               <button
-                key={label}
+                key={value ?? "all"}
                 type="button"
                 aria-pressed={stage === value}
                 disabled={value !== null && !stageFits}
@@ -299,13 +422,13 @@ export function LibraryToolbar({
                     : "border-ink/20 text-ink hover:bg-ink/5",
                 )}
               >
-                {label}
+                {stageLabel(value, format)}
               </button>
             ))}
           </div>
         ) : null}
       </div>
-      <p className="text-sm text-ink/70">{count}</p>
+      <p className="min-w-0 text-sm text-ink/70 max-md:flex-1 max-md:text-right">{count}</p>
       {coverWidth ? (
         <input
           type="range"

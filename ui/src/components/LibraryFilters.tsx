@@ -2,8 +2,9 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { fetchFacetValues, type WorkFacet, type WorksFilters } from "@/lib/api";
+import { fetchFacetValues, type WorkFacet, type WorkFormat, type WorksFilters } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
+import { browseChoices, underwayLabel } from "@/lib/formats";
 import { useLatest, useLoad, useNewestRead } from "@/lib/hooks";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import {
@@ -23,7 +24,7 @@ const SHOWN_VALUES = 100;
 const FIND_FROM = 12;
 
 /** The lists open when the panel first shows: short ones with fixed values. */
-const OPEN_AT_FIRST: ReadonlySet<WorkFacet> = new Set(["status", "media_kind", "genre", "match"]);
+const OPEN_AT_FIRST: ReadonlySet<WorkFacet> = new Set(["status", "genre", "match"]);
 
 /**
  * One part of the filters that opens and closes under its name.
@@ -168,22 +169,32 @@ export function ValueChoices({
   );
 }
 
+/** What a filter's value is called on the page. */
+function optionLabel(facet: WorkFacet, option: FacetOption, format: WorkFormat | null): string {
+  if (facet === "source") return storeLabel(option.label);
+  if (facet === "progress" && option.value === "listening") return underwayLabel(format);
+  return option.label;
+}
+
 /**
  * The values of one facet as checkboxes, with how many books have each.
  * They are read when the list opens and again whenever `reads` changes.
  *
- * @param props - The facet, the filters in force, their setter, and `reads`.
+ * @param props - The facet, the filters in force, their setter, `reads`, and
+ *   the format of the tab, which names what being part of the way through is.
  */
 function FacetChoices({
   facet,
   filters,
   onChange,
   reads,
+  format,
 }: {
   facet: WorkFacet;
   filters: WorksFilters;
   onChange: (next: WorksFilters) => void;
   reads: number;
+  format: WorkFormat | null;
 }) {
   const [options, setOptions] = useState<FacetOption[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -229,7 +240,7 @@ function FacetChoices({
       {failure}
       <ValueChoices
         label={FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet}
-        options={facet === "source" ? all.map((o) => ({ ...o, label: storeLabel(o.label) })) : all}
+        options={all.map((o) => ({ ...o, label: optionLabel(facet, o, format) }))}
         chosen={chosen}
         canToggle={(value) => toggleFilter(filters, facet, value) !== filters}
         onToggle={(value) => onChange(toggleFilter(filters, facet, value))}
@@ -240,6 +251,8 @@ function FacetChoices({
 
 /** What {@link LibraryFilters} shows and changes. */
 export type LibraryFiltersProps = {
+  /** The format of the tab; `null` for every one. */
+  format: WorkFormat | null;
   /** The filters in force. */
   filters: WorksFilters;
   /** Replaces them. */
@@ -260,12 +273,13 @@ export type LibraryFiltersProps = {
 
 /**
  * Every way to narrow the Library, in one list: which library, state,
- * format, genre, people, series and the person's own tags, progress and taste.
- * Values of one part widen it (audio or ebook); parts narrow each other.
+ * genre, people, series and the person's own tags, progress and taste.
+ * Values of one part widen it (one genre or another); parts narrow each other.
  *
  * @param props - The filters in force and what changes them.
  */
 export function LibraryFilters({
+  format,
   filters,
   onChange,
   place,
@@ -294,6 +308,13 @@ export function LibraryFilters({
       ? hosts.map((host) => ({ value: `host:${host}` as LibraryPlace, label: host }))
       : []),
   ];
+  const isOffered = (facet: WorkFacet) =>
+    PERSONAL_FACETS.includes(facet)
+      ? personal
+      : // Nobody reads an eBook aloud; a narrator already chosen can be let go.
+        facet !== "narrator" ||
+        filters.narrator !== undefined ||
+        browseChoices(format).some(({ value }) => value === "narrators");
   const any = filterCount(filters) > 0 || place !== "all";
   return (
     <>
@@ -327,19 +348,23 @@ export function LibraryFilters({
           ))}
         </FilterSection>
       ) : null}
-      {FILTER_LISTS.filter(({ facet }) => personal || !PERSONAL_FACETS.includes(facet)).map(
-        ({ facet, label }) => (
-          <FilterSection
-            key={facet}
-            label={label}
-            count={filters[facet]?.length ?? 0}
-            open={open.has(facet)}
-            onToggle={() => toggle(facet)}
-          >
-            <FacetChoices facet={facet} filters={filters} onChange={onChange} reads={reads} />
-          </FilterSection>
-        ),
-      )}
+      {FILTER_LISTS.filter(({ facet }) => isOffered(facet)).map(({ facet, label }) => (
+        <FilterSection
+          key={facet}
+          label={label}
+          count={filters[facet]?.length ?? 0}
+          open={open.has(facet)}
+          onToggle={() => toggle(facet)}
+        >
+          <FacetChoices
+            facet={facet}
+            filters={filters}
+            onChange={onChange}
+            reads={reads}
+            format={format}
+          />
+        </FilterSection>
+      ))}
     </>
   );
 }

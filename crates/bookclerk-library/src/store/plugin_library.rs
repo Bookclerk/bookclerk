@@ -450,7 +450,7 @@ impl LibraryStore {
             ActivityFollowKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
         };
         let page = self
-            .library_entities_page(browse, after.as_ref(), page.limit.into(), scope)
+            .library_entities_page(browse, after.as_ref(), page.limit.into(), scope, None)
             .await
             .map_err(|err| match err {
                 // The row a cursor names by its id alone is gone.
