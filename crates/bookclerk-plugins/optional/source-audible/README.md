@@ -116,8 +116,9 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 
 CDM resolution (`src/cdm.rs`):
 
-1. The operator's `widevine_cdm` path. If it does not load, the fetch fails
-   rather than asking the provider.
+1. The operator's own file, from the `widevine_device` secret setting
+   (base64). If it does not load, the fetch fails rather than asking the
+   provider.
 2. `widevine_b64` in the account's credentials.
 3. A new L3 `.wvd` from the provider the host named
    (`fetch.widevineCdmProvider`). The host names one only once the account's

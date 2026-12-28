@@ -25,13 +25,7 @@ const FAN = [
 function placeLine(page: SeriesPage | null, index: string | null): string {
   const place = index ? `Book ${index}. ` : "";
   if (!page) return place.trim();
-  // The store's count is for the series as a whole, so it only stands in
-  // for the total when the series has a single recording.
-  const total =
-    page.tracks.length > 1
-      ? page.entries.length
-      : Math.max(page.store.book_count ?? 0, page.entries.length);
-  return `${place}${page.held} of ${total} in your library.`;
+  return `${place}${page.held} of ${page.books} in your library.`;
 }
 
 /**

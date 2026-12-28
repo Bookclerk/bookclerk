@@ -2,7 +2,12 @@
 
 - **Status:** Accepted (decided with the maintainer on 2026-12-16); amends
   [Sealed CI reports](sealed-ci-reports.md) (which reports are kept, for
-  how long, and the upload limits)
+  how long, and the upload limits); since 2026-12-26 fuzzing is split over
+  shards that each send a crashes and a triage report, so a run has several
+  of both, and a triage upload keeps the run's crashes reports listed while
+  any shard's crashes were not all tried; the caps of both kinds rose from
+  10 to 30 a day, because a run can now send six and three of them
+  ([shards](../contributing/fuzzing.md#build-disk-use))
 - **Date:** 2026-12-16
 - **Related:** [Sealed CI reports](sealed-ci-reports.md),
   [Security advisory automation](security-advisory-automation.md),

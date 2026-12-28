@@ -50,6 +50,7 @@ fn fixture_schema() -> bookclerk_plugin_abi::SettingsSchema {
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     };
     SettingsSchema::new(vec![
         SettingSpec {
@@ -252,6 +253,39 @@ async fn ensure_uses_a_host_batch_when_begin_is_rejected() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn a_secret_may_hold_a_small_key_file_and_no_more() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    let _session = bootstrap(&store, dir.path()).await;
+    let instance = create_plugin_instance(&store, &operator(), "platform:bookclerk/fixture", "")
+        .await
+        .expect("instance");
+    const MAX: usize = crate::MAX_INSTANCE_SECRET_BYTES;
+    for (character, len, stored) in [
+        ("k", 0, false),
+        ("k", MAX, true),
+        ("k", MAX + 1, false),
+        // Two bytes each as JSON, and the quotes around them.
+        ("\n", MAX - 1, true),
+        ("\n", MAX, false),
+        // Six bytes each as JSON.
+        ("\u{1}", 1024, true),
+        ("\u{1}", MAX, false),
+    ] {
+        let sealed = seal_instance_secret(
+            &store,
+            &instance.id,
+            &instance.plugin_key,
+            "key_file",
+            &character.repeat(len),
+        )
+        .await;
+        assert_eq!(sealed.is_ok(), stored, "{len} of {character:?}");
+    }
 }
 
 #[tokio::test]
@@ -607,6 +641,7 @@ async fn resolve_merges_schema_defaults_and_drops_retired_keys() {
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     });
     import_instance_config_if_absent(
         &store,
@@ -1145,6 +1180,7 @@ async fn schema_pin_follows_the_package_version_and_prunes_documents() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
     ]);
     let upgraded = pin_plugin_schema(&store, &pin("0.2.0", "node-b")(&v2))
@@ -1199,6 +1235,7 @@ async fn schema_pin_follows_the_package_version_and_prunes_documents() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
         v2.get("token").cloned().unwrap(),
     ]);
@@ -1285,6 +1322,7 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         }])
     };
     let (v1, v2, v3) = (schema_for("one"), schema_for("two"), schema_for("three"));
@@ -1746,4 +1784,157 @@ async fn deployment_listings_read_every_row_in_pages() {
     }
     let instances = list_all_plugin_instances(&store).await.unwrap();
     assert!(instances.iter().any(|i| i.id == instance.id));
+}
+
+/// [`fixture_schema`] with a `signing_key` the library makes.
+fn schema_with_generated_key() -> bookclerk_plugin_abi::SettingsSchema {
+    let mut schema = fixture_schema();
+    let mut key = schema.get("token").expect("token").clone();
+    key.key = "signing_key".into();
+    key.generated = true;
+    schema.settings.push(key);
+    schema
+}
+
+#[tokio::test]
+async fn a_key_the_library_makes_is_kept_until_it_is_cleared() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    let _session = bootstrap(&store, dir.path()).await;
+    let schema = schema_with_generated_key();
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        let plugin = format!("platform:bookclerk/signer-{n}");
+        let instance = create_plugin_instance(&store, &operator(), &plugin, "")
+            .await
+            .expect("instance");
+        import_instance_config_if_absent(
+            &store,
+            &ConfigActor::Bootstrap,
+            &instance.id,
+            &schema,
+            &mode_device(),
+            &format!("import-signer-{n}"),
+        )
+        .await
+        .expect("import");
+        ids.push((instance.id, plugin));
+    }
+    let key_of = |id: PluginInstanceId| {
+        let (store, schema) = (&store, &schema);
+        async move {
+            let grant = InstanceBindingGrant {
+                config: true,
+                secrets: true,
+            };
+            let resolved = resolve_instance_bindings(store, &id, &grant, schema)
+                .await
+                .expect("resolve");
+            let secrets: serde_json::Value =
+                serde_json::from_slice(&resolved.secrets.payload).expect("json");
+            assert_eq!(secrets.as_object().expect("object").len(), 1);
+            secrets["signing_key"].as_str().expect("a key").to_owned()
+        }
+    };
+    let (first, plugin) = ids[0].clone();
+    // Two computers that need the key first at once get the same one.
+    let (left, right) = tokio::join!(key_of(first.clone()), key_of(first.clone()));
+    assert_eq!(left, right);
+    assert_eq!(key_of(first.clone()).await, left);
+    assert_eq!(left.len(), 43);
+    assert!(left
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+    assert!(!bookclerk_config::redact_str(&format!("key={left}")).contains(&left));
+    assert_ne!(key_of(ids[1].0.clone()).await, left);
+
+    // It is stored sealed, and the document does not mention it.
+    let rows = crate::entities::encrypted_secrets::Entity::find()
+        .all(store.db())
+        .await
+        .expect("rows");
+    assert!(rows.iter().all(|row| !format!("{row:?}").contains(&left)
+        && !String::from_utf8_lossy(&row.ciphertext).contains(&left)));
+    let document = load_instance_config(&store, &first)
+        .await
+        .expect("document");
+    assert!(document.body.secret_refs.is_empty());
+
+    clear_generated_secret(&store, &first, &plugin, &schema, "signing_key")
+        .await
+        .expect("clear");
+    assert_ne!(key_of(first.clone()).await, left);
+    for not_made in ["token", "mode", "missing"] {
+        clear_generated_secret(&store, &first, &plugin, &schema, not_made)
+            .await
+            .expect_err("not the library's");
+    }
+
+    // An instance takes its secrets with it and leaves the other's.
+    let other = key_of(ids[1].0.clone()).await;
+    delete_plugin_instance(&store, &operator(), &first)
+        .await
+        .expect("delete");
+    let rows = crate::entities::encrypted_secrets::Entity::find()
+        .all(store.db())
+        .await
+        .expect("rows");
+    assert!(rows
+        .iter()
+        .all(|row| row.account_id.as_deref() != Some(first.as_str())));
+    assert_eq!(key_of(ids[1].0.clone()).await, other);
+}
+
+#[tokio::test]
+async fn nobody_sets_a_key_the_library_makes() {
+    let _guard = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = file_store(dir.path().join("library.db").as_path()).await;
+    let _session = bootstrap(&store, dir.path()).await;
+    let plugin = "platform:bookclerk/signer";
+    let instance = create_plugin_instance(&store, &operator(), plugin, "")
+        .await
+        .expect("instance");
+    // While the key was an ordinary secret, somebody set it.
+    let mut before = schema_with_generated_key();
+    before.settings.last_mut().expect("key").generated = false;
+    let mut body = mode_device();
+    set_secret_ref(&mut body, "signing_key");
+    import_instance_config_if_absent(
+        &store,
+        &ConfigActor::Bootstrap,
+        &instance.id,
+        &before,
+        &body,
+        "import-signer",
+    )
+    .await
+    .expect("import");
+    seal_instance_secret(&store, &instance.id, plugin, "signing_key", "typed by hand")
+        .await
+        .expect("seal");
+
+    let schema = schema_with_generated_key();
+    assert!(body.validate(&schema).is_err());
+    let pruned = reconcile_instance_configs_to_schema(&store, plugin, &schema)
+        .await
+        .expect("reconcile");
+    assert_eq!(pruned[0].removed_keys, ["signing_key"]);
+    let refused = InstanceBindingGrant {
+        config: true,
+        secrets: false,
+    };
+    resolve_instance_bindings(&store, &instance.id, &refused, &schema)
+        .await
+        .expect_err("secrets are not granted");
+    let grant = InstanceBindingGrant {
+        config: true,
+        secrets: true,
+    };
+    let resolved = resolve_instance_bindings(&store, &instance.id, &grant, &schema)
+        .await
+        .expect("resolve");
+    let text = String::from_utf8(resolved.secrets.payload).expect("text");
+    assert!(text.contains("signing_key") && !text.contains("typed by hand"));
 }

@@ -452,9 +452,6 @@ impl VerifyEmailRequest {
     }
 }
 
-/// Longest password a reset link sets, in bytes.
-pub const MAX_PASSWORD_BYTES: usize = 1024;
-
 /// Whether `token` is a link token: exactly [`VERIFY_TOKEN_CHARS`]
 /// lowercase hex characters.
 fn is_link_token(token: &str) -> bool {
@@ -619,8 +616,8 @@ pub enum ResetSecondFactor {
     Passkey {
         /// The challenge from `POST /api/auth/password-reset/passkey`.
         challenge_id: String,
-        /// The browser's credential, a JSON object WebAuthn reads.
-        credential: serde_json::Value,
+        /// The browser's credential, read into WebAuthn's own type.
+        credential: bookclerk_node_proto::PasskeyAssertion,
     },
     /// One of the account's recovery codes, in place of its authenticator
     /// or passkey.
@@ -642,7 +639,8 @@ impl std::fmt::Debug for ResetSecondFactor {
 pub struct ResetFinish {
     /// The link's token.
     pub token: PasswordResetToken,
-    /// The new password, trimmed; 1 to [`MAX_PASSWORD_BYTES`] bytes.
+    /// The new password as typed, which passed
+    /// [`check_new_password`](crate::check_new_password).
     pub password: zeroize::Zeroizing<String>,
     /// The second factor sent with it.
     pub second_factor: ResetSecondFactor,
@@ -689,7 +687,7 @@ struct PasskeyAnswer {
     /// The challenge the reset began.
     challenge_id: String,
     /// The browser's credential.
-    credential: serde_json::Value,
+    credential: bookclerk_node_proto::PasskeyAssertion,
 }
 
 /// Longest passkey challenge id a reset body takes.
@@ -712,28 +710,23 @@ impl PasswordResetFinish {
     ///
     /// # Returns
     ///
-    /// The token, the trimmed password and the second factor.
+    /// The token, the password and the second factor.
     ///
     /// # Errors
     ///
     /// [`crate::LibraryError::Invalid`] naming the first rule the body
-    /// breaks: the token is not a link token; the password is empty or
-    /// longer than [`MAX_PASSWORD_BYTES`]; more than one second factor is
-    /// sent; `totp_code` is not six digits; the passkey's challenge id is
-    /// not 1 to 64 printable characters or its credential is not an
-    /// object; or `recovery_code` is not a recovery code
+    /// breaks: the token is not a link token; the password breaks
+    /// [`check_new_password`](crate::check_new_password); more than one
+    /// second factor is sent; `totp_code` is not six digits; the passkey's
+    /// challenge id is not 1 to 64 printable characters; or `recovery_code`
+    /// is not a recovery code
     /// ([`crate::recovery_code::RecoveryCode::parse`]).
     pub fn validate(self) -> crate::Result<ResetFinish> {
         let body = self.0;
         let invalid = |rule: &str| crate::LibraryError::Invalid(format!("password reset: {rule}"));
         let token = PasswordResetToken::checked(body.token)?;
-        let raw = zeroize::Zeroizing::new(body.password);
-        let password = raw.trim();
-        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
-            return Err(invalid(&format!(
-                "password must be 1 to {MAX_PASSWORD_BYTES} bytes"
-            )));
-        }
+        let password = zeroize::Zeroizing::new(body.password);
+        crate::check_new_password(&password).map_err(|problem| invalid(&problem.to_string()))?;
         let sent = [
             body.totp_code.is_some(),
             body.passkey.is_some(),
@@ -758,9 +751,6 @@ impl PasswordResetFinish {
                     "passkey.challenge_id must be 1 to 64 printable characters",
                 ));
             }
-            if !answer.credential.is_object() {
-                return Err(invalid("passkey.credential must be an object"));
-            }
             ResetSecondFactor::Passkey {
                 challenge_id: answer.challenge_id,
                 credential: answer.credential,
@@ -776,7 +766,7 @@ impl PasswordResetFinish {
         };
         Ok(ResetFinish {
             token,
-            password: zeroize::Zeroizing::new(password.to_string()),
+            password,
             second_factor,
         })
     }
@@ -820,7 +810,8 @@ pub fn parse_password_reset_finish(body: &[u8]) -> crate::Result<ResetFinish> {
 pub struct ResetRecovery {
     /// The link's token.
     pub token: PasswordResetToken,
-    /// The new password, trimmed; 1 to [`MAX_PASSWORD_BYTES`] bytes.
+    /// The new password as typed, which passed
+    /// [`check_new_password`](crate::check_new_password).
     pub password: zeroize::Zeroizing<String>,
 }
 
@@ -865,26 +856,21 @@ impl PasswordResetRecovery {
     ///
     /// # Returns
     ///
-    /// The token and the trimmed password.
+    /// The token and the password.
     ///
     /// # Errors
     ///
     /// [`crate::LibraryError::Invalid`] when the token is not a link token
-    /// or the password is empty or longer than [`MAX_PASSWORD_BYTES`].
+    /// or the password breaks
+    /// [`check_new_password`](crate::check_new_password).
     pub fn validate(self) -> crate::Result<ResetRecovery> {
         let body = self.0;
         let token = PasswordResetToken::checked(body.token)?;
-        let raw = zeroize::Zeroizing::new(body.password);
-        let password = raw.trim();
-        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
-            return Err(crate::LibraryError::Invalid(format!(
-                "password reset: password must be 1 to {MAX_PASSWORD_BYTES} bytes"
-            )));
-        }
-        Ok(ResetRecovery {
-            token,
-            password: zeroize::Zeroizing::new(password.to_string()),
-        })
+        let password = zeroize::Zeroizing::new(body.password);
+        crate::check_new_password(&password).map_err(|problem| {
+            crate::LibraryError::Invalid(format!("password reset: {problem}"))
+        })?;
+        Ok(ResetRecovery { token, password })
     }
 }
 

@@ -274,8 +274,10 @@ survive a restart, and logging out revokes them on the server.
 - The operator token and elevated Owners can assign any role, including
   Owner.
 - Demoting, disabling or deleting the last active Owner is refused.
-- Changing a password needs the current one (setting the first password
-  from an invite or bootstrap doesn't).
+- Changing your password needs the current one. Setting your first one
+  needs a session less than fifteen minutes old (from an invite or
+  bootstrap it needs neither). See
+  [Passwords](sign-in.md#passwords).
 - An elevated session ends when its Owner is demoted, disabled, deleted
   or has their password changed.
 
@@ -308,10 +310,13 @@ editing TOML.
 
 ### Requests the proxy must allow
 
-- Cookie-authenticated `POST`, `PATCH` and `DELETE` under `/api/*` need a
-  matching `Origin` (or `Referer`) host: that of `public_origin`, or the
-  request's own `Host` when `public_origin` is unset or a loopback address.
-  Sign-in, redeem and password paths are exempt.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests with a session cookie need a
+  matching `Origin` (or `Referer`) host, on every path: that of
+  `public_origin`, or the request's own `Host` when `public_origin` is unset
+  or a loopback address. The sign-in and redeem paths are exempt, and so are
+  routes that never use the cookie: unsubscribe links, webhooks, player apps,
+  `/oidc/token` and `/oidc/revoke`. API clients that send the Bearer token
+  need no `Origin`.
 - The web app's live socket (`GET /api/live`) is a WebSocket, as is the
   branch-node socket (`GET /api/node/v1/connect`) in `proxy` mode. The proxy
   must forward the upgrade.
@@ -352,6 +357,19 @@ trusted_proxies = ["127.0.0.1", "::1"]
 [integrations]
 public_origin = "https://bookclerk.example.com"
 ```
+
+### Always use HTTPS (HSTS)
+
+Bookclerk sends no `Strict-Transport-Security` header. The header covers
+every port of the host name, including services Bookclerk knows nothing
+about, so add it at the proxy once everything on that name works over
+HTTPS. In the nginx example, put this in the `server` block:
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+Browsers then refuse plain HTTP for that name for a year after each visit.
 
 ### Validate API requests at the proxy
 
@@ -676,9 +694,11 @@ gh attestation verify oci://ghcr.io/bookclerk/bookclerk:edge --owner bookclerk
 ### Run it
 
 Hand the auth password to the container as a file, not an environment
-variable. Anyone who can run `docker inspect`, or read
-`/proc/<pid>/environ` inside the container, sees a variable's value; a
-file mounted under `/run/secrets/` shows up only as its path.
+variable. Anyone who can run `docker inspect` sees a variable's value, and
+so does anyone in the container who can read `/proc/<pid>/environ` of a
+process other than Bookclerk's own, such as an init program (`--init`) or a
+`docker exec` session. A file mounted under `/run/secrets/` shows up only as
+its path.
 
 1. Write the password to a file in a directory only you can read. The
    file must be readable by the container's `bookclerk` user:

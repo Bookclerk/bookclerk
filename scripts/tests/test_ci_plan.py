@@ -268,6 +268,20 @@ class ScenarioTests(unittest.TestCase):
             ["npm ci (tools/link)", "tsc (tools/link)", "oxlint (tools/link)", "npm test (tools/link)"],
         )
 
+    def test_discord_only_runs_its_tests(self) -> None:
+        p = plan("tools/discord/frames.ts", "tools/discord/corpus/frame/hello.json")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["discord_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_discord_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/discord/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "discord_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/discord)", "tsc (tools/discord)", "oxlint (tools/discord)", "npm test (tools/discord)"],
+        )
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -454,10 +468,12 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.lint_packages()),
             # host, cli, and the daemon: their tests spawn guests through the launcher.
+            # manifest: its compatibility page names tests in this file.
             [
                 "bookclerk-cli",
                 "bookclerk-dev",
                 "bookclerk-plugin-host",
+                "bookclerk-plugin-manifest",
                 "bookclerk-plugin-tools",
                 "bookclerk-workerd",
                 "bookclerkd",
@@ -518,7 +534,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer", "--test", "workerd_listening_history", "--test", "workerd_storefront_settings", "--test", "workerd_durable_state", "--test", "workerd_python_storefront"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -937,9 +953,10 @@ class FullSuiteTests(unittest.TestCase):
     def test_mutation_testing_files_select_nothing(self) -> None:
         # Only the mutation testing workflow reads them; the plan job's
         # test_mutation_report.py, test_stryker_report.py and
-        # test_mutmut_report.py and test_mutation_base.py cover them, even
-        # under the .cargo/ prefix.
-        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py"):
+        # test_mutmut_report.py, test_mutation_base.py and
+        # test_mutation_plan.py cover them, even under the .cargo/ prefix
+        # (and test_fuzz_crash_triage.py the split of the fuzz targets).
+        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py"):
             with self.subTest(path=path):
                 p = plan(path)
                 self.assertFalse(p.full_suite, p.reasons)
@@ -1115,6 +1132,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
             ("tools/link/worker.ts", "link_test", "link"),
+            ("tools/discord/worker.ts", "discord_test", "discord"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1309,6 +1327,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
                 ("tools/link/worker.ts", "link_test", "link"),
+                ("tools/discord/worker.ts", "discord_test", "discord"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)

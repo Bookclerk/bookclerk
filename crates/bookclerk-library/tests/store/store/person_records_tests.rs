@@ -256,6 +256,7 @@ async fn the_furthest_place_heard_crosses_and_a_bare_position_is_not_one_under_e
                     listened.map(|listened| crate::OfflineListening {
                         at: chrono::Utc::now(),
                         listened: ms(listened),
+                        origin: crate::ChangeOrigin::Patron,
                     }),
                 )
                 .await
@@ -1244,6 +1245,73 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// A follow made just before its series is joined into another still
+/// reaches the other library, named by the row that stays.
+#[tokio::test]
+async fn a_follow_waiting_to_cross_survives_a_merge_under_every_profile() {
+    use crate::sql_plan::{entity_merge_statements, EntityTable};
+    use crate::store_support::batch;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (lib, user, _, _) = library(profile, "B0PERSON15").await;
+        lib.record_catalog_listing(&series_book()).await.unwrap();
+        let followed = only_series(&lib).await;
+        lib.record_catalog_listing(&series_listing(
+            "B0SERIES02",
+            "Cloud Harbor",
+            "Cloud Saga",
+            "SER-CLOUD",
+        ))
+        .await
+        .unwrap();
+        let survivor = crate::entities::series::Entity::find()
+            .all(lib.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|series| series.id)
+            .find(|id| *id != followed)
+            .expect("a second series");
+        lib.bind_person_link("node:n1", user).await.unwrap();
+        lib.set_follow(
+            &DiscoverSubject::User(user),
+            None,
+            &FollowChoice {
+                kind: FollowKind::Series,
+                id: &followed,
+                notify: Some(true),
+                wish_track: None,
+            },
+            crate::ChangeOrigin::Patron,
+        )
+        .await
+        .unwrap()
+        .expect("followed");
+        let mut statements = vec![batch::exec(
+            "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
+             VALUES (?, 'series', ?, ?, ?)",
+            vec![
+                batch::text("merge"),
+                batch::text(&followed),
+                batch::text(&survivor),
+                batch::text(&now_str()),
+            ],
+        )];
+        statements.extend(entity_merge_statements(EntityTable::Series, "merge"));
+        lib.execute_host_batch(batch::request("merge-followed", statements))
+            .await
+            .unwrap();
+
+        let page = outgoing(&lib, "lib-l", "node:n1").await;
+        let follow = page
+            .records
+            .iter()
+            .find(|sent| sent.record.kind() == PersonKind::Follow)
+            .unwrap_or_else(|| panic!("{name}: {page:?}"));
+        assert!(!follow.record.is_tombstone(), "{name}");
+    }
 }
 
 #[tokio::test]

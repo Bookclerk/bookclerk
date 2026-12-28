@@ -26,8 +26,9 @@ class_name = "LinkSession"
 tag = "v1-link-session"
 new_sqlite_classes = ["LinkSession"]
 
-# Rate limits (requests per 60 s). Counters are keyed by client IP in
-# Cloudflare's rate limiter; no IP is stored.
+# Rate limits (requests per 60 s). Counters are keyed by the client's
+# IPv4 address or IPv6 /64 network in Cloudflare's rate limiter; no IP is
+# stored.
 [[ratelimits]]
 name = "LIMIT_REGISTER"
 namespace_id = "2001"

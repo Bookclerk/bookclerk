@@ -1177,6 +1177,10 @@ impl LibraryStore {
                 vec![batch::int(user_id)],
             ),
             guarded(
+                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
+                vec![batch::int(user_id)],
+            ),
+            guarded(
                 "UPDATE oidc_refresh_tokens SET revoked_at = ? \
                  WHERE user_id = ? AND revoked_at IS NULL",
                 vec![batch::text(&now_text), batch::int(user_id)],
@@ -1184,10 +1188,6 @@ impl LibraryStore {
             // A new password ends the account's sign-in lockouts.
             guarded(forget_counts, vec![batch::text(&account)]),
             guarded(forget_clients, vec![batch::text(&account)]),
-            guarded(
-                "DELETE FROM oidc_auth_codes WHERE user_id = ?",
-                vec![batch::int(user_id)],
-            ),
             guarded(
                 "DELETE FROM encrypted_secrets WHERE kind = 'totp' AND account_type = 'user' \
                  AND account_id = ?",

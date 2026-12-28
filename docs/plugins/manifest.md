@@ -645,8 +645,15 @@ turns that date into runtime behavior:
 
 Wrangler doesn't pass a newer date through: it warns, and starts at the
 newest date the installed runtime supports. Bookclerk does the same with
-this release's pin (`2026-08-01`): `check` and load warn, then the isolate
+this release's pin (`2026-12-17`): `check` and load warn, then the isolate
 runs at the pin. An equal or older date is passed through unchanged.
+
+`compatibility_flags` takes only the pair a Python plugin needs,
+`python_workers` and `disable_python_external_sdk`. Any other flag fails
+`check` and load (see
+[Compatibility flags](compatibility.md#compatibility-flags)). For what else
+a plugin may use on this `workerd`, see
+[Workers compatibility](compatibility.md).
 
 CI bumps the pin on a **7-day publish cooldown** (see
 [Packaging → Cloudflare workerd pin](../contributing/packaging.md#cloudflare-workerd-pin)).
@@ -732,7 +739,8 @@ reason = "Answers /book in your chat."
 - The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
   and `reviews`. `patrons` has no parts, and no `identity`: it always names
   someone.
-- The parts of `library` are `books`, `downloads` and `holdings`, and those
+- The parts of `library` are `books`, `downloads`, `holdings` and
+  `fingerprints`, and those
   of `discover` are `search` and `shelves`. All of them only take `read`,
   except `library.downloads`, whose `write` asks for downloads.
 - A row and an [event](#events-events-a-plugin-receives-and-sends) of the
@@ -975,8 +983,17 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
   `CONFIG`.
 - The guest sees the schema defaults, with the instance document on top,
   as `env.CONFIG`, and sealed values as `env.SECRETS`.
+- A `secret` value is text of at most 16 KiB, so a small key file fits in
+  base64. Any other string is at most 1 KiB.
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
+- `generated = true` on a top-level `secret` setting has the library make
+  the value: 32 random bytes as 43 base64url characters, sealed the first
+  time the plugin starts and the same on every computer from then on. Use
+  it for a key only the plugin needs, such as a signing key. Nobody is
+  asked for it, Settings leaves it out, and it can't be `required` or a
+  table column. `bookclerk plugins config unset <plugin> <key>` forgets it,
+  and the next start makes a new one.
 - An `account` entry holds the id of one of the plugin's own connected
   accounts, or nothing. Settings offers the plugin's active accounts that
   an operator, owner or administrator connected; a member's own account is

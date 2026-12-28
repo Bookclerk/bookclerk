@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { compareBytes, indexKey, indexShard, normalize } from "./identifiers.ts";
+import { compareBytes, indexKey, indexShard, levelOf, normalize, rowCode } from "./identifiers.ts";
 
 describe("normalize", () => {
   it("turns ISBN-10s into ISBN-13s and checks check digits", () => {
@@ -45,8 +45,42 @@ describe("normalize", () => {
     assert.equal(normalize("asin", "B00ABC123"), undefined);
     assert.deepEqual(normalize("librivox", " 4711 "), { scheme: "librivox", value: "4711" });
     assert.equal(normalize("librivox", "0471"), undefined);
-    assert.equal(normalize("librivox", "1234567890"), undefined);
+    assert.equal(normalize("librivox", "1234567890123"), undefined);
     assert.equal(normalize("asin", "B00\u00dfABCDE"), undefined);
+  });
+
+  it("reads other book sites' numbers, and knows what they name", () => {
+    for (const scheme of ["gutenberg", "goodreads", "librarything", "hardcover"]) {
+      assert.deepEqual(normalize(scheme, " 1184 "), { scheme, value: "1184" });
+      assert.equal(normalize(scheme, "1184.Title"), undefined);
+      const level = scheme === "librarything" ? "work" : "edition";
+      assert.equal(levelOf({ scheme, value: "1184" }), level);
+    }
+  });
+
+  it("takes any source's label, but not a shared scheme's name or a colon", () => {
+    assert.deepEqual(normalize("some-store_2", " AbC:9 "), {
+      scheme: "some-store_2",
+      value: "AbC:9",
+    });
+    for (const label of ["", "Some", "a:b", "-a", "é", "x".repeat(65), "openlibrary", "catalog"])
+      assert.equal(normalize(label, "1"), undefined, label);
+    for (const id of ["", " ", "a\u0000b", "\ud800", "x".repeat(129), "é".repeat(65)])
+      assert.equal(normalize("some-store", id), undefined);
+    // One spelling whether an accent is composed or not; nothing invisible.
+    assert.equal(normalize("some-store", "e\u0301")?.value, "\u00e9");
+    assert.equal(normalize("some-store", "a\u200bb"), undefined);
+    // A shared scheme keeps its own rules, whoever names it.
+    assert.equal(normalize("isbn", "AbC"), undefined);
+  });
+
+  it("stores a source's ids by what they name, and shared ones by scheme", () => {
+    assert.equal(rowCode({ scheme: "asin", value: "B00ABC1234" }), 5);
+    assert.equal(rowCode({ scheme: "librivox", value: "47" }), 6);
+    assert.equal(rowCode({ scheme: "librarything", value: "1" }), 9);
+    assert.equal(rowCode({ scheme: "some-store", value: "1" }), 6);
+    assert.equal(rowCode({ scheme: "goodreads", value: "1", level: "work" }), 9);
+    assert.equal(rowCode({ scheme: "isbn", value: "9780306406157", level: "work" }), 1);
   });
 });
 

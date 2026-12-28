@@ -21,6 +21,7 @@ mod atomic_replace;
 mod auth_password;
 mod cache_settings;
 mod cookie_flags;
+mod cookie_write;
 mod database;
 mod desktop;
 mod diagnostics;
@@ -55,6 +56,8 @@ mod relayed_log;
 mod report_history;
 mod report_lookup;
 pub mod report_telemetry;
+/// Secrets given in environment variables, and how they leave the environment.
+mod secret_env;
 mod settings;
 pub mod task;
 pub mod telemetry_tap;
@@ -72,14 +75,18 @@ pub use cache_settings::{
     MIN_CACHE_BUDGET_BYTES,
 };
 pub use cookie_flags::{cookie_secure_suffix, oidc_transaction_cookie_flags, session_cookie_flags};
+pub use cookie_write::{
+    cookie_write_exempt, CookieWrite, LibraryAddress, OPERATOR_SESSION_COOKIE,
+    PORTAL_SESSION_COOKIE,
+};
 pub use database::{
     inline_postgres_root_cert, resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig,
     DatabasePluginKind, DatabasePostgresConfig, DatabaseSqliteConfig, PostgresConnectionsConfig,
 };
 pub use desktop::graphical_session_available;
 pub use diagnostics::{
-    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadPayload,
-    SLOW_TARGET,
+    global as diagnostics_global, BufferedEvent, DiagnosticsHandle, ProcessRole, UploadError,
+    UploadPayload, SLOW_TARGET,
 };
 pub use error::{ConfigError, Result};
 pub use events::EventsConfig;
@@ -110,7 +117,7 @@ pub use logging::{
     StatementTraceMode, TracingOptions, RING_DEPENDENCY_LEVEL, RING_TRACE_TARGETS,
     STATEMENT_TRACE_TARGET,
 };
-pub use media::MediaConfig;
+pub use media::{MediaConfig, Transcripts};
 pub use naming_profile::{NamingProfile, NamingProfileTemplates, ResolvedNamingTemplates};
 pub use oidc_broker::{
     allowlist_permits, email_domain_allowed, oidc_apple_private_key_env_key,
@@ -172,6 +179,10 @@ pub use report_lookup::{
     delete_report, fetch_report, parse_delete_reply, parse_lookup_reply, EventLevel, IssueState,
     LookupAnswer, LookupError, LookupEvent, LookupFix, LookupIssue, LookupReplyError, LookupReport,
     MAX_LOOKUP_REPLY_BYTES,
+};
+pub use secret_env::{
+    hand_secrets_to_restart, is_secret_variable, secret_var, secret_var_os,
+    take_environment_secrets,
 };
 pub use settings::{
     read_node_api_spki_pin, AudioQuality, AuthConfig, Config, DaemonAuthConfig, DaemonConfig,

@@ -1979,6 +1979,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         role: viewer,
         default_view: "library",
         can_acquire: true,
+        acquires_books: true,
+        plays_books: true,
         // Neither viewer is an elevated Owner, so pages show no elevation
         // banner; the `elevated` scenario is the one that does.
         elevated: false,
@@ -2717,10 +2719,25 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             owner_user_id: 3,
             owner_name: "Kit Patron",
             joined: true,
+            live: true,
+            last_heard_at: ago(0),
             share_books: true,
             include_branches: false,
             acquire_members_books: false,
             titles: { shared: 4, delivered: 2, detached: 0 },
+          },
+          {
+            node_id: "node-sam",
+            created_at: ago(60 * DAY),
+            owner_user_id: 2,
+            owner_name: "Sam Shelver",
+            joined: true,
+            live: false,
+            last_heard_at: ago(3 * DAY),
+            share_books: true,
+            include_branches: false,
+            acquire_members_books: false,
+            titles: { shared: 3, delivered: 0, detached: 0 },
           },
         ],
       },
@@ -3016,6 +3033,8 @@ const SIGNED_OUT: Routes = {
       authenticated: false,
       default_view: "discover",
       can_acquire: false,
+      acquires_books: true,
+      plays_books: true,
       elevated: false,
       administers_nodes: false,
       see_prices: false,
@@ -3284,6 +3303,7 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         track: "narration:full:en",
         entries,
         held: held.length,
+        books: entries.length,
         missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },
       },
     };
@@ -3564,6 +3584,12 @@ export function answer(
         json: { plugin_instance_id: id, provisioning: id === "s3-default" ? S3_SETUP : null },
       };
     }
+    const storageRole = /^\/api\/config\/plugin-instances\/([^/]+)\/intake$/.exec(pathname);
+    if (method === "GET" && storageRole) {
+      // Every sample storage plugin is a destination, not a drop folder.
+      const id = decodeURIComponent(storageRole[1] ?? "");
+      return { json: { plugin_instance_id: id, revision: 0, intake: null } };
+    }
     if (method === "GET" && pathname === `/api/observability/traces/${SAMPLE_TRACE}`) {
       return observabilityTrace();
     }
@@ -3815,8 +3841,8 @@ export const SCENARIOS = {
       json: {
         operator_token: true,
         oidc: [
-          { id: "google", name: "Google", preset: "google" },
-          { id: "work", name: "Example Co. sign-in", preset: null },
+          { id: "google", name: "Google", preset: "google", can_step_up: true },
+          { id: "work", name: "Example Co. sign-in", preset: null, can_step_up: true },
         ],
         integrations: [{ id: "echo", name: "Echo Books" }],
         require_second_factor: false,
@@ -3834,6 +3860,8 @@ export const SCENARIOS = {
         role: "operator",
         default_view: "library",
         can_acquire: true,
+        acquires_books: true,
+        plays_books: true,
         elevated: true,
         administers_nodes: true,
         user: OWNER,
@@ -3861,6 +3889,24 @@ export const SCENARIOS = {
       },
     }),
   },
+  /** A library with no storage: nothing to download a book to or play from. */
+  "no-storage": {
+    "GET /api/auth/me": () => ({
+      json: {
+        authenticated: true,
+        role: "owner",
+        default_view: "library",
+        can_acquire: true,
+        acquires_books: false,
+        plays_books: false,
+        elevated: false,
+        administers_nodes: true,
+        user: OWNER,
+        second_factor: { required: false, totp: true, passkey_count: 1, enrolled: true },
+        see_prices: true,
+      },
+    }),
+  },
   /** The library requires a second factor the owner has not set up. */
   enroll: {
     "GET /api/auth/me": () => ({
@@ -3869,6 +3915,8 @@ export const SCENARIOS = {
         role: "owner",
         default_view: "library",
         can_acquire: true,
+        acquires_books: true,
+        plays_books: true,
         elevated: false,
         administers_nodes: true,
         user: OWNER,

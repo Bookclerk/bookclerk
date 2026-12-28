@@ -117,7 +117,8 @@ The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
 
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+  [Listen in the web app](listening.md)), or **Sample** for a short preview,
+  which says **Loading sample…** until it starts;
 - **Play next**, which puts it at the front of [Up next](listening.md#up-next);
 - **Add to shelf**, for its shelf and the days you started and finished it;
 - **Mark finished**;
@@ -173,6 +174,10 @@ new books in every connected account, and **Acquire pending**, which
 downloads every book that waits and says how many there are. **Acquire** on a
 book downloads that one. Everyone else sees **Refresh**.
 
+A library with nowhere to keep books, because no
+[storage](../server/output.md#how-destinations-work) is on, shows neither
+**Acquire** nor **Play**.
+
 ## See what the library is doing
 
 Administrators, Owners and the operator have a pulse icon at the top right
@@ -202,6 +207,12 @@ the 200 newest that stopped.
 
 **Details** on any row has what a report about it needs. **Scan stores** and
 **Acquire** are here as well as in the Library.
+
+**Fill destinations** copies stored books to every place that lacks them,
+such as a bucket added after the books were downloaded. It asks first,
+downloads nothing, and shows what it copies under **Running**. A library with
+no storage set up does not show it. See
+[A place you add later](where-books-go.md#a-place-you-add-later).
 
 ## Settings
 

@@ -78,6 +78,28 @@ pub fn link_listing_statements(
         .collect()
 }
 
+/// Which entity table a merge addresses.
+#[doc(hidden)]
+pub use link::EntityTable;
+
+/// The statements that carry out the series or contributor merge
+/// `merge_id`, whose `entity_merges` row a host batch wrote before them:
+/// what the loser had moves to the survivor and the loser is deleted.
+/// Without that row they change nothing.
+///
+/// # Arguments
+///
+/// * `table` - What was merged.
+/// * `merge_id` - The row's id.
+#[doc(hidden)]
+#[must_use]
+pub fn entity_merge_statements(table: EntityTable, merge_id: &str) -> Vec<TypedDbStatement> {
+    link::entity_merge_moves(table, merge_id)
+        .into_iter()
+        .map(named::typed)
+        .collect()
+}
+
 /// The statements of one credit batch (the `writeCredits` operation's plan
 /// without its receipt and outcome), for a host batch that writes the
 /// credits of several listings: idempotent inserts, each guarded on the
@@ -97,7 +119,9 @@ pub fn write_credits_statements(
     statements.pop();
     statements.into_iter().map(named::typed).collect()
 }
-pub use locks::{event_inflight_lock, job_queue_lock, lock_in_process, JOB_QUEUE_LOCK};
+pub use locks::{
+    event_inflight_lock, job_queue_lock, lock_in_process, transcript_lock, JOB_QUEUE_LOCK,
+};
 pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
 #[cfg(any(test, feature = "test-support"))]
 pub use vectors_typed::{

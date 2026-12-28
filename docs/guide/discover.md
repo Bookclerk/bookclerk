@@ -109,9 +109,10 @@ To hide rows you do not want, open **Preferences** in the account menu.
 
 ## Series, author and narrator pages
 
-Every author, narrator and series name on a book's page opens its own page
-once Bookclerk knows who or what it names. A name it doesn't know yet keeps
-its search link, or shows as plain text.
+Every author, narrator and series name on a book's page opens its own page,
+for a book in your library and for one you found in a store search. If the
+store doesn't answer, a name Bookclerk doesn't know yet searches the stores
+instead.
 
 A series page lists the books in reading order: the ones in your library,
 the ones on your wishlist, and the ones the stores sell, with their prices.
@@ -124,6 +125,14 @@ An author's page names the narrators who read them, then shows their series
 as tiles, with how many of each you have. Under those are their books: yours
 first, then the ones the stores sell, newest first. A narrator's page does
 the same with the authors they read.
+
+A book two stores sell counts once, and a book that isn't out yet doesn't
+count until you have it. A box set isn't a book of its own: having one counts
+as having the books in it. The book's own page and
+[Stats](stats.md#library) count a series the same way.
+
+A series belongs to the language it is sold in. When a publisher sells only
+the Spanish edition in a series, the English edition's page doesn't show it.
 
 The books in languages you don't read come last, under a heading for each
 language, such as **In Spanish**. Each heading says how many books it has and
@@ -140,6 +149,8 @@ as in **2 narrations · Dramatized · Also in German**.
 On a wide enough
 card you can play a book of yours, or hear a sample of a store's book and
 add it to your wishlist, without opening it. Books on your wishlist say so.
+The page lists the books Bookclerk knows of; the link under them searches the
+stores for more by that person.
 
 Under **Genres** and **Themes** are the kinds of books these are. Select one
 to see only the books on the page that have it, and select it again, or
@@ -212,7 +223,7 @@ score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
 your books and wishes it is nearest to, each with its cover. Select one
-of your books there to open its page; press **Back** to return. With a
+to open its page; press **Back** to return. With a
 keyboard, move between spokes with <kbd>Tab</kbd>.
 
 The chart appears when your library has an

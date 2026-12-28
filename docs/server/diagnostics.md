@@ -88,6 +88,16 @@ bookclerk diagnostics reports
 
 The API is `GET /api/diagnostics/reports` (operator only), newest first.
 
+To send a report by hand, with the recent log lines of that command:
+
+```sh
+bookclerk diagnostics upload
+```
+
+It prints the report's ID once the collector accepted it. When the
+collector refused the report (its daily quota is used up, for example) or
+could not be reached, the command says why and exits with an error.
+
 ### Reading a report back
 
 The access code is the credential for one report. The ID alone opens
@@ -782,6 +792,13 @@ bound, the collector checks each report against its
     bug or won't fix, or an earlier regression issue a member closed)
     takes the report quietly instead, so a closed judgment isn't reopened
     by a new issue each time.
+- **Same failure as an issue closed as a duplicate.** The issue it
+  duplicates stands in for it in both rules above, and that one's own
+  duplicate in turn. So the report joins the open issue where the work
+  goes on. When the other issue lacks the `diagnostics` label or is the
+  holding issue, the closed one keeps the report. See
+  [Issue sync](#issue-sync) for how the collector learns
+  which issue that is.
 
 A `force_full` run turns the linking off and re-triages everything. The
 pull log prints every count (`linked`, `regressions`).
@@ -1374,6 +1391,11 @@ Every 30 minutes a cron syncs the issues:
    an issue filed before it, the `### Report IDs` list).
 3. It asks GraphQL for the pull requests that close or reference each
    issue (the newest 50 cross-references).
+4. In the same call it reads which issue one closed as a duplicate
+   duplicates. That is GitHub's own duplicate link when there is one.
+   Otherwise it is the issue named by "duplicate of #n" in the newest such
+   comment by whoever closed it (among the last 20 comments; a comment
+   that says it of two issues counts for neither).
 
 A run covers up to 100 issues: changed issues first, then the rest in
 turn, least recently checked first, so every issue is rechecked. An issue
@@ -1503,8 +1525,8 @@ it on the overview.
   of a report's advisories are closed or published, it is deleted 14 days
   after the last one; an advisory reopened before then gives it back its
   90 days.
-- **Limits.** 32 MiB per report, and per kind a day: 10 crash reports,
-  10 triage reports and 100 OSV reports, kept or not. A
+- **Limits.** 32 MiB per report, and per kind a day: 30 crash reports,
+  30 triage reports and 100 OSV reports, kept or not. A
   report must also unpack to at most 32 MiB and hold at most 1,000 files,
   so agents can read it ([MCP server for agents](#mcp-server-for-agents));
   `scripts/sealed_report.py` checks before it uploads.

@@ -330,8 +330,7 @@ async fn redeem_counted(
     let password_plain = body
         .password
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|password| !password.trim().is_empty());
     let mut password_hash = None;
     let mut password_fingerprint = None;
     if identity.provider == "local" {
@@ -344,9 +343,8 @@ async fn redeem_counted(
                 let password = password_plain.ok_or_else(|| {
                     PortalError::bad("password required — set a password to finish claim login")
                 })?;
-                if password.len() < 8 {
-                    return Err(PortalError::bad("password must be at least 8 characters").into());
-                }
+                bookclerk_library::check_new_password(password)
+                    .map_err(|problem| PortalError::bad(problem.to_string()))?;
                 password_hash = Some(
                     hash_new_password(password)
                         .await

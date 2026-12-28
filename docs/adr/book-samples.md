@@ -133,7 +133,14 @@ next store's.
   and kept on its own.
 - A store sample is streamed from the `mediaDownload` plugin into the
   worker as it downloads, so the cut starts with the first bytes; the
-  worker waits only for the ranges it reads.
+  worker waits only for the ranges it reads. An M4A may keep its index
+  behind its audio (Libro.fm's do), and the worker reads the index first:
+  the host fetches such a far range on its own through the same plugin
+  (`MediaDownloadParams.rangeLength`), at most four per sample, while the
+  front keeps downloading. A plugin's downloads run beside its queue, so
+  neither that fetch nor a sample waits for another download to end. A
+  server that sends no ranges leaves the worker waiting for the whole file
+  (amended 2026-12-26).
 - Store samples are downloaded by the `mediaDownload` entrypoint (the
   `media_download` plugin, formerly `covers`), whose audio cap
   (`maxAudioBytes`, 32 MiB) is separate from the image cap

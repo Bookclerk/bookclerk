@@ -146,7 +146,10 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # `workerd_notifier_routes` the webhook notifier and a stalling fixture,
 # `workerd_otlp_destination` the otlp plugin against a loopback receiver,
 # `workerd_tail_consumer` a fixture tail consumer, and
-# `workerd_listening_history` a fixture remote library.
+# `workerd_listening_history` a fixture remote library,
+# `workerd_storefront_settings` the GraphicAudio plugin against loopback
+# stores, `workerd_durable_state` a fixture with a KV namespace and a
+# database, and `workerd_python_storefront` a fixture Python storefront.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -167,6 +170,12 @@ E2E_STAGED_TARGETS = (
     "workerd_tail_consumer",
     "--test",
     "workerd_listening_history",
+    "--test",
+    "workerd_storefront_settings",
+    "--test",
+    "workerd_durable_state",
+    "--test",
+    "workerd_python_storefront",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -1545,6 +1554,16 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             _worker_test("link", "tools/link", link),
             *_worker_bundle("link", "tools/link", link),
             *_worker_startup("link"),
+        ]
+    if check == "discord_test":
+        discord = str(ctx.workspace / "tools" / "discord")
+        return [
+            Command("npm ci (tools/discord)", ["npm", "ci"], cwd=discord),
+            Command("tsc (tools/discord)", ["npm", "run", "typecheck"], cwd=discord),
+            Command("oxlint (tools/discord)", ["npm", "run", "lint"], cwd=discord),
+            _worker_test("discord", "tools/discord", discord),
+            *_worker_bundle("discord", "tools/discord", discord),
+            *_worker_startup("discord"),
         ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from

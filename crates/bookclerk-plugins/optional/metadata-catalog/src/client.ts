@@ -119,6 +119,52 @@ export interface ClientOptions {
   readonly workBits?: number;
 }
 
+/** A nonce that gives a text the zero bits asked for. */
+export interface Proof {
+  /** The nonce. */
+  readonly nonce: number;
+  /** The text's UTF-8 bytes. */
+  readonly text: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * Searches for proof of work, trying nonces from 0 up.
+ *
+ * @param text - The text to hash for a nonce.
+ * @param workBits - Leading zero bits the SHA-256 needs.
+ * @returns The proof.
+ */
+export async function proof(text: (nonce: number) => string, workBits: number): Promise<Proof>;
+/**
+ * Searches for proof of work among a number of nonces.
+ *
+ * @param text - The text to hash for a nonce.
+ * @param workBits - Leading zero bits the SHA-256 needs.
+ * @param tries - Most nonces tried.
+ * @param first - The first of them.
+ * @returns The proof, or `undefined` when none of them is one.
+ */
+export async function proof(
+  text: (nonce: number) => string,
+  workBits: number,
+  tries: number,
+  first: number,
+): Promise<Proof | undefined>;
+export async function proof(
+  text: (nonce: number) => string,
+  workBits: number,
+  tries = Infinity,
+  first = 0,
+): Promise<Proof | undefined> {
+  const encoder = new TextEncoder();
+  for (let nonce = first; nonce < first + tries; nonce++) {
+    const bytes = encoder.encode(text(nonce));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    if (hasLeadingZeros(digest, workBits)) return { nonce, text: bytes };
+  }
+  return undefined;
+}
+
 /**
  * Makes a key pair and signs a sign-in request with it.
  *
@@ -138,14 +184,9 @@ export async function sessionBody(url: string, at: number, workBits: number): Pr
   ])) as CryptoKeyPair;
   const raw = (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer;
   const key = base64Url(new Uint8Array(raw));
-  const encoder = new TextEncoder();
-  for (let nonce = 0; ; nonce++) {
-    const text = encoder.encode(sessionText(url, key, at, nonce));
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
-    if (!hasLeadingZeros(digest, workBits)) continue;
-    const sig = await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, text);
-    return JSON.stringify({ v: 1, key, at, nonce, sig: base64Url(new Uint8Array(sig)) });
-  }
+  const { nonce, text } = await proof((n) => sessionText(url, key, at, n), workBits);
+  const sig = await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, text);
+  return JSON.stringify({ v: 1, key, at, nonce, sig: base64Url(new Uint8Array(sig)) });
 }
 
 /** A signed-in connection to the catalog. One lives as long as the isolate. */

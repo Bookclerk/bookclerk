@@ -1,0 +1,19 @@
+{
+ "application_id": "123456789012345678",
+ "token": "aW50ZXJhY3Rpb24tdG9rZW4",
+ "id": "500000000000000001",
+ "version": 1,
+ "locale": "en-US",
+ "type": 3,
+ "data": {
+  "component_type": 2,
+  "custom_id": "cancel"
+ },
+ "user": {
+  "id": "200000000000000001",
+  "username": "reader",
+  "global_name": "A Reader",
+  "avatar": null
+ },
+ "channel_id": "400000000000000001"
+}

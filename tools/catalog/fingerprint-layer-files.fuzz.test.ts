@@ -2,15 +2,18 @@
 // fuzzing of the readers.
 //
 // A layer's prints file and its postings files are Parquet files the fold
-// wrote, read back from the bucket by every lookup and match (fuzzing ADR
-// decision 6: a store download). The seeds are two small files from the
+// or the merge wrote, read back from the bucket by every lookup and match
+// and, whole, by the merge (fuzzing ADR decision 6: a store download). The seeds are two small files from the
 // Worker's own writers. Read whole, they must give exactly the rows they
 // were written from, which the test computes again by formula. With bytes
 // changed, cut or added, a reader may refuse the file by throwing, but
 // whatever it returns must still be rows a caller can use: digests of 32
 // bytes under the prefix asked for, counts and positions in range, lists of
 // subject strings, only postings of the hash asked for, never more than the
-// limit and never more row groups than the budget.
+// limit and never more row groups than the budget. The merge's whole-file
+// readers return only what a merge can write again: prints with rising
+// digests and 1 to 256 subjects, and postings whose hashes do not fall and
+// stay in the shard, of prints the layer has.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -18,8 +21,10 @@ import { describe, it } from "vitest";
 import {
   digestPrefix,
   readPostings,
+  readPostingsFile,
   readPrintPrefix,
   readPrintRow,
+  readPrintsFile,
   type Posting,
   type PrintRow,
 } from "./fingerprint-files.ts";
@@ -187,6 +192,69 @@ async function readShard(bytes: Uint8Array, rand: () => number, label: string): 
   }
 }
 
+/**
+ * Reads a possibly damaged prints file whole, as the merge does.
+ *
+ * @param bytes - The file.
+ * @param _rand - Unused: the whole file is read.
+ * @param label - Name for failures.
+ * @returns True when the file was read without being refused.
+ */
+async function readWholePrints(
+  bytes: Uint8Array,
+  _rand: () => number,
+  label: string,
+): Promise<boolean> {
+  let rows: PrintRow[];
+  try {
+    rows = await readPrintsFile(bytes.slice());
+  } catch {
+    return false;
+  }
+  let previous: Uint8Array | undefined;
+  for (const row of rows) {
+    usablePrint(row, label);
+    assert.ok(row.subjects.length >= 1 && row.subjects.length <= 256, `${label}: subject count`);
+    if (previous !== undefined)
+      assert.ok(Buffer.compare(previous, row.digest) < 0, `${label}: digests rise`);
+    previous = row.digest;
+  }
+  return true;
+}
+
+/**
+ * Reads a possibly damaged postings file whole, as the merge does.
+ *
+ * @param bytes - The file.
+ * @param rand - PRNG that picks the layer the file is read as part of.
+ * @param label - Name for failures.
+ * @returns True when the file was read without being refused.
+ */
+async function readWholeShard(
+  bytes: Uint8Array,
+  rand: () => number,
+  label: string,
+): Promise<boolean> {
+  const bits = 1 + Math.floor(rand() * 12);
+  const prints = 1 + Math.floor(rand() * 9);
+  let columns: Awaited<ReturnType<typeof readPostingsFile>>;
+  try {
+    columns = await readPostingsFile(bytes.slice(), bits, prints);
+  } catch {
+    return false;
+  }
+  const rows = columns.rest.length;
+  assert.ok(columns.print.length === rows && columns.position.length === rows, `${label}: columns`);
+  for (let i = 0; i < rows; i++) {
+    const rest = columns.rest[i] as number;
+    assert.ok(whole(rest, 0, 2 ** (32 - bits) - 1), `${label}: hash in the shard`);
+    if (i > 0) assert.ok(rest >= (columns.rest[i - 1] as number), `${label}: hashes do not fall`);
+    assert.ok(whole(columns.print[i], 0, prints - 1), `${label}: print`);
+    assert.ok(whole(columns.position[i], 0, MOST_HASHES - 1), `${label}: position`);
+  }
+  return true;
+}
+
 describe("published fingerprint files fuzz", () => {
   it("replays the seed corpus", async () => {
     const prints = fileOf(bytesOf("prints.hex"));
@@ -201,6 +269,10 @@ describe("published fingerprint files fuzz", () => {
       );
     }
     assert.equal(await readPrintRow(prints, footer, PRINTS), undefined);
+    assert.deepEqual(
+      await readPrintsFile(bytesOf("prints.hex").slice()),
+      Array.from({ length: PRINTS }, (_, i) => seedPrint(i)),
+    );
 
     const postings = fileOf(bytesOf("postings.hex"));
     const metadata = await readIndexFooter(postings);
@@ -216,10 +288,30 @@ describe("published fingerprint files fuzz", () => {
     }
   });
 
+  it("reads the seed postings whole, and refuses them as another layer's", async () => {
+    const bytes = bytesOf("postings.hex");
+    const columns = await readPostingsFile(bytes.slice(), 12, 7);
+    assert.deepEqual(
+      [[...columns.rest], [...columns.print], [...columns.position]],
+      [
+        Array.from({ length: POSTINGS }, (_, i) => Math.floor(i / 3)),
+        Array.from({ length: POSTINGS }, (_, i) => i % 7),
+        Array.from({ length: POSTINGS }, (_, i) => i * 2),
+      ],
+    );
+    // Fewer prints than the file names.
+    await assert.rejects(readPostingsFile(bytes.slice(), 12, 6), /out of range/);
+    // A prints file is not a postings file, nor the other way round.
+    await assert.rejects(readPostingsFile(bytesOf("prints.hex").slice(), 12, 7));
+    await assert.rejects(readPrintsFile(bytes.slice()));
+  });
+
   it("survives seeded mutations", async () => {
     const seeds = [
       ["prints.hex", bytesOf("prints.hex"), readPrints],
       ["postings.hex", bytesOf("postings.hex"), readShard],
+      ["prints.hex whole", bytesOf("prints.hex"), readWholePrints],
+      ["postings.hex whole", bytesOf("postings.hex"), readWholeShard],
     ] as const;
     let read = 0;
     let refused = 0;

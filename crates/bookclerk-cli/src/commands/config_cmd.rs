@@ -7,9 +7,9 @@ use bookclerk_config::{
 };
 use bookclerk_control_plane::{
     bootstrap_control_plane, is_cache_setting_key, is_output_setting_key, load_branch_enrollment,
-    load_cache_settings, load_events, load_output, portable_output_seed, replace_events,
-    replace_output, set_branch_enrollment_enabled, update_cache_settings, ConfigActor,
-    EventsReplace, EventsSettingsV1, OutputReplace, OutputSettingsV1, OUTPUT_SETTING_KEYS,
+    load_cache_settings, load_events, load_output, replace_events, replace_output,
+    set_branch_enrollment_enabled, update_cache_settings, ConfigActor, EventsReplace,
+    EventsSettingsV1, OutputReplace, OutputSettingsV1, OUTPUT_SETTING_KEYS,
 };
 use bookclerk_library::{
     export_master_key, import_master_key, inspect_master_key, master_key_envelope,
@@ -189,16 +189,14 @@ pub async fn run(
         ConfigCommand::Get { key, bare } => {
             if bare {
                 // `output.*` reads the database document, like `config get`.
-                let output = match bare_output_body(
-                    load_output_for_show(config).await,
-                    &portable_output_seed(&config.output, &config.paths().files_dir),
-                ) {
-                    Ok(body) => Some(body),
-                    Err(err) => {
-                        eprintln!("output.* omitted: {}", safe_events_load_error(&err));
-                        None
-                    }
-                };
+                let output =
+                    match bare_output_body(load_output_for_show(config).await, &config.output) {
+                        Ok(body) => Some(body),
+                        Err(err) => {
+                            eprintln!("output.* omitted: {}", safe_events_load_error(&err));
+                            None
+                        }
+                    };
                 for (classic, dotted) in classic_key_aliases() {
                     let value = if is_output_setting_key(dotted) {
                         output.as_ref().and_then(|body| body.get(dotted))
@@ -252,6 +250,14 @@ pub async fn run(
             if dotted == BRANCH_ENROLLMENT_ENABLED_KEY {
                 return set_branch_enrollment(config, &value, format).await;
             }
+            if dotted == "output.widevine_cdm" {
+                anyhow::bail!(
+                    "output.widevine_cdm was removed: the Audible plugin could not read the file. \
+                     Store it in the plugin's `widevine_device` setting instead: \
+                     openssl base64 -A -in device.wvd | \
+                     bookclerk plugins config set audible widevine_device --secret"
+                );
+            }
             apply_setting_overrides(&mut cfg, &[(&dotted, value.as_str())]);
             let path = cfg.paths().config_file.clone();
             cfg.write_toml_file(&path)?;
@@ -300,6 +306,7 @@ pub async fn run(
                 helper_bin(&config.media.worker_bin)
             );
             println!("media.fingerprints = {}", config.media.fingerprints);
+            println!("media.transcripts = {}", config.media.transcripts.as_str());
             println!("plugins.isolation = {}", config.plugins.isolation.as_str());
             println!(
                 "plugins.jail_bin = {}",
@@ -619,9 +626,7 @@ async fn run_template(command: TemplateCommand, config: &Config) -> anyhow::Resu
             let mut overlaid = config.clone();
             match load_output(&store).await {
                 Ok(doc) => {
-                    let files_dir = overlaid.paths.as_ref().map(|p| p.files_dir.clone());
-                    doc.body
-                        .apply_to(&mut overlaid.output, files_dir.as_deref());
+                    doc.body.apply_to(&mut overlaid.output);
                 }
                 Err(bookclerk_library::LibraryError::NotFound(_)) => {}
                 Err(err) => return Err(err.into()),
@@ -1185,10 +1190,9 @@ async fn print_output_authority(config: &Config) {
             println!("output.authority = transitional");
             let detail = safe_events_load_error(&err);
             println!("output.source = config.toml / environment ({detail})");
-            let seed = portable_output_seed(&config.output, &config.paths().files_dir);
             // What the first enrollment will store: an out-of-range value
             // shows its default, marked.
-            let (seed, replaced) = OutputSettingsV1::from_seed_lenient(&seed);
+            let (seed, replaced) = OutputSettingsV1::from_seed_lenient(&config.output);
             for key in OUTPUT_SETTING_KEYS {
                 let value = seed.get(key).unwrap_or_default();
                 if replaced
@@ -1320,6 +1324,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "media.isolation" => config.media.isolation.as_str().to_string(),
         "media.worker_bin" => helper_bin(&config.media.worker_bin),
         "media.fingerprints" => config.media.fingerprints.to_string(),
+        "media.transcripts" => config.media.transcripts.as_str().to_string(),
         "plugins.isolation" => config.plugins.isolation.as_str().to_string(),
         "plugins.webhooks" => config.plugins.webhooks.as_str().to_string(),
         "plugins.jail_bin" => helper_bin(&config.plugins.jail_bin),
@@ -1727,5 +1732,36 @@ mod tests {
             let read: Config = toml::from_str(&written).expect("parse");
             assert_eq!(lookup(&read, "media.fingerprints").as_deref(), Some(value));
         }
+    }
+
+    /// `config set media.transcripts` changes what `config get` then
+    /// reads, also after the file is written and read back.
+    #[test]
+    fn media_transcripts_is_set_and_read_back() {
+        let mut config = Config::default();
+        for value in ["off", "always", "idle"] {
+            apply_setting_overrides(&mut config, &[("media.transcripts", value)]);
+            assert_eq!(lookup(&config, "media.transcripts").as_deref(), Some(value));
+            let written = config.to_toml_string().expect("serialize");
+            let read: Config = toml::from_str(&written).expect("parse");
+            assert_eq!(lookup(&read, "media.transcripts").as_deref(), Some(value));
+        }
+    }
+
+    #[tokio::test]
+    async fn setting_the_removed_device_path_fails_and_names_the_new_setting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config::load(Some(dir.path().to_path_buf()), None).expect("config");
+        let written = || std::fs::read(&config.paths().config_file).ok();
+        let before = written();
+        let set = ConfigCommand::Set {
+            key: "output.widevine_cdm".into(),
+            value: "/tmp/device.wvd".into(),
+        };
+        let err = run(set, &config, OutputFormat::Text)
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("widevine_device"), "{err}");
+        assert_eq!(written(), before, "nothing is written");
     }
 }

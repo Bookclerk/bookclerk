@@ -66,13 +66,15 @@ import { BLOCK, blockFile, FooterCache, type BlockReader } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
-import {
+import worker, {
   FOLD_CRON,
   handle,
   MATCH_PATH,
   MCP_PATH,
+  MERGE_CRON,
   PRINT_LOOKUP_PATH,
   runFold,
+  runMerge,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -356,13 +358,22 @@ describe("fingerprint files", () => {
   });
 
   it("accepts the manifests it writes and refuses malformed ones", () => {
-    const layer: Layer = { name: layerName(0), printsSize: 10, prints: 1, bits: 1, shards: [0, 5] };
-    const good = { sequence: 1, layers: [layer] };
+    const layer: Layer = {
+      name: layerName(0),
+      printsSize: 10,
+      prints: 1,
+      bits: 1,
+      shards: [0, 5],
+      postings: 3,
+    };
+    const good = { sequence: 1, layers: [layer], merges: [], retired: [] };
     const text = new TextDecoder().decode(fingerprintManifestBytes(good));
     assert.deepEqual(parseFingerprintManifest(JSON.parse(text)), good);
     assert.deepEqual(parseFingerprintManifest({ version: 1, sequence: 0, layers: [] }), {
       sequence: 0,
       layers: [],
+      merges: [],
+      retired: [],
     });
     const bad: unknown[] = [
       null,
@@ -377,6 +388,10 @@ describe("fingerprint files", () => {
       { version: 1, sequence: 1, layers: [{ ...layer, printsSize: 0 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, prints: 0 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, bits: 0 }] },
+      { version: 1, sequence: 1, layers: [{ ...layer, postings: -1 }] },
+      { version: 1, sequence: 1, layers: [{ ...layer, apart: false }] },
+      { version: 1, sequence: 1, layers: [layer], merges: {} },
+      { version: 1, sequence: 1, layers: [layer], retired: null },
       { version: 1, sequence: 1, layers: [{ ...layer, bits: 13 }] },
       { version: 1, sequence: 1, layers: [{ ...layer, shards: [0] }] },
       { version: 1, sequence: 1, layers: [{ ...layer, shards: [0, -1] }] },
@@ -614,12 +629,21 @@ describe("the fold", () => {
   });
 
   it("adds no layer past the most a manifest may name", async () => {
-    const layer: Layer = { name: "x", printsSize: 1, prints: 1, bits: 1, shards: [0, 0] };
+    const layer: Layer = {
+      name: "x",
+      printsSize: 1,
+      prints: 1,
+      bits: 1,
+      shards: [0, 0],
+      postings: 0,
+    };
     objects.set(
       FINGERPRINT_MANIFEST_KEY,
       fingerprintManifestBytes({
         sequence: MAX_LAYERS,
         layers: Array.from({ length: MAX_LAYERS }, (_, i) => ({ ...layer, name: `l${i}` })),
+        merges: [],
+        retired: [],
       }),
     );
     await witness("isbn:1#0/1", await randomPrint(1), "k1", "k2");
@@ -658,6 +682,142 @@ describe("the fold", () => {
     );
     const subjects = await db.prepare("SELECT COUNT(*) AS n FROM fingerprint_ask_subjects").first();
     assert.equal(subjects?.["n"], 2);
+  });
+
+  it("cuts the weight of a key a quorum contradicted, until others uphold it", async () => {
+    await key("k3");
+    await key("bad");
+    /**
+     * The marks the fold recorded, as text lines.
+     *
+     * @returns One line a mark: subject, key and whether contradicted.
+     */
+    const marked = async (): Promise<string[]> =>
+      (
+        await db
+          .prepare(
+            "SELECT subject, key_id, edition, contradicted FROM fingerprint_key_marks ORDER BY subject, key_id",
+          )
+          .all<{ subject: string; key_id: string; edition: string; contradicted: number }>()
+      ).results.map((r) => `${r.subject} ${r.key_id} ${r.edition} ${r.contradicted}`);
+    // Three keys agree on one recording of an edition; one key has another.
+    const right = await randomPrint(1);
+    await witness("isbn:1#0/1", right, "k1", "k2", "k3");
+    await witness("isbn:1#0/1", await randomPrint(2), "bad");
+    assert.equal((await fold()).pairs, 1);
+    assert.deepEqual(await marked(), [
+      "isbn:1#0/1 bad isbn:1 1",
+      "isbn:1#0/1 k1 isbn:1 0",
+      "isbn:1#0/1 k2 isbn:1 0",
+      "isbn:1#0/1 k3 isbn:1 0",
+    ]);
+    // Contradicted on the only edition it is known for, that key is no
+    // longer one of the two a recording needs.
+    const next = await randomPrint(3);
+    await witness("isbn:2#0/1", next, "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+    assert.equal((await marked()).length, 4);
+    // Four editions where others vest what it witnessed give it some
+    // weight back: one contradiction in five leaves a fifth.
+    for (let i = 3; i <= 6; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 4);
+    assert.equal((await marked()).filter((line) => line.includes(" bad ")).length, 5);
+    await queue("isbn:2#0/1");
+    const late = await fold();
+    assert.equal(late.pairs, 1);
+    assert.ok((await marked()).includes("isbn:2#0/1 bad isbn:2 0"));
+    // A mark follows the subject: once the other recording is found to be
+    // the same one after all, the key is upheld there.
+    const [low, high] = [right.digest, (await randomPrint(2)).digest].sort();
+    await db
+      .prepare("INSERT INTO fingerprint_comparisons (low, high, same) VALUES (?, ?, 1)")
+      .bind(low, high)
+      .run();
+    await queue("isbn:1#0/1");
+    await fold();
+    assert.ok((await marked()).includes("isbn:1#0/1 bad isbn:1 0"));
+  });
+
+  it("counts an edition with a contradicted part once, as contradicted", async () => {
+    await key("k3");
+    await key("bad");
+    // Upheld on four editions, the key is contradicted on the second file
+    // of one of them: a quarter of its editions, which leaves it nothing.
+    await witness("isbn:1#0/2", await randomPrint(1), "k1", "k2", "bad");
+    await witness("isbn:1#1/2", await randomPrint(2), "k1", "k2", "k3");
+    await witness("isbn:1#1/2", await randomPrint(3), "bad");
+    for (let i = 2; i <= 4; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 5);
+    await witness("isbn:9#0/1", await randomPrint(20), "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+  });
+
+  it("never leaves a subject without its marks when a run dies while recording", async () => {
+    // Enough marks that recording them takes more than one batch.
+    const keys = Array.from({ length: 30 }, (_, i) => `w${i}`);
+    const subjects = Array.from({ length: 36 }, (_, i) => `isbn:${i}#0/1`);
+    for (const keyId of keys) await key(keyId);
+    const print = await randomPrint(1);
+    await hold(print);
+    const rows = subjects.flatMap((subject) => keys.map((keyId) => [subject, keyId]));
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 0; i < rows.length; i += 15) {
+      const run = rows.slice(i, i + 15);
+      inserts.push(
+        db
+          .prepare(
+            `INSERT INTO fingerprint_witnesses (subject, digest, key_id, duration_ms, witnessed_day) VALUES ${run.map(() => "(?, ?, ?, ?, ?)").join(", ")}`,
+          )
+          .bind(...run.flatMap(([subject, keyId]) => [subject, print.digest, keyId, 1000, TODAY])),
+      );
+    }
+    await db.batch(inserts);
+    for (const subject of subjects) await queue(subject);
+    /**
+     * How many marks the database holds.
+     *
+     * @returns The count.
+     */
+    const count = async (): Promise<number> =>
+      (await db.prepare("SELECT COUNT(*) AS n FROM fingerprint_key_marks").first<{ n: number }>())
+        ?.n ?? 0;
+    assert.equal((await fold()).pairs, subjects.length);
+    assert.equal(await count(), rows.length);
+
+    // One key's witness goes, and the next run is lost after its first
+    // full batch of statements: every mark it had is still there.
+    await db
+      .prepare("DELETE FROM fingerprint_witnesses WHERE subject = ? AND key_id = ?")
+      .bind("isbn:0#0/1", "w0")
+      .run();
+    for (const subject of subjects) await queue(subject);
+    let lost = 0;
+    const dying = new Proxy(db, {
+      get(target, property): unknown {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]): Promise<D1Result[]> => {
+            const results = await target.batch(statements);
+            if (statements.length === 50 && lost++ === 0) throw new Error("lost");
+            return results;
+          };
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+    await assert.rejects(
+      foldFingerprints({ db: dying, bucket, now: NOW, lease: async () => true }),
+      /lost/,
+    );
+    assert.equal(lost, 1);
+    assert.equal(await count(), rows.length);
+    // The run after it finishes the work, and drops the mark of the key
+    // that no longer witnesses the subject.
+    await fold();
+    assert.equal(await count(), rows.length - 1);
   });
 
   it("gives up on a print that has not vested long after its last witness", async () => {
@@ -1065,12 +1225,15 @@ describe("fingerprint routes", () => {
   });
 });
 
+/** A call of the claims object that takes or renews a lease. */
+type Lease = (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
+
 /**
  * A stand-in for the claims object, whose storage is a map.
  *
- * @returns The lease call.
+ * @returns The lease call, with the renew call as its `renew`.
  */
-function leases(): (key: string, holder: string, now: number, seconds: number) => Promise<boolean> {
+function leases(): Lease & { renew: Lease } {
   const stored = new Map<string, unknown>();
   const self = {
     ctx: {
@@ -1082,7 +1245,9 @@ function leases(): (key: string, holder: string, now: number, seconds: number) =
       },
     },
   };
-  return (...args) => CatalogClaims.prototype.lease.call(self as never, ...args);
+  const lease: Lease = (...args) => CatalogClaims.prototype.lease.call(self as never, ...args);
+  const renew: Lease = (...args) => CatalogClaims.prototype.renew.call(self as never, ...args);
+  return Object.assign(lease, { renew });
 }
 
 describe("the scheduled fold", () => {
@@ -1097,6 +1262,19 @@ describe("the scheduled fold", () => {
     assert.equal(await lease("leases/y", "a", 220, 60), true);
   });
 
+  it("renews a lease only for the holder that took it last", async () => {
+    const lease = leases();
+    assert.equal(await lease.renew("leases/x", "a", 100, 60), false);
+    assert.equal(await lease("leases/x", "a", 100, 60), true);
+    // The lease ended, but nobody else took it: the holder may go on.
+    assert.equal(await lease.renew("leases/x", "a", 500, 60), true);
+    assert.equal(await lease("leases/x", "b", 600, 60), true);
+    assert.equal(await lease.renew("leases/x", "a", 601, 60), false);
+    // Renewing for no time gives the lease up.
+    assert.equal(await lease.renew("leases/x", "b", 602, 0), true);
+    assert.equal(await lease("leases/x", "a", 602, 60), true);
+  });
+
   it("runs under the claims object's lease, and not without its bindings", async () => {
     // The cron the Worker folds on is one wrangler.toml schedules.
     const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
@@ -1106,7 +1284,9 @@ describe("the scheduled fold", () => {
     assert.equal(await runFold(env(), deps, "run-1"), undefined);
     assert.equal(await runFold({ ...env(), INTAKE: db }, deps, "run-1"), undefined);
     const lease = leases();
-    const CLAIMS = { getByName: () => ({ lease }) } as unknown as NonNullable<Env["CLAIMS"]>;
+    const CLAIMS = {
+      getByName: () => ({ lease, renew: lease.renew }),
+    } as unknown as NonNullable<Env["CLAIMS"]>;
     await lease("leases/fingerprint-fold", "other", NOW - 10, 60);
     const busy = await runFold({ ...env(), INTAKE: db, CLAIMS }, deps, "run-1");
     assert.equal(busy?.stopped, "busy");
@@ -1116,5 +1296,49 @@ describe("the scheduled fold", () => {
       "run-1",
     );
     assert.equal(done?.layer, "l00000000");
+    // The run gave the lease up, so the next need not wait for it to end.
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 61, 60), true);
+  });
+
+  it("merges under the same lease, and gives it up after", async () => {
+    const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
+    assert.ok(crons.includes(MERGE_CRON));
+    const deps = { bucket, now: () => NOW };
+    assert.equal(await runMerge(env(), deps, "run-1"), undefined);
+    const lease = leases();
+    const CLAIMS = {
+      getByName: () => ({ lease, renew: lease.renew }),
+    } as unknown as NonNullable<Env["CLAIMS"]>;
+    await lease("leases/fingerprint-fold", "fold", NOW - 10, 60);
+    assert.equal((await runMerge({ ...env(), CLAIMS }, deps, "run-1"))?.stopped, "busy");
+    // A run that never had the lease does not give up the holder's.
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW, 60), false);
+    // Four small layers are merged into one by a run that has the lease.
+    for (let i = 1; i <= 4; i++) {
+      await witness(`isbn:${i}#0/1`, await randomPrint(i), "k1", "k2");
+      const folded = await runFold(
+        { ...env(), INTAKE: db, CLAIMS },
+        { bucket, now: () => NOW + 60 * i },
+        `fold-${i}`,
+      );
+      assert.equal(folded?.layer, `l0000000${i - 1}`);
+    }
+    const late = { bucket, now: () => NOW + 600 };
+    const merged = await runMerge({ ...env(), CLAIMS }, late, "run-2");
+    assert.deepEqual(merged?.finished, ["m00000004"]);
+    assert.deepEqual(
+      (await manifest()).layers.map((layer) => layer.name),
+      ["m00000004"],
+    );
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 600, 60), true);
+    // A failed run gives the lease up too.
+    objects.set(FINGERPRINT_MANIFEST_KEY, new TextEncoder().encode("{"));
+    await assert.rejects(runMerge({ ...env(), CLAIMS }, { bucket, now: () => NOW + 700 }, "run-3"));
+    assert.equal(await lease("leases/fingerprint-fold", "other", NOW + 700, 60), true);
+  });
+
+  it("does nothing on its crons while the bindings are missing", async () => {
+    for (const cron of [FOLD_CRON, MERGE_CRON])
+      await worker.scheduled({ cron } as ScheduledController, env());
   });
 });

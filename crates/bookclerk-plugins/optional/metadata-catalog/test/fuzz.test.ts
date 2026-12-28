@@ -17,6 +17,7 @@ import { test } from "node:test";
 
 import { editions, person, passages, recordOf } from "../src/books.ts";
 import { CatalogClient } from "../src/client.ts";
+import { IntakeFailure, parseOfferAnswers } from "../src/intake.ts";
 import {
   ProviderFailure,
   parseRecords,
@@ -164,7 +165,7 @@ function mutate(seed: string, rand: () => number): unknown {
  * Runs a check over the seeds and their mutations.
  *
  * @param dir - Corpus directory.
- * @param check - Checks one input; it may throw a `ProviderFailure`.
+ * @param check - Checks one input; it may throw a `ProviderFailure` or an `IntakeFailure`.
  * @returns How many inputs were not refused.
  */
 async function drive(
@@ -179,6 +180,7 @@ async function drive(
       accepted++;
     } catch (err) {
       if (err instanceof ProviderFailure && err.code === "unavailable") return;
+      if (err instanceof IntakeFailure && err.reason === "rejected") return;
       console.error(`${label}: ${JSON.stringify(input)?.slice(0, 4000)}`);
       throw err;
     }
@@ -311,6 +313,14 @@ function checkRecord(record: CatalogRecord, raw: readonly Record<string, unknown
   }
   for (const id of [...record.authors, ...(record.work === undefined ? [] : [record.work])])
     assert.match(id, /^[WP][0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+  if (record.original !== undefined) {
+    assert.match(record.original, /^W[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    assert.notEqual(record.original, record.id);
+    assert.ok(
+      raw.some((r) => (r["translationOf"] as { id?: unknown } | null)?.id === record.original),
+      "only the record's own link names an original",
+    );
+  }
 }
 
 test("sign-in answers give a header-safe token or nothing", async () => {
@@ -321,6 +331,21 @@ test("sign-in answers give a header-safe token or nothing", async () => {
     assert.equal(seconds, raw.expires_in);
     new Headers({ authorization: `Bearer ${token}` });
     assert.ok(seconds >= 1 && seconds <= 86_400);
+  });
+  assert.ok(accepted > 0);
+});
+
+test("offer answers give one known word per offer, and never ask more than was said", async () => {
+  const count = 5;
+  const accepted = await drive("offer_answer", (input) => {
+    const answers = parseOfferAnswers(input, count);
+    const raw = (input as { answers: unknown[] }).answers;
+    assert.ok(Array.isArray(raw) && raw.length === count);
+    assert.equal(answers.length, count);
+    for (const [i, answer] of answers.entries()) {
+      const known = ["send", "counted", "full", "later"].includes(raw[i] as string);
+      assert.equal(answer, known ? raw[i] : "refused");
+    }
   });
   assert.ok(accepted > 0);
 });

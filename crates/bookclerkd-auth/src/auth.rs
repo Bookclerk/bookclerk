@@ -1,6 +1,7 @@
 //! Operator and portal session authentication for the daemon HTTP API.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,11 +12,11 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Json};
 use bookclerk_config::{register_secret, session_cookie_flags};
-use bookclerk_control_plane::AdminControl;
+use bookclerk_control_plane::{storage_reach, AdminControl, StorageReach};
 use bookclerk_integrations::{session_for_identity, session_for_identity_until};
 use bookclerk_library::{
     check_password, classify_session_client, hash_new_password, hash_token, user_prefs_key,
-    LibraryError, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
+    LibraryError, LibraryStore, SessionClientInfo, UserRole, UserStatus, OPERATOR_PREFS_KEY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -278,6 +279,16 @@ pub struct AuthMeResponse {
     /// links of its own either. Always true for the operator.
     #[schema(example = true)]
     pub see_prices: bool,
+    /// Whether the library has a storage destination to acquire books to, on
+    /// any node. False says no book can be acquired here by anybody, so the
+    /// app offers it to nobody; `can_acquire` says whether this caller may.
+    #[schema(example = true)]
+    pub acquires_books: bool,
+    /// Whether this node has a storage destination, so it can hold books to
+    /// play. False says nothing plays from here, in the app or in a player
+    /// app.
+    #[schema(example = true)]
+    pub plays_books: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -353,6 +364,9 @@ pub struct SigninOidcProvider {
     /// Known social preset the client may style (`google`, `github`, …), when the provider matches one.
     #[schema(example = "google")]
     pub preset: Option<String>,
+    /// Whether an Owner can confirm operator access through it: only a provider that says when the person signed in can.
+    #[schema(example = true)]
+    pub can_step_up: bool,
 }
 
 impl SigninOidcProvider {
@@ -362,6 +376,7 @@ impl SigninOidcProvider {
             id: provider.id.clone(),
             name: provider.display_name().to_owned(),
             preset: provider.social_preset().map(str::to_owned),
+            can_step_up: provider.can_step_up(),
         }
     }
 }
@@ -1113,6 +1128,9 @@ pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         if let Err(err) = library.delete_operator_session(&hash).await {
             tracing::warn!(error = %err, "failed to revoke operator session");
         }
+        if let Err(err) = library.end_parked_portal_session(&hash).await {
+            tracing::warn!(error = %err, "failed to end the session impersonation set aside");
+        }
     }
     if let Some(portal_raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
         let hash = hash_token(&portal_raw);
@@ -1168,6 +1186,44 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     .await
 }
 
+/// Where the library keeps books, as the app needs to know it: whether to
+/// offer acquiring and playing at all.
+///
+/// A library that cannot say offers both, as it would have without asking:
+/// each request then answers for itself.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `files_dir` - This install's files directory, which names this node.
+async fn storage_of(library: &LibraryStore, files_dir: Option<&Path>) -> StorageReach {
+    let unknown = StorageReach {
+        anywhere: true,
+        here: true,
+    };
+    let Some(files_dir) = files_dir else {
+        return unknown;
+    };
+    let node = match bookclerk_control_plane::load_or_create_node_identity(files_dir) {
+        Ok(identity) => identity.node_id,
+        Err(err) => {
+            tracing::warn!(error = %err, "no node identity to look storage up by");
+            return unknown;
+        }
+    };
+    match timeout(AUTH_DB_TIMEOUT, storage_reach(library, &node)).await {
+        Ok(Ok(reach)) => reach,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "could not read where books are stored");
+            unknown
+        }
+        Err(_) => {
+            tracing::warn!("reading where books are stored took too long");
+            unknown
+        }
+    }
+}
+
 /// Resolves the caller and returns `/me` JSON; unauthenticated callers get 401.
 #[utoipa::path(
     get,
@@ -1175,7 +1231,7 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
         (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse),
-        (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false})),
+        (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false, "acquires_books": false, "plays_books": false})),
         (status = 503, description = "The session, or the user it belongs to, could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
     ),
 )]
@@ -1185,6 +1241,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if !auth.enabled {
         let library = state.library_snapshot().await;
         let default_view = default_view_for_subject(&library, OPERATOR_PREFS_KEY, None).await;
+        let storage =
+            storage_of(&library, crate::profile::files_dir(&state).await.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1199,6 +1257,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user: None,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1212,6 +1272,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     };
     if let Some(op) = operator {
         let library = state.library_snapshot().await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         // Impersonation: expose the target user's role/permissions/views so the
         // SPA matches a normal user session (stop banner uses `impersonating`).
         if let Some(target_id) = op.impersonating_user_id {
@@ -1246,6 +1307,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                     },
                     second_factor: second_factor_for(&state, &library, Some(target_id)).await,
                     see_prices: sees_prices(&state, &headers).await,
+                    acquires_books: storage.anywhere,
+                    plays_books: storage.here,
                 }),
             )
                 .into_response();
@@ -1281,6 +1344,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1289,6 +1354,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     if authorize_operator_bearer_only(&auth, &headers) {
         let library = state.library_snapshot().await;
         let default_view = default_view_for_subject(&library, OPERATOR_PREFS_KEY, None).await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1303,6 +1369,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 user: None,
                 second_factor: None,
                 see_prices: true,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1329,6 +1397,7 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
             None => false,
         };
         let default_view = default_view_for_subject(&library, &prefs_key, Some(identity.id)).await;
+        let storage = storage_of(&library, files_dir.as_deref()).await;
         return (
             StatusCode::OK,
             Json(AuthMeResponse {
@@ -1354,6 +1423,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 },
                 second_factor: second_factor_for(&state, &library, identity.user_id).await,
                 see_prices: sees_prices(&state, &headers).await,
+                acquires_books: storage.anywhere,
+                plays_books: storage.here,
             }),
         )
             .into_response();
@@ -1373,6 +1444,8 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
             user: None,
             second_factor: None,
             see_prices: false,
+            acquires_books: false,
+            plays_books: false,
         }),
     )
         .into_response()
@@ -1560,7 +1633,7 @@ pub async fn elevate(
     let Some(user) = user else {
         return Err(StatusCode::FORBIDDEN.into());
     };
-    let password = body.password.trim();
+    let password = body.password.as_str();
     if password.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
@@ -1853,7 +1926,7 @@ pub async fn elevate_end(
     path = "/api/auth/impersonate",
     request_body = ImpersonateRequest,
     responses(
-        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.", body = ImpersonationStarted),
+        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the one the request carried no longer works: an elevated Owner's own is set aside until impersonation stops, any other has ended.", body = ImpersonationStarted),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session is already impersonating a user, or the target user is disabled."),
         (status = 404, description = "No such user."),
@@ -1873,8 +1946,11 @@ pub async fn impersonate(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
+    // The elevated Owner whose own session the portal cookie may be.
+    let mut own_session_of = None;
     let (token_hash, set_cookie, op_expires) =
         if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
+            own_session_of = op.elevated_from_user_id;
             (op.token_hash, None, op.expires_at)
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
@@ -1946,12 +2022,26 @@ pub async fn impersonate(
         }
     }
     // The cookie above replaces the caller's own, so nothing could sign out
-    // of the session it named any more: end it now. Stopping makes a new one.
+    // of the session it named any more: end it now. An elevated Owner has not
+    // signed out, so theirs is set aside until impersonation stops.
     // The desktop window keeps the patron's own session sealed for its next
     // launch and ends it itself on sign-out.
     if window.is_none() {
         if let Some(raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
-            if let Err(err) = library.delete_portal_session(&hash_token(&raw)).await {
+            let replaced = hash_token(&raw);
+            let parked = match own_session_of {
+                Some(owner) => {
+                    library
+                        .park_portal_session(&replaced, &token_hash, owner)
+                        .await
+                }
+                None => Ok(false),
+            };
+            let ended = match parked {
+                Ok(false) => library.delete_portal_session(&replaced).await,
+                done => done,
+            };
+            if let Err(err) = ended {
                 tracing::warn!(error = %err, "failed to end the session impersonation replaced");
             }
         }
@@ -2023,7 +2113,7 @@ pub async fn impersonate_end(
     // the one impersonation swapped in, so ending elevation later leaves
     // them signed in as themselves rather than with no session at all.
     let restored = match op.elevated_from_user_id {
-        Some(user_id) => own_portal_cookie(&state, &library, user_id).await,
+        Some(user_id) => own_portal_cookie(&state, &library, user_id, &op.token_hash).await,
         None => None,
     };
     let cookie = match restored {
@@ -2042,35 +2132,52 @@ pub async fn impersonate_end(
         .into_response())
 }
 
-/// A fresh portal session cookie for `user_id`, or `None` when the user is
-/// gone, disabled, or the session cannot be made.
+/// The portal session cookie that signs an elevated Owner back in as
+/// themselves: the session impersonation set aside, under a new token, or
+/// else a fresh one.
 ///
 /// # Arguments
 ///
 /// * `state` - Daemon state, for the session settings.
 /// * `library` - The library the user lives in.
-/// * `user_id` - The user to sign back in.
+/// * `user_id` - The Owner to sign back in.
+/// * `operator_hash` - Hash of their operator session's token.
 ///
 /// # Returns
 ///
-/// The `Set-Cookie` value, or `None`.
+/// The `Set-Cookie` value, or `None` when the user is gone, disabled, or the
+/// session cannot be made.
 async fn own_portal_cookie(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
+    operator_hash: &str,
 ) -> Option<String> {
     let user = library.get_user(user_id).await.ok()??;
     if matches!(user.status, UserStatus::Disabled) {
         return None;
     }
-    let identity = library
-        .ensure_local_portal_identity(user.id, user.display_name.as_deref())
-        .await
-        .ok()?;
     let cfg = state.config.read().await;
-    let session_raw = session_for_identity(library, &cfg.integrations, &identity)
+    let own = Uuid::new_v4().to_string();
+    let session_raw = match library
+        .resume_portal_session(operator_hash, &hash_token(&own))
         .await
-        .ok()?;
+    {
+        Ok(true) => own,
+        Ok(false) => {
+            let identity = library
+                .ensure_local_portal_identity(user.id, user.display_name.as_deref())
+                .await
+                .ok()?;
+            session_for_identity(library, &cfg.integrations, &identity)
+                .await
+                .ok()?
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "the session impersonation set aside was not opened");
+            return None;
+        }
+    };
     let flags = session_cookie_flags(cfg.integrations.effective_public_origin());
     let max_age = cfg.integrations.portal_session_ttl_hours * 3600;
     Some(format!(
@@ -2650,7 +2757,7 @@ pub struct BootstrapRequest {
     #[schema(example = "dana@example.com")]
     pub email: Option<String>,
     #[serde(default)]
-    /// Optional password; hashed before persist and never stored in plaintext.
+    /// Optional password (at least 8 characters), used exactly as sent; hashed before persist and never stored in plaintext.
     #[schema(example = "correct horse battery staple")]
     pub password: Option<String>,
 }
@@ -2665,7 +2772,7 @@ pub struct BootstrapRequest {
         (status = 200, description = "The first Owner was created.", body = OwnerBootstrapped),
         (status = 401, description = "The caller is not the operator."),
         (status = 409, description = "An Owner or Administrator already exists."),
-        (status = 400, description = "The email is invalid."),
+        (status = 400, description = "The email is invalid, or the password is blank, shorter than 8 characters or longer than 1024 bytes."),
         (status = 500, description = "The library could not be read or written."),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
@@ -2693,19 +2800,7 @@ pub async fn bootstrap(
     if owners > 0 || admins > 0 {
         return Err(StatusCode::CONFLICT.into());
     }
-    let password_hash = match body
-        .password
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(pw) => Some(
-            hash_new_password(pw)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        ),
-        None => None,
-    };
+    let password_hash = optional_password_hash(body.password.as_deref()).await?;
     let login = body
         .login_name
         .as_deref()
@@ -2760,6 +2855,27 @@ pub async fn bootstrap(
     }))
 }
 
+/// Hashes the password a new user is created with, if one was given.
+///
+/// # Returns
+///
+/// The hash, or `None` when the field is omitted or empty.
+///
+/// # Errors
+///
+/// 400 when the password breaks [`bookclerk_library::check_new_password`], and 500 when it
+/// cannot be hashed.
+async fn optional_password_hash(password: Option<&str>) -> Result<Option<String>, StatusCode> {
+    let Some(password) = password.filter(|password| !password.is_empty()) else {
+        return Ok(None);
+    };
+    bookclerk_library::check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
+    hash_new_password(password)
+        .await
+        .map(Some)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// Provisioner body for creating a user and optional invite ticket.
 pub struct CreateUserRequest {
@@ -2780,7 +2896,7 @@ pub struct CreateUserRequest {
     #[schema(example = "sam@example.com")]
     pub email: Option<String>,
     #[serde(default)]
-    /// Optional password; hashed before persist. Empty or omitted leaves the user passwordless.
+    /// Optional password (at least 8 characters), used exactly as sent; hashed before persist. Empty or omitted leaves the user passwordless.
     #[schema(example = "correct horse battery staple")]
     pub password: Option<String>,
     /// When true (default), also invite the user: by mail when account mail
@@ -2806,7 +2922,7 @@ fn default_true() -> bool {
         (status = 200, description = "The new user, with an invite link when one was asked for.", body = UserCreatedResponse),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The caller may not do this."),
-        (status = 400, description = "The request is invalid."),
+        (status = 400, description = "The request is invalid, such as a password that is blank, shorter than 8 characters or longer than 1024 bytes."),
         (status = 409, description = "The login is taken."),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
@@ -2828,19 +2944,7 @@ pub async fn create_user(
     }
     require_admin_control(&library, actor, AdminControl::ManageMembers).await?;
     let actor_s = actor.audit_actor();
-    let password_hash = match body
-        .password
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(pw) => Some(
-            hash_new_password(pw)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        ),
-        None => None,
-    };
+    let password_hash = optional_password_hash(body.password.as_deref()).await?;
     let login = body
         .login_name
         .as_deref()
@@ -3093,7 +3197,7 @@ pub(crate) async fn audit_account_lockout(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// JSON body for setting a password (self or provisioner target).
 pub struct SetPasswordRequest {
-    /// New password; hashed before persist. Empty is rejected.
+    /// New password, used exactly as sent: at least 8 characters and at most 1024 bytes, not blank. Hashed before persist.
     #[schema(example = "new horse battery staple")]
     pub password: String,
     /// Required when the caller already has a password (not first-time invite setup).
@@ -3114,10 +3218,10 @@ pub struct SetPasswordRequest {
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
         (status = 200, description = "The password was set and other sessions revoked.", body = PasswordSet),
-        (status = 401, description = "The caller is not signed in, or the caller already has a password and `current_password` is missing or wrong."),
+        (status = 401, description = "The caller is not signed in; or they already have a password and `current_password` is missing or wrong; or they set a first password from a session older than 15 minutes, and must sign in again."),
         (status = 429, description = "Too many wrong `current_password` attempts for this account; try again after the lockout."),
         (status = 403, description = "The caller may not set that user's password: not a provisioner, or a role the caller cannot manage."),
-        (status = 400, description = "The password is empty (the standard error body)."),
+        (status = 400, description = "The password is blank, shorter than 8 characters or longer than 1024 bytes (the standard error body)."),
         (status = 404, description = "No such user."),
         (status = 500, description = "The password could not be hashed, or the library could not be read or written."),
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
@@ -3131,10 +3235,8 @@ pub async fn set_password(
 ) -> Result<Json<PasswordSet>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
-    let password = body.password.trim();
-    if password.is_empty() {
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
+    let password = body.password.as_str();
+    bookclerk_library::check_new_password(password).map_err(|_| StatusCode::BAD_REQUEST)?;
     // An operator naming `user_id` goes ahead when the portal lookup did
     // not answer (`authorize_provisioner` refuses a portal caller then);
     // self-service needs the lookup.
@@ -3177,12 +3279,15 @@ pub async fn set_password(
             let current = body
                 .current_password
                 .as_deref()
-                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or(StatusCode::UNAUTHORIZED)?;
             recheck_account_password(&auth, target_id, current, &hash)
                 .await?
                 .into_gate_result()?;
+        } else {
+            // A first password is a new way in that outlives this session,
+            // so an old session, which may be a stolen one, cannot add it.
+            require_recent_portal_reauth(&state, &headers, target_id, None).await?;
         }
     }
     let hash = hash_new_password(password)
@@ -3505,7 +3610,7 @@ pub struct UserDeletedResponse {
     get,
     path = "/api/auth/sessions",
     responses(
-        (status = 200, description = "The caller's sessions.", body = SessionsResponse),
+        (status = 200, description = "The caller's sessions, whichever of their identities they signed in through.", body = SessionsResponse),
         (status = 401, description = "The caller is not signed in."),
         (status = 404, description = "The impersonated user has no sign-in identity."),
         (status = 500, description = "The sessions could not be read."),
@@ -3521,13 +3626,12 @@ pub async fn list_sessions(
     if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
         // Impersonating → show the target user's portal sessions.
         if let Some(target_id) = op.impersonating_user_id {
-            let identity = library
-                .first_portal_identity_for_user(target_id)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                .ok_or(StatusCode::NOT_FOUND)?;
+            let identities = user_identity_ids(&library, target_id).await?;
+            if identities.is_empty() {
+                return Err(StatusCode::NOT_FOUND.into());
+            }
             return Ok(Json(SessionsResponse {
-                sessions: portal_session_rows(&library, identity.id, None).await?,
+                sessions: portal_session_rows(&library, &identities, None).await?,
             }));
         }
         let current_id = library
@@ -3570,21 +3674,55 @@ pub async fn list_sessions(
     let current_portal = cookie_value(&headers, PORTAL_SESSION_COOKIE)
         .map(|raw| hash_token(&raw))
         .or_else(|| crate::clerk_token::clerk_token_from_headers(&headers).map(hash_token));
+    let identities = person_identity_ids(&library, &identity).await?;
     Ok(Json(SessionsResponse {
-        sessions: portal_session_rows(&library, identity.id, current_portal.as_deref()).await?,
+        sessions: portal_session_rows(&library, &identities, current_portal.as_deref()).await?,
     }))
 }
 
-/// Portal session records for one identity, marking the current hashed cookie when provided.
+/// Every identity a user signs in through: the local one and any linked
+/// from an identity provider or integration.
+async fn user_identity_ids(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> Result<Vec<i64>, StatusCode> {
+    Ok(library
+        .list_portal_identities_for_user(user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .into_iter()
+        .map(|identity| identity.id)
+        .collect())
+}
+
+/// Every identity of the person signed in as `identity`; only that one
+/// when it belongs to no user.
+async fn person_identity_ids(
+    library: &bookclerk_library::LibraryStore,
+    identity: &bookclerk_library::PortalIdentity,
+) -> Result<Vec<i64>, StatusCode> {
+    match identity.user_id {
+        Some(user_id) => user_identity_ids(library, user_id).await,
+        None => Ok(vec![identity.id]),
+    }
+}
+
+/// Portal session records of `identities`, newest first, marking the current hashed cookie when provided.
 async fn portal_session_rows(
     library: &bookclerk_library::LibraryStore,
-    identity_id: i64,
+    identities: &[i64],
     current_token_hash: Option<&str>,
 ) -> Result<Vec<SessionView>, StatusCode> {
-    let sessions = library
-        .list_portal_session_records_for_identity(identity_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut sessions = Vec::new();
+    for identity in identities {
+        sessions.extend(
+            library
+                .list_portal_session_records_for_identity(*identity)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+    }
+    sessions.sort_by_key(|row| std::cmp::Reverse(row.id));
     Ok(sessions
         .into_iter()
         .map(|row| {
@@ -3606,8 +3744,8 @@ async fn portal_session_rows(
         .collect())
 }
 
-/// Revoke a session by id. Operators may revoke any operator session;
-/// portal users may only revoke their own.
+/// Revoke a session by id. Operators may revoke any operator session, or
+/// one of the person they act as; portal users may only revoke their own.
 #[utoipa::path(
     delete,
     path = "/api/auth/sessions/{id}",
@@ -3627,6 +3765,29 @@ pub async fn revoke_session(
 ) -> Result<Json<OkResponse>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
+    // The list shows the impersonated person's sessions, so the id is one of
+    // those and never an operator session's.
+    let acting_as = resolve_operator_session(&state, &auth, &headers)
+        .await?
+        .and_then(|op| op.impersonating_user_id);
+    if let Some(target_id) = acting_as {
+        let identities = user_identity_ids(&library, target_id).await?;
+        let ok = library
+            .delete_portal_session_by_id(id, &identities)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !ok {
+            return Err(StatusCode::NOT_FOUND.into());
+        }
+        let _ = library
+            .insert_security_audit_event(
+                "operator",
+                "session_revoke",
+                Some(&format!(r#"{{"id":{id},"user_id":{target_id}}}"#)),
+            )
+            .await;
+        return Ok(Json(OkResponse::OK));
+    }
     if !auth.enabled || authorize_operator(&state, &auth, &headers).await? {
         let ok = library
             .delete_operator_session_by_id(id)
@@ -3645,8 +3806,9 @@ pub async fn revoke_session(
         return Ok(Json(OkResponse::OK));
     }
     let identity = require_portal_identity(&library, &headers).await?;
+    let identities = person_identity_ids(&library, &identity).await?;
     let ok = library
-        .delete_portal_session_by_id_for_identity(id, identity.id)
+        .delete_portal_session_by_id(id, &identities)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !ok {
@@ -3688,7 +3850,6 @@ pub async fn require_recent_portal_reauth(
         }
     }
     let current = current_password
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let hash = library

@@ -74,6 +74,8 @@ flag_management:
       paths: [tools/catalog/]
     - name: link
       paths: [tools/link/]
+    - name: discord
+      paths: [tools/discord/]
     - name: collector
       paths: [tools/diagnostics-collector/]
     - name: python-sdk

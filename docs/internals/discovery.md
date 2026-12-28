@@ -1690,6 +1690,9 @@ and the same jobs of other subjects.
   nothing), once: it then keeps the titles at the lower revision.
 - A changed row that does not match its checksum is read from the
   library's model for that work alone, and refreshed.
+- A work joined into another takes its row with it. The join marks the
+  row of the work that stays, and the build drops every kept title whose
+  work `entity_merges` says was joined into a changed one.
 - Six hours after a daemon last read every row, it reads them all again.
   The changed-rows read trusts that the revision only counts up; this
   bounds how long titles can stay wrong when something broke that
@@ -2037,9 +2040,11 @@ the work's display title ends in its cover edition's subtitle after a
 colon, the subtitle is taken off and sent as `subtitle`, so "Path of
 Daggers: Book Eight of The Wheel of Time" is listed as "Path of
 Daggers". An example the library holds where the caller may see it is
-`held` and carries its `cover_path`; a wish for a book the library does
-not have is neither. The tile lists each with a small cover to the left
-of its title, and a held one opens that book's page. Every
+`held`; a wish for a book the library does not have is not. Both carry a
+`cover_path` when there is a cover: a held one its Library cover, a wish the
+one on the Wishlist, else its store listings' (in a language the viewer reads,
+where it is sold in one). The tile lists each with a
+small cover to the left of its title, which opens that book's page. Every
 axis's tile is laid out in one cell with only the shown one visible, so
 the tile is as tall as the longest of them and nothing under the chart
 moves as the shown axis changes.
@@ -2811,7 +2816,10 @@ Library current in the navigation.
   library holds that kind of recording (`recording_held`, by the rule that
   meets a wish), so a dramatised edition can be wished for while only the
   narration is held. A stored listing
-  answers first; only a listing nothing has stored asks its store. A book
+  answers first; only a listing nothing has stored asks its store, and the
+  store's answer then joins the [shared listing pool](#shared-listing-pool),
+  which gives the book a work and its authors, narrators and series their
+  pages. An answer the caller's scope refuses is not stored. A book
   outside the caller's scope is not found, like an unknown one.
 - **Free titles.** A store that declares `catalog.openTitles` (LibriVox)
   gives its books away with no sign-in. For an edition of one, the page
@@ -2854,7 +2862,13 @@ stored.
   reads the page of the series or person it merged into
   (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
   series, authors and narrators with their ids, so a book's page links
-  each name to its page; a name without one keeps its catalog search.
+  each name to its page, also where a store spells it with other
+  punctuation, accents or middle initials. A book opened from a store
+  search has names with pages once its store's answer is in the pool (see
+  [Book pages](#book-pages)); a name pressed before that waits for it. A
+  name still without a page, as when the store did not answer, keeps its
+  catalog search. A person's page links that search too, since it lists
+  only the books known here and few stores list a person's books whole.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
   works they are credited on in that role (an author also as a podcast's
@@ -2868,7 +2882,7 @@ stored.
 - **Tracks.** A series whose books are sold as more than one kind of
   recording, such as a narration and a full-cast dramatisation, is split
   into [recording tracks](#recording-tracks). The page answers every
-  track in `tracks` (its key, recording, entries and held entries) and
+  track in `tracks` (its key, recording, books and held books) and
   shows one, named in `track`: the one `?track=` names, else the track
   the library holds most of, then the one with the most entries, then
   narration. A work is held on a track only when a holding of that
@@ -2876,12 +2890,37 @@ stored.
   recording with no language joins the tracks of its kind that have
   one, and a recording neither held nor listed is left out. The web
   app shows the tracks as tabs when there is more than one.
-- **Rows.** A series page counts its held entries against the store's book
-  count, names its authors, and sums what is missing: the currency is the
-  one the most entries the library lacks have a price in, then each adds
-  its cheapest price in that currency, naming the store when every one is
-  from one store (an entry priced only in another currency, or not at
-  all, is counted apart). Cards link and price under the storefront id
+- **Languages of a series.** A `series_entries` row names the language of
+  the listings that carry it (empty when they name none). A series lists a
+  work only in the recordings of its entry's languages, and a work shows
+  only the series of the recordings the library holds of it: a publisher's
+  series of Spanish editions is not the English original's. Of a work the
+  library does not hold, a person page and a work's own page leave out the
+  series of other languages when it is sold in one the caller reads.
+- **Counts.** `held` and `books` count books, not entries, in the shown
+  track, and [the library's statistics](../guide/stats.md#library) list
+  series to finish by the same count (`SeriesBooks::count`), those that lack
+  the fewest books first. Entries at one place whose titles, subtitles
+  included, name one book are one book, unless their authors are known and
+  differ. A work has the titles of all its recordings, of every edition of
+  them and of every store's listing, and none may name another book. A held
+  copy whose title fits several books there counts for one of them, and only
+  when none is held otherwise. A box set (a place such as
+  `1-3`, or a title that says so) is none; one the library holds counts for
+  the books at the places it names, also where no store sells the book on its
+  own, but not for a story between two of them (`1.5` in `1-2`). Where
+  several books stand at one place it counts for one of them, and only when
+  none is held otherwise. Sets are counted only in a series sold no other way: once for all copies that name
+  the same places, or the same title without places, and not at all when the
+  held sets contain them. A book whose every edition comes out later counts
+  once it is held. A patron's count leaves out what their scope hides.
+- **Rows.** A series page counts its held books against the books it has,
+  names its authors, and sums what the books it lacks cost, by the same
+  count: a book inside a held box set is not missing. The currency is the
+  one the most of them have a price in, then each adds its cheapest price in
+  that currency from any store's copy, naming the store when every one is
+  from one store (a book priced only in another currency, or not at all, is
+  counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
   in minor units with no store text keeps its price. An author page
   names the narrators they work with, then lists the series of their books

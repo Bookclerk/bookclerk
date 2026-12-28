@@ -112,7 +112,6 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
         },
         "output.widevine" => config.output.widevine = parse_bool(v).unwrap_or(false),
         "output.xhe_aac" => config.output.xhe_aac = parse_bool(v).unwrap_or(false),
-        "output.widevine_cdm" => config.output.widevine_cdm = Some(PathBuf::from(v)),
         "output.widevine_cdm_provider" => {
             config.output.widevine_cdm_provider = Some(v.to_string());
         }
@@ -511,6 +510,11 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 config.media.fingerprints = on;
             }
         }
+        "media.transcripts" => {
+            if let Some(when) = crate::Transcripts::parse(v) {
+                config.media.transcripts = when;
+            }
+        }
         "plugins.jail.memory_mib" => {
             if v.is_empty() {
                 config.plugins.jail.memory_mib = None;
@@ -573,7 +577,6 @@ mod tests {
         ("output.languages", "en,es"),
         ("output.widevine", "true"),
         ("output.xhe_aac", "true"),
-        ("output.widevine_cdm", "/cdm/device.wvd"),
         ("output.widevine_cdm_provider", "libation"),
         ("output.naming_profile", "classic"),
         ("output.folder_template", "<author>"),
@@ -658,10 +661,19 @@ mod tests {
         ("plugins.webhooks", "off"),
         ("media.isolation", "off"),
         ("media.fingerprints", "false"),
+        ("media.transcripts", "always"),
         ("plugins.jail.memory_mib", "777"),
         ("plugins.jail.cpu_rate_percent", "7"),
         ("plugins.jail.extra_processes", "7"),
     ];
+
+    /// A value that names no transcript mode leaves the setting alone.
+    #[test]
+    fn an_unknown_transcript_mode_changes_nothing() {
+        let mut config = Config::default();
+        apply_setting_overrides(&mut config, &[("media.transcripts", "sometimes")]);
+        assert_eq!(config.media.transcripts, crate::Transcripts::Idle);
+    }
 
     #[test]
     fn every_dotted_override_changes_the_written_config() {
