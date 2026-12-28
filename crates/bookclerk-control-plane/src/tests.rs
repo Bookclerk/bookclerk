@@ -1252,6 +1252,7 @@ fn instance_schema() -> bookclerk_plugin_abi::SettingsSchema {
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }])
 }
 

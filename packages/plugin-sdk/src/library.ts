@@ -18,6 +18,10 @@ import type {
   DownloadAsked,
   DownloadPage,
   DownloadQuery,
+  FingerprintBytes,
+  FingerprintPage,
+  FingerprintQuery,
+  FingerprintRead,
   HoldingPage,
   HoldingQuery,
   LibraryBook,
@@ -87,6 +91,29 @@ export interface LibraryHoldings {
 }
 
 /**
+ * `env.LIBRARY.fingerprints`: what the stored audio sounds like. A
+ * fingerprint identifies a recording and cannot be played.
+ */
+export interface LibraryFingerprints {
+  /**
+   * Lists the stored copies whose every audio file has a fingerprint.
+   *
+   * @param query - Where to continue.
+   * @returns One page, by edition; it can hold fewer copies than asked for
+   * while more follow.
+   */
+  list(query?: FingerprintQuery): Promise<FingerprintPage>;
+  /**
+   * Reads one fingerprint's bytes, at most `MAX_FINGERPRINT_READ_BYTES` at
+   * a time. All of them together hash to its digest.
+   *
+   * @param read - Its digest, and the first byte wanted.
+   * @returns The bytes, and the size of the whole fingerprint.
+   */
+  get(read: Pick<FingerprintRead, "digest"> & Partial<FingerprintRead>): Promise<FingerprintBytes>;
+}
+
+/**
  * `LIBRARY` binding, present when an Administrator approved any of the
  * plugin's `[bindings.library.*]` rows, or an event row that reads the same
  * area. A part is present when reading or changing it is approved.
@@ -109,6 +136,8 @@ export interface LibraryBinding {
   downloads?: LibraryDownloads;
   /** Who bought or shared which editions. */
   holdings?: LibraryHoldings;
+  /** What the stored audio sounds like. */
+  fingerprints?: LibraryFingerprints;
 }
 
 /** `env.DISCOVER.shelves`: what the library recommends to a patron. */
@@ -166,6 +195,8 @@ export const LIBRARY_METHODS = [
   "stores",
   "shelves",
   "shelf",
+  "fingerprints",
+  "fingerprint",
 ] as const;
 
 /** Runs one of {@link LIBRARY_METHODS} in the adapter. */
@@ -173,6 +204,16 @@ export type LibraryCall = (
   method: (typeof LIBRARY_METHODS)[number],
   argument: unknown,
 ) => Promise<unknown>;
+
+/**
+ * Decodes the base64 the granted channel carries bytes as.
+ *
+ * @param text - Standard base64.
+ * @returns The bytes.
+ */
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+}
 
 /**
  * The adapter's side of both bindings, over the host's granted channel.
@@ -193,6 +234,11 @@ export function libraryTransport(
     stores: (search) => post("/discover/search", search),
     shelves: (patronId) => post("/discover/shelves", { patronId }),
     shelf: (query) => post("/discover/shelf", query),
+    fingerprints: (query) => post("/library/fingerprints", query),
+    fingerprint: async (read) => {
+      const answer = (await post("/library/fingerprint", read)) as { bytes?: string; size: number };
+      return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
+    },
   };
 }
 
@@ -225,6 +271,13 @@ export function libraryBinding(
   if (scopes.includes("library.holdings:read")) {
     binding.holdings = Object.freeze<LibraryHoldings>({
       list: async (query = {}) => (await call("holdings", query)) as HoldingPage,
+    });
+  }
+  if (scopes.includes("library.fingerprints:read")) {
+    binding.fingerprints = Object.freeze<LibraryFingerprints>({
+      list: async (query = {}) => (await call("fingerprints", query)) as FingerprintPage,
+      get: async (read) =>
+        (await call("fingerprint", { ...read, offset: read.offset ?? 0 })) as FingerprintBytes,
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : undefined;

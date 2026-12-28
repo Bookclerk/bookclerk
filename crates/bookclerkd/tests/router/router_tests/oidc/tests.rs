@@ -304,6 +304,7 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }]);
     pin_plugin_schema(
         library,

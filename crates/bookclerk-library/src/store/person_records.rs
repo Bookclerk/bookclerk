@@ -1049,25 +1049,20 @@ impl LibraryStore {
                 let Some(follow) = FollowKind::parse(kind_text) else {
                     return Ok(None);
                 };
-                let rows = bookclerk_db_exec::query_canonical(
-                    self.db(),
-                    "SELECT notify FROM patron_follows \
-                     WHERE subject_key = ? AND entity_kind = ? AND entity_id = ?",
-                    [
-                        Value::from(DiscoverSubject::User(user_id).key()),
-                        Value::from(kind_text),
-                        Value::from(entity_id),
-                    ],
-                )
-                .await
-                .map_err(orm)?;
-                let state = rows
-                    .first()
-                    .map(|row| int_col(row, "notify").map(|n| FollowState { notify: n != 0 }))
-                    .transpose()?;
+                // The series or person may have been joined into another
+                // since the change: the row kept has its identifiers, and
+                // the follow may be stored under either id.
+                let entity_id = match self.resolve_followed(follow, entity_id).await? {
+                    Some(entity) => entity.id,
+                    None => entity_id.to_string(),
+                };
+                let subject = DiscoverSubject::User(user_id).key();
+                let row = self
+                    .effective_follow_row(&subject, follow, &entity_id)
+                    .await?;
                 PersonState::Follow {
-                    entity: self.entity_ref(follow, entity_id).await?,
-                    state,
+                    entity: self.entity_ref(follow, &entity_id).await?,
+                    state: row.map(|row| FollowState { notify: row.notify }),
                 }
             }
             PersonKind::Exclusion => {

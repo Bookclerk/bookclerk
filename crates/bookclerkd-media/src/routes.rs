@@ -56,6 +56,13 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_evidence::post_evidence_reviewed))
         .routes(routes!(crate::library_chapters::post_chapter_realign))
         .routes(routes!(
+            crate::library_transcripts::get_edition_transcript,
+            crate::library_transcripts::post_edition_transcript
+        ))
+        .routes(routes!(
+            crate::library_transcripts::post_edition_transcript_full
+        ))
+        .routes(routes!(
             crate::library_chapters::put_edition_chapters,
             crate::library_chapters::delete_edition_chapters
         ))

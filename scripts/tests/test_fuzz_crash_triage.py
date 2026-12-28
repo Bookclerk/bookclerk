@@ -9,9 +9,11 @@ import importlib.util
 import json
 import random
 import re
+import subprocess
 import sys
 import tempfile
 import threading
+import types
 import contextlib
 import io
 import os
@@ -47,6 +49,8 @@ def _load() -> ModuleType:
 
 
 triage = _load()
+sys.path.insert(0, str(ROOT / "scripts"))
+import fuzz_shard  # noqa: E402
 
 # A real libFuzzer + AddressSanitizer report of a Rust panic raised from a
 # fuzz target (an oracle failure), recorded from the run-fuzzers image.
@@ -496,12 +500,126 @@ class WorkflowTest(unittest.TestCase):
         hand_over = next(s for s in jobs["triage"]["steps"] if s.get("id") == "seal")
         self.assertIn("--kind fuzz-crashes", hand_over["run"])
         for step in jobs["file"]["steps"][-2:]:
-            self.assertIn("needs.triage.result == 'success' && github.ref == 'refs/heads/main'", step["if"])
+            self.assertIn("github.ref == 'refs/heads/main'", step["if"])
+
+    def test_every_shard_is_fuzzed_triaged_and_pruned(self) -> None:
+        """The jobs that split the targets agree on the split, and no shard's crashes are dropped."""
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8"))["jobs"]
+        sharded = {name for name, job in jobs.items() if "CFL_EXTRA_FUZZ_SHARD" in json.dumps(job)}
+        self.assertEqual(sharded, {"batch", "triage", "prune"})
+        shards = jobs["batch"]["strategy"]["matrix"]["shard"]
+        count = len(shards)
+        self.assertEqual(shards, list(range(1, count + 1)))
+        for name in sharded:
+            self.assertEqual(jobs[name]["strategy"]["matrix"]["shard"], shards, name)
+            self.assertEqual(jobs[name]["env"]["CFL_EXTRA_FUZZ_SHARD"], f"${{{{ matrix.shard }}}}/{count}", name)
+            self.assertIn(f"shard ${{{{ matrix.shard }}}}/{count}", jobs[name]["name"])
+        for name, output in (("batch", "crashes"), ("triage", "report")):
+            self.assertEqual(
+                jobs[name]["outputs"],
+                {f"{output}-{i}": f"${{{{ matrix.shard == {i} && steps.seal.outputs.id || '' }}}}" for i in shards},
+            )
+        file_job = jobs["file"]
+        for i in shards:
+            self.assertIn(f"needs.triage.outputs.report-{i} != ''", file_job["if"])
+        read_back = next(step for step in file_job["steps"] if step.get("name") == "Read back the triage output")
+        self.assertIn(f"for shard in {' '.join(map(str, shards))}; do", read_back["run"])
+        # One shard's failure never keeps another's crashes unsealed or unfiled.
+        for step in file_job["steps"][2:]:
+            self.assertIn("!cancelled()", step["if"], step["name"])
+            self.assertNotIn("needs.triage.result", step["if"], step["name"])
+        for name in ("Read back the triage output", "Seal triage output", "File new crashes"):
+            run = next(step["run"] for step in file_job["steps"] if step.get("name") == name)
+            self.assertIn("|| status=1", run)
+            self.assertTrue(run.rstrip().endswith('exit "$status"'), name)
+        # Each shard hands crashes over twice and stores one triage report; a
+        # second run the same day must fit under the collector's caps too.
+        kinds = (ROOT / "tools" / "diagnostics-collector" / "sealed-reports.ts").read_text(encoding="utf-8")
+        cap = int(re.search(r'label: "Fuzz crashes.*?dailyUploads: (\d+)', kinds, re.DOTALL).group(1))
+        self.assertGreaterEqual(cap, 2 * 2 * count)
+
+    def test_the_build_drops_what_filled_the_disk(self) -> None:
+        """Coverage needs no debug info and no second copy of its build tree."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        coverage = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[0]
+        self.assertIn("CARGO_INCREMENTAL=0 cargo build --bins", coverage)
+        self.assertIn("-C debuginfo=0", coverage)
+        self.assertNotIn("cargo fuzz build", coverage)
+        self.assertIn('fuzz_shard.py --manifest Cargo.toml --shard "$CFL_EXTRA_FUZZ_SHARD"', build)
+
+    def test_debug_info_is_compressed(self) -> None:
+        """Only zlib: the runner image's symbolizer cannot read zstd."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        fuzzing = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[1].split("\nfi\n", 1)[0]
+        self.assertIn("--compress-debug-sections=zlib", fuzzing)
+
+    def test_coverage_uses_the_compilers_llvm_tools(self) -> None:
+        """The runner image's tools can be too old to read the profiles."""
+        image = (ROOT / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(image, r"--component \S*\bllvm-tools\b")
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        for name in ("bin/llvm-profdata", "bin/llvm-cov", "lib/libLLVM.so.*"):
+            self.assertIn(name, build)
+        self.assertIn('"$OUT/llvm-tools/bin/"', build)
+
+    def test_coverage_leaves_c_code_unmeasured(self) -> None:
+        """The image's clang and the compiler write different profile formats."""
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        coverage = build.split('if [ "$SANITIZER" = coverage ]; then', 1)[1].split("\nelse\n", 1)[0]
+        strip = re.search(r"  for flag in .*?\n  done\n", coverage, re.DOTALL)
+        assert strip is not None
+        flags = "-O1 -fprofile-instr-generate -fcoverage-mapping -pthread"
+        result = subprocess.run(
+            ["bash", "-euc", strip.group(0) + 'printf "%s|%s" "$CFLAGS" "$CXXFLAGS"'],
+            env={**os.environ, "CFLAGS": flags, "CXXFLAGS": f"{flags} -stdlib=libc++"},
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        c, cxx = result.stdout.split("|")
+        self.assertEqual(c.split(), ["-O1", "-pthread"])
+        self.assertEqual(cxx.split(), ["-O1", "-pthread", "-stdlib=libc++"])
+        self.assertLess(coverage.index("export CFLAGS CXXFLAGS"), coverage.index("cargo build --bins"))
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""
         action = (CFLITE_ACTIONS / "private-run" / "action.yml").read_text(encoding="utf-8")
         self.assertIn('REPORT_TIMEOUTS: "True"', action)
+
+
+class FuzzShardTest(unittest.TestCase):
+    """``scripts/fuzz_shard.py`` on the checked-in manifest, checked with a TOML parser."""
+
+    MANIFEST = (ROOT / "fuzz" / "Cargo.toml").read_text(encoding="utf-8")
+
+    def test_shards_cover_every_target_once(self) -> None:
+        whole = tomllib.loads(self.MANIFEST)
+        names = sorted(entry["name"] for entry in whole["bin"])
+        for count in (1, 2, 3, 7):
+            seen: list[str] = []
+            sizes = []
+            for index in range(1, count + 1):
+                keep = fuzz_shard.shard_targets(fuzz_shard.target_names(self.MANIFEST), index, count)
+                narrowed = tomllib.loads(fuzz_shard.narrow(self.MANIFEST, set(keep)))
+                self.assertEqual(sorted(entry["name"] for entry in narrowed["bin"]), keep)
+                self.assertEqual({k: v for k, v in narrowed.items() if k != "bin"}, {k: v for k, v in whole.items() if k != "bin"})
+                self.assertTrue(all(entry in whole["bin"] for entry in narrowed["bin"]))
+                seen += keep
+                sizes.append(len(keep))
+            self.assertEqual(sorted(seen), names)
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_bad_shards_change_nothing(self) -> None:
+        for text in ("", "0/3", "4/3", "1/33", "1", "1/3/3", "-1/3", " 1/3", "1/3\n", "1/03", "a/b"):
+            with self.assertRaises(ValueError, msg=text):
+                fuzz_shard.parse_shard(text)
+        self.assertEqual(fuzz_shard.parse_shard("2/3"), (2, 3))
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "Cargo.toml")
+            manifest.write_text('[[bin]]\nname = "one"\n', encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(fuzz_shard.main(["--manifest", str(manifest), "--shard", "2/2"]), 2)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), '[[bin]]\nname = "one"\n')
 
 
 class RouteAndRenderTest(unittest.TestCase):
@@ -548,6 +666,25 @@ class RouteAndRenderTest(unittest.TestCase):
             Path(tmp, "findings.json").write_text("[]")
             self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
             self.assertEqual(json.loads(out.read_text()), {"actionable": True, "retires": False})
+
+    def test_a_shard_left_untried_keeps_the_runs_crashes(self) -> None:
+        """Any shard's triage report retires the crashes of the whole run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out = Path(tmp, "run"), Path(tmp, "meta.json")
+            for shard in ("1", "2"):
+                (run / shard).mkdir(parents=True)
+                (run / shard / "findings.json").write_text("[]")
+            argv = ["meta", "--triage", str(run / "1"), "--run", str(run), "--out", str(out)]
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False})
+            # The other shard's crashes had no binary, then sent nothing at all.
+            (run / "2" / triage.UNEVALUATED).write_text("1\n")
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False, "retires": False})
+            for path in (run / "2").iterdir():
+                path.unlink()
+            self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False, "retires": False})
 
     def test_a_crash_without_a_binary_is_marked_unevaluated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -872,8 +1009,81 @@ class CrashFilesTest(unittest.TestCase):
             self.assertEqual(triage.crash_files(Path(tmp) / "missing"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class RequireCoverageTest(unittest.TestCase):
+    """An empty coverage report fails the job instead of being uploaded."""
+
+    @staticmethod
+    def _summary(covered: Any) -> bytes:
+        """Returns a summary with `covered` as its covered region total."""
+        return json.dumps({"data": [{"files": [], "totals": {"regions": {"count": 9, "covered": covered}}}]}).encode()
+
+    def _run(self, summary: bytes | None, *, tools: bool = True) -> tuple[Any, list[str], str]:
+        """Runs the wrapped command; returns its result, the log and the path it ran with."""
+        seen: list[str] = []
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out, report = Path(tmp, "out"), Path(tmp, "report")
+            if tools:
+                (out / "llvm-tools" / "bin").mkdir(parents=True)
+                (out / "llvm-tools" / "bin" / "llvm-profdata").touch()
+
+            def command(config: Any, workspace: Any) -> tuple[str, str, int]:
+                del config
+                seen.append(os.environ["PATH"])
+                if summary is not None:
+                    path = Path(workspace.coverage_report, "fuzzer_stats", "abi_decode.json")
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(summary)
+                return ("", "", 0)
+
+            module = types.SimpleNamespace(run_coverage_command=command)
+            triage.require_coverage(module, lines.append)
+            workspace = types.SimpleNamespace(out=str(out), coverage_report=str(report))
+            with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}):
+                result = module.run_coverage_command(None, workspace)
+            self.assertEqual(seen, [f"{out}/llvm-tools/bin:/usr/bin"])
+        return result, lines, seen[0]
+
+    def test_a_report_with_coverage_passes(self) -> None:
+        result, lines, _ = self._run(self._summary(5))
+        self.assertEqual(result, ("", "", 0))
+        self.assertEqual(lines, ["1 of 1 targets have coverage"])
+
+    def test_only_the_coverage_data_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            files = {
+                "report/linux/summary.json": self._summary(5),
+                "report/linux/index.html": b"<html>",
+                "report/coverage/a/b.html": b"<html>",
+                "fuzzer_stats/abi_decode.json": self._summary(3),
+                "fuzzer_stats/plan_authz.json": b"",
+                "fuzzer_stats/plan_authz_error.log": b"private",
+                "fuzzer_stats/coverage_targets.txt": b"abi_decode",
+                "logs/abi_decode.log": b"private",
+                "dumps/abi_decode.json": b"{}",
+            }
+            for name, data in files.items():
+                (report / name).parent.mkdir(parents=True, exist_ok=True)
+                (report / name).write_bytes(data)
+            self.assertEqual(triage.keep_coverage_data(report), (1, 2))
+            left = {str(path.relative_to(report)) for path in report.rglob("*") if path.is_file()}
+            self.assertEqual(
+                left, {"report/linux/summary.json", "fuzzer_stats/abi_decode.json", "fuzzer_stats/plan_authz.json"}
+            )
+
+    def test_an_empty_report_fails(self) -> None:
+        for summary in (None, b"", b"{}", b"[]", b"\xff", b"[" * 100_000, self._summary(0), self._summary("5"), self._summary(True)):
+            with self.subTest(summary=summary and summary[:40]), self.assertRaisesRegex(RuntimeError, "empty"):
+                self._run(summary)
+
+    def test_missing_tools_fail(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "no LLVM tools"):
+            self._run(self._summary(5), tools=False)
+
+    def test_refuses_an_image_without_the_command(self) -> None:
+        with self.assertRaises(RuntimeError):
+            triage.require_coverage(types.SimpleNamespace(), print)
 
 
 class TolerateSlowPrunesTest(unittest.TestCase):
@@ -932,3 +1142,7 @@ class TolerateSlowPrunesTest(unittest.TestCase):
     def test_refuses_an_image_without_the_method(self) -> None:
         with self.assertRaises(RuntimeError):
             triage.tolerate_slow_prunes(type("Runner", (), {}), tuple, print)
+
+
+if __name__ == "__main__":
+    unittest.main()

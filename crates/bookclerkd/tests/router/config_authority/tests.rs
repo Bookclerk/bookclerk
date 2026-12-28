@@ -395,6 +395,7 @@ async fn guided_setup_routes_refuse_before_running_the_plugin() {
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }]);
     bookclerk_control_plane::pin_plugin_schema(
         &store,
@@ -640,6 +641,7 @@ type = "string"
         columns: Vec::new(),
         network: None,
         default_port: None,
+        generated: false,
     }]);
     bookclerk_control_plane::pin_plugin_schema(
         &store,
@@ -736,6 +738,7 @@ async fn plugin_instance_routes_return_typed_bodies() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
         SettingSpec {
             key: "api_token".into(),
@@ -748,6 +751,7 @@ async fn plugin_instance_routes_return_typed_bodies() {
             columns: Vec::new(),
             network: None,
             default_port: None,
+            generated: false,
         },
     ]);
     bookclerk_control_plane::pin_plugin_schema(

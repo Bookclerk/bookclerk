@@ -7964,7 +7964,9 @@ test_visible_mod! {
     mod edition_enrichment;
     mod edition_files;
     mod file_fingerprints;
+    mod transcripts;
     mod entity_pages;
+    mod entity_reconcile;
     mod stream_expressions;
     mod follow_request;
     mod follows;
@@ -7981,6 +7983,7 @@ test_visible_mod! {
     mod pacing;
     mod patron_activity;
     mod patron_activity_lists;
+    mod plugin_fingerprints;
     mod plugin_library;
     mod patron_links;
     mod patron_places;
@@ -8005,6 +8008,7 @@ test_visible_mod! {
     mod request_queue;
     mod retention;
     mod scan_state;
+    mod series_books;
     mod series_siblings;
     mod storage_scan;
     mod store_entities;
@@ -8074,6 +8078,7 @@ pub use edition_files::{
     EditionAcquisition, EditionFile, FileOwner, FileProbe, FileRole, ProbedAudioFile, RecordedFile,
     TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
 };
+pub use entity_reconcile::EntitiesJoined;
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
 pub use feed_works::{
     edition_lookup_backoff, EditionLookup, EditionLookupOutcome, FeedWork, PlacedFeedWork,
@@ -8108,6 +8113,7 @@ pub use recovery_requests::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use series_books::{series_tracks, sort_entries, SeriesBooks, SeriesCount};
 pub use stats_request::{
     parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
     SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,

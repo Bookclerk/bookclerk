@@ -28,7 +28,7 @@ use crate::store_support::batch;
 
 /// The audio stream of a file a print is of: the first, the one the
 /// decoder opens.
-const FIRST_STREAM: i64 = 0;
+pub(super) const FIRST_STREAM: i64 = 0;
 
 /// Most bytes one stored segment may hold: the worst case of a
 /// 2,048-hash segment in Chromaprint's compressed encoding. A database

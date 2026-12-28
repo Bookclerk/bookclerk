@@ -10,11 +10,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use bookclerk_resolve::MediaKind;
 
-use super::library_model::{find_chunked, find_chunked_paged};
+use super::library_model::{find_chunked, find_chunked_columns, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
     edition_acquisitions, edition_progress, editions, expressions, holdings, store_listings,
@@ -52,6 +52,59 @@ pub struct WorkRecording {
     /// Its listings in the pool (`store_listings.id`), held or not, in id
     /// order.
     pub listing_ids: Vec<String>,
+    /// The different titles its editions have and the stores list them
+    /// under, each with the subtitle given apart from it
+    /// ([`bookclerk_resolve::title_with_subtitle`]), for telling books
+    /// apart. A title that has a subtitle somewhere is not there without
+    /// one, as that says nothing more.
+    pub titles: Vec<String>,
+    /// When its first edition came or comes out, as stored; `None` when any
+    /// of them names no date, which reads as out.
+    pub published_at: Option<String>,
+    /// The stored texts its kind, language and `titles` were read from, for
+    /// telling later whether they still hold: one for each different name
+    /// an edition or a listing gives it, as `EVIDENCE_TEXT` writes it.
+    pub evidence: BTreeSet<String>,
+}
+
+/// What SQL makes a text of [`WorkRecording::evidence`] with, of a recording
+/// `x` and an edition or listing `n` of it: its kind, language, title and
+/// subtitle with `||` between them. A `|` within one is written `|-`, so no
+/// two names make one text. [`evidence_text`] makes the same.
+pub(super) const EVIDENCE_TEXT: &str = "x.kind || '||' \
+     || REPLACE(COALESCE(x.language, ''), '|', '|-') || '||' \
+     || REPLACE(n.title, '|', '|-') || '||' \
+     || REPLACE(COALESCE(n.subtitle, ''), '|', '|-')";
+
+/// [`EVIDENCE_TEXT`] of a recording of `kind` in `language` that an edition
+/// or a listing names `title` and `subtitle`.
+fn evidence_text(
+    kind: &str,
+    language: Option<&str>,
+    title: &str,
+    subtitle: Option<&str>,
+) -> String {
+    [
+        kind,
+        language.unwrap_or_default(),
+        title,
+        subtitle.unwrap_or_default(),
+    ]
+    .map(|part| part.replace('|', "|-"))
+    .join("||")
+}
+
+/// The columns [`LibraryStore::work_recordings`] reads of a listing.
+#[derive(Debug, sea_orm::FromQueryResult)]
+struct ListedEdition {
+    /// The listing.
+    id: String,
+    /// The edition it sells.
+    edition_id: String,
+    /// The title the store gives, which may say more than the edition's.
+    title: String,
+    /// The subtitle the store gives, which the edition may lack.
+    subtitle: Option<String>,
 }
 
 impl LibraryStore {
@@ -86,26 +139,50 @@ impl LibraryStore {
             })
             .await?;
         let expression_ids: Vec<String> = expressions.iter().map(|x| x.id.clone()).collect();
-        let expression_of_edition: BTreeMap<String, String> =
+        let released: Vec<editions::Model> =
             find_chunked_paged(self, &expression_ids, &[editions::Column::Id], |chunk| {
                 editions::Entity::find()
                     .filter(editions::Column::ExpressionId.is_in(chunk.iter().cloned()))
             })
-            .await?
-            .into_iter()
-            .map(|e| (e.id, e.expression_id))
+            .await?;
+        let expression_of_edition: BTreeMap<String, String> = released
+            .iter()
+            .map(|e| (e.id.clone(), e.expression_id.clone()))
             .collect();
+        let mut editions_of: BTreeMap<String, Vec<editions::Model>> = BTreeMap::new();
+        for edition in released {
+            editions_of
+                .entry(edition.expression_id.clone())
+                .or_default()
+                .push(edition);
+        }
         let edition_ids: Vec<String> = expression_of_edition.keys().cloned().collect();
         let mut listings_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut expression_of_listing: BTreeMap<String, String> = BTreeMap::new();
-        for listing in
-            find_chunked_paged(self, &edition_ids, &[store_listings::Column::Id], |chunk| {
+        // What the listings of each edition call it.
+        let mut listed: BTreeMap<String, BTreeSet<Named>> = BTreeMap::new();
+        for listing in find_chunked_columns::<store_listings::Entity, ListedEdition, _>(
+            self,
+            &edition_ids,
+            store_listings::Column::Id,
+            |row| &row.id,
+            |chunk| {
                 store_listings::Entity::find()
+                    .select_only()
+                    .column(store_listings::Column::Id)
+                    .column(store_listings::Column::EditionId)
+                    .column(store_listings::Column::Title)
+                    .column(store_listings::Column::Subtitle)
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
-            })
-            .await?
+            },
+        )
+        .await?
         {
             if let Some(expression) = expression_of_edition.get(&listing.edition_id) {
+                listed
+                    .entry(listing.edition_id)
+                    .or_default()
+                    .insert((listing.title, listing.subtitle));
                 listings_of
                     .entry(expression.clone())
                     .or_default()
@@ -129,6 +206,22 @@ impl LibraryStore {
         for x in sorted {
             let mut listing_ids = listings_of.remove(&x.id).unwrap_or_default();
             listing_ids.sort();
+            let mut own = editions_of.remove(&x.id).unwrap_or_default();
+            own.sort_by(|a, b| a.id.cmp(&b.id));
+            let dates: Option<Vec<String>> = own.iter().map(|e| e.published_at.clone()).collect();
+            let evidence = own
+                .iter()
+                .flat_map(|edition| {
+                    let stores = listed.get(&edition.id).into_iter().flatten();
+                    [(&edition.title, &edition.subtitle)]
+                        .into_iter()
+                        .chain(stores.map(|(title, subtitle)| (title, subtitle)))
+                })
+                .map(|(title, subtitle)| {
+                    evidence_text(&x.kind, x.language.as_deref(), title, subtitle.as_deref())
+                })
+                .collect();
+            let titles = titles_of(&own, &listed);
             out.entry(x.work_id).or_default().push(WorkRecording {
                 track: RecordingTrack::of_expression(
                     &x.kind,
@@ -138,6 +231,9 @@ impl LibraryStore {
                 held: held.contains(&x.id),
                 expression_id: x.id,
                 listing_ids,
+                titles,
+                published_at: dates.and_then(|dates| dates.into_iter().min()),
+                evidence,
             });
         }
         Ok(out)
@@ -222,17 +318,21 @@ impl LibraryStore {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let held: Vec<String> =
-            find_chunked_paged(self, &held_listings, &[store_listings::Column::Id], |chunk| {
+        let held: Vec<String> = find_chunked_paged(
+            self,
+            &held_listings,
+            &[store_listings::Column::Id],
+            |chunk| {
                 store_listings::Entity::find()
                     .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|l| l.edition_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|l| l.edition_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
         let status_of: BTreeMap<String, AcquireStatus> =
             find_chunked::<edition_acquisitions::Entity, _>(self, &held, |chunk| {
                 edition_acquisitions::Entity::find()
@@ -394,7 +494,10 @@ impl HeldEdition {
     pub fn answers(&self, wanted: Option<&RecordingTrack>) -> bool {
         match wanted {
             None => true,
-            Some(wanted) => self.track.as_ref().is_some_and(|track| wanted.accepts(track)),
+            Some(wanted) => self
+                .track
+                .as_ref()
+                .is_some_and(|track| wanted.accepts(track)),
         }
     }
 }
@@ -438,6 +541,54 @@ pub struct TrackWork {
     pub held: bool,
     /// The pool listings of its recordings in the track, in id order.
     pub listing_ids: Vec<String>,
+    /// The different titles of its recordings in the track, each with its
+    /// subtitle ([`WorkRecording::titles`]), in recording id order. A work
+    /// joined from several copies can have a title that says more than its
+    /// first.
+    pub titles: Vec<String>,
+    /// When its first recording in the track came or comes out, as stored;
+    /// `None` when one names no date, which reads as out.
+    pub published_at: Option<String>,
+}
+
+/// A title and the subtitle given apart from it.
+type Named = (String, Option<String>);
+
+/// The titles of one recording ([`WorkRecording::titles`]).
+///
+/// # Arguments
+///
+/// * `editions` - Its editions, in the order wanted.
+/// * `listed` - What the listings of an edition call it, by edition id.
+fn titles_of(
+    editions: &[editions::Model],
+    listed: &BTreeMap<String, BTreeSet<Named>>,
+) -> Vec<String> {
+    let named: Vec<(&str, Option<&str>)> = editions
+        .iter()
+        .flat_map(|edition| {
+            let stores = listed.get(&edition.id).into_iter().flatten();
+            [(edition.title.as_str(), edition.subtitle.as_deref())]
+                .into_iter()
+                .chain(stores.map(|(title, subtitle)| (title.as_str(), subtitle.as_deref())))
+        })
+        .map(|(title, subtitle)| (title, subtitle.filter(|text| !text.trim().is_empty())))
+        .collect();
+    let narrowed: BTreeSet<&str> = named
+        .iter()
+        .filter_map(|(title, subtitle)| subtitle.map(|_| *title))
+        .collect();
+    let mut titles: Vec<String> = Vec::new();
+    for (title, subtitle) in named {
+        if subtitle.is_none() && narrowed.contains(title) {
+            continue;
+        }
+        let title = bookclerk_resolve::title_with_subtitle(title, subtitle);
+        if !titles.contains(&title) {
+            titles.push(title);
+        }
+    }
+    titles
 }
 
 /// Splits works' recordings into tracks.
@@ -483,7 +634,25 @@ pub fn group_by_track(recordings: &BTreeMap<String, Vec<WorkRecording>>) -> Vec<
         .collect();
     for (work, recording, track) in usable() {
         for group in groups.iter_mut().filter(|g| g.track.accepts(track)) {
-            let entry = group.works.entry(work.clone()).or_default();
+            let entry = group
+                .works
+                .entry(work.clone())
+                .and_modify(|entry| {
+                    // `None` is out already, so it is the earliest there is.
+                    entry.published_at = entry
+                        .published_at
+                        .take()
+                        .min(recording.published_at.clone());
+                })
+                .or_insert_with(|| TrackWork {
+                    published_at: recording.published_at.clone(),
+                    ..TrackWork::default()
+                });
+            for title in &recording.titles {
+                if !entry.titles.contains(title) {
+                    entry.titles.push(title.clone());
+                }
+            }
             entry.held |= recording.held;
             entry
                 .listing_ids

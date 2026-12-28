@@ -28,6 +28,7 @@ on:
       - "crates/bookclerk-node-proto/**"
       - "crates/bookclerk-cover/**"
       - "crates/bookclerk-fingerprint/**"
+      - "crates/bookclerk-transcript/**"
       - "crates/bookclerk-tags/**"
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"

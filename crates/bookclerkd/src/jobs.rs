@@ -319,6 +319,13 @@ pub async fn run_scan(
             warn!(error = %err, "Audible enrichment failed");
         }
     }
+    // New titles can show that people or books held in several rows are one.
+    // Maintenance looks hourly; after a scan nobody should have to wait.
+    if summary.books_upserted > 0 {
+        if let Err(err) = library.reconcile_entities().await {
+            warn!(error = %err, "people and books held twice could not be joined");
+        }
+    }
     let mut message = format!(
         "{} account(s), {} book upsert(s), {} page(s), {} skipped (scan disabled)",
         summary.accounts, summary.books_upserted, summary.pages, summary.skipped_disabled

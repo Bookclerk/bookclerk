@@ -1,7 +1,7 @@
 //! What the `LIBRARY` and `DISCOVER` checks let through.
 
 use super::*;
-use crate::generated::{BookRef, DownloadEntry, HoldingEntry};
+use crate::generated::{AudioFingerprint, BookRef, DownloadEntry, FingerprintedCopy, HoldingEntry};
 use crate::{PluginErrorCode, MAX_ACTIVITY_PAGE};
 
 /// `text` as an optional field.
@@ -171,6 +171,81 @@ fn a_holding_names_nobody_without_the_identity_scope() {
 }
 
 #[test]
+fn a_fingerprint_is_named_by_its_digest() {
+    let digest = "0123456789abcdef".repeat(4);
+    let read = |digest: &str| FingerprintRead {
+        digest: digest.into(),
+        offset: 0,
+    };
+    check_fingerprint_read(&read(&digest)).expect("a digest");
+    for bad in ["", &digest[1..], &digest.to_uppercase(), &"g".repeat(64)] {
+        assert_eq!(
+            code(check_fingerprint_read(&read(bad))),
+            PluginErrorCode::InvalidParams,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_fingerprinted_copy_has_its_files() {
+    let file = |digest: &str| AudioFingerprint {
+        digest: digest.into(),
+        ..AudioFingerprint::default()
+    };
+    let page = |files: Vec<AudioFingerprint>| FingerprintPage {
+        copies: vec![FingerprintedCopy {
+            files,
+            ..FingerprintedCopy::default()
+        }],
+        cursor: None,
+    };
+    let digest = "ab".repeat(32);
+    let most = length(MAX_FINGERPRINT_FILES);
+    check_fingerprint_page(&page(vec![file(&digest); most]), 1).expect("the most files");
+    for bad in [
+        page(Vec::new()),
+        page(vec![file(&digest); most + 1]),
+        page(vec![file(&digest), file("ab")]),
+    ] {
+        assert_eq!(
+            code(check_fingerprint_page(&bad, 1)),
+            PluginErrorCode::Internal
+        );
+    }
+    assert_eq!(
+        code(check_fingerprint_page(&page(vec![file(&digest)]), 0)),
+        PluginErrorCode::Internal
+    );
+}
+
+#[test]
+fn a_fingerprint_ends_where_it_says() {
+    let answer = |bytes: u32, size: u32| FingerprintBytes {
+        bytes: vec![0; length(bytes)],
+        size,
+    };
+    let most = MAX_FINGERPRINT_READ_BYTES;
+    for (bytes, size, offset, ok) in [
+        (9, 9, 0, true),
+        (2, 9, 7, true),
+        (0, 9, 9, true),
+        (0, 9, u32::MAX, true),
+        (most, most, 0, true),
+        (10, 9, 0, false),
+        (2, 9, 8, false),
+        (1, 9, u32::MAX, false),
+        (most + 1, most + 1, 0, false),
+    ] {
+        assert_eq!(
+            check_fingerprint_bytes(&answer(bytes, size), offset).is_ok(),
+            ok,
+            "{bytes} of {size} from {offset}"
+        );
+    }
+}
+
+#[test]
 fn every_area_names_its_scope() {
     let scopes: Vec<String> = LibraryArea::LIBRARY
         .into_iter()
@@ -183,6 +258,7 @@ fn every_area_names_its_scope() {
             "library.books:read",
             "library.downloads:read",
             "library.holdings:read",
+            "library.fingerprints:read",
             "discover.search:read",
             "discover.shelves:read",
         ]
