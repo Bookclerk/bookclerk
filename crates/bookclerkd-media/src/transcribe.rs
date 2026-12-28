@@ -30,6 +30,13 @@
 //! under the cache folder, and the next slice continues from there. A
 //! job an operator started for one edition runs to its end whatever else
 //! the node is doing.
+//!
+//! On a node that serves the library's text-embedding model the job also
+//! makes the vectors of what a transcript says
+//! (`crate::transcript_vectors`): of each transcript as it is stored,
+//! and, as the last part of a walk, of every transcript that has none in
+//! that model's space. A node with that model and no speech model does
+//! only this.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bookclerk_config::Transcripts;
+use bookclerk_discover::Embedder as _;
 use bookclerk_integrations::AiRouter;
 use bookclerk_library::{
     EnqueueJobSpec, FileOwner, FileRole, JobKind, JobPayload, JobTrigger, LibraryStore,
@@ -52,8 +60,10 @@ use bookclerk_transcript::audio::Resampler;
 use bookclerk_transcript::check::{suspicion, Suspicion};
 use bookclerk_transcript::cut::{self, Cutter, StretchLimits};
 use bookclerk_transcript::file::{self, Transcript, Word};
+use bookclerk_transcript::passages::piece_chars;
 use bookclerk_transcript::plan::{copy_spans, FileSpan, Mode};
 use bookclerk_transcript::{samples_ms, SAMPLES_PER_MS};
+use bookclerkd_works::embedding::ModelEmbedder;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -63,6 +73,7 @@ use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
 use crate::samples::StoredFile;
+use crate::transcript_vectors::{embed_edition, Embedded};
 
 /// How long a queued walk works before it starts no further stretch.
 const SLICE: Duration = Duration::from_secs(120);
@@ -128,6 +139,13 @@ const CHECKPOINT_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// done; `None` when the last walk made progress or none ran.
 static IDLE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// How often a node removes the vectors of transcripts that are gone.
+const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// When this process last removed the vectors of transcripts that are
+/// gone; `None` before the first time.
+static PRUNED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// Which list of editions a pass is reading.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -136,6 +154,9 @@ enum Stage {
     Wanted,
     /// The editions with no transcript.
     Unheard,
+    /// The editions whose transcript has no vectors in the space of the
+    /// library's text-embedding model.
+    Vectors,
 }
 
 /// Where this process's pass over the books stands between slices.
@@ -216,6 +237,50 @@ fn set_idle_until(until: Option<Instant>) {
     *IDLE_UNTIL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = until;
+}
+
+/// Sets or clears when the vectors of transcripts that are gone were
+/// last removed.
+fn set_pruned_at(at: Option<Instant>) {
+    *PRUNED_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+}
+
+/// Removes the vectors of transcripts that are gone, once every
+/// [`PRUNE_EVERY`].
+///
+/// A walk removes them when it ends, but a walk is queued only for work
+/// that is due: a book whose audio left takes its transcript rows with
+/// it, and in a library with nothing else to hear or embed no walk
+/// would come by. So the heartbeat does it too, whatever else is due.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+async fn prune_vectors_if_due(state: &AppState) {
+    let due = PRUNED_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_none_or(|at| at.elapsed() >= PRUNE_EVERY);
+    if !due {
+        return;
+    }
+    // Marked before the delete, so a library that cannot be written is
+    // asked again in an hour and not on every beat.
+    set_pruned_at(Some(Instant::now()));
+    match state
+        .library_snapshot()
+        .await
+        .prune_orphan_transcript_vectors()
+        .await
+    {
+        Ok(0) => {}
+        Ok(removed) => debug!(removed, "removed the vectors of transcripts that are gone"),
+        Err(err) => {
+            warn!(error = %err, "could not remove the vectors of transcripts that are gone");
+        }
+    }
 }
 
 /// Whether the wait after a walk that got nothing done is still running.
@@ -344,6 +409,7 @@ pub async fn queue_transcribe_if_due(
 /// [`queue_transcribe_if_due`] for audio that has stood for `settle`, on
 /// a node that is `busy` or not.
 async fn queue_transcribe_settled(state: &AppState, node_id: &str, busy: bool, settle: Duration) {
+    prune_vectors_if_due(state).await;
     match state.config.read().await.media.transcripts {
         Transcripts::Off => return,
         Transcripts::Idle if busy => return,
@@ -353,7 +419,11 @@ async fn queue_transcribe_settled(state: &AppState, node_id: &str, busy: bool, s
         return;
     }
     let router = Arc::clone(&state.deployment_runtime().ai);
-    if Speech::current(&router).await.is_none() {
+    let hears = Speech::current(&router).await.is_some();
+    let space = ModelEmbedder::current(&router)
+        .await
+        .map(|embedder| embedder.space().clone());
+    if !hears && space.is_none() {
         return;
     }
     let Ok(destinations) = owner_destinations(state).await else {
@@ -363,16 +433,25 @@ async fn queue_transcribe_settled(state: &AppState, node_id: &str, busy: bool, s
     let ids = destination_ids(&destinations);
     let library = state.library_snapshot().await;
     let due = async {
-        Ok::<_, bookclerk_library::LibraryError>(
-            !library
+        if hears
+            && (!library
                 .full_transcripts_wanted(&ids, None, 1)
                 .await?
                 .is_empty()
                 || !library
                     .untranscribed_editions(&ids, &settled_before(settle), None, 1)
                     .await?
-                    .is_empty(),
-        )
+                    .is_empty())
+        {
+            return Ok(true);
+        }
+        Ok::<_, bookclerk_library::LibraryError>(match &space {
+            Some(space) => !library
+                .transcripts_without_vectors(&ids, space, None, 1)
+                .await?
+                .is_empty(),
+            None => false,
+        })
     };
     match due.await {
         Ok(true) => {}
@@ -511,7 +590,7 @@ impl From<MediaError> for Unheard {
 
 /// Why a job stops listening before a copy is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     /// The job was cancelled.
     Cancelled,
     /// The slice is over.
@@ -521,7 +600,7 @@ enum Stop {
 }
 
 /// When a job stops listening.
-struct Pace<'a> {
+pub(crate) struct Pace<'a> {
     /// The running job, when there is one to cancel.
     ctx: Option<&'a JobExecCtx>,
     /// Where a cancel request is read from.
@@ -562,7 +641,7 @@ impl<'a> Pace<'a> {
 
     /// Why the job should stop now, when it should. Measures the load at
     /// most once in `load_every`, the first time at once.
-    async fn stop(&mut self) -> Option<Stop> {
+    pub(crate) async fn stop(&mut self) -> Option<Stop> {
         if self.cancelled() {
             return Some(Stop::Cancelled);
         }
@@ -1373,14 +1452,20 @@ struct Totals {
     skipped: u64,
     /// Copies that changed while they were read.
     moved: u64,
+    /// Transcripts whose vectors were stored.
+    embedded: u64,
 }
 
 impl Totals {
     /// The one-line summary, with how the job ended.
     fn summary(self, ending: &str) -> String {
+        let embedded = match self.embedded {
+            0 => String::new(),
+            embedded => format!(", {embedded} embedded"),
+        };
         format!(
             "{} book(s) transcribed, {} could not be decoded, {} left for later, \
-             {} changed; {ending}",
+             {} changed{embedded}; {ending}",
             self.stored, self.unreadable, self.skipped, self.moved
         )
     }
@@ -1498,6 +1583,23 @@ async fn transcribe_edition(
                 if mode == Mode::Sample && library.full_transcript_requested(edition_id).await? {
                     continue;
                 }
+                // The transcript stands whatever becomes of its vectors:
+                // the next walk makes those that are missing.
+                if let Some(mut embedder) = ModelEmbedder::current(&router).await {
+                    let piece_chars = piece_chars(embedder.max_tokens());
+                    let embedded = embed_edition(
+                        &library,
+                        &destinations,
+                        &mut embedder,
+                        piece_chars,
+                        edition_id,
+                        &mut pace,
+                    )
+                    .await;
+                    if let Err(err) = embedded {
+                        warn!(edition_id, error = %err, "could not store a transcript's vectors");
+                    }
+                }
                 return Ok(format!("transcribed ({})", mode.as_str()));
             }
             Heard::Unreadable => return Ok("the audio could not be decoded".to_owned()),
@@ -1515,7 +1617,9 @@ async fn transcribe_edition(
 }
 
 /// One slice of the walk over the books with no transcript: first the
-/// editions someone asked a full transcript of, then the rest, sampled.
+/// editions someone asked a full transcript of, then the rest, sampled,
+/// then the transcripts with no vectors
+/// ([`crate::transcript_vectors`]).
 ///
 /// # Errors
 ///
@@ -1531,21 +1635,26 @@ async fn walk_transcripts(
     let destinations = owner_destinations(state).await?;
     let ids = destination_ids(&destinations);
     let router = Arc::clone(&state.deployment_runtime().ai);
-    let Some(speech) = Speech::current(&router).await else {
+    let speech = Speech::current(&router).await;
+    let mut embedder = ModelEmbedder::current(&router).await;
+    let piece_chars = piece_chars(embedder.as_ref().and_then(ModelEmbedder::max_tokens));
+    if speech.is_none() && embedder.is_none() {
         if !walk.fresh {
             set_idle_until(Some(Instant::now() + IDLE_INTERVAL));
         }
         return Ok(Totals::default().summary("no speech-to-text model"));
-    };
+    }
     drop_old_checkpoints(walk.checkpoints).await;
-    let job = Job {
+    // Without a speech model the walk only embeds the transcripts that
+    // stand.
+    let job = speech.as_ref().map(|speech| Job {
         library: &library,
         destinations: &destinations,
         pool: walk.pool,
-        speech: &speech,
+        speech,
         checkpoints: walk.checkpoints,
         waits: false,
-    };
+    });
     let mut pace = Pace::new(ctx, &library, walk);
     // A walk someone asked for reads every book from the first; only
     // the scheduled walk continues where its last slice stopped.
@@ -1560,24 +1669,40 @@ async fn walk_transcripts(
         }
     };
     let mut totals = Totals::default();
+    // Whether a book could not be heard for want of a media worker.
+    let mut no_worker = false;
     let ending = 'walk: loop {
         if job_cancelled(ctx, &library).await {
             keep_pass(pass);
             anyhow::bail!("cancelled");
         }
-        let (page, mode) = match pass.stage {
-            Stage::Wanted => (
+        let (page, hearing) = match (pass.stage, &job, &embedder) {
+            (Stage::Wanted, Some(job), _) => (
                 library
                     .full_transcripts_wanted(&ids, pass.after.as_deref(), PAGE)
                     .await?,
-                Mode::Full,
+                Some((job, Mode::Full)),
             ),
-            Stage::Unheard => (
+            (Stage::Unheard, Some(job), _) => (
                 library
                     .untranscribed_editions(&ids, &written_before, pass.after.as_deref(), PAGE)
                     .await?,
-                Mode::Sample,
+                Some((job, Mode::Sample)),
             ),
+            (Stage::Vectors, _, Some(embedder)) => (
+                library
+                    .transcripts_without_vectors(
+                        &ids,
+                        embedder.space(),
+                        pass.after.as_deref(),
+                        PAGE,
+                    )
+                    .await?,
+                None,
+            ),
+            (Stage::Wanted | Stage::Unheard, None, _) | (Stage::Vectors, _, None) => {
+                (Vec::new(), None)
+            }
         };
         if page.is_empty() {
             match pass.stage {
@@ -1586,9 +1711,57 @@ async fn walk_transcripts(
                     pass.after = None;
                     continue;
                 }
-                Stage::Unheard => break "done",
+                Stage::Unheard => {
+                    pass.stage = Stage::Vectors;
+                    pass.after = None;
+                    continue;
+                }
+                Stage::Vectors => break "done",
             }
         }
+        let Some((job, mode)) = hearing else {
+            let Some(embedder) = embedder.as_mut() else {
+                break "done";
+            };
+            for edition_id in &page {
+                let embedded = embed_edition(
+                    &library,
+                    &destinations,
+                    embedder,
+                    piece_chars,
+                    edition_id,
+                    &mut pace,
+                )
+                .await;
+                match embedded {
+                    Ok(Embedded::Stored(_)) => {
+                        totals.embedded += 1;
+                        pass.changed = true;
+                    }
+                    Ok(Embedded::Skipped) => {
+                        totals.skipped += 1;
+                        pass.skipped = true;
+                    }
+                    Ok(Embedded::Gone) => {}
+                    Ok(Embedded::Paused(Stop::Cancelled)) => {
+                        keep_pass(pass);
+                        anyhow::bail!("cancelled");
+                    }
+                    // The next slice continues this edition.
+                    Ok(Embedded::Paused(Stop::SliceOver)) => break 'walk "more remain",
+                    Ok(Embedded::Paused(Stop::Busy)) => {
+                        break 'walk "the node is busy; more remain"
+                    }
+                    Err(error) => {
+                        // The next slice starts again at this edition.
+                        keep_pass(pass);
+                        return Err(error.into());
+                    }
+                }
+                pass.after = Some(edition_id.clone());
+            }
+            continue;
+        };
         for edition_id in &page {
             let heard = match job.edition(edition_id, mode, &mut pace).await {
                 Ok(heard) => heard,
@@ -1602,6 +1775,36 @@ async fn walk_transcripts(
                 Heard::Stored => {
                     totals.stored += 1;
                     pass.changed = true;
+                    // The new text is embedded at once; what fails here
+                    // the walk's last list makes up for.
+                    if let Some(embedder) = embedder.as_mut() {
+                        let embedded = embed_edition(
+                            &library,
+                            &destinations,
+                            embedder,
+                            piece_chars,
+                            edition_id,
+                            &mut pace,
+                        )
+                        .await;
+                        pass.after = Some(edition_id.clone());
+                        match embedded {
+                            Ok(Embedded::Stored(_)) => totals.embedded += 1,
+                            Ok(Embedded::Skipped | Embedded::Gone) => {}
+                            Ok(Embedded::Paused(Stop::Cancelled)) => {
+                                keep_pass(pass);
+                                anyhow::bail!("cancelled");
+                            }
+                            Ok(Embedded::Paused(Stop::SliceOver)) => break 'walk "more remain",
+                            Ok(Embedded::Paused(Stop::Busy)) => {
+                                break 'walk "the node is busy; more remain"
+                            }
+                            Err(error) => {
+                                keep_pass(pass);
+                                return Err(error.into());
+                            }
+                        }
+                    }
                 }
                 Heard::Unreadable => {
                     totals.unreadable += 1;
@@ -1612,6 +1815,14 @@ async fn walk_transcripts(
                     pass.skipped = true;
                 }
                 Heard::Moved => totals.moved += 1,
+                // Nothing can be heard here. Vectors need no audio, so
+                // the transcripts that stand are still embedded.
+                Heard::NoWorker if embedder.is_some() => {
+                    no_worker = true;
+                    pass.stage = Stage::Vectors;
+                    pass.after = None;
+                    continue 'walk;
+                }
                 Heard::NoWorker => break 'walk "no confined media worker",
                 Heard::Paused(Stop::Cancelled) => {
                     keep_pass(pass);
@@ -1634,7 +1845,13 @@ async fn walk_transcripts(
     // changed nothing while books remain, or one with no worker to decode
     // with, would repeat as it is.
     let wait = match ending {
-        "done" => !pass.changed && pass.skipped,
+        "done" => {
+            // The vectors of transcripts that were made again or left.
+            if let Err(err) = library.prune_orphan_transcript_vectors().await {
+                warn!(error = %err, "could not remove the vectors of transcripts that are gone");
+            }
+            no_worker || (!pass.changed && pass.skipped)
+        }
         "no confined media worker" => {
             keep_pass(pass);
             true
@@ -1647,9 +1864,17 @@ async fn walk_transcripts(
     if !walk.fresh {
         set_idle_until(wait.then(|| Instant::now() + IDLE_INTERVAL));
     }
-    Ok(totals.summary(ending))
+    Ok(totals.summary(if no_worker && ending == "done" {
+        "no confined media worker"
+    } else {
+        ending
+    }))
 }
 
 #[cfg(test)]
 #[path = "transcribe_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "transcript_vectors_tests.rs"]
+mod vector_tests;

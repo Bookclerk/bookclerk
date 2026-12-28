@@ -8131,8 +8131,8 @@ pub use taste_request::{
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
 pub use vectors::{
-    NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
+    section_target, NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE,
+    VECTOR_KIND_SECTION, VECTOR_KIND_TEXT, VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use work_passages::{
     passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,

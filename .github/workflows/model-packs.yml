@@ -133,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +142,7 @@ jobs:
       - name: The matrix lists every pinned model
         run: |
           set -euo pipefail
-          test "$(python3 scripts/model_packs.py list)" = '["bekko-a8m", "parakeet-tdt-v3"]'
+          test "$(python3 scripts/model_packs.py list)" = '["bookclerk-a8m-1", "parakeet-tdt-v3"]'
 
       # `embedding` or `speech`: an embedding pack needs the tokenizer
       # converter and the embedder's examples, a speech pack the
@@ -187,7 +187,7 @@ jobs:
           name: model-packs
           plan-files: .github/workflows/model-packs.yml
           build-only: "false"
-          save: ${{ github.event_name != 'pull_request' && matrix.model == 'bekko-a8m' }}
+          save: ${{ github.event_name != 'pull_request' && matrix.model == 'bookclerk-a8m-1' }}
 
       # A pack is a function of the pins and the build recipe. When main
       # has already built this exact recipe, checked it and found it to be
@@ -352,7 +352,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,7 +409,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bekko-a8m, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

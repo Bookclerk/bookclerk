@@ -459,9 +459,10 @@ pub use store::{
     WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
-    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
-    VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
-    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+    passage_backoff, section_target, NewVector, PassageWork, SpaceCoverage, StampedVector,
+    StoredPassage, VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF,
+    PASSAGE_REFRESH, VECTOR_KIND_NARRATIVE, VECTOR_KIND_SECTION, VECTOR_KIND_TEXT,
+    VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use store::{series_tracks, sort_entries};
 pub use store::{
