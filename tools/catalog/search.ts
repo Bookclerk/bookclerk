@@ -2,11 +2,10 @@
 // (docs/adr/global-catalog.md#search).
 //
 // A work's score is half what the search's words count for in its text and
-// half how close the text's vector is to the search's, the mix a library
-// uses for its own books. The files are search-files.ts's; which bytes to
-// read is decided here and the reads are passed in, so this module is
-// sans-IO. The words searched for are used for the one call and never
-// logged.
+// half how close the text's vector is to the search's. The files are
+// search-files.ts's; which bytes to read is decided here and the reads are
+// passed in, so this module is sans-IO. The words searched for are used for
+// the one call and never logged.
 
 import { normalizeName } from "./names.ts";
 import {
