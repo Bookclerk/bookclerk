@@ -3292,10 +3292,11 @@ The tests and corpora live in `tools/catalog/` (see the
     with rising digests and 1 to 256 subjects, and postings whose hashes
     do not fall and stay inside the shard, of prints the layer has.
 - **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
-  of a published fingerprint file. The Parquet library's own decoder
-  trusts the lengths in a stream, and a damaged one keeps it looping for
-  seconds, so the fingerprint readers use this one, whose work is bounded
-  by the page's two sizes.
+  of a published Parquet file (fingerprints, the identifier index, names,
+  records and vectors). The Parquet library's own decoder trusts the
+  lengths in a stream, and a damaged one keeps it looping for seconds, so
+  every reader uses this one, whose work is bounded by the page's two
+  sizes (`parquet-pages.test.ts` holds each reader to it).
   - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
     the test compresses with the Parquet writer's compressor).
   - Oracle: the seeds decode to their plain bytes. A damaged stream is

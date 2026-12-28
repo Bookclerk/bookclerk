@@ -1353,6 +1353,9 @@ pages are unpacked by the Worker's own Snappy decoder (`snappy.ts`),
 which checks every length in a stream: the Parquet library's decoder
 does not, and a damaged page of a few hundred bytes kept it busy for
 seconds.
+Every other Parquet file the Worker reads back (the identifier
+index, name and record files, vectors) has its pages unpacked the same
+way, and a page that claims more than 16 MiB is refused.
 
 Silence is left out of the postings. Chromaprint gives it one hash
 (627964279), which was 0.13 percent of all postings over 993 measured

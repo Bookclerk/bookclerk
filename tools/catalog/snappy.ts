@@ -8,6 +8,16 @@
 // work is bounded by the two sizes, and it refuses a stream that does not
 // fill the output exactly.
 
+import type { Compressors } from "hyparquet";
+
+/**
+ * Most bytes one page of a published file may unpack to. The writers'
+ * pages hold one row group of a column, a few megabytes at the very most
+ * (256 prints of 256 subjects each in a fingerprint file, 1,500 rows of an
+ * index, 250 records).
+ */
+export const MAX_PAGE_BYTES = 16 * 1024 * 1024;
+
 /** A stream that is not Snappy, or not of the length it was said to be. */
 export class SnappyError extends Error {}
 
@@ -75,3 +85,16 @@ export function snappyDecode(input: Uint8Array, outputLength: number): Uint8Arra
   if (out !== outputLength) throw new SnappyError("snappy: output not filled");
   return output;
 }
+
+/**
+ * Unpacks pages for every Parquet reader of the Worker. A page whose
+ * header claims more than MAX_PAGE_BYTES is refused, because the size is
+ * the file's own word; and the bytes are decoded by snappyDecode, whose
+ * work is bounded by the page's two sizes whatever the stream says.
+ */
+export const BOUNDED: Compressors = {
+  SNAPPY: (input, outputLength) => {
+    if (outputLength > MAX_PAGE_BYTES) throw new SnappyError("a page claims too many bytes");
+    return snappyDecode(input, outputLength);
+  },
+};
