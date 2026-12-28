@@ -96189,6 +96189,12 @@
                 "example": "Shared AWS credentials and profiles.",
                 "nullable": true
               },
+              "mediaHostsReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`:\nwhat the `media_host:<host>` hosts in [`Self::bindings`] serve.",
+                "example": "The catalog's cover images.",
+                "nullable": true
+              },
               "metricsBlobs": {
                 "type": "object",
                 "description": "The blob names each `metrics:<BINDING>` dataset declares, from\n`plugin.toml`: their values leave the machine as metric attributes.",
@@ -96915,6 +96921,12 @@
             "type": "string",
             "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
             "example": "Shared AWS credentials and profiles.",
+            "nullable": true
+          },
+          "mediaHostsReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`:\nwhat the `media_host:<host>` hosts in [`Self::bindings`] serve.",
+            "example": "The catalog's cover images.",
             "nullable": true
           },
           "metricsBlobs": {

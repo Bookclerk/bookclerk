@@ -45,7 +45,12 @@ type = "js"
 
 [capabilities.network]
 mode = "outbound"
-# Cover images are linked, not fetched, so only the API host is needed.
+# Cover images are linked, not fetched, so only the API host is needed here;
+# the image hosts are under `[capabilities.media_hosts]`.
 domains = ["api.audnex.us"]
+
+[capabilities.media_hosts]
+hosts = ["*.media-amazon.com", "*.ssl-images-amazon.com"]
+reason = "Audnexus links covers and author pictures on Amazon's image hosts."
 
 [vars]

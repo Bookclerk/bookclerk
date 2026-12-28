@@ -565,6 +565,15 @@ grant never reaches IP addresses, `localhost`, or private, loopback or
 cloud-metadata addresses, even through a public name that resolves to
 one.
 
+A plugin can't use that grant to reach a website you didn't approve.
+Bookclerk keeps a cover, picture or sample address only when its host is
+one the plugin that named it may reach, or one listed under
+`media_host:` in that plugin's approval. It drops any other address and
+logs a warning; the title itself is kept. If a plugin's covers stop
+appearing after an update, look for a permission waiting for approval in
+**Settings**. See
+[Covers and samples on other hosts](../plugins/capabilities.md#covers-and-samples-on-other-hosts).
+
 As a [platform plugin](../plugins/capabilities.md#platform-guests) it
 gets that access without asking. To stop a node from downloading covers
 and samples, turn the plugin off there; titles then show placeholder
