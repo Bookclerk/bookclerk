@@ -1041,9 +1041,9 @@ fn add_extractor_rejections(doc: &mut OpenApi) {
 /// States the outcomes the router's outer layers produce before a handler
 /// answers: the 504 [`crate::api::api_timeout_middleware`] returns when an
 /// `/api/` request runs past its budget (every route but the streamed
-/// upload `PUT`), and the 403 [`crate::csrf::require_csrf_for_cookie_api`]
-/// returns for a cookie-carrying `/api/` write whose `Origin` or `Referer`
-/// does not match (every write but the exempt sign-in routes, and only where
+/// upload `PUT`), and the 403 [`crate::csrf::require_csrf_for_cookies`]
+/// returns for a cookie-carrying write whose `Origin` or `Referer`
+/// does not match (every write but the exempt routes, and only where
 /// a session cookie can be the credential).
 ///
 /// # Arguments
@@ -1055,9 +1055,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
     use utoipa::openapi::{ContentBuilder, RefOr, ResponseBuilder};
     const CSRF: &str = "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.";
     for (path, item) in doc.paths.paths.iter_mut() {
-        if !path.starts_with("/api/") {
-            continue;
-        }
+        let times_out = path.starts_with("/api/");
         let ops = [
             (Method::GET, item.get.as_mut()),
             (Method::PUT, item.put.as_mut()),
@@ -1067,7 +1065,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
         ];
         for (method, op) in ops {
             let Some(op) = op else { continue };
-            if !crate::api::is_streamed_upload(&method, path) {
+            if times_out && !crate::api::is_streamed_upload(&method, path) {
                 op.responses
                     .responses
                     .entry("504".to_string())
@@ -1088,7 +1086,7 @@ fn add_middleware_refusals(doc: &mut OpenApi) {
                 method,
                 Method::PUT | Method::POST | Method::DELETE | Method::PATCH
             );
-            if !writes || crate::csrf::is_csrf_exempt(path) || !accepts_cookie(op) {
+            if !writes || crate::csrf::is_csrf_exempt(&method, path) || !accepts_cookie(op) {
                 continue;
             }
             match op.responses.responses.get_mut("403") {

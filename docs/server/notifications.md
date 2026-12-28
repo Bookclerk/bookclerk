@@ -445,7 +445,8 @@ a link.
    has that address verified. A new link voids the last. The password
    does not change until the link is used, so asking for links cannot
    lock anyone out.
-4. Opening the link asks for a new password. An account with an
+4. Opening the link asks for a new password (see
+   [Passwords](sign-in.md#passwords)). An account with an
    authenticator app also asks for its current code; one with passkeys
    and no authenticator asks for a passkey. Either account can enter one
    of its [recovery codes](sign-in.md#recovery-codes) instead. A wrong
