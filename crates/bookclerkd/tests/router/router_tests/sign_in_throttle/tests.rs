@@ -152,6 +152,7 @@ async fn password_guesses_from_many_addresses_lock_the_account() {
 /// tell which names exist.
 #[tokio::test]
 async fn an_unknown_login_name_locks_like_a_real_one() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, _library) = phase2_harness("op-throttle-unknown").await;
     for i in 1..=CAP {
         let status = guess(&app, &format!("203.0.113.{i}"), "nobody-here").await;
@@ -574,6 +575,7 @@ async fn door_sign_in(app: &axum::Router, peer: &str, username: &str, password: 
 /// accounts, nor what that system answered.
 #[tokio::test]
 async fn integration_sign_ins_count_for_the_client_and_the_account() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (state, app, _library) = phase2_harness("op-throttle-door").await;
     let door = std::sync::Arc::new(Door {
         asked: std::sync::atomic::AtomicUsize::new(0),
@@ -759,6 +761,7 @@ async fn a_refused_passkey_start_does_not_say_why() {
 /// before.
 #[tokio::test]
 async fn strangers_do_not_lock_out_a_client_the_account_knows() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
     let (_state, app, library) = phase2_harness("op-throttle-known").await;
     let home = "198.51.100.7";
     let password = phase2_owner_password();
@@ -816,4 +819,89 @@ async fn an_authenticator_code_sent_twice_at_once_works_once() {
     let mut statuses = [one.status, other.status];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
+}
+
+/// Makes `app` count from nothing it holds itself, as another host of the
+/// same library does, or this one after a restart. Only the library is left.
+async fn as_another_host(state: &crate::api::AppState) {
+    let fresh = crate::auth::OperatorAuthState::new("op-other-host".into(), 12, true, 5, 30);
+    *state.auth.write().await = std::sync::Arc::new(fresh);
+}
+
+/// Guesses on two hosts of one library share the account's cap, and a
+/// lockout holds on both.
+#[tokio::test]
+async fn hosts_of_one_library_share_an_accounts_count() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (state, app, _library) = phase2_harness("op-throttle-hosts").await;
+    for login in ["owner", "nobody-has-this"] {
+        for i in 1..=CAP {
+            let status = guess(&app, &format!("203.0.113.{i}"), login).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{login} guess {i}");
+            as_another_host(&state).await;
+        }
+        let locked = sign_in(&app, "203.0.113.99", login, &phase2_owner_password()).await;
+        assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS, "{login}");
+    }
+}
+
+/// A client that signed in on one host is known on the others.
+#[tokio::test]
+async fn hosts_of_one_library_know_the_same_clients() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (state, app, _library) = phase2_harness("op-throttle-hosts-known").await;
+    let home = "198.51.100.7";
+    let password = phase2_owner_password();
+    let first = sign_in(&app, home, "owner", &password).await;
+    assert_eq!(first.status, StatusCode::OK);
+    as_another_host(&state).await;
+    for i in 1..=CAP {
+        guess(&app, &format!("203.0.113.{i}"), "owner").await;
+    }
+    let elsewhere = sign_in(&app, "203.0.113.99", "owner", &password).await;
+    assert_eq!(elsewhere.status, StatusCode::TOO_MANY_REQUESTS);
+    let again = sign_in(&app, home, "owner", &password).await;
+    assert_eq!(again.status, StatusCode::OK);
+}
+
+/// A code used on one host is used up on the others too.
+#[tokio::test]
+async fn an_authenticator_code_works_on_one_host_only() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let (state, app, library) = phase2_harness("op-throttle-hosts-replay").await;
+    let owner = owner_id(&library).await;
+    let secret = enroll_totp(&library, owner).await;
+    let code = crate::totp::current_test_code(&secret);
+    let first = both_steps(&app, "198.51.100.7", &code).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json);
+    as_another_host(&state).await;
+    let replayed = both_steps(&app, "203.0.113.1", &code).await;
+    assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(replayed.json["error"], "invalid_code");
+}
+
+/// Without its count a password is not checked, and the fault does not count
+/// against the client.
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_counted_is_refused() {
+    use sea_orm::ConnectionTrait as _;
+
+    let (state, app, library) = phase2_harness("op-throttle-fault").await;
+    let door = std::sync::Arc::new(Door {
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    state.integrations.write().await.register(door.clone());
+    library
+        .db()
+        .execute_unprepared("DROP TABLE sign_in_counts")
+        .await
+        .expect("dropped");
+    let peer = "198.51.100.7";
+    for _ in 0..=CAP {
+        let refused = sign_in(&app, peer, "owner", &phase2_owner_password()).await;
+        assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+        let refused = door_sign_in(&app, peer, "dana", &wrong_password()).await;
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(door.asked.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

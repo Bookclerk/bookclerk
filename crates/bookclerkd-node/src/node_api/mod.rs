@@ -86,6 +86,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use bookclerkd_core::node_gate::check_transport;
 
+use crate::account_throttle::release_code_step;
 use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::config_authority::events_error;
@@ -340,8 +341,7 @@ pub async fn post_node_invite(
         Err(err) => {
             // Nobody was given a link: the same code may try again.
             if let Some((user_id, time_step)) = used_code {
-                let auth = state.auth_snapshot().await;
-                auth.release_code_step(user_id, time_step).await;
+                release_code_step(&library, user_id, time_step).await;
             }
             return Err(events_error(err));
         }
