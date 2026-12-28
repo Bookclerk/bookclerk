@@ -680,14 +680,15 @@ token, the MCP tool `search_books`, and our own Workers through
   dozens are titled "Grief", and they would fill the list. `suggest` and
   `search_names` find books by name.
 
-Copies of one book (same title and first author) are answered once.
+Copies of one book (same title and first author) are answered once. A row may
+cut a long title, so it also holds a hash of the whole one to compare.
 
 **The files** are a set of their own under `search/<generation>/`, with
 `search/manifest.json` naming the live one:
 
 | File | Holds |
 | --- | --- |
-| `works.bin` | A fixed-size row a work: id, int8 vector, title, authors. Rows are grouped into clusters of about 512 works near in meaning |
+| `works.bin` | A fixed-size row a work: id, int8 vector, title, authors, and a hash of the whole title and first author. Rows are grouped into clusters of about 512 works near in meaning |
 | `centers.bin` | Where each cluster starts, its center, and the sample. About 2 MB, kept in memory |
 | `terms.bin` | A hash table of 4 KB pages from a word's stem to its posting list |
 | `postings.bin` | For each stem, the works that hold it and how much each counts, one byte a weight |

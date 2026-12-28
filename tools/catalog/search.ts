@@ -7,7 +7,6 @@
 // passed in, so this module is sans-IO. The words searched for are used for
 // the one call and never logged.
 
-import { normalizeName } from "./names.ts";
 import {
   addPostings,
   closenessTo,
@@ -340,23 +339,14 @@ export async function searchBooks(
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const books = new Map<string, FoundBook>();
+  const books = new Map<number, FoundBook>();
   for (const { rows, at, score } of candidates) {
     if (books.size === wanted) break;
     const work = rows.work(at);
     if (work === undefined || work.title === "") continue;
-    const reads = JSON.stringify([work.title, work.authors[0] ?? ""].map(foldedName));
-    if (!books.has(reads)) books.set(reads, { ...work, score: Math.round(score * 1000) / 1000 });
+    const { copyKey, ...book } = work;
+    if (!books.has(copyKey))
+      books.set(copyKey, { ...book, score: Math.round(score * 1000) / 1000 });
   }
   return { books: [...books.values()], meaning: meaning !== undefined };
-}
-
-/**
- * A name as copies of one book share it.
- *
- * @param name - The name.
- * @returns Its folded spelling, or the name itself when it folds to nothing.
- */
-function foldedName(name: string): string {
-  return normalizeName(name) ?? name;
 }

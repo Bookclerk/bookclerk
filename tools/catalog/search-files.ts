@@ -4,8 +4,8 @@
 // have a description. A search set has a manifest of its own
 // (SEARCH_MANIFEST_KEY) and four binary files, numbers little-endian:
 //
-// - `works.bin`: one fixed-size row per work (rowBytes): id, vector, title
-//   and authors. Works near in meaning are neighbors: the rows are grouped
+// - `works.bin`: one fixed-size row per work (rowBytes): id, vector, title,
+//   authors and what copies of one book share. Works near in meaning are neighbors: the rows are grouped
 //   in clusters, so one read brings a cluster.
 // - `centers.bin`: where each cluster starts, each cluster's center, and a
 //   fixed random sample of the vectors, which says how close an unrelated
@@ -19,7 +19,8 @@
 // Sans-IO.
 
 import { formatId } from "./ids.ts";
-import type { TermHash } from "./search-terms.ts";
+import { MAX_NAME, normalizeName } from "./names.ts";
+import { termHash, type TermHash } from "./search-terms.ts";
 import { GENERATION_PATTERN, MAX_DIMS, MIN_DIMS, MODEL_PATTERN } from "./vector-files.ts";
 
 /** Bucket key of the search manifest. */
@@ -74,17 +75,20 @@ export function searchFilePath(generation: string, file: SearchFile): string {
   return `search/${generation}/${file}.bin`;
 }
 
-/** Bytes of a row before its vector: id, norm, two text lengths, padding. */
-const ROW_HEAD = 24;
+/** Bytes of a row before its vector: id, norm, two text lengths, two of padding, copy key. */
+const ROW_HEAD = 28;
 
 /** Bytes of a row for its title and authors. */
-export const ROW_TEXT = 232;
+export const ROW_TEXT = 228;
 
 /** Most bytes of a title in a row; the authors get at least the rest. */
 const ROW_TITLE = 160;
 
 /** Bytes of a work id. */
 const ID_BYTES = 16;
+
+/** Where a row's copy key is. */
+const COPY_KEY = ID_BYTES + 8;
 
 /**
  * Size of one row of `works.bin`.
@@ -210,6 +214,23 @@ function cut(text: string, most: number): Uint8Array {
   return bytes.subarray(0, new TextEncoder().encodeInto(text, bytes).written);
 }
 
+/**
+ * What copies of one book share: a hash of its whole title and its first
+ * author, both folded. A row's own title and authors may be cut, so they
+ * cannot tell two long titles apart.
+ *
+ * @param title - The whole title.
+ * @param author - The first author's name, or "".
+ * @returns The key, 32 bits.
+ */
+function copyKey(title: string, author: string): number {
+  // normalizeName cuts past MAX_NAME, so a longer name is compared as it is.
+  const folded = [title, author].map((name) =>
+    name.length > MAX_NAME ? name : (normalizeName(name) ?? name),
+  );
+  return termHash(JSON.stringify(folded))[0];
+}
+
 /** Parts the authors of a row. */
 const AUTHOR_MARK = "\n";
 
@@ -237,6 +258,7 @@ export function writeSearchRow(row: SearchRow, into: Uint8Array): void {
   const authors = cut(names, room);
   into[ID_BYTES + 4] = title.length;
   into[ID_BYTES + 5] = authors.length;
+  view.setUint32(COPY_KEY, copyKey(row.title, row.authors[0] ?? ""), true);
   into.set(new Uint8Array(row.vector.buffer, row.vector.byteOffset, dims), ROW_HEAD);
   into.set(title, ROW_HEAD + dims);
   into.set(authors, ROW_HEAD + dims + title.length);
@@ -292,13 +314,13 @@ export class SearchRows {
   }
 
   /**
-   * A work's id, title and authors.
+   * A work's id, title, authors and copy key.
    *
    * @param row - Its place among these rows, from 0.
    * @returns The work, or undefined when there is no such row or its text
    *   lengths are more than a row holds.
    */
-  work(row: number): { id: string; title: string; authors: string[] } | undefined {
+  work(row: number): { id: string; title: string; authors: string[]; copyKey: number } | undefined {
     if (row < 0 || row >= this.count) return undefined;
     const bytes = this.bytes.subarray(row * this.size, (row + 1) * this.size);
     const titleBytes = bytes[ID_BYTES + 4] ?? 0;
@@ -312,6 +334,7 @@ export class SearchRows {
       id: formatId({ kind: "work", bytes: bytes.slice(0, ID_BYTES) }),
       title: decode(text, titleBytes),
       authors: authors === "" ? [] : authors.split(AUTHOR_MARK),
+      copyKey: new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getUint32(COPY_KEY, true),
     };
   }
 }

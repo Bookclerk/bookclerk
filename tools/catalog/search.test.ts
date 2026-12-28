@@ -148,6 +148,26 @@ describe("searchBooks", () => {
     assert.deepEqual((await find("zebra report", undefined, live())).books, []);
   });
 
+  it("tells apart works whose titles or first authors only differ where a row cuts them", async () => {
+    const long = "The Grief Chronicles ".repeat(10);
+    const huge = "Grief ".repeat(100);
+    const by = "Committee ".repeat(10);
+    const { files, manifest } = searchSet([
+      { n: 1, title: `${long}Volume 1`, authors: ["Ann Ito"], near: { 0: 1 } },
+      { n: 2, title: `${long}Volume 2`, authors: ["Ann Ito"], near: { 0: 1 } },
+      { n: 3, title: `${long.toUpperCase()}Volume 2!`, authors: ["Ann Ito"], near: { 0: 1 } },
+      { n: 4, title: `${huge}1`, near: { 0: 1 } },
+      { n: 5, title: `${huge}2`, near: { 0: 1 } },
+      { n: 6, title: "Report", authors: [`${by}One`], near: { 0: 1 } },
+      { n: 7, title: "Report", authors: [`${by}Two`], near: { 0: 1 } },
+      ...Array.from({ length: 60 }, (_, i) => ({ n: 10 + i, title: `V ${i}`, near: { 5: 1 } })),
+    ]);
+    const set = { manifest, readRange: memoryRanges(files), centers: new CenterCache() };
+    const got = await find("sorrow", { 0: 1 }, set);
+    const ids = got.books.map((b) => b.id);
+    assert.deepEqual(new Set(ids), new Set([1, 2, 4, 5, 6, 7].map(idOf)));
+  });
+
   it("answers no more than asked, and holds a limit to its bounds", async () => {
     const set = live();
     for (const [limit, most] of [
@@ -227,11 +247,9 @@ describe("search files", () => {
       bytes,
     );
     const rows = new SearchRows(3, bytes, DIMS);
-    assert.deepEqual(rows.work(0), {
-      id: idOf(7),
-      title: "é".repeat(80),
-      authors: ["Line Break"],
-    });
+    const { copyKey, ...work } = rows.work(0) ?? {};
+    assert.equal(typeof copyKey, "number");
+    assert.deepEqual(work, { id: idOf(7), title: "é".repeat(80), authors: ["Line Break"] });
     assert.equal(rows.work(1), undefined);
     assert.equal(rows.work(-1), undefined);
     const query = Float32Array.from(vector, (v) => v * vectorUnit(vector));
