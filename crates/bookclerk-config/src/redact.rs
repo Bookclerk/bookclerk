@@ -151,13 +151,21 @@ pub fn hold_secret(value: impl AsRef<str>) -> HeldSecret {
     HeldSecret { variants }
 }
 
-/// Inserts `raw` plus percent-encoded and `+`-for-space forms into the set.
+/// Inserts `raw` plus percent-encoded, form-encoded and `+`-for-space forms
+/// into the set.
 fn insert_secret_variants(guard: &mut BTreeSet<String>, raw: &str) {
     guard.insert(raw.to_string());
     // Percent-encode (keep unreserved chars) — catches query-string embedding.
     let pct = percent_encode_minimal(raw);
-    if pct.len() >= MIN_SECRET_LEN && pct != raw {
-        guard.insert(pct);
+    // What a browser sends for an HTML form differs in three characters.
+    let form = pct
+        .replace("%20", "+")
+        .replace("%2A", "*")
+        .replace('~', "%7E");
+    for encoded in [pct, form] {
+        if encoded.len() >= MIN_SECRET_LEN && encoded != raw {
+            guard.insert(encoded);
+        }
     }
     // Form-encoding often uses + for spaces.
     if raw.contains(' ') {
@@ -785,6 +793,17 @@ mod tests {
         let out = redact_str(&format!("q={encoded}"));
         assert!(!out.to_ascii_lowercase().contains("p%40ss"));
         assert!(out.contains(REDACTED));
+        clear_registered_secrets();
+    }
+
+    #[test]
+    fn a_form_encoded_secret_is_also_redacted() {
+        let _lock = secrets_registry_test_lock();
+        clear_registered_secrets();
+        register_secret("p@ss w*rd~leak");
+        let encoded = "p%40ss+w*rd%7Eleak";
+        let out = redact_str(&format!("refused {encoded}"));
+        assert!(!out.contains(encoded), "{out}");
         clear_registered_secrets();
     }
 

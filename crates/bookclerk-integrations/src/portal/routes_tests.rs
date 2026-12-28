@@ -1585,6 +1585,16 @@ async fn browser_sign_in_pages_are_served_by_token() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let sent = seen.lock().unwrap().pop().unwrap();
     assert_eq!(sent.body, b"region=uk&email=a%40example.com&password=p%26w");
+    // A password is scrubbed from logs, as typed and as sent on.
+    assert!(!bookclerk_config::contains_registered_secret(
+        "form pa&ss 71"
+    ));
+    send("username.email=me&password.password=form+pa%26ss+71").await;
+    seen.lock().unwrap().pop().unwrap();
+    for quoted in ["form pa&ss 71", "form+pa%26ss+71"] {
+        let line = bookclerk_config::redact_str(&format!("refused {quoted}"));
+        assert!(!line.contains(quoted), "{line}");
+    }
     send("region=uk&username.email=me&password.password=ours&other=1").await;
     let sent = seen.lock().unwrap().pop().unwrap();
     assert_eq!(sent.body, b"region=uk&other=1");
