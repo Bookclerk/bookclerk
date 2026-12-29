@@ -2060,6 +2060,7 @@ impl JobKind {
             | Self::FileFingerprint
             | Self::Transcribe
             | Self::EditionLookup
+            | Self::EditionMatch
             | Self::PassageLookup
             | Self::PersonLookup => true,
             Self::Scan
