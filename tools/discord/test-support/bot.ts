@@ -383,7 +383,7 @@ export async function pair(
   channel: string,
 ): Promise<boolean> {
   const request = await routing.requestPair(guild, library, channel);
-  return (await routing.pair(guild, library, request)) === "done";
+  return request !== undefined && (await routing.pair(guild, library, request)) === "done";
 }
 
 /**

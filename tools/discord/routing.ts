@@ -445,23 +445,31 @@ export class Routing {
 
   /**
    * Notes that a library is asked to be paired with a server, for
-   * {@link RESERVE_MS}. It replaces the server's request before.
+   * {@link RESERVE_MS}. It replaces the server's request before. Requests
+   * that wait count toward {@link MAX_SERVERS}, so that several at once can't
+   * pass it.
    *
    * @param guild - Server id.
    * @param library - Library id.
    * @param channel - Channel id posts will go to.
-   * @returns The request's id.
+   * @returns The request's id, or undefined when the library has no room for
+   *   the server.
    */
-  async requestPair(guild: string, library: string, channel: string): Promise<string> {
+  async requestPair(guild: string, library: string, channel: string): Promise<string | undefined> {
     const id = crypto.randomUUID();
-    await this.#db
+    const now = this.#now();
+    const { meta } = await this.#db
       .prepare(
         `INSERT OR REPLACE INTO pair_requests (guild_id, library_id, id, channel_id, waits_until)
-         SELECT ?1, id, ?3, ?4, ?5 FROM libraries WHERE id = ?2`,
+         SELECT ?1, id, ?3, ?4, ?5 FROM libraries WHERE id = ?2 AND ?7 >
+           (SELECT COUNT(*) FROM
+             (SELECT guild_id FROM pairings WHERE library_id = ?2 AND guild_id <> ?1
+              UNION SELECT guild_id FROM pair_requests
+              WHERE library_id = ?2 AND guild_id <> ?1 AND waits_until > ?6))`,
       )
-      .bind(guild, library, id, channel, this.#now() + RESERVE_MS)
+      .bind(guild, library, id, channel, now + RESERVE_MS, now, MAX_SERVERS)
       .run();
-    return id;
+    return meta.changes === 0 ? undefined : id;
   }
 
   /**

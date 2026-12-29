@@ -158,20 +158,38 @@ export class Store {
     }
     /**
      * Remembers what the library agreed to, until the bot would have said
-     * that it came too late.
+     * that it came too late. Someone who was there already is remembered only
+     * while an earlier question for them may still turn out too late.
      *
      * @param nonce - The question.
      * @param agreed - What was agreed to.
+     * @param added - Whether they were not there before.
      * @param now - Unix milliseconds.
      */
-    async agree(nonce, agreed, now) {
+    async agree(nonce, agreed, added, now) {
+        // What was agreed to before has ended since, so it keeps nothing.
+        if (added)
+            await this.#sql("DELETE FROM discord_agreed WHERE kind = ? AND who = ?", text(agreed.kind), text(agreed.who)).run();
+        else if (!(await this.#agreed(agreed)))
+            return;
         await this.#sql("INSERT OR IGNORE INTO discord_agreed (nonce, kind, who, at_ms) VALUES (?, ?, ?, ?)", text(nonce), text(agreed.kind), text(agreed.who), int(now)).run();
+    }
+    /**
+     * Whether a question for the same person or server is remembered.
+     *
+     * @param agreed - Who, and as what.
+     * @returns True when one is.
+     */
+    async #agreed(agreed) {
+        const rows = await this.#read(this.#sql("SELECT who FROM discord_agreed WHERE kind = ? AND who = ? LIMIT 1", text(agreed.kind), text(agreed.who)), "who");
+        return rows.length > 0;
     }
     /**
      * Takes back what was agreed to for a question.
      *
      * @param nonce - The question.
-     * @returns What was agreed to, or `undefined`.
+     * @returns What ends with it, or `undefined` when that was never noted or
+     *   another question for the same person or server still holds.
      */
     async takeAgreed(nonce) {
         const [row] = await this.#read(this.#sql("SELECT kind, who FROM discord_agreed WHERE nonce = ?", text(nonce)), "kind", "who");
@@ -179,7 +197,8 @@ export class Store {
         if (who === undefined)
             return undefined;
         await this.#sql("DELETE FROM discord_agreed WHERE nonce = ?", text(nonce)).run();
-        return { kind: kind === "link" ? "link" : "pair", who };
+        const agreed = { kind: kind === "link" ? "link" : "pair", who };
+        return (await this.#agreed(agreed)) ? undefined : agreed;
     }
     /**
      * Notes a new book for the next post.

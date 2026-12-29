@@ -133,16 +133,34 @@ fn plain_text(blurb: &str) -> String {
     text.trim().to_owned()
 }
 
-/// Longest cover address a plugin is given, in bytes.
-const MAX_COVER_URL_BYTES: usize = 2048;
+/// Longest address of a picture or page a plugin is given, in bytes.
+const MAX_PUBLIC_URL_BYTES: usize = 2048;
 
-/// A stored cover address a plugin may pass on: `https`, without sign-in
-/// data in it, and of a sensible length.
+/// Whether a plugin may pass on an address a store or a metadata source
+/// gave: `https`, without sign-in data in it, and of a sensible length.
+///
+/// # Arguments
+///
+/// * `url` - The address, untrusted.
+#[must_use]
+pub fn is_public_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    // Readers disagree about these, so the host could be another for each.
+    let clear = !url.contains(|c: char| c == '\\' || c.is_control());
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    url.len() <= MAX_PUBLIC_URL_BYTES
+        && clear
+        && !authority.is_empty()
+        // The parser drops a space at the end instead of refusing it.
+        && !authority.contains(|c: char| c == '@' || c.is_whitespace())
+        && url::Url::parse(url).is_ok()
+}
+
+/// A stored cover address a plugin may pass on ([`is_public_url`]).
 fn public_cover(url: String) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let fits = url.len() <= MAX_COVER_URL_BYTES;
-    (fits && !host.is_empty() && !host.contains('@')).then_some(url)
+    is_public_url(&url).then_some(url)
 }
 
 /// An edition as plugins see it.
@@ -787,7 +805,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_https_cover_is_passed_on() {
-        let long = format!("https://covers.example/{}", "a".repeat(MAX_COVER_URL_BYTES));
+        let long = format!("https://covers.example/{}", "a".repeat(MAX_PUBLIC_URL_BYTES));
         for (url, passed) in [
             ("https://covers.example/1.jpg?size=500", true),
             ("https://covers.example/@home/1.jpg", true),

@@ -226,11 +226,12 @@ each("links a person by the code they confirmed", async (w) => {
   await ask(w, { ...link, name: "\u200b" }, "q3");
   assert.equal((w.calls.at(-1)?.[1] as { label: string }).label, "Discord");
 
-  // Too late: the bot did not link them, so the library must not either. A
-  // link from before stays, since the bot has it too.
+  // Too late: the bot did not link them, so the library must not either. The
+  // link stays while one of the questions was in time, whichever it was.
+  await bot(w, { type: "late", nonce: "q1" });
   await bot(w, { type: "late", nonce: "q3" });
   assert.ok(w.links.has(ID.user));
-  await bot(w, { type: "late", nonce: "q1" });
+  await bot(w, { type: "late", nonce: "q2" });
   assert.ok(!w.links.has(ID.user));
   await bot(w, { type: "late", nonce: "q1" });
   assert.equal(w.calls.filter(([name]) => name === "unlink").length, 1);
@@ -301,6 +302,12 @@ each("connects and disconnects a server", async (w) => {
   await ask(w, pair, "q4");
   await bot(w, { type: "late", nonce: "q4" });
   assert.deepEqual(await w.store.servers(), [ID.guild]);
+
+  // What was agreed to before the server left does not keep it now.
+  await bot(w, { type: "unpaired", guild: ID.guild });
+  await ask(w, pair, "q5");
+  await bot(w, { type: "late", nonce: "q5" });
+  assert.deepEqual(await w.store.servers(), []);
 });
 
 each("searches as the patron, and shows the first matches", async (w) => {

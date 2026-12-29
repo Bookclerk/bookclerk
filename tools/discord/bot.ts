@@ -224,6 +224,8 @@ async function confirm(
     origin.server !== undefined && question.kind === "pair"
       ? await routing.requestPair(question.guild, library, origin.server.channel)
       : await routing.requestLink(origin.user.id, library);
+  // Other servers took the last places since they were counted.
+  if (request === undefined) return replace(TEXT.tooManyServers);
   context.later(ask(context, origin, library, question, request));
   // Without the buttons: "Cancel" could not call the question back.
   return replace(TEXT.asking);

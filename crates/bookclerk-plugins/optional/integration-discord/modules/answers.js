@@ -145,26 +145,24 @@ export function labelOf(name) {
 }
 /**
  * Whether agreeing to a question would add something. A person or a server
- * that is there already stays when the bot does not get the answer, since
- * the bot has them too.
+ * that is there already stays when the bot does not get the answer, unless
+ * it never got the one that added them either.
  *
  * @param desk - The bindings.
  * @param patrons - Who is linked.
  * @param question - The question.
  * @param user - Discord id of the person.
- * @returns What would be new, or `undefined`.
+ * @returns Whether it would.
  */
 async function added(desk, patrons, question, user) {
-    if (question.kind === "pair") {
-        const known = (await desk.store.servers()).includes(question.guild);
-        return known ? undefined : { kind: "pair", who: question.guild };
-    }
+    if (question.kind === "pair")
+        return !(await desk.store.servers()).includes(question.guild);
     try {
-        return (await patrons.linked(user)) === undefined ? { kind: "link", who: user } : undefined;
+        return (await patrons.linked(user)) === undefined;
     }
     catch {
         // Linked to someone the host refuses now, such as a disabled patron.
-        return undefined;
+        return false;
     }
 }
 /**
@@ -183,9 +181,8 @@ async function redeem(desk, nonce, user, question) {
     if (patrons === undefined)
         return refused("failed");
     const { code: codeHash } = question;
-    const agreed = await added(desk, patrons, question, user);
-    if (agreed !== undefined)
-        await store.agree(nonce, agreed, desk.now);
+    const agreed = question.kind === "pair" ? { kind: "pair", who: question.guild } : { kind: "link", who: user };
+    await store.agree(nonce, agreed, await added(desk, patrons, question, user), desk.now);
     try {
         if (question.kind === "link") {
             await patrons.redeemCode({

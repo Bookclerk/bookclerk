@@ -9,6 +9,7 @@ import {
   CODE_TTL_MS,
   MAX_CODES,
   MAX_LINKS,
+  MAX_SERVERS,
   RESERVE_MS,
   UNUSED_MS,
   type Routing,
@@ -20,6 +21,20 @@ let now = 0;
 
 /** The store under test. */
 let routing: Routing;
+
+/**
+ * Asks for a pairing the library has room for.
+ *
+ * @param guild - Server id.
+ * @param library - Library id.
+ * @param channel - Channel id.
+ * @returns The request's id.
+ */
+async function asked(guild: string, library: string, channel: string): Promise<string> {
+  const request = await routing.requestPair(guild, library, channel);
+  assert.ok(request !== undefined);
+  return request;
+}
 
 beforeEach(async () => {
   now = 1_000_000_000_000;
@@ -176,12 +191,12 @@ describe("Routing", () => {
   });
 
   it("pairs only while the request waits", async () => {
-    const ended = await routing.requestPair(ID.guild, "a", "c1");
+    const ended = await asked(ID.guild, "a", "c1");
     assert.equal(await routing.endPairRequest(ID.guild), true);
     assert.equal(await routing.endPairRequest(ID.guild), false);
     assert.equal(await routing.pair(ID.guild, "a", ended), "ended");
-    const older = await routing.requestPair(ID.guild, "a", "c1");
-    const newer = await routing.requestPair(ID.guild, "b", "c1");
+    const older = await asked(ID.guild, "a", "c1");
+    const newer = await asked(ID.guild, "b", "c1");
     assert.equal(await routing.pair(ID.guild, "a", older), "ended");
     now += RESERVE_MS;
     await routing.purge();
@@ -190,7 +205,7 @@ describe("Routing", () => {
 
   it("ends a waiting move with the pairing when the library unpairs", async () => {
     await pair(routing, ID.guild, "a", "c1");
-    const move = await routing.requestPair(ID.guild, "a", "c2");
+    const move = await asked(ID.guild, "a", "c2");
     assert.equal(await routing.unpair(ID.guild, "b"), false);
     assert.equal(await routing.unpair(ID.guild, "a"), true);
     assert.equal(await routing.pair(ID.guild, "a", move), "ended");
@@ -198,13 +213,32 @@ describe("Routing", () => {
   });
 
   it("pairs the channel of the newest request, whichever answer comes first", async () => {
-    const older = await routing.requestPair(ID.guild, "a", "c1");
-    const newer = await routing.requestPair(ID.guild, "a", "c2");
+    const older = await asked(ID.guild, "a", "c1");
+    const newer = await asked(ID.guild, "a", "c2");
     assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
     assert.equal(await routing.pairing(ID.guild), undefined);
     assert.equal(await routing.pair(ID.guild, "a", newer), "done");
     assert.equal(await routing.pair(ID.guild, "a", older), "replaced");
     assert.equal((await routing.pairing(ID.guild))?.channel, "c2");
+  });
+
+  it("counts servers that wait for their library toward its limit", async () => {
+    for (let n = 1; n < MAX_SERVERS; n++) await pair(routing, `g${String(n)}`, "a", "c");
+    const first = await asked(ID.guild, "a", "c1");
+    assert.equal(await routing.requestPair("late", "a", "c1"), undefined);
+    // Another try of the same server, a paired one that moves, and another
+    // library take no further place.
+    const again = await asked(ID.guild, "a", "c2");
+    await asked("g1", "a", "c2");
+    await asked("late", "b", "c1");
+    assert.equal(await routing.pair(ID.guild, "a", first), "replaced");
+    assert.equal(await routing.pair(ID.guild, "a", again), "done");
+    assert.equal(await routing.serversOf("a"), MAX_SERVERS);
+    // A request that ran out leaves its place.
+    await routing.unpair(ID.guild, "a");
+    await asked(ID.guild, "a", "c1");
+    now += RESERVE_MS;
+    await asked("late", "a", "c1");
   });
 
   it("finds libraries that stayed away", async () => {
