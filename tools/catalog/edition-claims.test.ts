@@ -790,6 +790,43 @@ describe("claim fold", () => {
     assert.equal((await rows("SELECT * FROM claim_queue")).length, 1);
   });
 
+  it("places its editions again when changes come over the base", async () => {
+    for (const key of ["a", "b"]) await state(key, [claimOf({}, [ASIN, PRINT_ISBN])]);
+    assert.equal((await fold()).published, 1);
+    assert.deepEqual(await lookUp(PRINT_ISBN), [formatId(PRINT)]);
+
+    // The base's edition was merged away; its index row stays in the base.
+    const generation = "ol-2027-01-01-changes";
+    const gone: NameEntry = {
+      key: recordKey(PRINT.bytes),
+      kind: RECORD_KINDS.removed,
+      name: "{}",
+      cid: PRINT.bytes,
+    };
+    const records = [...nameFiles(buildNameRun([gone]), 1, undefined, RECORD_LAYOUT)].map(
+      ({ first, bytes }, i) => {
+        const path = nameFilePath(generation, "records", 0, i);
+        objects.set(path, bytes);
+        return { path, first, size: bytes.length };
+      },
+    );
+    const changes = {
+      generation,
+      indexSizes: new Array<number>(INDEX_SHARDS).fill(0),
+      names: { names: [], sounds: [] },
+      records,
+    };
+    base = { ...base, changes };
+    objects.set(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify({ version: 1, ...base })));
+    const done = await fold();
+    assert.deepEqual([done.weighed, done.published], [1, 1]);
+    assert.ok(
+      (await lookUp(PRINT_ISBN)).includes(formatId(await own())),
+      "the ISBN leads to what the libraries state",
+    );
+    assert.deepEqual(await fold(), { weighed: 0, published: 0, files: 0 });
+  });
+
   it("unlinks a work once the edition no longer matches it", async () => {
     const linked = async (): Promise<unknown> => [
       (await recordOf(await own()))?.contributed?.work,

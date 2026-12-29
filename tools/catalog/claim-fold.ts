@@ -284,7 +284,7 @@ interface Edition {
   readonly ids: readonly Identifier[];
 }
 
-/** What the base says about one identifier. */
+/** What the base and its changes say about one identifier. */
 interface BaseEditions {
   /** Its index key. */
   readonly key: Uint8Array;
@@ -312,15 +312,22 @@ async function baseEditions(
   }
   const prefixes = [...new Set([...keys.values()].map(({ key }) => keyPrefix(key)))];
   const rows = await lookupPrefixes(prefixes, base, readBlock, footers);
-  return new Map(
-    [...keys].map(([name, { id, key }]) => {
-      const found = (rows.get(keyPrefix(key)) ?? [])
-        .filter((row) => row.scheme === rowCode(id) && compareBytes(row.key, key) === 0)
-        .map((row) => row.cid)
-        .sort(compareBytes);
-      return [name, { key, editions: found }];
-    }),
-  );
+  const found = new Map<string, BaseEditions>();
+  for (const [name, { id, key }] of keys) {
+    const editions: Uint8Array[] = [];
+    for (const row of rows.get(keyPrefix(key)) ?? []) {
+      if (row.scheme !== rowCode(id) || compareBytes(row.key, key) !== 0) continue;
+      // The base's index still leads to an edition the changes removed.
+      if (
+        base.changes !== undefined &&
+        (await readRecord(recordKey(row.cid), base, readBlock, footers))?.data === undefined
+      )
+        continue;
+      editions.push(row.cid);
+    }
+    found.set(name, { key, editions: editions.sort(compareBytes) });
+  }
+  return found;
 }
 
 /**
@@ -879,11 +886,11 @@ export async function foldClaims(deps: ClaimFoldDeps): Promise<ClaimFoldResult> 
     weighed += page.length;
   }
   // What time is left goes to the editions placed in an older base.
-  const { generation } = base;
+  const version = manifestVersion(base);
   for (; pages < MAX_CLAIM_PAGES; pages++) {
     const { results } = await db
       .prepare("SELECT subject FROM claimed_editions WHERE base < ? OR base > ? LIMIT ?")
-      .bind(generation, generation, CLAIM_PAGE)
+      .bind(version, version, CLAIM_PAGE)
       .all<Pick<Queued, "subject">>();
     if (results.length === 0) break;
     const page = await fitting(db, results);

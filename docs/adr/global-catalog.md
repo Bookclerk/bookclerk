@@ -906,6 +906,9 @@ A reader puts the two together (`changes.ts`, `storage.ts`):
   was deleted or moved is still listed under its old work, an identifier
   taken off an edition still leads to it, and an old name still finds it.
   The record itself is always right.
+- An identifier of a deleted or merged record still leads to it too, and
+  that record is not there. A reader follows every row of the identifier (the
+  plugin the first three) and takes the first with a record.
 - `maybeSame` links are found only among the changed works.
 
 Answers name both generations, as `ol-2026-11-30+ol-2026-12-31-changes`.

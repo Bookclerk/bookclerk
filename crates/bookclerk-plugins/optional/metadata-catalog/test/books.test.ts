@@ -246,6 +246,36 @@ test("every book of a run sends the same requests", async () => {
     for (const sent of request.prefixes) assert.match(sent, /^[0-9a-f]{5}$/);
 });
 
+test("an identifier of a merged record leads to the one that is left", async () => {
+  const isbn: Identifier = { scheme: "isbn", value: ISBN };
+  const key = await indexKey({ scheme: "isbn", value: ISBN });
+  const answer = fixture("lookup");
+  const [prefix, all] =
+    Object.entries(answer.rows as Record<string, [string, number, string][]>)[0] ?? [];
+  assert.ok(prefix !== undefined && all !== undefined);
+  const at = all.findIndex(([k]) => k === key);
+  const own = all[at];
+  assert.ok(own !== undefined);
+  // The record that is gone comes first: its id is the lower one.
+  const gone = "0".repeat(32);
+  const rows = [...all.slice(0, at), [key, own[1], gone], ...all.slice(at)];
+  const answering = (rowsGiven: unknown): ReturnType<typeof service> =>
+    service((request) =>
+      request.path === PATHS.lookup
+        ? Response.json({ ...answer, rows: { [prefix]: rowsGiven } })
+        : undefined,
+    );
+  const { client, seen } = answering(rows);
+  const [record] = await lookup(client, lookupParams([isbn]));
+  assert.equal(record?.title, "Project Hail Mary");
+  assert.ok(seen[2]?.prefixes.includes(gone.slice(0, 5)));
+  const { groups } = await editions(client, editionsParams([isbn]));
+  assert.deepEqual(groups[0]?.workIdentifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+  // Nothing is left when every record is gone.
+  const none = answering(rows.filter((row) => row !== own));
+  assert.deepEqual(await lookup(none.client, lookupParams([isbn])), []);
+});
+
 test("lookup by an Open Library work id skips the index", async () => {
   const { client, seen } = service();
   const [record] = await lookup(

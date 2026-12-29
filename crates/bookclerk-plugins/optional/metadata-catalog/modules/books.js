@@ -134,7 +134,14 @@ function authorIds(edition, work) {
     return (ids ?? []).slice(0, MAX_AUTHORS);
 }
 /**
- * The edition or work an index key names, with its run of neighbours.
+ * Most rows of one identifier that are followed. A few editions share an
+ * identifier; one with more than this many is a mistake in the data.
+ */
+const MAX_KEY_ROWS = 3;
+/**
+ * The editions or works an index key names, with their run of neighbours.
+ * The run is one of keys, not of rows, so that a key's rows are always read
+ * together and a second row costs no request that would tell it apart.
  *
  * @param rows - Every row under the key's prefix.
  * @param key - The key.
@@ -149,13 +156,19 @@ function indexRun(rows, key, id) {
     const alike = rows.filter((r) => work
         ? r.scheme === SOURCE_SCHEMES.work || r.scheme === TITLE_SCHEME
         : r.scheme <= LAST_EDITION_SCHEME);
-    const at = alike.findIndex((r) => r.key === key && r.scheme === schemeCode(id));
-    const row = alike[at];
-    if (row === undefined)
+    if (!alike.some((r) => r.key === key && r.scheme === schemeCode(id)))
         return undefined;
     const letter = work ? "W" : "E";
-    const ids = coverOf(alike, at).map((r) => catalogId(letter, r.cid));
-    return { id: catalogId(letter, row.cid), ids: [...new Set(ids)] };
+    const byKey = new Map();
+    for (const row of alike) {
+        const ids = byKey.get(row.key) ?? [];
+        if (ids.length < MAX_KEY_ROWS)
+            ids.push(catalogId(letter, row.cid));
+        byKey.set(row.key, ids);
+    }
+    const keys = [...byKey.keys()];
+    const ids = coverOf(keys, keys.indexOf(key)).flatMap((k) => byKey.get(k) ?? []);
+    return { wanted: byKey.get(key) ?? [], ids: [...new Set(ids)] };
 }
 /**
  * The run of neighbours of a record among those under its own prefix.
@@ -197,10 +210,12 @@ export async function findBook(client, ask, people) {
             const found = indexRun(await client.rows(key), key, ask.id);
             if (found === undefined)
                 return undefined;
-            ({ id, ids } = found);
-            editions = await client.records(ids, "E", [id]);
-            if (!editions.has(id))
+            ids = found.ids;
+            const read = await client.records(ids, "E", found.wanted);
+            id = found.wanted.find((one) => read.has(one));
+            if (id === undefined)
                 return undefined;
+            editions = read;
         }
         else {
             id = ask.id;
@@ -223,10 +238,12 @@ export async function findBook(client, ask, people) {
         const found = indexRun(await client.rows(key), key, ask.id);
         if (found === undefined)
             return undefined;
-        works = await client.records(found.ids, "W", [found.id]);
-        if (!works.has(found.id))
+        const read = await client.records(found.ids, "W", found.wanted);
+        const id = found.wanted.find((one) => read.has(one));
+        if (id === undefined)
             return undefined;
-        wanted = found.ids.indexOf(found.id);
+        works = read;
+        wanted = found.ids.indexOf(id);
         run = found.ids.map((workId) => ({ workId }));
     }
     else {
@@ -528,11 +545,11 @@ export async function editions(client, params) {
     const workIds = [];
     for (const { identifier, ask, key } of asked) {
         if (ask.kind === "work") {
-            wantedWorks.set(identifier, ask.id);
+            wantedWorks.set(identifier, [ask.id]);
             workIds.push(ask.id);
         }
         else if (ask.kind === "edition") {
-            wantedEditions.set(identifier, ask.id);
+            wantedEditions.set(identifier, [ask.id]);
             editionIds.push(ask.id);
         }
         else if (key !== undefined) {
@@ -540,7 +557,7 @@ export async function editions(client, params) {
             if (run === undefined)
                 continue;
             const work = namesWork(ask);
-            (work ? wantedWorks : wantedEditions).set(identifier, run.id);
+            (work ? wantedWorks : wantedEditions).set(identifier, run.wanted);
             (work ? workIds : editionIds).push(...run.ids);
         }
     }
@@ -548,10 +565,10 @@ export async function editions(client, params) {
     // each time, and one such book must not fail the whole batch again and
     // again. It is left out instead.
     const records = await readAll(client, editionIds, "E", NOTHING);
-    for (const [identifier, id] of wantedEditions) {
-        const workId = records.get(id)?.work;
+    for (const [identifier, ids] of wantedEditions) {
+        const workId = ids.flatMap((id) => records.get(id) ?? [])[0]?.work;
         if (workId !== undefined)
-            wantedWorks.set(identifier, workId);
+            wantedWorks.set(identifier, [workId]);
     }
     // An edition asked by its catalog id has the neighbours its prefix answered.
     for (const { ask } of asked)
@@ -560,11 +577,11 @@ export async function editions(client, params) {
     workIds.push(...editionIds.flatMap((id) => records.get(id)?.work ?? []));
     const works = await readAll(client, workIds, "W", NOTHING);
     const groups = [];
-    for (const [identifier, id] of wantedWorks) {
-        const work = works.get(id);
+    for (const [identifier, ids] of wantedWorks) {
+        const [work] = ids.flatMap((one) => works.get(one) ?? []);
         if (work === undefined)
             continue;
-        const { name, audio } = work;
+        const { id, name, audio } = work;
         groups.push({
             identifier,
             workIdentifiers: [{ scheme: "catalogWork", value: id }],
