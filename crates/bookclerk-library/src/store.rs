@@ -8022,6 +8022,7 @@ test_visible_mod! {
     mod follows;
     mod cdm_consent;
     mod library_stats;
+    mod link_codes;
     mod listening;
     mod listening_history;
     mod listening_stats;

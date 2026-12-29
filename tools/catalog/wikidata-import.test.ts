@@ -9,7 +9,12 @@ import { describe, it } from "vitest";
 import { FACTS_MANIFEST_KEY, isFactObjectKey } from "./wikidata-facts.ts";
 import { TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 import { WikidataImport } from "./wikidata-import.ts";
-import worker, { WIKIDATA_DUMP_URL, wikidataGeneration, type Env } from "./worker.ts";
+import worker, {
+  ContainerProxy,
+  WIKIDATA_DUMP_URL,
+  wikidataGeneration,
+  type Env,
+} from "./worker.ts";
 
 /** What the fake object recorded. */
 interface Fake {
@@ -161,10 +166,46 @@ describe("Wikidata import object", () => {
   });
 });
 
+describe("Wikidata job's catalog reads", () => {
+  it("answers the Container's catalog host from the bucket, and only its files", async () => {
+    // The proxy the Container's requests go through, on props the object
+    // gives it; a handler that was never registered would answer 520.
+    const proxy = {
+      ctx: { props: { className: WikidataImport.name, containerId: "c", enableInternet: true } },
+      env: { B2_BUCKET: "" },
+    } as unknown as ContainerProxy;
+    const ask = (path: string): Promise<Response> =>
+      ContainerProxy.prototype.fetch.call(proxy, new Request(`http://catalog.internal/${path}`));
+    await assert.rejects(ask("manifest.json"), /B2_BUCKET/, "reads with the Worker's settings");
+    Object.assign(proxy, {
+      env: { B2_BUCKET: "bookclerk-catalog", B2_KEY_ID: "k", B2_APPLICATION_KEY: "s" },
+    });
+    assert.equal((await ask("vectors/manifest.json")).status, 404);
+  });
+});
+
 describe("Wikidata scheduled start", () => {
+  it("starts nothing until the schedule is turned on", async () => {
+    const env = {
+      WIKIDATA_IMPORT: {
+        getByName: () => {
+          throw new Error("started");
+        },
+      },
+    };
+    const run = { scheduledTime: 0 } as ScheduledController;
+    for (const setting of [undefined, ""])
+      await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env);
+    await assert.rejects(
+      worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "wiki" } as unknown as Env),
+      /names no import/,
+    );
+  });
+
   it("begins the run named after the scheduled day", async () => {
     const begun: [string, string][] = [];
     const env = {
+      SCHEDULED_IMPORTS: "wikidata",
       WIKIDATA_IMPORT: {
         getByName: (name: string) => {
           assert.equal(name, "wikidata");

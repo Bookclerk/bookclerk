@@ -640,6 +640,31 @@ def _queues(src: Table) -> Any:
     )
 
 
+def _link_codes(src: Table | None) -> Any:
+    """Return the canonical ``[link_codes]`` table.
+
+    Args:
+        src: Parsed table, or ``None`` when absent.
+
+    Returns:
+        The table, or ``_SKIP`` when it is absent.
+    """
+    if src is None:
+        return _SKIP
+
+    def kind(row: Table | None) -> Any:
+        """Project one kind of code; both fields are always written."""
+        return _SKIP if row is None else {"name": _str(row, "name"), "hint": _str(row, "hint")}
+
+    return _table(
+        [
+            ("queue", _str(src, "queue")),
+            ("patron", kind(_table_at(src, "patron"))),
+            ("library", kind(_table_at(src, "library"))),
+        ]
+    )
+
+
 def _media_tables(m: Table) -> list[tuple[str, Any]]:
     """Return the canonical media, acquire, metadata-file and notification tables.
 
@@ -996,6 +1021,7 @@ def canonical_manifest(m: Table) -> Table:
                 _non_empty_tables(m, "buckets", lambda b: {"binding": _str(b, "binding")}),
             ),
             ("queues", _queues(_table_at(m, "queues") or {})),
+            ("link_codes", _link_codes(_table_at(m, "link_codes"))),
             ("work_fs", _named_binding(_table_at(m, "work_fs"))),
             ("oauth", _named_binding(_table_at(m, "oauth"))),
             ("sockets", _named_binding(_table_at(m, "sockets"))),

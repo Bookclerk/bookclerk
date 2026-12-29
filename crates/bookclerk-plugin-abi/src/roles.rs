@@ -26,7 +26,7 @@ use crate::generated::{
     PatronLinkUrl, PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned,
     PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams,
     QualityOffersParams, QualityOffersResult, ReadFeedParams, ReadPersonalStateParams,
-    ReadPersonalStateResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams, RefreshCredentialsResult,
     RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, ShelfList,
     ShelfQuery, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame,
     SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage,
@@ -876,6 +876,10 @@ pub trait Patrons {
     /// Removes a link; removing one that does not exist succeeds. Needs
     /// `patrons:write`.
     async fn unlink(&self, external_id: String) -> Result<()>;
+    /// Uses up a link code someone made in the web app. A patron's code links
+    /// `external_id` to them and answers who they are; a library's code
+    /// answers `None`. Needs `patrons:write`.
+    async fn redeem_code(&self, params: RedeemCodeParams) -> Result<Option<String>>;
 }
 
 /// One granted `[[queues.producers]]` binding on [`Bindings::queues`].

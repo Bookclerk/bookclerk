@@ -614,7 +614,7 @@ These let a plugin change something:
 | `activity.ratings:write` | Rate books for any patron |
 | `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
 | `library.downloads:write` | Ask for downloads of books that accounts here hold |
-| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
+| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it or type a [link code](abi.md#link-codes-link_codes) they made |
 
 > [!WARNING]
 > "For any patron" means that the plugin decides who a change is for. Approve

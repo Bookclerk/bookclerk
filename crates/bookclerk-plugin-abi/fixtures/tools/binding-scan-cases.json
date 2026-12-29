@@ -19,6 +19,15 @@
       ]
     },
     {
+      "name": "using up a link code",
+      "tables": "",
+      "js": "await env.PATRONS.redeemCode({ kind: 'library', code });",
+      "py": "await env.PATRONS.redeem_code('library', code=code)",
+      "warnings": [
+        "warning: the plugin calls env.PATRONS, which needs `[bindings.patrons]` with `access = [\"write\"]` in plugin.toml; without it the call is refused."
+      ]
+    },
+    {
       "name": "access the row leaves out",
       "tables": "[bindings.activity.wishlist]\naccess = [\"write\"]\n",
       "js": "env.ACTIVITY.wishlist.add(x); env.ACTIVITY.wishlist.list();",

@@ -2034,6 +2034,36 @@ class PatronsBinding:
         """
         await _settle(self._stub, "unlink", external_id)
 
+    async def redeem_code(
+        self,
+        kind: abi.LinkCodeKind,
+        *,
+        code: str | None = None,
+        code_hash: str | None = None,
+        external_id: str | None = None,
+        label: str | None = None,
+    ) -> str | None:
+        """Use up a link code someone made in the web app (``patrons:write``).
+
+        A patron's code links the account it was typed from to them. A code
+        that does not work, or is mistyped, raises ``not_found``.
+
+        Args:
+            kind: Whom the code is for: ``"patron"`` or ``"library"``.
+            code: The code as it was typed.
+            code_hash: Its hash instead, as ``LinkCodeMade`` gave it.
+            external_id: For a patron's code, the outside account's id.
+            label: For a patron's code, the name the patron knows it by.
+
+        Returns:
+            Whom the account is now linked to; ``None`` for a library's code.
+        """
+        params = _sent(
+            kind=kind, code=code, codeHash=code_hash, externalId=external_id, label=label
+        )
+        reply = await _settle(self._stub, "redeemCode", params) or {}
+        return reply.get("patronId") or None
+
 
 class LibraryBooks:
     """``env.LIBRARY.books``: the books the library has."""

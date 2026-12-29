@@ -3,7 +3,7 @@
 // - `workers` runs the Worker's tests inside the Workers runtime through the
 //   Workers Vitest integration, with the Worker's compatibility date.
 // - `node` runs the tests that need the host: the inflate fuzz test checks
-//   every stream against node:zlib.
+//   every stream against node:zlib, and the Wikidata pack test runs scripts.
 
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
@@ -35,7 +35,7 @@ const CRONS = /^crons = (\[.*\])$/m.exec(
 if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
 
 /** Tests that run outside the Workers runtime. */
-const NODE_TESTS = ["inflate.fuzz.test.ts"];
+const NODE_TESTS = ["inflate.fuzz.test.ts", "wikidata-pack.test.ts"];
 
 export default defineConfig({
   test: {

@@ -221,6 +221,11 @@ const maxWishTextBytes :UInt32 = 1024;
 const maxPatronExternalIdBytes :UInt32 = 256;
 # Longest `PatronLinkParams.label`, in UTF-8 bytes.
 const maxPatronLinkLabelBytes :UInt32 = 128;
+# Characters of a link code (`[link_codes]`), in Crockford's base 32 and
+# without the hyphen the web app shows in the middle.
+const linkCodeChars :UInt32 = 8;
+# How long a link code works, in milliseconds (ten minutes).
+const linkCodeLifetimeMs :UInt32 = 600000;
 # Most `Library` calls one plugin session may make in a minute; later calls
 # answer `rate_limited`.
 const libraryCallsPerMinute :UInt32 = 120;
@@ -2538,6 +2543,14 @@ interface Patrons {
   unlink @3 (
       externalId :Text  # `PatronLinkParams.externalId` of the link.
   ) -> (result :EmptyReply);
+  # Use up a link code someone made in the web app and typed elsewhere. A
+  # patron's code links the outside account to that patron; a library's code
+  # says that an Administrator wants the plugin connected there. A code that
+  # was used, has expired or was made for another plugin is `not_found`.
+  # Needs `patrons:write`.
+  redeemCode @4 (
+      params :RedeemCodeParams  # The code, and who typed it.
+  ) -> (result :RedeemCodeReply);
 }
 
 # `LIBRARY` binding: looks up the books the library knows, how far their
@@ -6358,6 +6371,61 @@ struct PatronLinkedReply {
   union {
     # The link, or none.
     ok @0 :PatronLinked;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Whom a link code is for.
+enum LinkCodeKind {
+  # The patron who made it, to link an account elsewhere to them.
+  patron @0;
+  # The library, made by an Administrator, to connect something the plugin
+  # serves for everyone, such as a chat server.
+  library @1;
+}
+
+# JSON body of the message the host puts on the queue `[link_codes]` names
+# when someone makes a code. It never carries the code itself: a plugin whose
+# service must recognize the code compares hashes.
+struct LinkCodeMade {
+  # Whom the code is for.
+  kind @0 :LinkCodeKind;
+  # SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+  # base64url.
+  codeHash @1 :Text;
+  # When the code stops working.
+  expiresAtUnixMs @2 :UInt64;
+}
+
+# Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set.
+struct RedeemCodeParams {
+  # Whom the code must be for; one for the other is `not_found`.
+  kind @0 :LinkCodeKind;
+  # The code as the person typed it: spaces, hyphens and small letters do not
+  # matter, and `O`, `I` and `L` read as digits.
+  code @1 :Text $optional;
+  # The code's hash instead, as `LinkCodeMade.codeHash`.
+  codeHash @2 :Text $optional;
+  # For a patron's code, the own id of the account it was typed from
+  # (`PatronLinkParams.externalId`); absent for a library's.
+  externalId @3 :Text $optional;
+  # For a patron's code, how the patron knows that account
+  # (`PatronLinkParams.label`); absent for a library's.
+  label @4 :Text $optional;
+}
+
+# Success payload of `Patrons.redeemCode`.
+struct CodeRedeemed {
+  # The patron the account is now linked to; absent for a library's code.
+  patronId @0 :Text $optional;
+}
+
+# Result union of `Patrons.redeemCode`.
+struct RedeemCodeReply {
+  union {
+    # The code was used up.
+    ok @0 :CodeRedeemed;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

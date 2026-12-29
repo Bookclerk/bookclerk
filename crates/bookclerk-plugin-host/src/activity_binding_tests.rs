@@ -2,8 +2,8 @@
 
 use bookclerk_library::models::UserRole;
 use bookclerk_plugin_abi::{
-    ActivityChange, ActivityEntry, ActivityKind, ActivityOutcome, BookRef, PluginErrorCode,
-    RatingSet, WishAdd,
+    ActivityChange, ActivityEntry, ActivityKind, ActivityOutcome, BookRef, LinkCodeKind,
+    PluginErrorCode, RatingSet, WishAdd,
 };
 
 use super::*;
@@ -165,6 +165,50 @@ async fn a_link_address_keeps_its_token_in_the_fragment() {
     host.unlink("42".into()).await.expect("removed");
     host.unlink("42".into()).await.expect("nothing to remove");
     assert_eq!(host.linked("42".into()).await.expect("read"), None);
+}
+
+#[tokio::test]
+async fn a_link_code_works_once_and_only_for_its_plugin() {
+    let (store, patron, host) = bindings(&["patrons:write"]).await;
+    let plugin = bookclerk_library::LinkCodePlugin {
+        plugin_key: PLUGIN.into(),
+        queue: "link-codes".into(),
+        patron: None,
+        library: None,
+    };
+    let made = store
+        .new_link_code(&plugin, Some(patron))
+        .await
+        .expect("made")
+        .expect("the first");
+    let redeem = RedeemCodeParams {
+        code: Some(made.shown.to_string()),
+        external_id: Some("42".into()),
+        label: Some("@riley".into()),
+        ..RedeemCodeParams::default()
+    };
+    let not_found = |result: Result<Option<String>>| {
+        assert_eq!(result.unwrap_err().code, PluginErrorCode::NotFound);
+    };
+    let scopes = ["patrons:write".to_owned()];
+    let other = HostActivity::new(store.clone(), "local:other", &scopes);
+    not_found(other.redeem_code(redeem.clone()).await);
+    not_found(
+        host.redeem_code(RedeemCodeParams {
+            kind: LinkCodeKind::Library,
+            code: redeem.code.clone(),
+            ..RedeemCodeParams::default()
+        })
+        .await,
+    );
+    let linked = host.redeem_code(redeem.clone()).await.expect("approved");
+    assert_eq!(linked, Some(patron.to_string()));
+    assert_eq!(host.linked("42".into()).await.expect("read"), linked);
+    not_found(host.redeem_code(redeem.clone()).await);
+
+    let reader = HostActivity::new(store, PLUGIN, &["patrons:read".to_owned()]);
+    let err = reader.redeem_code(redeem).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Forbidden);
 }
 
 #[tokio::test]

@@ -271,6 +271,7 @@
     },
     "metrics": { "$ref": "#/$defs/Metrics" },
     "queues": { "$ref": "#/$defs/Queues" },
+    "link_codes": { "$ref": "#/$defs/LinkCodes" },
     "work_fs": { "$ref": "#/$defs/NamedBinding" },
     "oauth": { "$ref": "#/$defs/NamedBinding" },
     "capabilities": { "$ref": "#/$defs/Capabilities" },
@@ -866,6 +867,40 @@
         "retry_delay": { "type": "integer", "minimum": 0, "maximum": 43200, "default": 0 },
         "max_concurrency": { "type": "integer", "minimum": 1 },
         "message_retention_period": { "type": "integer", "minimum": 60, "maximum": 1209600 }
+      }
+    },
+    "LinkCodes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Codes a person makes in the web app and types where the plugin serves them. Needs `write` in `[bindings.patrons]`.",
+      "required": ["queue"],
+      "anyOf": [{ "required": ["patron"] }, { "required": ["library"] }],
+      "properties": {
+        "queue": {
+          "type": "string",
+          "description": "The plugin's queue the host announces each code on: one of its `[[queues.consumers]]`."
+        },
+        "patron": { "$ref": "#/$defs/LinkCodeKind", "description": "Codes that link a patron's account elsewhere to them." },
+        "library": { "$ref": "#/$defs/LinkCodeKind", "description": "Codes an Administrator makes, that connect something for everyone." }
+      }
+    },
+    "LinkCodeKind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "hint"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "What is linked, such as `Discord` (one line)."
+        },
+        "hint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Where to type the code (one line)."
+        }
       }
     },
     "SettingSpec": {
