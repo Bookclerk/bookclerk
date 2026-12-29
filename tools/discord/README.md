@@ -115,7 +115,8 @@ Without any of the settings below it posts a notice and deploys nothing.
 4. It waits until `/v1/interactions` refuses an unsigned request.
 5. It registers `COMMANDS` (`commands.ts`), replacing the ones Discord has.
    It also sets that adding the bot to a server asks for View Channels and
-   Send Messages.
+   Send Messages, and adding it to a person's own account for nothing more
+   than its commands.
 6. It gives Discord the address. Discord calls it with good and bad
    signatures before it accepts it, and from then on the bot answers people.
 
@@ -133,5 +134,11 @@ These have no setting in Discord's API:
 ### Turn it off
 
 Turning off **Public Bot** in the portal stops new servers from adding it.
-To stop the bot at once, clear the interactions endpoint URL there, or reset
-its token. The next deploy sets the URL again, so disable the workflow too.
+To stop the bot at once, do all three:
+
+1. Disable the `discord-deploy.yml` workflow, or the next deploy undoes the
+   steps below.
+2. Clear the interactions endpoint URL in the portal. The commands stop
+   working; the bot can still post new books in paired channels.
+3. Reset the bot's token in the portal. The posts stop; on its own this
+   leaves the commands working.

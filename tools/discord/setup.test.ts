@@ -104,6 +104,7 @@ describe("setup", () => {
             permissions: "3072",
           },
         },
+        "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },
       },
       interactions_endpoint_url: "https://discord.example.org/v1/interactions",
     });

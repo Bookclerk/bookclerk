@@ -177,6 +177,8 @@ export async function apply(
           permissions: PERMISSIONS,
         },
       },
+      // For one person's own account, where there is nothing to permit.
+      "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },
     },
     interactions_endpoint_url: `${origin}/v1/interactions`,
   });
@@ -208,7 +210,9 @@ export async function run(
   throw new Error("usage: setup.ts check | setup.ts apply https://<host>");
 }
 
-if (import.meta.main) {
+// import.meta.main needs Node 24.2; the tool supports Node 22.18. Inside the
+// Workers test runtime there is no file name, and nothing runs.
+if (import.meta.filename !== undefined && process.argv[1] === import.meta.filename) {
   try {
     console.log(await run(process.argv.slice(2), process.env, fetch));
   } catch (error) {
