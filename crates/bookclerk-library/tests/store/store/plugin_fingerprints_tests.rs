@@ -620,3 +620,32 @@ async fn a_copy_is_told_only_what_its_own_store_gave() {
         assert_eq!(of("shop"), [isbn], "under {profile:?}");
     }
 }
+
+#[tokio::test]
+async fn a_listing_only_outside_word_reported_gives_a_copy_nothing() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let edition = &editions[0];
+        store_listings::Entity::update_many()
+            .col_expr(
+                store_listings::Column::Vouched,
+                sea_orm::sea_query::Expr::value(0),
+            )
+            .filter(store_listings::Column::EditionId.eq(edition.as_str()))
+            .exec(store.db())
+            .await
+            .unwrap();
+        Recorded {
+            store: Some("audible"),
+            copy: Some(("m4b", "original")),
+            ..Recorded::whole("A/A.m4b", 7)
+        }
+        .of(&store, edition)
+        .await;
+        let copies = listed(&store, 10).await;
+        let [copy] = copies.as_slice() else {
+            panic!("one copy under {profile:?}: {copies:?}");
+        };
+        assert!(given(copy).is_empty(), "under {profile:?}: {copy:?}");
+    }
+}

@@ -30,7 +30,9 @@ up and paste it in.
    edition's own identifiers and the plugin id of the store it came from.
    It carries no account, patron, path, file name or size. It also says
    which of the identifiers the copy's own store gave (`storeIdentifiers`):
-   those that are that store's product id of the edition. The library
+   those that are that store's product id of the edition, by a listing the
+   library itself read from the store (not one only a branch or another
+   library reported). The library
    keeps one set of identifiers for an edition and not who gave each, so
    an ISBN beside a store's ASIN may be one a metadata lookup found by the
    title, and another store's number says nothing of this copy's audio.

@@ -171,7 +171,7 @@ impl LibraryStore {
     /// The identifiers that are a store's own product id of an edition, by
     /// the edition and the store's plain id (the alias its plugin's accounts
     /// carry, as [`Self::sole_store_of_edition`] names stores), over the
-    /// listings a store account holds.
+    /// listings a store account holds and the library vouches for.
     ///
     /// This is narrower than [`stated_identifiers`]: an identifier row does
     /// not say who gave it, and a metadata lookup writes the ISBN it found
@@ -196,6 +196,9 @@ impl LibraryStore {
             find_chunked_paged::<store_listings::Entity, _>(self, edition_ids, &[C::Id], |part| {
                 store_listings::Entity::find()
                     .filter(C::EditionId.is_in(part.iter().cloned()))
+                    // A listing only outside word reported is not the
+                    // library's own evidence of what the store sells.
+                    .filter(C::Vouched.ne(0))
                     .filter(C::Id.in_subquery(held_by_an_account()))
             })
             .await?;
