@@ -533,8 +533,7 @@ fn tombstone_of(state: &PersonState) -> PersonState {
 fn entity_kind(kind: FollowKind) -> EntityKind {
     match kind {
         FollowKind::Series => EntityKind::Series,
-        FollowKind::Author => EntityKind::Author,
-        FollowKind::Narrator => EntityKind::Narrator,
+        FollowKind::Person => EntityKind::Person,
     }
 }
 
@@ -542,8 +541,7 @@ fn entity_kind(kind: FollowKind) -> EntityKind {
 fn follow_kind(kind: EntityKind) -> FollowKind {
     match kind {
         EntityKind::Series => FollowKind::Series,
-        EntityKind::Author => FollowKind::Author,
-        EntityKind::Narrator => FollowKind::Narrator,
+        EntityKind::Person => FollowKind::Person,
     }
 }
 
@@ -943,7 +941,7 @@ impl LibraryStore {
                 "SELECT scheme, marketplace, value FROM series_identifiers WHERE series_id = ?",
                 "series",
             ),
-            FollowKind::Author | FollowKind::Narrator => (
+            FollowKind::Person => (
                 "SELECT scheme, marketplace, value FROM contributor_identifiers \
                  WHERE contributor_id = ?",
                 "contributor",
@@ -2096,7 +2094,7 @@ impl LibraryStore {
                  WHERE scheme = ? AND lower(marketplace) = ? AND value = ?",
                 "series_id",
             ),
-            EntityKind::Author | EntityKind::Narrator => (
+            EntityKind::Person => (
                 "contributor",
                 "SELECT contributor_id FROM contributor_identifiers \
                  WHERE scheme = ? AND lower(marketplace) = ? AND value = ?",

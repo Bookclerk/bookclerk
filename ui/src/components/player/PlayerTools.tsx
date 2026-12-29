@@ -445,7 +445,7 @@ export function MoreMenu({
         <button
           type="button"
           className={menuRow}
-          onClick={() => actions.openEntity("authors", author.id)}
+          onClick={() => actions.openEntity("people", author.id)}
         >
           <User aria-hidden="true" className="h-5 w-5" />
           <span className="min-w-0 truncate">Go to {author.name}</span>

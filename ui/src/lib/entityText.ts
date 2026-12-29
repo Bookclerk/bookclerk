@@ -1,18 +1,32 @@
 /**
- * The words series, author and narrator pages use for counts and prices.
+ * The words series and person pages use for counts and prices.
  *
  * @module
  */
-import type { EntityKind, MissingPrice, PurchaseHint, Recommendation } from "@/lib/api";
+import type { EntityKind, MissingPrice, PersonRole, PurchaseHint, Recommendation } from "@/lib/api";
 import { formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
 import { formatDuration } from "@/lib/libraryFilters";
 
-/** The singular noun for a page kind, for headings and messages. */
+/** The singular noun for a page kind, inside a sentence. */
 export const ENTITY_NOUN: Record<EntityKind, string> = {
-  series: "Series",
-  authors: "Author",
-  narrators: "Narrator",
+  series: "series",
+  people: "person",
 };
+
+/**
+ * What a person is called over their name.
+ *
+ * @param roles - Their part in each work of their page.
+ * @returns For example "Narrator", or "Author and narrator" for someone who
+ *   wrote at least as much as they read; empty when nothing is listed.
+ */
+export function personTitle(roles: readonly (readonly PersonRole[])[]): string {
+  const wrote = roles.filter((r) => r.includes("author")).length;
+  const read = roles.filter((r) => r.includes("narrator")).length;
+  if (wrote === 0) return read === 0 ? "" : "Narrator";
+  if (read === 0) return "Author";
+  return wrote >= read ? "Author and narrator" : "Narrator and author";
+}
 
 /**
  * Formats minor units of a currency for display.

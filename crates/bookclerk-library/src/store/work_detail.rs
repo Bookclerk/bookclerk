@@ -10,15 +10,16 @@
 use std::collections::HashMap;
 
 use bookclerk_resolve::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkFormat, WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme,
+    MediaKind, WorkFormat, WorkKind,
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
-    contributors, credits, edition_acquisitions, edition_identifiers, editions, expressions, holdings, store_listings,
-    user_title_state, works,
+    contributors, credits, edition_acquisitions, edition_identifiers, editions, expressions,
+    holdings, store_listings, user_title_state, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{AcquireStatus, UserTitleState};

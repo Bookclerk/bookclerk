@@ -107,7 +107,7 @@ for a rebuild right away and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the account menu.
 
-## Series, author and narrator pages
+## Series and person pages
 
 Every author, narrator and series name on a book's page opens its own page,
 for a book in your library and for one you found in a store search. If the
@@ -124,10 +124,19 @@ is counted apart).
 A book you don't have shows the lowest price found. The page asks all your
 stores as you scroll, so a price can drop a moment after the book appears.
 
-An author's page names the narrators who read them, then shows their series
-as tiles, with how many of each you have. Under those are their books: yours
-first, then the ones the stores sell, newest first. A narrator's page does
-the same with the authors they read.
+A person has one page, whether they write, read or host. It names the
+narrators who read what they wrote and the authors they read, then lists
+their works: **Books** they wrote, what they **read** for others, their
+**Comics** and their **Podcasts**. A page with only one of these leaves the
+headings out. A book someone wrote and reads themselves is under **Books**.
+
+Each group shows its series as tiles, with how many of each you have. Under
+those are the books: yours first, then the ones the stores sell, newest
+first.
+
+When their works come in more than one format, tabs over them show one format
+at a time, and small icons on each book show its formats, as in the
+[Library](web-app.md).
 
 A book two stores sell counts once, and a book that isn't out yet doesn't
 count until you have it. A box set isn't a book of its own: having one counts
@@ -152,8 +161,8 @@ as in **2 narrations · Dramatized · Also in German**.
 On a wide enough
 card you can play a book of yours, or hear a sample of a store's book and
 add it to your wishlist, without opening it. Books on your wishlist say so.
-The page lists the books Bookclerk knows of; the link under them searches the
-stores for more by that person.
+The page lists the books Bookclerk knows of; the links under them search the
+stores for more by that person, or read by them.
 
 Under **Genres** and **Themes** are the kinds of books these are. Select one
 to see only the books on the page that have it, and select it again, or
@@ -166,7 +175,7 @@ from your library and your stores, and names what they share. It compares
 the books, not a narrator's voice. It needs a model for searching by
 meaning, and is left out without one.
 
-Author and narrator pages show a picture and a biography when a source has
+A person's page shows a picture and a biography when a source has
 one, with a line that says where each came from. They come from the store
 that sells the books, or from the Audnexus and Wikipedia plugins when your
 library runs them. An administrator can select **Write one** (or **Write our own**) to write the
@@ -181,8 +190,9 @@ of.
 
 ### Following a series or person
 
-Select **Follow** on a series, author or narrator page to hear about new
-books. When Bookclerk first learns of a book you don't have after you
+Select **Follow** on a series or person page to hear about new
+books. Following a person covers everything they do: what they write, read and
+host, in every format. When Bookclerk first learns of a book you don't have after you
 follow, for example because a store lists it, Bookclerk tells you in the
 bell and wherever you get notifications, and the books show in the
 **From what you follow** row. The bell button beside **Following** says

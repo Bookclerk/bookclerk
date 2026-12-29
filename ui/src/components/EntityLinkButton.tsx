@@ -3,7 +3,7 @@ import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 
 /**
- * A link to a series, author or narrator page that opens it inside the app;
+ * A link to a series or person page that opens it inside the app;
  * a new tab or window still works.
  *
  * @param props - The page, `className`, `fromLibrary` to keep the Library as

@@ -17,6 +17,7 @@ import {
   SharedLabels,
   type ChangeFollow,
 } from "@/components/EntityHead";
+import { FormatTabs } from "@/components/FormatTabs";
 import { SeriesTiles } from "@/components/SeriesTiles";
 import { SimilarEntities } from "@/components/SimilarEntities";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
@@ -38,6 +39,7 @@ import {
   type SeriesTrack,
   type SharedLabel,
   type TitleRequest,
+  type WorkFormat,
   type WorkSummary,
 } from "@/lib/api";
 import { wishOn } from "@/lib/bookDetail";
@@ -51,13 +53,14 @@ import {
   type EntityAddress,
 } from "@/lib/entityAddress";
 import { ENTITY_NOUN } from "@/lib/entityText";
+import { formatTabs } from "@/lib/formats";
 import { useLoad, useNewestRead } from "@/lib/hooks";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useLiveRefresh } from "@/lib/live";
 import { rowOffersPlay } from "@/lib/playTarget";
-import { personSections } from "@/lib/personSections";
+import { GROUP_TITLE, personGroups, type PersonSection } from "@/lib/personSections";
 import { languageName, recordingLabel, workForms } from "@/lib/recording";
-import type { EntityRoute } from "@/lib/routes";
+import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import { useServerCan } from "@/lib/serverCan";
 import { useSimilarEntities } from "@/lib/similarEntities";
 import { personSearch, writeStoreSearchAddress } from "@/lib/storeSearchAddress";
@@ -67,8 +70,7 @@ import { playWork, usePlayerState } from "@/lib/webPlayer";
 import { workSeries, workStatus } from "@/lib/workStatus";
 
 /** A page as read, by kind. */
-type Loaded =
-  { kind: "series"; page: SeriesPage } | { kind: "authors" | "narrators"; page: PersonPage };
+type Loaded = { kind: "series"; page: SeriesPage } | { kind: "people"; page: PersonPage };
 
 /** What the page shows while it reads, or why it shows nothing. */
 type LoadState = "loading" | "ready" | "missing" | "failed";
@@ -217,18 +219,56 @@ function booksOf(
 /** The heading over a part of a person's page. */
 const partHeadingClass = "font-display text-2xl leading-tight font-semibold text-ink";
 
+/** The heading over a group of a person's page that has more than one. */
+const groupHeadingClass = "font-display text-3xl leading-tight font-semibold text-ink";
+
 /**
- * An author's or narrator's books: their series as tiles, the books in the
- * viewer's languages, then each other language on its own, closed until the
- * viewer opens it (unless there is nothing else to show).
+ * A person's works: what they wrote, what they only read, their comics and
+ * their podcasts, each under its name when there is more than one of these.
  *
- * @param props - The page, and the cards of the books to show, in order.
+ * @param props - The page, and the cards of the works to show, in order.
  */
 function PersonBooks({ page, books }: { page: PersonPage; books: readonly ListedBook[] }) {
-  const sections = personSections(
+  const groups = personGroups(
     page,
     books.flatMap(({ workId }) => workId ?? []),
   );
+  return groups.map(({ kind, sections }, i) => {
+    const here = new Set(sections.flatMap((s) => s.workIds));
+    // A card without a work is in no group, so it goes with the first.
+    const cards = books.filter(({ workId }) => (workId === null ? i === 0 : here.has(workId)));
+    if (groups.length === 1) return <GroupBooks key={kind} sections={sections} books={cards} />;
+    return (
+      <section key={kind} aria-labelledby={`person-${kind}`} className="flex flex-col gap-4 pb-6">
+        <h2 id={`person-${kind}`} className={groupHeadingClass}>
+          {GROUP_TITLE[kind]}{" "}
+          <span className="font-sans text-lg font-normal text-ink/70 tabular-nums">
+            {cards.length}
+          </span>
+        </h2>
+        <GroupBooks sections={sections} books={cards} named />
+      </section>
+    );
+  });
+}
+
+/**
+ * One group of a person's works: its series as tiles, the books in the
+ * viewer's languages, then each other language on its own, closed until the
+ * viewer opens it (unless there is nothing else to show).
+ *
+ * @param props - The group's parts, the cards of its works, in order, and
+ *   whether the group has a heading of its own.
+ */
+function GroupBooks({
+  sections,
+  books,
+  named = false,
+}: {
+  sections: readonly PersonSection[];
+  books: readonly ListedBook[];
+  named?: boolean;
+}) {
   const elsewhere = new Set(sections.flatMap((s) => (s.language ? s.workIds : [])));
   return sections.map(({ language, series, workIds }) => {
     const here = new Set(workIds);
@@ -268,9 +308,9 @@ function PersonBooks({ page, books }: { page: PersonPage; books: readonly Listed
           <>
             <h3 className={partHeadingClass}>Series</h3>
             <SeriesTiles series={series} label="Series" />
-            <h3 className={cn(partHeadingClass, "mt-4")}>Books</h3>
+            <h3 className={cn(partHeadingClass, "mt-4")}>{named ? "All titles" : "Books"}</h3>
           </>
-        ) : sections.length > 1 ? (
+        ) : sections.length > 1 && !named ? (
           <h3 className={partHeadingClass}>Books</h3>
         ) : null}
         <ol className={booksGridClass}>{cards.map(({ card }) => card)}</ol>
@@ -279,11 +319,23 @@ function PersonBooks({ page, books }: { page: PersonPage; books: readonly Listed
   });
 }
 
+/**
+ * What a person is looked for as in the stores: a narrator only when they
+ * read something, and an author unless that is all they do.
+ *
+ * @param page - Their page.
+ * @returns The searches to offer, in order.
+ */
+function searchRoles({ works }: PersonPage): ("authors" | "narrators")[] {
+  const reads = works.some((w) => w.roles.includes("narrator"));
+  const writes = !reads || works.some((w) => w.roles.includes("author"));
+  return [...(writes ? (["authors"] as const) : []), ...(reads ? (["narrators"] as const) : [])];
+}
+
 /** What a page kind is followed as. */
 const FOLLOW_KIND: Record<EntityKind, FollowKind> = {
   series: "series",
-  authors: "author",
-  narrators: "narrator",
+  people: "person",
 };
 
 /**
@@ -300,10 +352,10 @@ function openInApp(e: MouseEvent<HTMLAnchorElement>) {
 }
 
 /**
- * A series, author or narrator page: what the library holds first, then
- * what the stores sell, from stored data; the stores' cards then ask for
- * the current prices as they come near the screen. Opened from Discover and the
- * Library alike.
+ * A series or person page: what the library holds first, then what the
+ * stores sell, from stored data; the stores' cards then ask for the current
+ * prices as they come near the screen. Opened from Discover and the Library
+ * alike.
  *
  * @param props - The page to show, the navigation and what the viewer may
  *   do with a held title.
@@ -347,6 +399,16 @@ export function EntityPage({
     );
   }
 
+  // A person's older addresses, one a role, lead here: name the page by the
+  // one it has now, so it is the same page in the history and in a link.
+  const pathname = pathForEntity(route);
+  useEffect(() => {
+    const { pathname: now, search, hash } = window.location;
+    if (/^\/(authors|narrators)\//.test(now)) {
+      window.history.replaceState(window.history.state, "", `${pathname}${search}${hash}`);
+    }
+  }, [pathname]);
+
   // Each load takes a number; only the newest may write, so a slow read
   // started before a refresh cannot overwrite the refresh's answer.
   const generation = useRef(0);
@@ -356,13 +418,7 @@ export function EntityPage({
       const next: Loaded =
         route.kind === "series"
           ? { kind: "series", page: await fetchSeriesPage(route.id, track) }
-          : {
-              kind: route.kind,
-              page: await fetchPersonPage(
-                route.id,
-                route.kind === "authors" ? "author" : "narrator",
-              ),
-            };
+          : { kind: "people", page: await fetchPersonPage(route.id) };
       if (mine !== generation.current) return;
       setLoaded(next);
       setState("ready");
@@ -436,7 +492,7 @@ export function EntityPage({
         genres: detail.categories ?? undefined,
         language: detail.language ?? undefined,
         queue_entry: detail.queue_entry ?? undefined,
-        notes: `Wishlisted from a ${ENTITY_NOUN[route.kind].toLowerCase()} page`,
+        notes: `Wishlisted from a ${ENTITY_NOUN[route.kind]} page`,
       });
       await Promise.all([latestLoad.current(), readWishes()]);
     } catch {
@@ -515,6 +571,21 @@ export function EntityPage({
     const group = loaded.page.other_languages.find((g) => g.work_ids.includes(workId));
     return work ? workForms(work.recordings, group?.language ?? null) : null;
   };
+  const personWorks = new Map(
+    loaded?.kind === "people" ? loaded.page.works.map((w) => [w.work_id, w]) : [],
+  );
+  const tabs = formatTabs(
+    [...personWorks.values()].flatMap((w) => w.formats),
+    address.format ?? null,
+  );
+  /** A work's marks, on a page with more than one format to tell apart. */
+  const marksOf = (
+    workId: string | null | undefined,
+    held_formats: readonly WorkFormat[] = [],
+  ): Pick<WorkSummary, "formats" | "held_formats"> | null => {
+    const work = tabs.length > 0 && workId ? personWorks.get(workId) : undefined;
+    return work ? { formats: work.formats, held_formats: [...held_formats] } : null;
+  };
   const heldCard = (work: WorkSummary, eyebrow: string | null) => {
     const status = workStatus(work, work.listening, { personal: library.canListen, speed });
     const untouched = status.label === "Not started" || status.label === "Acquired";
@@ -528,6 +599,7 @@ export function EntityPage({
         eyebrow={eyebrow}
         note={`In your library, ${/^\d/.test(rest) ? rest : rest.toLowerCase()}`}
         forms={formsOf(work.id)}
+        marks={marksOf(work.id, work.held_formats)}
         match={work.taste_match}
         listening={work.listening}
         onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
@@ -549,6 +621,7 @@ export function EntityPage({
         wished={wished}
         eyebrow={eyebrow}
         forms={formsOf(card.work_id)}
+        marks={marksOf(card.work_id)}
         onOpen={(priced) => {
           if (book) openBook(book, { title: priced });
         }}
@@ -587,7 +660,7 @@ export function EntityPage({
       <div className="flex flex-col items-start gap-3 px-4 py-16">
         <p className="text-sm text-ink/70" role="alert">
           {state === "missing"
-            ? `This ${ENTITY_NOUN[route.kind].toLowerCase()} isn't in the library.`
+            ? `This ${ENTITY_NOUN[route.kind]} isn't in the library.`
             : "Couldn't load this page."}
         </p>
         {state === "failed" ? (
@@ -607,8 +680,13 @@ export function EntityPage({
     const themes = similar?.known_for.themes ?? [];
     const labels = address.label?.kind === "theme" ? themes : genres;
     const chosen = labels.find((l) => labelValue(l) === address.label?.value);
+    const { format } = address;
     const books = booksOf(loaded, heldCard, storeCard).filter(
-      ({ workId }) => !chosen || (workId !== null && chosen.work_ids.includes(workId)),
+      ({ workId }) =>
+        (!chosen || (workId !== null && chosen.work_ids.includes(workId))) &&
+        (!format ||
+          loaded.kind === "series" ||
+          (workId !== null && personWorks.get(workId)?.formats.includes(format))),
     );
     const labelButtons = (
       <SharedLabels
@@ -648,16 +726,23 @@ export function EntityPage({
           <ol className={booksGridClass}>{books.map(({ card }) => card)}</ol>
         ) : (
           <>
-            <PersonBooks page={loaded.page} books={books} />
-            <p>
-              <a
-                href={`/discover${writeStoreSearchAddress("", personSearch(loaded.kind, loaded.page.name))}`}
-                onClick={openInApp}
-                className="font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
-              >
-                Search the stores for more {loaded.kind === "authors" ? "by" : "read by"}{" "}
-                {loaded.page.name}
-              </a>
+            {books.length === 0 && format ? (
+              <p className="text-ink/70">Nothing here in this format.</p>
+            ) : (
+              <PersonBooks page={loaded.page} books={books} />
+            )}
+            <p className="flex flex-col items-start gap-1">
+              {searchRoles(loaded.page).map((role) => (
+                <a
+                  key={role}
+                  href={`/discover${writeStoreSearchAddress("", personSearch(role, loaded.page.name))}`}
+                  onClick={openInApp}
+                  className="font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+                >
+                  Search the stores for more {role === "authors" ? "by" : "read by"}{" "}
+                  {loaded.page.name}
+                </a>
+              ))}
             </p>
           </>
         )}
@@ -676,7 +761,6 @@ export function EntityPage({
             />
           ) : (
             <PersonHead
-              kind={loaded.kind}
               person={loaded.page}
               onChanged={() => latestLoad.current()}
               controls={followControls}
@@ -687,6 +771,13 @@ export function EntityPage({
             <h2 id="entity-books" className="sr-only">
               {loaded.kind === "series" ? "Books" : "Series and books"}
             </h2>
+            {loaded.kind === "people" ? (
+              <FormatTabs
+                formats={tabs}
+                format={format ?? null}
+                onFormat={(next) => show({ ...address, format: next ?? undefined })}
+              />
+            ) : null}
             {loaded.kind === "series" && loaded.page.tracks.length > 1 ? (
               <>
                 <RecordingTabs
@@ -713,7 +804,10 @@ export function EntityPage({
             )}
           </section>
         </div>
-        <SimilarEntities kind={loaded.kind} similar={similar?.similar ?? []} />
+        <SimilarEntities
+          kind={loaded.kind === "series" ? "series" : (similar?.role ?? "author")}
+          similar={similar?.similar ?? []}
+        />
       </div>
     );
   }

@@ -1,10 +1,11 @@
 /**
- * How an author's or narrator's page divides its books: the viewer's
- * languages first, then every other language on its own.
+ * How a person's page divides their works: what they wrote, what they only
+ * read, their comics and their podcasts; in each the viewer's languages
+ * first, then every other language on its own.
  *
  * @module
  */
-import type { PersonPage } from "@/lib/api";
+import type { PersonPage, PersonWork, WorkFormat } from "@/lib/api";
 
 /** One series of a person's page, as a tile. */
 export interface SeriesTile {
@@ -20,7 +21,7 @@ export interface SeriesTile {
   covers: string[];
 }
 
-/** One part of a person's page. */
+/** The works of one group in one language, or in the viewer's own. */
 export interface PersonSection {
   /** The language code the part is for; `null` for the viewer's own part. */
   language: string | null;
@@ -52,7 +53,8 @@ function placeOf(position?: string | null): number {
 }
 
 /**
- * Divides a person's page into the viewer's languages and the others.
+ * Divides works of a person's page into the viewer's languages and the
+ * others.
  *
  * A series stands in the first part that lists one of its books, and its
  * counts and covers are of the books in that part's language, so a
@@ -112,4 +114,64 @@ export function personSections(page: PersonPage, shown: readonly string[]): Pers
   const filled = parts.filter((p) => p.workIds.length > 0);
   // A page with nothing in any language still has its own, empty part.
   return filled.length > 0 ? filled : parts.slice(0, 1);
+}
+
+/** The kinds of work a person's page groups, in the order it shows them. */
+const GROUPS = ["books", "reads", "comics", "podcasts"] as const;
+
+/** One kind of work on a person's page. */
+export type PersonGroupKind = (typeof GROUPS)[number];
+
+/** What each group is called on a page that has more than one. */
+export const GROUP_TITLE: Record<PersonGroupKind, string> = {
+  books: "Books",
+  reads: "Reads",
+  comics: "Comics",
+  podcasts: "Podcasts",
+};
+
+/** One group of a person's works. */
+export interface PersonGroup {
+  /** Which kind. */
+  kind: PersonGroupKind;
+  /** Its works, by language. */
+  sections: PersonSection[];
+}
+
+/**
+ * Where a work stands on a person's page. A book they wrote and read
+ * themselves is one of their books, not of their readings.
+ *
+ * @param work - Their part in it and its formats.
+ * @returns The group.
+ */
+function groupOf(work: PersonWork): PersonGroupKind {
+  const { roles, formats } = work;
+  const only = (format: WorkFormat) => formats.length > 0 && formats.every((f) => f === format);
+  if (only("podcast")) return "podcasts";
+  if (only("comic")) return "comics";
+  return roles.includes("author") || roles.length === 0 ? "books" : "reads";
+}
+
+/**
+ * Divides a person's page into its groups, each with its series and
+ * languages. A series they wrote part of and read another part of stands in
+ * both, counting there what is there.
+ *
+ * @param page - The page as read.
+ * @param shown - The works to list, in order: all of the page's, or those in
+ *   a chosen format or with a chosen genre or theme.
+ * @returns The groups that list something, in order; one empty group when
+ *   none does.
+ */
+export function personGroups(page: PersonPage, shown: readonly string[]): PersonGroup[] {
+  const groups = new Map(page.works.map((w) => [w.work_id, groupOf(w)]));
+  const inGroup = (kind: PersonGroupKind) => (id: string) => (groups.get(id) ?? "books") === kind;
+  const filled = GROUPS.flatMap((kind): PersonGroup[] => {
+    const here = shown.filter(inGroup(kind));
+    if (here.length === 0) return [];
+    const series = page.series.map((s) => ({ ...s, work_ids: s.work_ids.filter(inGroup(kind)) }));
+    return [{ kind, sections: personSections({ ...page, series }, here) }];
+  });
+  return filled.length > 0 ? filled : [{ kind: "books", sections: personSections(page, []) }];
 }

@@ -1,4 +1,4 @@
-import type { AppView, EntityKind } from "@/lib/api";
+import type { AppView, EntityKind, EntityListKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
@@ -176,7 +176,7 @@ export function isAppPath(pathname: string): boolean {
   );
 }
 
-/** A series, author or narrator page and the view it was opened from. */
+/** A series or person page. */
 export interface EntityRoute {
   /** Which kind of page. */
   kind: EntityKind;
@@ -188,25 +188,38 @@ export interface EntityRoute {
 const MAX_ENTITY_ID = 128;
 
 /**
- * Which series, author or narrator page a document path is.
+ * Which series or person page a document path is. A person has one page;
+ * `/authors/{id}` and `/narrators/{id}`, their addresses before that, still
+ * lead to it.
  *
  * @param pathname - Document pathname, such as `/series/ser_1`.
  * @returns The page, or `null` for any other path (an id that is empty,
  *   too long, or holds anything but letters, digits, `_` and `-`).
  */
 export function entityFromPath(pathname: string): EntityRoute | null {
-  const match = /^\/(series|authors|narrators)\/([A-Za-z0-9_-]+)$/.exec(
+  const match = /^\/(series|people|authors|narrators)\/([A-Za-z0-9_-]+)$/.exec(
     normalizePathname(pathname),
   );
   if (!match || match[2]!.length > MAX_ENTITY_ID) return null;
-  return { kind: match[1] as EntityKind, id: match[2]! };
+  return { kind: match[1] === "series" ? "series" : "people", id: match[2]! };
 }
 
 /**
- * The document path of a series, author or narrator page.
+ * The page a name of a book or of a Library list opens.
+ *
+ * @param list - What the name is there.
+ * @param id - The series' or person's id.
+ * @returns The page.
+ */
+export function entityRoute(list: EntityListKind, id: string): EntityRoute {
+  return { kind: list === "series" ? "series" : "people", id };
+}
+
+/**
+ * The document path of a series or person page.
  *
  * @param route - The page.
- * @returns A path such as `/authors/ctb_1`.
+ * @returns A path such as `/people/ctb_1`.
  */
 export function pathForEntity(route: EntityRoute): string {
   return `/${route.kind}/${encodeURIComponent(route.id)}`;

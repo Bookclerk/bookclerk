@@ -261,10 +261,8 @@ impl ItemRef {
 pub enum EntityKind {
     /// A series.
     Series,
-    /// An author.
-    Author,
-    /// A narrator.
-    Narrator,
+    /// A person: an author, host or narrator.
+    Person,
 }
 
 impl EntityKind {
@@ -273,8 +271,7 @@ impl EntityKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Series => "series",
-            Self::Author => "author",
-            Self::Narrator => "narrator",
+            Self::Person => "person",
         }
     }
 
@@ -283,8 +280,7 @@ impl EntityKind {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "series" => Some(Self::Series),
-            "author" => Some(Self::Author),
-            "narrator" => Some(Self::Narrator),
+            "person" => Some(Self::Person),
             _ => None,
         }
     }
@@ -293,7 +289,7 @@ impl EntityKind {
     fn catalog_letter(self) -> u8 {
         match self {
             Self::Series => b'S',
-            Self::Author | Self::Narrator => b'P',
+            Self::Person => b'P',
         }
     }
 }
@@ -1241,7 +1237,7 @@ mod tests {
             ],
         };
         assert_eq!(item.key().as_deref(), Some("openlibrary_edition::OL1M"));
-        for kind in [EntityKind::Series, EntityKind::Author, EntityKind::Narrator] {
+        for kind in [EntityKind::Series, EntityKind::Person] {
             assert_eq!(EntityKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(EntityKind::parse("editor"), None);
@@ -1296,7 +1292,7 @@ mod tests {
         let follow = |catalog: Option<&str>, ids: Vec<EntityIdentifier>| {
             one(PersonState::Follow {
                 entity: EntityRef {
-                    kind: EntityKind::Author,
+                    kind: EntityKind::Person,
                     catalog: catalog.map(str::to_string),
                     ids,
                 },

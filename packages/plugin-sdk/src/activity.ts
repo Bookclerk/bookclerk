@@ -83,7 +83,7 @@ export interface WishlistActivity {
   remove(wish: ForPatron<{ book: BookRef }>): Promise<ActivityOutcome>;
 }
 
-/** `env.ACTIVITY.follows`: the series, authors and narrators patrons follow. */
+/** `env.ACTIVITY.follows`: the series and people patrons follow. */
 export interface FollowsActivity {
   /**
    * Looks up follows (`activity.follows:read`).
@@ -93,7 +93,7 @@ export interface FollowsActivity {
    */
   list(options?: ActivityListOptions): Promise<ActivityEntries<FollowEntry>>;
   /**
-   * Follows a series, author or narrator (`activity.follows:write`).
+   * Follows a series or a person (`activity.follows:write`).
    *
    * @param follow - The patron and what to follow.
    * @returns `unchanged` when the patron already follows it.

@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::*;
 use crate::embedding::tests::FakeModel;
 use crate::taste_radar::tests::{embed, library};
+use axum::extract::Query;
+use bookclerk_library::WorkFacet;
 
 /// A store's book: its title, author, genre and series, as listed.
 struct Sold {
@@ -201,7 +203,7 @@ async fn series_like(state: &Arc<AppState>, library: &LibraryStore, name: &str) 
     serde_json::to_value(answer).unwrap()
 }
 
-/// The answer for the person called `name` in `role`.
+/// The answer for the person called `name`, who is compared in `role`.
 async fn people_like(
     state: &Arc<AppState>,
     library: &LibraryStore,
@@ -209,12 +211,10 @@ async fn people_like(
     role: PersonRole,
 ) -> Value {
     let id = id_of(library, Kind::Person(role), name).await;
-    let uri = format!("/?role={}", role.as_str()).parse().unwrap();
-    let query = Query::try_from_uri(&uri).unwrap();
-    let Json(answer) =
-        get_similar_people(State(state.clone()), HeaderMap::new(), AxumPath(id), query)
-            .await
-            .unwrap();
+    let Json(answer) = get_similar_people(State(state.clone()), HeaderMap::new(), AxumPath(id))
+        .await
+        .unwrap();
+    assert_eq!(answer.role, Some(role.into()));
     serde_json::to_value(answer).unwrap()
 }
 
@@ -309,13 +309,6 @@ async fn people_alike_are_told_by_role() {
     let narrators = people_like(&state, &library, "Rae Reed", PersonRole::Narrator).await;
     assert!(names(&narrators).contains(&"Sam Lark"), "{narrators}");
     assert!(!names(&narrators).contains(&"Bo Finch"), "{narrators}");
-    // On an author page the narrator wrote nothing: nothing is like them.
-    let id = id_of(&library, Kind::Person(PersonRole::Narrator), "Rae Reed").await;
-    let query = Query::try_from_uri(&"/".parse().unwrap()).unwrap();
-    let Json(none) = get_similar_people(State(state), HeaderMap::new(), AxumPath(id), query)
-        .await
-        .unwrap();
-    assert!(none.similar.is_empty() && none.known_for.genres.is_empty());
 }
 
 /// A store may know one author under two ids. The list names them once, and

@@ -1734,7 +1734,7 @@ library holds as works, expressions and editions:
   it, if it still carries the token the refresh read first, in the batch
   that writes the row, so a mark left behind means that refresh failed;
   the heartbeat refreshes those works. Derived data.
-- `patron_follows`: the series, authors and narrators a person follows,
+- `patron_follows`: the series and people a person follows,
   keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
   key, with whether they are notified, the series track new entries are
   wished in, since when the entries the series had at the start are still

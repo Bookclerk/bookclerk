@@ -17150,14 +17150,14 @@ export const LibraryNameCodec: StructCodec<T.LibraryName> = {
   pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setUint16(0, ord(A.ACTIVITY_FOLLOW_KINDS, v.kind ?? A.ACTIVITY_FOLLOW_KINDS[0]!, "ActivityFollowKind"));
+    s.setUint16(0, ord(A.LIBRARY_NAME_KINDS, v.kind ?? A.LIBRARY_NAME_KINDS[0]!, "LibraryNameKind"));
     s.setText(0, v.id ?? "");
     s.setText(1, v.name ?? "");
   },
   read(s, caps) {
     void caps;
     return {
-      kind: fromOrd(A.ACTIVITY_FOLLOW_KINDS, s.getUint16(0), "ActivityFollowKind"),
+      kind: fromOrd(A.LIBRARY_NAME_KINDS, s.getUint16(0), "LibraryNameKind"),
       id: s.getText(0),
       name: s.getText(1),
     };
@@ -17270,7 +17270,7 @@ export const NameQueryCodec: StructCodec<T.NameQuery> = {
   pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setUint16(0, ord(A.ACTIVITY_FOLLOW_KINDS, v.kind ?? A.ACTIVITY_FOLLOW_KINDS[0]!, "ActivityFollowKind"));
+    s.setUint16(0, ord(A.LIBRARY_NAME_KINDS, v.kind ?? A.LIBRARY_NAME_KINDS[0]!, "LibraryNameKind"));
     if (v.forPatron !== undefined) {
       s.setText(0, v.forPatron ?? "");
     }
@@ -17284,7 +17284,7 @@ export const NameQueryCodec: StructCodec<T.NameQuery> = {
   read(s, caps) {
     void caps;
     const out: T.NameQuery = {
-      kind: fromOrd(A.ACTIVITY_FOLLOW_KINDS, s.getUint16(0), "ActivityFollowKind"),
+      kind: fromOrd(A.LIBRARY_NAME_KINDS, s.getUint16(0), "LibraryNameKind"),
     };
     const forPatronValue = s.getText(0);
     if (!(forPatronValue === "")) {

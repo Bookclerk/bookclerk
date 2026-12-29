@@ -2853,12 +2853,13 @@ Library current in the navigation.
   tags, are never shared. A work outside the caller's scope reads as one
   nobody reviewed.
 
-### Series, author and narrator pages
+### Series and person pages
 
-Every series and person has a page in the web app, at `/series/{id}`,
-`/authors/{id}` and `/narrators/{id}`, with `{id}` the library's own
-`series` or `contributors` id ([Series and contributor
-identity](../adr/entity-identity.md)). One page serves Discover and the
+Every series and person has a page in the web app, at `/series/{id}` and
+`/people/{id}`, with `{id}` the library's own `series` or `contributors` id
+([Series and contributor identity](../adr/entity-identity.md)). A person has
+one page for everything they do ([ADR](../adr/person-pages.md)); the
+addresses `/authors/{id}` and `/narrators/{id}` still open it. One page serves Discover and the
 Library; opened from the Library (`?from=library`) it keeps the Library
 current in the navigation. A page never waits on a store: it reads what is
 stored. Once it shows, each store card that comes near the screen asks every
@@ -2866,8 +2867,7 @@ store for its price, as a shelf's card does (see [Store links and
 pricing](#store-links-and-pricing)), so the card names the lowest price even
 when the pool knows a listing at one store only.
 
-- **Routes.** `GET /api/series/{id}` and `GET /api/contributors/{id}`
-  (`role=author`, the default, or `role=narrator`). An id a merge retired
+- **Routes.** `GET /api/series/{id}` and `GET /api/contributors/{id}`. An id a merge retired
   reads the page of the series or person it merged into
   (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
   series, authors and narrators with their ids, so a book's page links
@@ -2880,14 +2880,21 @@ when the pool knows a listing at one store only.
   only the books known here and few stores list a person's books whole.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
-  works they are credited on in that role (an author also as a podcast's
-  host), on the work, a recording or an
-  edition. A work the library holds shows as the Library lists it. Every
+  works they are credited on as an author, a podcast's host or a narrator,
+  on the work, a recording or an edition. A work the library holds shows as the Library lists it. Every
   other work shows as a store card from the [shared listing
   pool](#shared-listing-pool): every listing of every recording of the
   work, merged into one card as Discover's shelves merge them, priced by
   each listing's current `non_member` offer (one older than a day is left
   off). A work with neither is left out.
+- **What a person did.** `works` names, for each work of a person page, what
+  they did in it (`roles`: `author`, `narrator` or both) and the
+  [formats](../adr/work-formats.md) the library or a store has it in. The web
+  app sorts the works by it into **Books** (what they wrote), **Reads** (what
+  they only read), **Comics** and **Podcasts**, and names a group only when
+  there is more than one. A book they wrote and read themselves is one of
+  their books. Tabs above the works keep to one format, in the address as
+  `?format=`; there are none with a single format.
 - **Tracks.** A series whose books are sold as more than one kind of
   recording, such as a narration and a full-cast dramatisation, is split
   into [recording tracks](#recording-tracks). The page answers every
@@ -2931,19 +2938,19 @@ when the pool knows a listing at one store only.
   from one store (a book priced only in another currency, or not at all, is
   counted apart). Cards link and price under the storefront id
   the listing's plugin is registered as, as on Discover; a listing priced
-  in minor units with no store text keeps its price. An author page
-  names the narrators they work with, then lists the series of their books
+  in minor units with no store text keeps its price. A person page names who
+  reads what they wrote (`read_by`) and whom they read (`reads`), most works
+  first and without themselves. Each group then lists the series of its books
   (as tiles, the ones the library holds most of first), the held books by
-  title and the others newest first; a narrator page names the authors they
-  read instead.
+  title and the others newest first.
   Under the page, the [similar series and people](#similar-series-and-people)
   answer adds the genres and themes the books share, as buttons that keep
-  only the books with one; until it comes, a narrator page offers the top
-  three genres of the books not held.
+  only the books with one; until it comes, the page of someone who reads more
+  than they write offers the top three genres of the books not held.
 - **Languages.** A person page sets the books in languages the caller does
   not read apart: `other_languages` names their works, one group a
-  language, most books first, and the web app lists each group under its
-  own heading after the caller's books, closed until it is pressed unless the
+  language, most books first, and the web app lists each language under its
+  own heading after the caller's books of the same group, closed until it is pressed unless the
   caller's own part is empty. The caller's languages come from
   the rule the shelves use (`bookclerk_discover::subject_languages`): the
   one chosen in Preferences (`__all__` groups nothing), else the ones in
@@ -2978,7 +2985,9 @@ when the pool knows a listing at one store only.
   and the page doesn't say `filling`.
 - **Scopes and prices.** A patron whose scope hides the series' or
   person's name gets a 404, as for a missing page, and so does one whose
-  scope hides every book on it. Held works outside the scope are left out
+  scope hides every book on it. A person is hidden when either an author or a
+  narrator rule names them, in links and lists too, since both lead to one
+  page. Held works outside the scope are left out
   entirely, and store cards are kept only when the scope admits them by
   their own metadata, as on Discover. A patron who may not see prices and
   store links gets cards without them, no missing sum and no store page.
@@ -2994,16 +3003,17 @@ when the pool knows a listing at one store only.
   leaves out a name key too long for a token, and the next page reads it
   again from the row; a page can come back empty while more follow, and
   the grid keeps reading. The Library's
-  **Series**, **Authors** and **Narrators** views show them as tiles.
+  **Series**, **Authors** and **Narrators** views show them as tiles. Someone
+  who writes and reads is in both lists, and both open their one page.
 
 ### Biographies and pictures
 
-An author or narrator page shows who the person is: a biography and a
+A person page shows who the person is: a biography and a
 picture, each from the first source that has one, with its credit.
 
 1. The biography this library wrote (`person_biographies`), if it wrote
    one.
-2. What a store says ([store text](#series-author-and-narrator-pages)):
+2. What a store says ([store text](#series-and-person-pages)):
    Audible, for an author. Its page is linked only for a patron who may
    see store links. Audible lists some authors under two ids and keeps the
    biography and photo with one of them. When the id a book names has
@@ -3057,8 +3067,10 @@ the one that is left.
 ### Similar series and people
 
 `GET /api/series/{id}/similar` and `GET /api/contributors/{id}/similar`
-(`role` as on the page) answer what a page's books are known for and which
-series, authors or narrators are most like it. They take longer than the
+answer what a page's books are known for and which series, authors or
+narrators are most like it. A person is compared with others in the role more
+of their works name them in, an author when both have as many; the answer
+names it in `role`. They take longer than the
 page, so a client asks for them once the page is shown.
 
 A series or person points where its books point: the mean of the books'
@@ -3168,17 +3180,18 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
 
 ### Follows
 
-A patron (or the operator) can follow a series, an author or a narrator
-from its page, to hear about new titles and, for a series, to keep
-wishing for its new entries. Follows live in `patron_follows`, one row
+A patron (or the operator) can follow a series or a person from its page,
+to hear about new titles and, for a series, to keep wishing for its new
+entries. Following a person covers everything they write, read or host, in
+every format. Follows live in `patron_follows`, one row
 per person and series or person, keyed by the Discover subject key
 (`operator`, `user:{id}` or `portal:{id}`); a person keeps at most 500.
 
 - **Routes.** `GET /api/follows` lists the caller's follows by kind and
   name, with ids a merge retired read as the series or person they merged
   into, leaving out those the caller's scope now hides by name (they can
-  still be removed). `PUT /api/follows/{kind}/{id}` (`kind` is `series`, `author` or
-  `narrator`) follows or changes a follow: `notify` (on by default) and,
+  still be removed). `PUT /api/follows/{kind}/{id}` (`kind` is `series` or
+  `person`) follows or changes a follow: `notify` (on by default) and,
   for a series, `wish_track`, a [track](#recording-tracks) key, which
   must be one of the series' tracks the caller can see something of
   (else 400). It answers 404 for an id the library doesn't know or the

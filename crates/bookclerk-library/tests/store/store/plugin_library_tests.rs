@@ -4,7 +4,7 @@
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    ActivityFollowKind, BookSummary, DownloadFilter, DownloadState, PluginErrorCode,
+    BookSummary, DownloadFilter, DownloadState, LibraryNameKind, PluginErrorCode,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -257,9 +257,9 @@ async fn a_book_is_answered_in_full_under_every_profile() {
         assert_eq!(
             names,
             [
-                (ActivityFollowKind::Series, "The Expanse"),
-                (ActivityFollowKind::Author, "Ann Author"),
-                (ActivityFollowKind::Narrator, "Ned Narrator"),
+                (LibraryNameKind::Series, "The Expanse"),
+                (LibraryNameKind::Author, "Ann Author"),
+                (LibraryNameKind::Narrator, "Ned Narrator"),
             ],
             "{name}"
         );
@@ -281,9 +281,9 @@ async fn names_are_listed_once_under_every_profile() {
         let shelf = Shelf::new(profile, 1).await;
         let name = profile.name();
         for (kind, expected) in [
-            (ActivityFollowKind::Series, "The Expanse"),
-            (ActivityFollowKind::Author, "Ann Author"),
-            (ActivityFollowKind::Narrator, "Ned Narrator"),
+            (LibraryNameKind::Series, "The Expanse"),
+            (LibraryNameKind::Author, "Ann Author"),
+            (LibraryNameKind::Narrator, "Ned Narrator"),
         ] {
             let (mut ids, mut cursor) = (Vec::new(), None::<String>);
             loop {
@@ -341,7 +341,7 @@ async fn a_lookup_for_a_patron_shows_only_what_they_may_see_under_every_profile(
         assert!(
             shelf
                 .store
-                .plugin_names(ActivityFollowKind::Series, page(None, 10), scope.as_ref())
+                .plugin_names(LibraryNameKind::Series, page(None, 10), scope.as_ref())
                 .await
                 .unwrap()
                 .names

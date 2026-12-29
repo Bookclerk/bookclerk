@@ -264,7 +264,7 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
   the record's ids for the work are kept too, and when another book in the
   library already has one of them, the two become one book with both
   recordings (see [One book, several recordings](#one-book-several-recordings));
-- reads the biographies and pictures on author and narrator pages
+- reads the biographies and pictures on the pages of authors and narrators
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
 
 With no provider deployed, ASIN matching, the acquire overlay and gap

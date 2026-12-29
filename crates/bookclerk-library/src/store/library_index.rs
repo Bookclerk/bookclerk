@@ -694,19 +694,53 @@ impl WorkScope {
         self.include.is_empty() && self.exclude.is_empty()
     }
 
-    /// True when the scope hides a series or person by name: an exclude
-    /// value of `facet` matches `name`. Their page is then not found for
-    /// the patron, whatever else the scope admits.
+    /// True when the scope hides a series by name: an exclude value names
+    /// it. Its page is then not found for the patron, whatever else the
+    /// scope admits.
     ///
     /// # Arguments
     ///
-    /// * `facet` - [`WorkFacet::Series`], [`WorkFacet::Author`] or
-    ///   [`WorkFacet::Narrator`].
-    /// * `name` - The series' or person's name.
+    /// * `name` - The series' name.
     #[must_use]
-    pub fn hides_name(&self, facet: WorkFacet, name: &str) -> bool {
+    pub fn hides_series(&self, name: &str) -> bool {
+        self.excludes_name(&[WorkFacet::Series], name)
+    }
+
+    /// True when the scope hides a person by name: an exclude value names
+    /// them as an author or as a narrator. A person has one page for both,
+    /// which is then not found for the patron and linked from nowhere.
+    ///
+    /// Only the name is hidden this way: a book they read stays when they
+    /// are excluded as an author alone.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The person's name.
+    #[must_use]
+    pub fn hides_person(&self, name: &str) -> bool {
+        self.excludes_name(&[WorkFacet::Author, WorkFacet::Narrator], name)
+    }
+
+    /// [`Self::hides_series`] or [`Self::hides_person`], by what is followed.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Whether `name` is a series' or a person's.
+    /// * `name` - The name.
+    #[must_use]
+    pub fn hides_followed(&self, kind: super::FollowKind, name: &str) -> bool {
+        match kind {
+            super::FollowKind::Series => self.hides_series(name),
+            super::FollowKind::Person => self.hides_person(name),
+        }
+    }
+
+    /// Whether an exclude value of one of `facets` is `name`.
+    fn excludes_name(&self, facets: &[WorkFacet], name: &str) -> bool {
         let key = facet_key(name);
-        self.exclude.iter().any(|(f, k)| *f == facet && *k == key)
+        self.exclude
+            .iter()
+            .any(|(f, k)| facets.contains(f) && *k == key)
     }
 
     /// True when a catalog item the library does not hold may be shown to

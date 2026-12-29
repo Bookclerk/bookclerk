@@ -125,8 +125,9 @@ describe("routes", () => {
 
   it("reads series, author and narrator pages from their paths", () => {
     expect(entityFromPath("/series/ser_1")).toEqual({ kind: "series", id: "ser_1" });
-    expect(entityFromPath("/authors/ctb-2/")).toEqual({ kind: "authors", id: "ctb-2" });
-    expect(entityFromPath("/narrators/x")).toEqual({ kind: "narrators", id: "x" });
+    expect(entityFromPath("/authors/ctb-2/")).toEqual({ kind: "people", id: "ctb-2" });
+    expect(entityFromPath("/narrators/x")).toEqual({ kind: "people", id: "x" });
+    expect(entityFromPath("/people/ctb_1")).toEqual({ kind: "people", id: "ctb_1" });
     expect(entityFromPath("/series/")).toBeNull();
     expect(entityFromPath("/series/a/b")).toBeNull();
     expect(entityFromPath("/series/a%2Fb")).toBeNull();
@@ -134,7 +135,7 @@ describe("routes", () => {
     expect(entityFromPath("/editors/x")).toBeNull();
     expect(isAppPath("/authors/ctb_1")).toBe(true);
     expect(viewFromPath("/authors/ctb_1")).toBeNull();
-    expect(pathForEntity({ kind: "narrators", id: "ctb_9" })).toBe("/narrators/ctb_9");
+    expect(pathForEntity({ kind: "people", id: "ctb_9" })).toBe("/people/ctb_9");
   });
 
   it("keeps an entity page in the view it was opened from", () => {

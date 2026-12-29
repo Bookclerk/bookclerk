@@ -68,7 +68,7 @@ pub struct ActivityBindings {
     /// Wishes, through `env.ACTIVITY.wishlist`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wishlist: Option<IdentityBindingRow>,
-    /// Followed series, authors and narrators, through `env.ACTIVITY.follows`.
+    /// Followed series and people, through `env.ACTIVITY.follows`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<IdentityBindingRow>,
     /// Progress and reading status, through `env.ACTIVITY.progress`.

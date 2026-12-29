@@ -1,9 +1,10 @@
 import { useMemo, useState, type ReactNode, type Ref } from "react";
 import { Bookmark, Headphones, Loader2, Pause, Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
+import { FormatMarks } from "@/components/FormatTabs";
 import { TasteMatch } from "@/components/TasteMatch";
 import { useReached, useTitlePrices } from "@/components/titlePrices";
-import type { Recommendation, TitleMetaQuery, WorkListening } from "@/lib/api";
+import type { Recommendation, TitleMetaQuery, WorkListening, WorkSummary } from "@/lib/api";
 import { catalogTitleFromRec, type CatalogTitle } from "@/lib/catalogTitle";
 import { storeNote } from "@/lib/entityText";
 import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
@@ -15,7 +16,7 @@ const iconButtonClass =
   "flex h-11 w-11 items-center justify-center rounded-full text-ink hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-teal disabled:cursor-default disabled:opacity-60";
 
 /**
- * One book on a series, author or narrator page: its cover, place and what
+ * One book on a series or person page: its cover, place and what
  * it costs or that the library has it, with how well it matches the
  * viewer's taste until they start it. Pressing it opens the details; the
  * buttons beside it show where the card has room, and the details offer the
@@ -29,6 +30,7 @@ export function EntityBookCard({
   eyebrow,
   note,
   forms,
+  marks,
   match,
   listening,
   onOpen,
@@ -41,6 +43,8 @@ export function EntityBookCard({
   note: string;
   /** The narrations, translations and other forms the card stands for. */
   forms?: string | null;
+  /** The formats to mark, on a page that lists more than one. */
+  marks?: Pick<WorkSummary, "formats" | "held_formats"> | null;
   match?: number | null;
   listening?: WorkListening;
   onOpen: () => void;
@@ -72,6 +76,7 @@ export function EntityBookCard({
             <TasteMatch match={match} progress={listening} />
           </span>
           {forms ? <span className="text-sm text-ink/70">{forms}</span> : null}
+          {marks ? <FormatMarks work={marks} className="mt-0.5" /> : null}
         </span>
       </button>
       {children ? (
@@ -82,7 +87,7 @@ export function EntityBookCard({
 }
 
 /**
- * A book the library lacks, on a series, author or narrator page. It shows
+ * A book the library lacks, on a series or person page. It shows
  * the cheapest price the page came with, and asks every store once it comes
  * near the screen, so a store the library's own records do not know of can
  * name a lower one.
@@ -96,6 +101,7 @@ export function StoreBookCard({
   wished,
   eyebrow,
   forms,
+  marks,
   onOpen,
   children,
 }: {
@@ -103,6 +109,7 @@ export function StoreBookCard({
   wished: boolean;
   eyebrow: string | null;
   forms: string | null;
+  marks: Pick<WorkSummary, "formats" | "held_formats"> | null;
   onOpen: (title: CatalogTitle) => void;
   children: ReactNode;
 }) {
@@ -128,6 +135,7 @@ export function StoreBookCard({
       eyebrow={eyebrow}
       note={storeNote(card, best, wished)}
       forms={forms}
+      marks={marks}
       match={card.taste_match}
       onOpen={() => onOpen(catalogTitleFromRec({ ...card, purchase_hints: hints }, null))}
     >

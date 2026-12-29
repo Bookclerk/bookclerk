@@ -1,4 +1,4 @@
-//! Follows: the routes that follow a series, author or narrator, a
+//! Follows: the routes that follow a series or a person, a
 //! series' "keep wishing", and the `follow_check` job that notifies about
 //! new titles and keeps those wishes current.
 //!
@@ -31,7 +31,7 @@ use bookclerk_library::notifications::{NewNotification, FOLLOW_NEW_TITLE_NOTIFIC
 use bookclerk_library::{
     DiscoverSubject, EnqueueJobSpec, Follow, FollowChoice, FollowEntityId, FollowKind,
     FollowRequest, FollowRow, FollowSeen, FollowSet, FollowedWorks, JobKind, JobPayload, JobState,
-    JobTrigger, LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkFacet, WorkScope,
+    JobTrigger, LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkScope,
 };
 use bookclerk_plugin_abi::{
     NotificationAlertAction, NotificationAudience, NotificationSeverity,
@@ -138,15 +138,6 @@ async fn caller(
     Ok((subject, identity_id))
 }
 
-/// The scope facet that hides a followed series or person by name.
-fn facet(kind: FollowKind) -> WorkFacet {
-    match kind {
-        FollowKind::Series => WorkFacet::Series,
-        FollowKind::Author => WorkFacet::Author,
-        FollowKind::Narrator => WorkFacet::Narrator,
-    }
-}
-
 /// Lists what the caller follows.
 ///
 /// A follow whose series or person the caller's scope now hides by name
@@ -175,7 +166,7 @@ pub(crate) async fn list_follows(
         .await
         .map_err(|e| failed(ROUTE, &e))?;
     if let Some(scope) = scope {
-        follows.retain(|f| !scope.hides_name(facet(f.kind), &f.name));
+        follows.retain(|f| !scope.hides_followed(f.kind, &f.name));
     }
     Ok(Json(FollowsJson { follows }))
 }
@@ -243,7 +234,7 @@ async fn visible_followed(
         .await
         .map_err(IntoResponse::into_response)?;
     if let Some(scope) = scope.as_ref() {
-        if scope.hides_name(facet(kind), &followed.entity.name) {
+        if scope.hides_followed(kind, &followed.entity.name) {
             return Err(error(StatusCode::NOT_FOUND, missing));
         }
         let scoped = scoped_works(
@@ -325,7 +316,9 @@ fn no_such_track() -> Response {
     )
 }
 
-/// Follows a series, author or narrator, or changes how.
+/// Follows a series or a person, or changes how.
+///
+/// A person is followed for everything they write, host or read.
 ///
 /// A new follow counts only titles the library learns from now on as
 /// new. With `wish_track`, a series follow also keeps wishing for every
@@ -343,7 +336,7 @@ fn no_such_track() -> Response {
     request_body = FollowRequest,
     responses(
         (status = 200, description = "The follow.", body = Follow),
-        (status = 400, description = "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text.", body = ErrorMessage, example = json!({"error": "a person follows at most 500 series and people"})),
+        (status = 400, description = "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series` or `person`, or a body that is not the follow object, is refused as plain text.", body = ErrorMessage, example = json!({"error": "a person follows at most 500 series and people"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "No such series or person, or the caller's scope hides it.", body = ErrorMessage, example = json!({"error": "not found"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -443,7 +436,7 @@ async fn follow_checked(
     }
 }
 
-/// Stops following a series, author or narrator.
+/// Stops following a series or a person.
 #[utoipa::path(
     delete,
     path = "/api/follows/{kind}/{id}",
@@ -453,7 +446,7 @@ async fn follow_checked(
     ),
     responses(
         (status = 204, description = "The follow is gone."),
-        (status = 400, description = "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.", body = String, content_type = "text/plain", example = json!("Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`")),
+        (status = 400, description = "A `kind` that is not `series` or `person`, refused as plain text.", body = String, content_type = "text/plain", example = json!("Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`")),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "The caller does not follow it.", body = ErrorMessage, example = json!({"error": "not following"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -906,7 +899,7 @@ async fn check_followed(
     };
     if scope
         .as_ref()
-        .is_some_and(|s| s.hides_name(facet(row.kind), &followed.entity.name))
+        .is_some_and(|s| s.hides_followed(row.kind, &followed.entity.name))
     {
         library.mark_follow_seen(&row, started).await?;
         return Ok((false, 0));
@@ -1103,8 +1096,7 @@ async fn notify_new_titles(
     let text = clipped(text, notification_cap(MAX_NOTIFICATION_TEXT_BYTES));
     let link_path = match kind {
         FollowKind::Series => format!("/series/{}", followed.entity.id),
-        FollowKind::Author => format!("/authors/{}", followed.entity.id),
-        FollowKind::Narrator => format!("/narrators/{}", followed.entity.id),
+        FollowKind::Person => format!("/people/{}", followed.entity.id),
     };
     let notification = NewNotification {
         notification_type: FOLLOW_NEW_TITLE_NOTIFICATION_TYPE.into(),

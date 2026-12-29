@@ -1931,7 +1931,7 @@ async fn a_follow_notification_moves_its_check_time_with_it_under_every_profile(
             crate::entities::patron_follows::ActiveModel {
                 subject_key: Set(subject.key()),
                 identity_id: Set(None),
-                entity_kind: Set("author".into()),
+                entity_kind: Set("person".into()),
                 entity_id: Set("person-1".into()),
                 notify: Set(1),
                 wish_track: Set(None),

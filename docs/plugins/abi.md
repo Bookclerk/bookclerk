@@ -1544,11 +1544,11 @@ is a plugin that wished for the patron through
 [`env.ACTIVITY`](#what-patrons-do-envactivity).
 
 - `follow_added`, `follow_updated` and `follow_removed` when someone
-  follows a series, author or narrator, changes how they follow it, or
+  follows a series or a person, changes how they follow it, or
   stops.
 
 Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
-`entityKind` (`series`, `author` or `narrator`), `entityId`, `name`,
+`entityKind` (`series` or `person`), `entityId`, `name`,
 `origin` and `originPlugin`.
 
 ##### Reading events
@@ -3231,8 +3231,9 @@ one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
 `books.names` lists the `series`, `author` or `narrator` names of the
-library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
-Two people or two series can share a name.
+library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes:
+as a `series` for a series, and as a `person` for an author or a narrator,
+since following someone covers all they do. Two people or two series can share a name.
 
 **One patron's view.** With `forPatron`, a lookup answers only what that
 patron may see, and a book they may not see is `not_found`. Without it, it

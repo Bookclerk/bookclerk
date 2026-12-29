@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    ActivityFollowKind, BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage,
+    LibraryNameKind, BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage,
     DownloadState, HoldingEntry, HoldingPage, LibraryBook, LibraryEdition, LibraryName, NamePage,
     PluginError, MAX_ACTIVITY_CURSOR_BYTES,
 };
@@ -408,9 +408,9 @@ impl LibraryStore {
         });
         let narrators = self.people_of_works(&one, PersonRole::Narrator).await?;
         for (kind, entries) in [
-            (ActivityFollowKind::Series, series),
-            (ActivityFollowKind::Author, authors),
-            (ActivityFollowKind::Narrator, narrators),
+            (LibraryNameKind::Series, series),
+            (LibraryNameKind::Author, authors),
+            (LibraryNameKind::Narrator, narrators),
         ] {
             names.extend(entries.into_iter().map(|entry| LibraryName {
                 kind,
@@ -435,7 +435,7 @@ impl LibraryStore {
     /// As [`Self::plugin_books`].
     pub async fn plugin_names(
         &self,
-        kind: ActivityFollowKind,
+        kind: LibraryNameKind,
         page: CheckedPage<'_>,
         scope: Option<&WorkScope>,
     ) -> Answer<NamePage> {
@@ -445,9 +445,9 @@ impl LibraryStore {
             .transpose()
             .map_err(|_| PluginError::invalid_cursor("unknown cursor"))?;
         let browse = match kind {
-            ActivityFollowKind::Series => BrowseKind::Series,
-            ActivityFollowKind::Author => BrowseKind::Person(PersonRole::Author),
-            ActivityFollowKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
+            LibraryNameKind::Series => BrowseKind::Series,
+            LibraryNameKind::Author => BrowseKind::Person(PersonRole::Author),
+            LibraryNameKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
         };
         let page = self
             .library_entities_page(browse, after.as_ref(), page.limit.into(), scope, None)

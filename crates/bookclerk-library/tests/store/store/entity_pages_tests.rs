@@ -2,6 +2,8 @@
 //! profile: pages follow merges, read in series order and find people at
 //! every credit level; browse lists count only held works inside a scope.
 
+use std::collections::BTreeSet;
+
 use bookclerk_resolve as resolve;
 use chrono::{Duration, TimeZone as _, Utc};
 use sea_orm::{ActiveModelTrait as _, ColumnTrait as _, EntityTrait as _, QueryFilter as _, Set};
@@ -181,28 +183,30 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 
         // The author's page lists both works; a narrator's lists theirs.
         let author = store
-            .person_page_rows(&authors[0].entity.id, PersonRole::Author)
+            .person_page_rows(&authors[0].entity.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(author.work_ids.len(), 2, "{profile:?}");
+        assert_eq!(author.work_ids().len(), 2, "{profile:?}");
+        let wrote = BTreeSet::from([PersonRole::Author]);
+        assert!(author.works.values().all(|roles| *roles == wrote));
+        assert_eq!(crate::main_role(author.works.values()), PersonRole::Author);
         assert_eq!(
             author.store.keys,
             [key(StoreEntityKindKey::Contributor, "AU-COREY")]
         );
         let narrator = store
-            .person_page_rows(&narrators[0].entity.id, PersonRole::Narrator)
+            .person_page_rows(&narrators[0].entity.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(narrator.work_ids.len(), 1, "{profile:?}");
-        // In another role the person is credited on nothing.
-        let as_narrator = store
-            .person_page_rows(&authors[0].entity.id, PersonRole::Narrator)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(as_narrator.work_ids.is_empty());
+        assert_eq!(narrator.work_ids().len(), 1, "{profile:?}");
+        let read = BTreeSet::from([PersonRole::Narrator]);
+        assert!(narrator.works.values().all(|roles| *roles == read));
+        assert_eq!(
+            crate::main_role(narrator.works.values()),
+            PersonRole::Narrator
+        );
     }
 }
 
@@ -569,8 +573,9 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
             ..WorkScope::default()
         };
-        assert!(scope.hides_name(WorkFacet::Author, " frank HERBERT "));
-        assert!(!scope.hides_name(WorkFacet::Narrator, "Frank Herbert"));
+        assert!(scope.hides_person(" frank HERBERT "));
+        assert!(!scope.hides_series("Frank Herbert"));
+        assert!(!scope.hides_person("Chiwetel Ejiofor"));
         let series = store
             .library_entities_page(BrowseKind::Series, None, 10, Some(&scope), None)
             .await

@@ -1,5 +1,4 @@
-//! What a series, author or narrator is known for, and the ones most like
-//! it: `GET /api/series/{id}/similar` and
+//! What a series or person is known for, and the ones most like it: `GET /api/series/{id}/similar` and
 //! `GET /api/contributors/{id}/similar`.
 //!
 //! A series or person points where its books point: the mean of the
@@ -23,18 +22,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use bookclerk_discover::{KnownFor, LabelledBook, Recommendation};
 use bookclerk_library::{
-    EntityRef, EntityWorks, LibraryError, LibraryStore, MatchPercent, PersonRole, RelationKind,
-    VectorSpace, WorkFacet, WorkScope,
+    main_role, EntityRef, EntityWorks, LibraryError, LibraryStore, MatchPercent, PersonRole,
+    RelationKind, VectorSpace, WorkScope,
 };
 use serde::Serialize;
 
 use crate::api::AppState;
-use crate::entity_pages::{not_found, scoped_works, EntityLinkJson, PersonQuery, ScopedWorks};
+use crate::entity_pages::{not_found, scoped_works, EntityLinkJson, PersonRoleJson, ScopedWorks};
 use crate::http_error::ErrorMessage;
 use crate::library_meaning::{matrix, MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed, summaries, WorksError};
@@ -147,6 +146,10 @@ pub(crate) struct SimilarEntityJson {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct SimilarEntitiesJson {
+    /// What a person is compared as: the role with more of their books,
+    /// author when both have as many. Absent for a series.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<PersonRoleJson>,
     /// Genres and themes its books share, best first. Given whatever
     /// `state` is.
     known_for: KnownFor,
@@ -171,12 +174,11 @@ enum Kind {
 }
 
 impl Kind {
-    /// The scope facet that hides one by name.
-    const fn facet(self) -> WorkFacet {
+    /// Whether `scope` hides one by name.
+    fn hidden_by(self, scope: &WorkScope, name: &str) -> bool {
         match self {
-            Self::Series => WorkFacet::Series,
-            Self::Person(PersonRole::Author) => WorkFacet::Author,
-            Self::Person(PersonRole::Narrator) => WorkFacet::Narrator,
+            Self::Series => scope.hides_series(name),
+            Self::Person(_) => scope.hides_person(name),
         }
     }
 
@@ -293,7 +295,7 @@ impl Asked<'_> {
         !bookclerk_resolve::labels::is_full_cast_credit(&entity.name)
             && self
                 .scope
-                .is_none_or(|scope| !scope.hides_name(self.kind.facet(), &entity.name))
+                .is_none_or(|scope| !self.kind.hidden_by(scope, &entity.name))
     }
 
     /// The genres and themes of the visible books of `works`, in the order
@@ -945,9 +947,7 @@ fn authors_of(
 ) -> Vec<EntityLinkJson> {
     let mut authors: Vec<(usize, &EntityRef)> = people
         .iter()
-        .filter(|person| {
-            scope.is_none_or(|scope| !scope.hides_name(WorkFacet::Author, &person.entity.name))
-        })
+        .filter(|person| scope.is_none_or(|scope| !scope.hides_person(&person.entity.name)))
         .map(|person| {
             let books = person
                 .work_ids
@@ -997,7 +997,7 @@ async fn answer(
 ) -> Result<SimilarEntitiesJson, WorksError> {
     if asked
         .scope
-        .is_some_and(|scope| scope.hides_name(asked.kind.facet(), &entity.name))
+        .is_some_and(|scope| asked.kind.hidden_by(scope, &entity.name))
     {
         return Err(not_found(what));
     }
@@ -1064,6 +1064,7 @@ async fn answer(
         None => (Vec::new(), false),
     };
     Ok(SimilarEntitiesJson {
+        role: None,
         known_for,
         state,
         pending,
@@ -1124,11 +1125,13 @@ pub(crate) async fn get_similar_series(
     Ok(Json(answer(&asked, &series, &works, "series").await?))
 }
 
-/// Lists the authors or narrators most like one, and what their books are
-/// known for.
+/// Lists the people most like one, and what their books are known for.
 ///
-/// Two people are alike when the books they wrote (or read) are, taken
-/// together, as the library's embedding model reads them. Someone most of
+/// Two people are alike when the books they wrote are, taken together, as
+/// the library's embedding model reads them. Someone with more books read
+/// than written is measured by the ones they read, against other
+/// narrators; `role` says which, and what they are known for is told from
+/// the same books. Someone most of
 /// whose books are also this person's is left out. Otherwise as
 /// `GET /api/series/{id}/similar`.
 #[utoipa::path(
@@ -1136,11 +1139,9 @@ pub(crate) async fn get_similar_series(
     path = "/api/contributors/{id}/similar",
     params(
         ("id" = String, Path, description = "The person's id; an id a merge retired reads the person it merged into."),
-        PersonQuery,
     ),
     responses(
         (status = 200, description = "What their books are known for, and the similar people or why there are none.", body = SimilarEntitiesJson),
-        (status = 400, description = "`role` is neither `author` nor `narrator`.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`")),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "No such person, or the caller's scope hides them.", body = ErrorMessage, example = json!({"error": "person not found"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -1150,22 +1151,24 @@ pub(crate) async fn get_similar_people(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<PersonQuery>,
 ) -> Result<Json<SimilarEntitiesJson>, WorksError> {
     const ROUTE: &str = "GET /api/contributors/{id}/similar";
-    let role = PersonRole::from(query.role.unwrap_or_default());
     let library = state.library_snapshot().await;
     let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
     let failed = |err: LibraryError| read_failed(ROUTE, &err);
-    let Some(person) = library.resolve_contributor(&id).await.map_err(failed)? else {
+    let Some(page) = library.person_page_rows(&id).await.map_err(failed)? else {
         return Err(not_found("person"));
     };
-    let works = library
-        .works_of_people(std::slice::from_ref(&person.id), role)
-        .await
-        .map_err(failed)?
-        .remove(&person.id)
-        .unwrap_or_default();
+    let role = main_role(page.works.values());
+    let person = page.person;
+    // Someone who mostly writes is measured by what they wrote, so a few
+    // books read for others do not move them.
+    let works: Vec<String> = page
+        .works
+        .into_iter()
+        .filter(|(_, roles)| roles.contains(&role))
+        .map(|(work, _)| work)
+        .collect();
     let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
     let asked = Asked {
         state: &state,
@@ -1175,7 +1178,9 @@ pub(crate) async fn get_similar_people(
         kind: Kind::Person(role),
         route: ROUTE,
     };
-    Ok(Json(answer(&asked, &person, &works, "person").await?))
+    let mut found = answer(&asked, &person, &works, "person").await?;
+    found.role = Some(role.into());
+    Ok(Json(found))
 }
 
 #[cfg(test)]

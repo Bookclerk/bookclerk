@@ -63,6 +63,7 @@ import type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -123,6 +124,7 @@ export type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -6275,7 +6277,7 @@ export interface WishAdd {
 
 /** One followed series or person. */
 export interface ActivityFollowRef {
-  /** What it is followed as. */
+  /** Whether it is a series or a person. */
   kind: ActivityFollowKind;
   /** The library's series or person id, as events carry it. */
   id: string;
@@ -6401,7 +6403,7 @@ export interface ActivityRemove {
 export type ActivityChange =
   | { kind: "addWish"; value: WishAdd } // Wish for a book (`activity.wishlist:write`).
   | { kind: "removeWish"; value: BookRef } // Stop wishing for a book (`activity.wishlist:write`).
-  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series, author or narrator (`activity.follows:write`).
+  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series or a person (`activity.follows:write`).
   | { kind: "removeFollow"; value: ActivityFollowRef } // Stop following one (`activity.follows:write`).
   | { kind: "setPosition"; value: PositionSet } // Set how far the patron is (`activity.progress:write`).
   | { kind: "setFinished"; value: FinishedSet } // Mark a book finished or not (`activity.progress:write`).
@@ -7997,8 +7999,11 @@ export interface LibraryEdition {
 /** A series, author or narrator. */
 export interface LibraryName {
   /** What it is. */
-  kind: ActivityFollowKind;
-  /** The library's id for it, as `ActivityFollowRef` takes it. */
+  kind: LibraryNameKind;
+  /**
+   * The library's id for it, as `ActivityFollowRef` takes it. A person has one
+   * id, whether they are named as an author or as a narrator.
+   */
   id: string;
   /** Its name. */
   name: string;
@@ -8046,7 +8051,7 @@ export type LibraryBookReply =
 /** Params of `Library.names`. */
 export interface NameQuery {
   /** Series, authors or narrators. */
-  kind: ActivityFollowKind;
+  kind: LibraryNameKind;
   /**
    * Only what this patron may see; a patron that is disabled or does not
    * exist is refused. Absent means everything in the library.

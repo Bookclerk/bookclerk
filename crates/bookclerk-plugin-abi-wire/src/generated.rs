@@ -2489,7 +2489,7 @@ pub enum ActivityKind {
     /// A wish for a book (`activity.wishlist`).
     #[default]
     Wish,
-    /// A followed series, author or narrator (`activity.follows`).
+    /// A followed series or person (`activity.follows`).
     Follow,
     /// How far a patron is in an edition (`activity.progress`).
     Progress,
@@ -2563,10 +2563,8 @@ pub enum ActivityFollowKind {
     /// A series.
     #[default]
     Series,
-    /// A person, as an author.
-    Author,
-    /// A person, as a narrator.
-    Narrator,
+    /// A person, for everything they write, host or read.
+    Person,
 }
 
 impl ActivityFollowKind {
@@ -2575,8 +2573,7 @@ impl ActivityFollowKind {
     pub fn wire_name(self) -> &'static str {
         match self {
             Self::Series => "series",
-            Self::Author => "author",
-            Self::Narrator => "narrator",
+            Self::Person => "person",
         }
     }
 
@@ -2585,8 +2582,7 @@ impl ActivityFollowKind {
     pub fn from_wire_name(name: &str) -> Option<Self> {
         match name {
             "series" => Some(Self::Series),
-            "author" => Some(Self::Author),
-            "narrator" => Some(Self::Narrator),
+            "person" => Some(Self::Person),
             _ => None,
         }
     }
@@ -2596,8 +2592,7 @@ impl From<ActivityFollowKind> for plugin_capnp::ActivityFollowKind {
     fn from(value: ActivityFollowKind) -> Self {
         match value {
             ActivityFollowKind::Series => Self::Series,
-            ActivityFollowKind::Author => Self::Author,
-            ActivityFollowKind::Narrator => Self::Narrator,
+            ActivityFollowKind::Person => Self::Person,
         }
     }
 }
@@ -2606,8 +2601,7 @@ impl From<plugin_capnp::ActivityFollowKind> for ActivityFollowKind {
     fn from(value: plugin_capnp::ActivityFollowKind) -> Self {
         match value {
             plugin_capnp::ActivityFollowKind::Series => Self::Series,
-            plugin_capnp::ActivityFollowKind::Author => Self::Author,
-            plugin_capnp::ActivityFollowKind::Narrator => Self::Narrator,
+            plugin_capnp::ActivityFollowKind::Person => Self::Person,
         }
     }
 }
@@ -3021,6 +3015,62 @@ impl From<plugin_capnp::PersonalWriteStatus> for PersonalWriteStatus {
             plugin_capnp::PersonalWriteStatus::Applied => Self::Applied,
             plugin_capnp::PersonalWriteStatus::Refused => Self::Refused,
             plugin_capnp::PersonalWriteStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+/// What a name of the library's books is the name of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryNameKind {
+    /// A series.
+    #[default]
+    Series,
+    /// A person credited as an author, or as a podcast's host.
+    Author,
+    /// A person credited as a narrator.
+    Narrator,
+}
+
+impl LibraryNameKind {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Series => "series",
+            Self::Author => "author",
+            Self::Narrator => "narrator",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "series" => Some(Self::Series),
+            "author" => Some(Self::Author),
+            "narrator" => Some(Self::Narrator),
+            _ => None,
+        }
+    }
+}
+
+impl From<LibraryNameKind> for plugin_capnp::LibraryNameKind {
+    fn from(value: LibraryNameKind) -> Self {
+        match value {
+            LibraryNameKind::Series => Self::Series,
+            LibraryNameKind::Author => Self::Author,
+            LibraryNameKind::Narrator => Self::Narrator,
+        }
+    }
+}
+
+impl From<plugin_capnp::LibraryNameKind> for LibraryNameKind {
+    fn from(value: plugin_capnp::LibraryNameKind) -> Self {
+        match value {
+            plugin_capnp::LibraryNameKind::Series => Self::Series,
+            plugin_capnp::LibraryNameKind::Author => Self::Author,
+            plugin_capnp::LibraryNameKind::Narrator => Self::Narrator,
         }
     }
 }
@@ -6661,7 +6711,7 @@ pub struct WishAdd {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityFollowRef {
-    /// What it is followed as.
+    /// Whether it is a series or a person.
     #[serde(default)]
     pub kind: ActivityFollowKind,
     /// The library's series or person id, as events carry it.
@@ -6795,7 +6845,7 @@ pub enum ActivityChange {
     AddWish(WishAdd),
     /// Stop wishing for a book (`activity.wishlist:write`).
     RemoveWish(BookRef),
-    /// Follow a series, author or narrator (`activity.follows:write`).
+    /// Follow a series or a person (`activity.follows:write`).
     AddFollow(ActivityFollowRef),
     /// Stop following one (`activity.follows:write`).
     RemoveFollow(ActivityFollowRef),
@@ -8489,8 +8539,9 @@ pub struct LibraryEdition {
 pub struct LibraryName {
     /// What it is.
     #[serde(default)]
-    pub kind: ActivityFollowKind,
-    /// The library's id for it, as `ActivityFollowRef` takes it.
+    pub kind: LibraryNameKind,
+    /// The library's id for it, as `ActivityFollowRef` takes it. A person has one
+    /// id, whether they are named as an author or as a narrator.
     #[serde(default)]
     pub id: String,
     /// Its name.
@@ -8540,7 +8591,7 @@ pub struct LibraryBook {
 pub struct NameQuery {
     /// Series, authors or narrators.
     #[serde(default)]
-    pub kind: ActivityFollowKind,
+    pub kind: LibraryNameKind,
     /// Only what this patron may see; a patron that is disabled or does not
     /// exist is refused. Absent means everything in the library.
     /// `None` when absent (wire zero value).

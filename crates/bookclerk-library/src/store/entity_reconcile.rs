@@ -1306,6 +1306,8 @@ mod tests {
                 titles: vec!["Journey".into()],
                 published_at: None,
                 evidence: BTreeSet::new(),
+                kind: bookclerk_resolve::ExpressionKind::parse(kind),
+                media: BTreeSet::new(),
             }]
         };
         let anywhere = BTreeSet::from([String::new()]);

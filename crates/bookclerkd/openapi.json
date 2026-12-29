@@ -45161,8 +45161,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Follows a series, author or narrator, or changes how.",
-        "description": "A new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
+        "summary": "Follows a series or a person, or changes how.",
+        "description": "A person is followed for everything they write, host or read.\n\nA new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
         "operationId": "put_follow",
         "parameters": [
           {
@@ -45206,7 +45206,7 @@
             }
           },
           "400": {
-            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series` or `person`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -45402,7 +45402,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Stops following a series, author or narrator.",
+        "summary": "Stops following a series or a person.",
         "operationId": "delete_follow",
         "parameters": [
           {
@@ -45429,7 +45429,7 @@
             "description": "The follow is gone."
           },
           "400": {
-            "description": "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.",
+            "description": "A `kind` that is not `series` or `person`, refused as plain text.",
             "content": {
               "text/plain": {
                 "schema": {
@@ -45839,20 +45839,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
-            }
           }
         ],
         "responses": {
@@ -45863,17 +45849,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/PersonPageJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -46016,8 +45991,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Lists the authors or narrators most like one, and what their books are\nknown for.",
-        "description": "Two people are alike when the books they wrote (or read) are, taken\ntogether, as the library's embedding model reads them. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
+        "summary": "Lists the people most like one, and what their books are known for.",
+        "description": "Two people are alike when the books they wrote are, taken together, as\nthe library's embedding model reads them. Someone with more books read\nthan written is measured by the ones they read, against other\nnarrators; `role` says which, and what they are known for is told from\nthe same books. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
         "operationId": "get_similar_people",
         "parameters": [
           {
@@ -46027,20 +46002,6 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
             }
           }
         ],
@@ -46052,17 +46013,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/SimilarEntitiesJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -83843,8 +83793,7 @@
         "description": "What a follow follows.",
         "enum": [
           "series",
-          "author",
-          "narrator"
+          "person"
         ]
       },
       "FollowRequest": {
@@ -83897,7 +83846,7 @@
       },
       "GenreRowJson": {
         "type": "object",
-        "description": "One genre row of a narrator page.",
+        "description": "One genre row of a narrator's page.",
         "required": [
           "name",
           "work_ids"
@@ -93448,7 +93397,6 @@
         "required": [
           "id",
           "name",
-          "role",
           "store",
           "about",
           "held",
@@ -93456,7 +93404,9 @@
           "others",
           "other_languages",
           "recordings",
-          "collaborators",
+          "works",
+          "read_by",
+          "reads",
           "genres"
         ],
         "properties": {
@@ -93469,10 +93419,6 @@
             "type": "string",
             "description": "Display name.",
             "example": "James S. A. Corey"
-          },
-          "role": {
-            "$ref": "#/components/schemas/RoleParam",
-            "description": "The role the page lists books in."
           },
           "store": {
             "$ref": "#/components/schemas/StoreTextJson",
@@ -93517,25 +93463,39 @@
             },
             "description": "What the works of `held` and `others` are recorded as, by work id:\neach work is listed once above, whatever forms it comes in. A work\nwhose recordings are of no known kind is left out."
           },
-          "collaborators": {
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonWorkJson"
+            },
+            "description": "What they did in each work of `held` and `others`, and the formats it\ncomes in, by work id. A page sorts its books by these: what someone\nwrote, what they only read, and their comics and podcasts."
+          },
+          "read_by": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CollaboratorJson"
             },
-            "description": "Who they make books with, most books first, without themselves: on an\nauthor page the narrators of their books, on a narrator page the\nauthors they read."
+            "description": "The narrators of the works they wrote, most works first, without\nthemselves."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaboratorJson"
+            },
+            "description": "The authors of the works they read, most works first, without\nthemselves."
           },
           "genres": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GenreRowJson"
             },
-            "description": "On a narrator page, the top genres of `others`."
+            "description": "The top genres of `others`, for someone who reads more than they\nwrite; empty for anyone else."
           },
           "follow": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Follow",
-                "description": "The caller's follow of the person in this role; absent when they do\nnot follow them."
+                "description": "The caller's follow of the person; absent when they do not follow\nthem."
               },
               {
                 "type": "null"
@@ -93574,6 +93534,14 @@
           }
         }
       },
+      "PersonRoleJson": {
+        "type": "string",
+        "description": "What a person did in a work.",
+        "enum": [
+          "author",
+          "narrator"
+        ]
+      },
       "PersonSeriesJson": {
         "type": "object",
         "description": "A series on a person page.",
@@ -93602,6 +93570,36 @@
             "example": [
               "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
             ]
+          }
+        }
+      },
+      "PersonWorkJson": {
+        "type": "object",
+        "description": "A person's part in one work of their page.",
+        "required": [
+          "work_id",
+          "roles",
+          "formats"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work, one of `held` or `others`.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonRoleJson"
+            },
+            "description": "What they did in it; both for an author who reads their own book."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFormatJson"
+            },
+            "description": "The formats the library or a store has it in, in the order of the\nformat tabs; empty when none is known."
           }
         }
       },
@@ -100256,14 +100254,6 @@
           }
         }
       },
-      "RoleParam": {
-        "type": "string",
-        "description": "The role a person page lists.",
-        "enum": [
-          "author",
-          "narrator"
-        ]
-      },
       "RouteJson": {
         "type": "object",
         "description": "One route: a channel, or the built-in \"In app\" target, and the least\nseverity it takes.",
@@ -102246,6 +102236,17 @@
           "similar"
         ],
         "properties": {
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonRoleJson",
+                "description": "What a person is compared as: the role with more of their books,\nauthor when both have as many. Absent for a series."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "known_for": {
             "$ref": "#/components/schemas/KnownFor",
             "description": "Genres and themes its books share, best first. Given whatever\n`state` is."

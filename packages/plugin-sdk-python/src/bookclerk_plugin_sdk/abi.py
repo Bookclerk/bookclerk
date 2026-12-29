@@ -286,7 +286,7 @@ ActivityKind = Literal[
 consent scope.
 """
 
-ActivityFollowKind = Literal["series", "author", "narrator"]
+ActivityFollowKind = Literal["series", "person"]
 """What a follow follows."""
 
 ActivityOutcome = Literal["saved", "unchanged", "outdated"]
@@ -311,6 +311,9 @@ FinishedState = Literal["unknown", "unfinished", "finished"]
 
 PersonalWriteStatus = Literal["unknown", "applied", "refused", "failed"]
 """What happened to one change of `ContentSource.writePersonalState`."""
+
+LibraryNameKind = Literal["series", "author", "narrator"]
+"""What a name of the library's books is the name of."""
 
 DownloadState = Literal["queued", "downloading", "acquired", "failed"]
 """How far the download of an edition is. A download just asked for shows once
@@ -8965,7 +8968,7 @@ class ActivityFollowRef(TypedDict):
     """One followed series or person.
 
     Attributes:
-        kind: What it is followed as.
+        kind: Whether it is a series or a person.
         id: The library's series or person id, as events carry it.
     """
 
@@ -9109,11 +9112,11 @@ class ActivityChangeRemoveWish(TypedDict):
 class ActivityChangeAddFollow(TypedDict):
     """``ActivityChange`` member ``addFollow``.
 
-    Follow a series, author or narrator (`activity.follows:write`).
+    Follow a series or a person (`activity.follows:write`).
 
     Attributes:
         kind: Always ``"addFollow"``.
-        value: Follow a series, author or narrator (`activity.follows:write`).
+        value: Follow a series or a person (`activity.follows:write`).
     """
 
     kind: Literal["addFollow"]
@@ -11812,11 +11815,12 @@ class LibraryName(TypedDict):
 
     Attributes:
         kind: What it is.
-        id: The library's id for it, as `ActivityFollowRef` takes it.
+        id: The library's id for it, as `ActivityFollowRef` takes it. A person has one
+            id, whether they are named as an author or as a narrator.
         name: Its name.
     """
 
-    kind: ActivityFollowKind
+    kind: LibraryNameKind
     id: str
     name: str
 
@@ -11901,7 +11905,7 @@ class NameQuery(TypedDict):
             Omitted when absent (wire zero value).
     """
 
-    kind: ActivityFollowKind
+    kind: LibraryNameKind
     forPatron: NotRequired[str]
     cursor: NotRequired[str]
     limit: NotRequired[int]
@@ -14691,6 +14695,7 @@ __all__ = [
     "MetricsTemporality",
     "FinishedState",
     "PersonalWriteStatus",
+    "LibraryNameKind",
     "DownloadState",
     "DownloadFilter",
     "DownloadAskOutcome",
