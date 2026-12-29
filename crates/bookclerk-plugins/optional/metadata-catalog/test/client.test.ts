@@ -187,7 +187,7 @@ test("a failed sign-in is not tried again for a minute", async () => {
 
 test("records without a usable id cost no request", async () => {
   const { client, seen } = service();
-  assert.equal((await client.records(["nonsense"], "E", [])).size, 0);
+  assert.equal((await client.records(["nonsense"], "E", [])).records.size, 0);
   assert.equal(seen.length, 0);
 });
 

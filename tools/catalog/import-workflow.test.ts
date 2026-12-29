@@ -20,12 +20,16 @@ import { memoryBucket } from "./test-support/memory-bucket.ts";
 function memoryStore(): { store: Store; objects: Map<string, Uint8Array> } {
   const objects = new Map<string, Uint8Array>();
   const claims = new Map<string, string>();
-  const store = bucketStore(memoryBucket(objects), async (key, bytes) => {
-    const text = new TextDecoder().decode(bytes);
-    const held = claims.get(key);
-    if (held === undefined) claims.set(key, text);
-    return held === undefined || held === text;
-  });
+  const store = bucketStore(
+    memoryBucket(objects),
+    async (key, bytes) => {
+      const text = new TextDecoder().decode(bytes);
+      const held = claims.get(key);
+      if (held === undefined) claims.set(key, text);
+      return held === undefined || held === text;
+    },
+    async () => true,
+  );
   return { store, objects };
 }
 
