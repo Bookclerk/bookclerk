@@ -236,7 +236,7 @@ describe("the catalog plugin's contributions", () => {
     const copies: StoredCopy[] = [
       {
         store: "libro",
-        identifiers: [
+        storeIdentifiers: [
           { scheme: "isbn", value: "9780593135204" },
           { scheme: "asin", value: "B08G9PRS1K" },
           { scheme: "openLibraryEdition", value: "OL32091245M" },
@@ -244,7 +244,7 @@ describe("the catalog plugin's contributions", () => {
         files: stored.slice(0, 2).map(({ file }) => file),
       },
       {
-        identifiers: [{ scheme: "isbn", value: "9781603935470" }],
+        storeIdentifiers: [{ scheme: "isbn", value: "9781603935470" }],
         files: stored.slice(2).map(({ file }) => file),
       },
     ];

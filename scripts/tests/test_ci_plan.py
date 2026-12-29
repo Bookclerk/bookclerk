@@ -269,10 +269,16 @@ class ScenarioTests(unittest.TestCase):
         )
 
     def test_discord_only_runs_its_tests(self) -> None:
-        p = plan("tools/discord/frames.ts", "tools/discord/corpus/frame/hello.json")
+        p = plan("tools/discord/worker.ts", "tools/discord/corpus/frame/hello.json")
         self.assertFalse(p.full_suite, p.reasons)
         self.assertEqual(sorted(p.checks), ["discord_test", "lint"])
         self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_the_discord_protocol_runs_the_plugins_tests_too(self) -> None:
+        for path in ("tools/discord/frames.ts", "tools/discord/library-key.ts"):
+            p = plan(path)
+            self.assertFalse(p.full_suite, p.reasons)
+            self.assertEqual(sorted(p.checks), ["discord_test", "lint", "workerd_guests"])
 
     def test_discord_test_type_checks_before_testing(self) -> None:
         art = artifact(plan("tools/discord/worker.ts"))

@@ -187,11 +187,12 @@ async fn admit_into(
         )
         .await
         .map_err(requirements_error)?;
-        if spec.kind == JobKind::Acquire {
+        if matches!(spec.kind, JobKind::Acquire | JobKind::EditionMatch) {
             // Preferred only: a provider that fits nowhere is left out.
             let providers = metadata_provider_keys(state).await;
             spec.payload.requires = bookclerk_control_plane::prefer_metadata_providers(
                 library,
+                spec.kind,
                 std::mem::take(&mut spec.payload.requires),
                 &providers,
             )
@@ -239,7 +240,8 @@ pub async fn node_bound_output_keys(
 }
 
 /// Plugin keys of the installed metadata providers (plugins that export
-/// the `metadata` entrypoint), which an acquire prefers to run beside
+/// the `metadata` entrypoint), which an acquire and an edition match prefer
+/// to run beside
 /// (`bookclerk_control_plane::prefer_metadata_providers`).
 ///
 /// Unlike [`node_bound_output_keys`], this reads this node's installed

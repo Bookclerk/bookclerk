@@ -1,10 +1,13 @@
 # ADR: Direct connections over WebRTC
 
-- **Status:** Accepted (2026-12-27). Not implemented.
+- **Status:** Accepted (2026-12-27). Not implemented. Amended 2026-12-29:
+  [section 12](#12-a-library-introduces-its-branches-and-clerks), a library
+  helps its branches and clerks find each other.
 - **Date:** 2026-12-26
 - **Related:** [Ingress plugins](ingress-plugins.md),
   [Hosted dashboard](hosted-dashboard.md),
   [Playback](playback.md),
+  [Library catalog network](library-catalog-network.md),
   [First-party identity](first-party-identity.md),
   [Untrusted-input fuzzing](untrusted-input-fuzzing.md)
 
@@ -23,6 +26,15 @@ and it does not work on every network, so something must carry both the
 exchange and the traffic of connections that fail. TURN is WebRTC's own
 answer to the second: a relay that passes on the encrypted packets and
 cannot read them.
+
+Four names recur below:
+
+| Name | What it is |
+| --- | --- |
+| **ICE** ([RFC 8445](https://www.rfc-editor.org/rfc/rfc8445.html)) | The method WebRTC uses to find a path. Each side lists every address it might be reached at, both sides try the pairs, and the best one that works carries the traffic. It is built into WebRTC, not a server to run. |
+| **STUN** ([RFC 8489](https://www.rfc-editor.org/rfc/rfc8489.html)) | A small UDP question, "which address do you see me at?". ICE asks it to learn the address a router gave a device. |
+| **TURN** | A relay for the traffic itself. ICE uses it when no direct pair works. |
+| **Signaling** | Passing each side's list to the other, before they have a path. WebRTC leaves this to the application. |
 
 WebRTC brings limits of its own:
 
@@ -167,14 +179,16 @@ library's own origin and is removed when direct connections are turned off.
 ### 7. The host owns the UDP sockets, and no port is opened
 
 The host opens one UDP socket for IPv4 and one for IPv6, for all direct
-connections, only while they are on and an ingress address is active. It
-drops packets that belong to no connection it agreed to. Plugins still
-have no UDP.
+connections, only while they are on and either an ingress address is
+active or a library it is linked to introduces it (section 12). It drops
+packets that belong to no connection it agreed to. Plugins still have no
+UDP.
 
 Bookclerk never asks a router to open a port, with UPnP, NAT-PMP or PCP,
 and never tells people to forward one. An open port lets anyone on the
 internet reach the home, which is what these connections avoid. Instead,
-both sides send first, and each router lets in only answers.
+both sides send first, and each router lets in only answers. The STUN port
+in section 12 matters only on a server that is already on the internet.
 
 The host sends as soon as it has the phone's addresses, without waiting
 for a packet from the phone. Some home routers use a new outside port for
@@ -274,6 +288,170 @@ Still open: an hour with the screen locked, Android, Firefox, other
 carriers, direct over IPv4 from outside, a phone that changes networks
 while it plays, and what TURN bills.
 
+### 12. A library introduces its branches and clerks
+
+Sections 1 to 11 connect a page to the install that serves it. A branch at
+home and its owner's phone have a harder problem: neither can be dialed.
+Both can already reach the library they are linked to, so that library
+introduces them. It passes on their offers and can tell each its outside
+address. It never carries their audio.
+
+This works at any library its branches can reach, with no hosted service.
+
+#### Who is introduced to whom
+
+| One side | Other side | What the connection may do |
+| --- | --- | --- |
+| A person's branch | The same person's clerk, or their signed-in page at the library | Play and copy the books that branch lists to this library |
+| A person's branch | Another branch of the same person | The same |
+| A shared branch | Anyone signed in to the library | What their session allows, as in section 3 |
+
+Nobody is introduced to another person's branch, because a connection
+tells each side the other's address. Those books are still
+[requested](../server/branches.md#requesting-a-book-from-a-branch).
+
+A branch takes the library's word for who the person is. So the connection
+gives nothing the library could not already ask that branch for: only
+listed books, read-only, with no settings, jobs or sign-ins. The branch
+checks its listing again for each request.
+
+A shared branch opens the library's own database, so it checks the session
+itself. This also lets a phone play a book whose files only that computer
+holds. Today the server the phone is signed in to must be able to read the
+files itself.
+
+#### Signaling uses the links that exist
+
+- A page or a clerk posts its offer to `/api/direct/sessions` and names the
+  branch it wants.
+- The library passes the offer to that branch over the node socket the
+  branch already holds open, and passes the answer back. Later addresses go
+  the same way.
+- A branch that wants another branch sends its offer over its own node
+  socket.
+- Shared branches have no node socket between them. They pass offers
+  through the library's database, in the per-node queues that already
+  carry their notices.
+
+This needs no new port, and it works through a relay. It is on by default.
+The routes are served at every ingress exposure, because `branches` is the
+default there.
+
+Each side signs its certificate fingerprint. A branch uses its node key, a
+shared branch the library key, and a clerk a key it makes when its card is
+signed in. The library vouches for the keys at the first introduction, and
+each side remembers them, as in section 8. A page has no key of its own, so
+the branch relies on the library for that side. A hostile library could
+put itself in the middle of a first introduction. It would read what it
+reads today, when these books pass through it.
+
+#### STUN is one UDP port, on by default
+
+A library that others can join, which is one with a public address of its
+own, answers STUN on UDP port 3478 on IPv4 and IPv6. The port is a setting.
+
+- It is on by default. Where the port cannot be reached from the internet,
+  nothing answers, and ICE goes on without it.
+- The docs name the port and leave the router's and the hosting provider's
+  firewall to the operator. They say the port is for a server that is already
+  on the internet, and never tell people at home to forward it.
+- Bookclerk allows the port in the computer's own firewall, as the table
+  below shows. That opens nothing on a router.
+- When another program already uses the port, the library logs it and runs
+  without STUN.
+- A tunnel or a web proxy does not carry UDP. A library reached only
+  through one can introduce its branches and cannot answer STUN. When the
+  web address points at a proxy, the operator names the server's own
+  address for STUN.
+- A linked branch asks it now and then, and **Settings → Branches** shows
+  whether an answer came back.
+
+| Where the library runs | The computer's own firewall |
+| --- | --- |
+| Linux server package | Rules for ufw and firewalld, enabled by default and removed with the package |
+| Windows | A Windows Firewall rule for Bookclerk's program and this port only, removed on uninstall |
+| macOS | Nothing to install. Its firewall works by app, not by port, and [asks the person](https://support.apple.com/guide/mac-help/block-connections-to-your-mac-with-a-firewall-mh34041/mac) about an app it does not know. The docs say to choose **Allow** |
+| Docker | The operator publishes the port, as they do the web port |
+
+On Windows the rule needs administrator permission, and the desktop
+installer runs without it. So Windows asks for it when the library first
+gets a public address, not at every install. A computer that only joins
+libraries is never asked. The platform archive has a command for it. The
+library waits for the rule, or for a refusal, before it listens. Otherwise
+Windows shows its own question, and a **No** there leaves a
+[block rule that beats any allow rule](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules).
+After a refusal STUN stays off on that computer, and **Settings** offers to
+try again.
+
+`GET /api/direct/servers` lists the library's own STUN server once a linked
+branch has had an answer from it, so pages do not wait for one that is
+blocked. Otherwise it lists the server the operator named in section 5, if
+any. Bookclerk contacts no outside STUN server that nobody chose.
+
+STUN is not always needed. A clerk or a branch can read its own IPv6
+address and offer it. A page often cannot: browsers hide the device's own
+addresses, IPv6 included, so a phone's browser usually needs STUN.
+
+#### When it connects
+
+| The two networks | Expected result |
+| --- | --- |
+| The same home network | Direct |
+| Both have IPv6 | Usually direct, because both sides send first |
+| IPv4 only, and both routers keep one outside port for every destination | Usually direct, with STUN |
+| IPv4 only, one router uses a new outside port for every destination, and the other keeps its port and accepts any port of an address it has sent to | Usually direct, with STUN |
+| Any other IPv4 pair, such as two routers that use a new outside port for every destination | Not direct. STUN does not help |
+
+When it fails there is no second path through the library. The page says
+that the book is on a computer it cannot reach. For a branch's book it
+offers the request that exists today, which brings a copy to the library.
+A TURN server the operator named in section 5, or the hosted service's, is
+used here too when there is one.
+
+#### Limits
+
+The library's operator carries this for other people, so both parts are
+kept small. The numbers are starting values.
+
+For introductions:
+
+- An offer or an answer is at most 32 KiB, with at most 32 addresses, and
+  expires after 30 seconds. One introduction costs the library a few dozen
+  kilobytes at most.
+- A person may start ten a minute, and a branch holds at most four
+  connections made this way.
+- An address list could point the other side at a stranger. Loopback,
+  link-local, multicast and unspecified addresses are refused, and a side
+  makes at most 100 checks
+  ([RFC 8445, section 19.5.1](https://www.rfc-editor.org/rfc/rfc8445.html#section-19.5.1)).
+- Nothing is logged or kept after the introduction ends. The library does
+  see both sides' addresses while it passes them on, local ones included.
+
+For STUN: browsers cannot sign in to a STUN server, so it cannot check who
+asks. Someone could fake a sender address to have the answers sent there. So the
+library:
+
+- answers only for one minute after it hands out its STUN address, or asks a
+  linked branch to test it. The rest of the time the port is silent;
+- answers only plain Binding requests of at most 128 bytes, once each, with
+  the address and nothing else: 32 bytes for IPv4 and 44 for IPv6. The
+  smallest request is 20 bytes, so faking a sender gains an attacker little. It
+  sends no error answers;
+- ignores senders with a private or loopback address, or a port below 1024;
+- answers at most 20 requests in ten seconds for one IPv4 address or IPv6
+  /64, and 200 a second in all;
+- keeps nothing about a sender beyond those counters.
+
+The request parser is sans-IO, in `bookclerk-direct`, and ships a fuzz
+target, a seed corpus and a replay test.
+
+#### Who can turn it off
+
+The library's operator turns introductions and STUN off separately. A
+branch's operator turns direct connections off for each library the branch
+joined. A branch that has them off refuses every offer, and its books are
+requested as today.
+
 ## Alternatives considered
 
 - **Audio through the hosted relay when a direct connection fails.** It
@@ -290,6 +468,17 @@ while it plays, and what TURN bills.
 - **Guessing ports.** Opening hundreds of ports on one side while the other
   tries random ones can get through one difficult router, but a web page
   cannot do its half well, and it fills the router's connection table.
+- **A TURN server in every install.** A library's operator would pay for
+  audio they do not listen to, and one leaked credential would make the
+  server a relay for strangers. It also needs a range of open UDP ports, not one.
+  Where a person's own server is reachable, a copy on that server does the
+  same job. An operator who wants TURN can name a server in the settings.
+- **TURN behind TURN**, where a branch with paid TURN offers it to others.
+  Every byte would cross two relays, browsers do not chain them, and the
+  subscriber would pay for other people's traffic.
+- **STUN off by default.** Most rented servers have no firewall until someone
+  sets one up, so a default of on works there with no steps, and a blocked
+  port does no harm.
 - **WebRTC inside the ingress plugin.** Each relay plugin would need UDP
   and its own copy.
 - **WebTransport.** A browser needs an address it can reach, which is the
@@ -312,5 +501,12 @@ while it plays, and what TURN bills.
 - TURN data costs money above the provider's free allowance, so usage for
   each library is measured and capped.
 - A STUN server sees the install's address. The server is a setting.
-- Player apps and branches keep using the public address, where a relay can
-  read them ([Hosted dashboard](hosted-dashboard.md#8-player-apps-use-the-relay-on-by-default)).
+- A library that introduces its branches and clerks spends a few kilobytes
+  on each introduction and carries none of their audio.
+- `bookclerk-direct` works as the side that starts a connection as well as
+  the side that answers, because a clerk and a branch are both installs.
+- The node socket and the clerk's routes gain direct connection messages.
+  Both ends must understand them, and an older branch is not offered.
+- Player apps keep using the public address, and so does everything a
+  branch does for its library. A relay there can read them
+  ([Hosted dashboard](hosted-dashboard.md#8-player-apps-use-the-relay-on-by-default)).

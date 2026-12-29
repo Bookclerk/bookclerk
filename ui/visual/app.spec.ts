@@ -5769,7 +5769,7 @@ test("a cover that grows loads a larger picture and keeps it", async ({ page }) 
   await serveSamples(page, "owner");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
-  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  const cover = firstSimilarCover(page);
   await cover.scrollIntoViewIfNeeded();
   await expect(cover).toHaveAttribute("src", /\/240$/);
   const frame = cover.locator("..");
@@ -5810,13 +5810,28 @@ async function serveCovers(
   return asked;
 }
 
+/**
+ * The first cover under "Similar series". It is not the first picture there:
+ * a placeholder stands in front of each cover until that has loaded, then
+ * leaves the page.
+ *
+ * @param page - The page.
+ * @returns The cover's own picture.
+ */
+function firstSimilarCover(page: Page): Locator {
+  return page
+    .getByRole("region", { name: "Similar series" })
+    .locator('img[src*="/api/covers/"]')
+    .first();
+}
+
 test("a cropped portrait loads the size that fills its frame", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "sizes for a screen of density 1");
   await serveSamples(page, "owner");
   await serveCovers(page, 0.5);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
-  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  const cover = firstSimilarCover(page);
   await cover.scrollIntoViewIfNeeded();
   const enough = () =>
     cover.evaluate((img: HTMLImageElement) => img.naturalWidth >= img.offsetWidth);
@@ -5830,7 +5845,7 @@ test("a cover stays while its larger picture fails, then takes it", async ({ pag
   let down = true;
   const asked = await serveCovers(page, 1, (size) => down && size === 1080);
   await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
-  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  const cover = firstSimilarCover(page);
   await cover.scrollIntoViewIfNeeded();
   const loaded = () =>
     cover.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0));

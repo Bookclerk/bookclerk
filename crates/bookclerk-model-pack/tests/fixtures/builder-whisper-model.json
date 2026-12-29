@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "kind": "speech",
+  "model_id": "whisp",
+  "languages": [
+    "de",
+    "en"
+  ],
+  "max_audio_ms": 30000,
+  "word_times": true,
+  "architecture": {
+    "type": "whisper",
+    "encoder": {
+      "file": "encoder.onnx",
+      "bytes": 7,
+      "sha256": "9ff94c3eb0c1d350b76101c553e6e70c1178b96fc7fd738182e39e2a3f1b9ebe"
+    },
+    "decoder": {
+      "file": "decoder.onnx",
+      "bytes": 7,
+      "sha256": "c9fbd9152b7ff1375f060ed14c4fac7b6be8709b34cd20c2aeaf8962b100c1ad"
+    },
+    "decoder_with_past": {
+      "file": "decoder-with-past.onnx",
+      "bytes": 5,
+      "sha256": "1d9283d848ea941ace1fe0d2378ef8b70056a0d4d1648b95a322d90163e78285"
+    },
+    "tokens": {
+      "file": "tokens.bin",
+      "bytes": 133,
+      "sha256": "4eed1a9e9c776d5f839834fb689d57e43c78b77d76c218bdc075a004e360aa33"
+    },
+    "mel_bins": 4,
+    "width": 8,
+    "layers": 2,
+    "vocabulary": 14,
+    "max_tokens": 32,
+    "alignment_heads": 2,
+    "end_of_text": 6,
+    "start_of_transcript": 7,
+    "transcribe": 10,
+    "start_of_previous": 11,
+    "no_timestamps": 12,
+    "first_timestamp": 13,
+    "language_tokens": [
+      8,
+      9
+    ],
+    "suppress": [
+      1,
+      5,
+      11
+    ],
+    "begin_suppress": [
+      3,
+      6
+    ]
+  }
+}

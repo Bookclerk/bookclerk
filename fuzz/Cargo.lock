@@ -1365,6 +1365,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-normalization",
+ "url",
  "utoipa",
  "uuid",
  "zeroize",

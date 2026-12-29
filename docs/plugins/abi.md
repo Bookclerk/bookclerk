@@ -929,7 +929,8 @@ are UTF-8 JSON, so any SDK reads what another stored. See the
   `Connection`, `Sec-WebSocket-*` and other hop-by-hop headers); control
   bytes in a header value; frames over 256 KiB
   (`maxSocketFrameBytes`); and close codes a peer may not send. Header
-  values may be credentials, so errors never repeat them.
+  values may be credentials, so errors never repeat them, and the host
+  registers the credential of an `Authorization` header for log redaction.
 - **Consent.** Declaring `[sockets]` adds the `sockets` binding token to
   the grant, and the target of every socket is checked against the
   network grant as any other connection is.
@@ -2732,8 +2733,8 @@ plugins under `crates/bookclerk-plugins/optional/` (`metadata-openlibrary`
 and `metadata-audnexus`).
 
 The host asks every deployed provider in turn: for Audible ASIN matching
-during scans, Discover title details, the acquire chapter overlay, and
-`bookclerk discover enrich-metadata`. Lookups and searches collect records
+and missing details after scans and uploads, Discover title details, the
+acquire chapter overlay, and `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
 ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
@@ -3314,10 +3315,12 @@ row of the same area approves its lookups too.
 one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
-`books.names` lists the `series`, `author` or `narrator` names of the
-library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes:
-as a `series` for a series, and as a `person` for an author or a narrator,
-since following someone covers all they do. Two people or two series can share a name.
+An edition has a `coverUrl` when its store gave a public `https` address for
+its cover; the image itself stays with the store. `books.names` lists the
+`series`, `author` or `narrator` names of the library's books, whose `id` a
+[follow](#what-patrons-do-envactivity) takes: as a `series` for a series, and
+as a `person` for an author or a narrator, since following someone covers all
+they do. Two people or two series can share a name.
 
 **One patron's view.** With `forPatron`, a lookup answers only what that
 patron may see, and a book they may not see is `not_found`. A person or
@@ -3345,7 +3348,12 @@ a `patronId` filter is `forbidden`.
 audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
 A copy names its edition with the edition's own identifiers, the `store` it
 was downloaded from (absent for an upload), and its `files` in playing
-order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+order. `storeIdentifiers` are those of the identifiers that are the
+product id of the edition at the copy's own `store`, and are empty for a
+copy without a `store` or from a store that numbers its products with ids
+of its own; the others may be another store's or come from a lookup by the
+title.
+Each file has an `algorithm`, a `digest`, a number of `hashes` and a
 `durationMs`. It names no account, patron or path. A page can hold fewer
 copies than asked for while `cursor` says more follow.
 `fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at

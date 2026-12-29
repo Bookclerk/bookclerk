@@ -82,7 +82,9 @@ async fn only_model(ai: &dyn AiModels) -> AiModel {
 
 fn transducer() -> Transducer {
     let manifest = manifest("tiny", true);
-    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture else {
+        panic!("the tiny model is a transducer");
+    };
     Transducer::load(
         ENCODER.to_vec(),
         DECODER.to_vec(),
@@ -355,7 +357,9 @@ fn changed_transducer(
     change: impl FnOnce(&mut TdtEncoderSpec, &mut TdtDecoderSpec),
 ) -> Result<Transducer, EngineError> {
     let manifest = manifest("tiny", true);
-    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture else {
+        panic!("the tiny model is a transducer");
+    };
     let (mut encoder, mut decoder) = (encoder.clone(), decoder.clone());
     change(&mut encoder, &mut decoder);
     Transducer::load(
@@ -371,7 +375,9 @@ fn changed_transducer(
 #[test]
 fn a_file_that_is_not_a_graph_and_a_missing_name_are_refused_at_load() {
     let manifest = manifest("tiny", true);
-    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture else {
+        panic!("the tiny model is a transducer");
+    };
     let refused = Transducer::load(
         b"not a graph".to_vec(),
         DECODER.to_vec(),
@@ -570,7 +576,9 @@ async fn a_description_the_graphs_do_not_fit_fails_the_run_not_the_listing() {
     // A name the graph lacks: the model cannot be loaded.
     let models = tempfile::tempdir().unwrap();
     write_changed_model(models.path(), |manifest| {
-        let SpeechArchitecture::Tdt { encoder, .. } = &mut manifest.architecture;
+        let SpeechArchitecture::Tdt { encoder, .. } = &mut manifest.architecture else {
+            panic!("the tiny model is a transducer");
+        };
         encoder.output = "nothing".into();
     });
     let ai = entrypoint(models.path()).await;
