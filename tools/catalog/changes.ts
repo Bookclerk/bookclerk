@@ -18,8 +18,19 @@ const OWN_KINDS: ReadonlySet<number> = new Set([
   RECORD_KINDS.editionDescription,
 ]);
 
+/** Kinds that say what a changed record now is. */
+const STATE_KINDS: ReadonlySet<number> = new Set([
+  RECORD_KINDS.edition,
+  RECORD_KINDS.work,
+  RECORD_KINDS.person,
+  RECORD_KINDS.removed,
+]);
+
 /**
- * Tells which keys a read of the changes settled when it stopped early.
+ * Tells which keys a read of the changes settled when it stopped early. The
+ * last key read may miss some of its entries. They come in a fixed order, a
+ * description, the record, then its links, so the record itself tells that
+ * no statement of its own is missing, and a description alone does not.
  *
  * @param changes - The entries read, in key order.
  * @returns A test of a key: true when every change of its own record was
@@ -27,7 +38,7 @@ const OWN_KINDS: ReadonlySet<number> = new Set([
  */
 export function settledKeys(changes: readonly NameEntry[]): (key: string) => boolean {
   const last = changes[changes.length - 1]?.key ?? "";
-  const stated = changes.some((e) => e.key === last && OWN_KINDS.has(e.kind));
+  const stated = changes.some((e) => e.key === last && STATE_KINDS.has(e.kind));
   return (key) => key < last || (key === last && stated);
 }
 
@@ -59,12 +70,7 @@ export function overlayRecords(
   const link = (e: NameEntry, kind: number): string => `${kind} ${e.key} ${e.cid.join()}`;
   for (const e of changes) {
     if (e.kind === RECORD_KINDS.removed) removed.add(e.key);
-    else if (
-      e.kind === RECORD_KINDS.edition ||
-      e.kind === RECORD_KINDS.work ||
-      e.kind === RECORD_KINDS.person
-    )
-      own.add(e.key);
+    else if (STATE_KINDS.has(e.kind)) own.add(e.key);
     else if (!OWN_KINDS.has(e.kind)) links.add(link(e, e.kind));
   }
   const kept = base.filter((e) => {

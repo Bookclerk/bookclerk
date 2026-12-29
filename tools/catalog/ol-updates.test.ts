@@ -7,7 +7,7 @@ import { describe, it } from "vitest";
 
 import { parquetReadObjects } from "hyparquet";
 
-import { overlayRecords } from "./changes.ts";
+import { overlayRecords, settledKeys } from "./changes.ts";
 import { indexKey, INDEX_SHARDS } from "./identifiers.ts";
 import {
   formatId,
@@ -479,6 +479,16 @@ describe("replaced generations", () => {
     assert.equal(live(store).generation, "ol-b");
   });
 
+  it("leave out a base that is named like an earlier attempt", async () => {
+    const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
+    const store = new MemoryStore();
+    await publishStep(store, "ol-2026-12-01", sizes);
+    const over = "ol-2026-12-01-try2";
+    await publishStep(store, over, sizes, undefined, undefined, "ol-2026-12-01");
+    assert.equal(manifestVersion(live(store)), `ol-2026-12-01+${over}`);
+    assert.equal(live(store).retired, undefined);
+  });
+
   it("wait while another import changes the manifest", async () => {
     const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
     const store = new MemoryStore();
@@ -530,6 +540,25 @@ describe("replaced generations", () => {
 });
 
 describe("overlayRecords", () => {
+  it("settles a key of the changes only once its record is read", () => {
+    const entry = (key: string, kind: NameEntry["kind"], name: string): NameEntry => ({
+      key,
+      name,
+      kind,
+      cid: new Uint8Array(16),
+    });
+    const read = [
+      entry("a1", RECORD_KINDS.work, '{"title":"x"}'),
+      entry("b2", RECORD_KINDS.workDescription, '{"text":"y"}'),
+    ];
+    const cut = settledKeys(read);
+    assert.deepEqual(["a0", "a1", "b2", "c3"].map(cut), [true, true, false, false]);
+    for (const kind of [RECORD_KINDS.work, RECORD_KINDS.removed])
+      assert.ok(settledKeys([...read, entry("b2", kind, '{"title":"z"}')])("b2"));
+    assert.equal(settledKeys([entry("b2", RECORD_KINDS.editionOf, "~")])("b2"), false);
+    assert.equal(settledKeys([])("a0"), false);
+  });
+
   it("keeps other sources' statements unless the record is gone", () => {
     const cid = new Uint8Array(16);
     const at = (key: string, kind: NameEntry["kind"], name: string): NameEntry => ({

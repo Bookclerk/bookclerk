@@ -92,6 +92,7 @@ import {
 } from "./records.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import {
+  generations,
   indexPath,
   MANIFEST_KEY,
   MAX_RETIRED,
@@ -1196,11 +1197,11 @@ async function publishFiles(
   // A retry of this step finds what its first run listed.
   for (const name of earlierAttempts(generation))
     if (!known.some((old) => old.generation === name)) replaced.push(name);
+  // An earlier name can be live all the same: the base an import is relative to.
+  const inUse = new Set(generations(next).map((files) => files.generation));
   const retired = [
     ...known,
-    ...replaced
-      .filter((name) => name !== generation)
-      .map((name) => ({ generation: name, at: now })),
+    ...replaced.filter((name) => !inUse.has(name)).map((name) => ({ generation: name, at: now })),
   ];
   await writeManifest(store, next, retired);
 }
@@ -1232,12 +1233,16 @@ async function withManifest(store: Store, change: () => Promise<void>): Promise<
  * @param manifest - What it says is live; its own retired list is not used.
  * @param retired - The replaced generations whose files are left.
  * @throws RangeError when more than MAX_RETIRED generations are listed.
+ * @throws Error when a live generation is listed, which readers would refuse.
  */
 async function writeManifest(
   store: Store,
   manifest: Manifest,
   retired: readonly RetiredGeneration[],
 ): Promise<void> {
+  const inUse = generations(manifest).map((files) => files.generation);
+  if (retired.some((old) => inUse.includes(old.generation)))
+    throw new Error("a live generation is listed as replaced");
   if (retired.length > MAX_RETIRED) throw new RangeError("too many replaced generations are left");
   const { retired: _, ...live } = manifest;
   const text = JSON.stringify({ version: 1, ...live, ...(retired.length > 0 ? { retired } : {}) });
