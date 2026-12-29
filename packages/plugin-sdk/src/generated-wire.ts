@@ -17241,13 +17241,13 @@ export const BookLookupCodec: StructCodec<T.BookLookup> = {
 };
 
 /**
- * Wire codec for `LibraryEdition` (2 data words, 6 pointers).
+ * Wire codec for `LibraryEdition` (2 data words, 7 pointers).
  *
  * @internal
  */
 export const LibraryEditionCodec: StructCodec<T.LibraryEdition> = {
   dataWords: 2,
-  pointerCount: 6,
+  pointerCount: 7,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.editionId ?? "");
@@ -17267,6 +17267,9 @@ export const LibraryEditionCodec: StructCodec<T.LibraryEdition> = {
     }
     if (v.isbn !== undefined) {
       s.setText(5, v.isbn ?? "");
+    }
+    if (v.coverUrl !== undefined) {
+      s.setText(6, v.coverUrl ?? "");
     }
   },
   read(s, caps) {
@@ -17295,6 +17298,10 @@ export const LibraryEditionCodec: StructCodec<T.LibraryEdition> = {
     const isbnValue = s.getText(5);
     if (!(isbnValue === "")) {
       out.isbn = isbnValue;
+    }
+    const coverUrlValue = s.getText(6);
+    if (!(coverUrlValue === "")) {
+      out.coverUrl = coverUrlValue;
     }
     return out;
   },
@@ -17352,7 +17359,7 @@ export const LibraryBookCodec: StructCodec<T.LibraryBook> = {
     }
     {
       const list = v.editions ?? [];
-      const items = s.initStructList(6, list.length, 2, 6);
+      const items = s.initStructList(6, list.length, 2, 7);
       for (let i = 0; i < items.length; i++) {
         LibraryEditionCodec.write(items[i]!, list[i]!, caps);
       }
@@ -17366,7 +17373,7 @@ export const LibraryBookCodec: StructCodec<T.LibraryBook> = {
       title: s.getText(1),
       genres: s.getTextList(4),
       names: s.getStructList(5, 1, 2).map((item) => LibraryNameCodec.read(item, caps)),
-      editions: s.getStructList(6, 2, 6).map((item) => LibraryEditionCodec.read(item, caps)),
+      editions: s.getStructList(6, 2, 7).map((item) => LibraryEditionCodec.read(item, caps)),
       held: s.getBool(16),
     };
     const descriptionValue = s.getText(2);

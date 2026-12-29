@@ -55,6 +55,28 @@ async fn an_idle_broker_answers_without_starting_a_process() {
 }
 
 #[test]
+fn a_credential_a_plugin_made_is_redacted_once_it_signs_in_with_it() {
+    let header = |name: &str, value: &str| bookclerk_plugin_abi::SocketHeader {
+        name: name.into(),
+        value: value.into(),
+    };
+    let quoted = "near 'made-by-the-plugin.1', 'whole-value-key', 'plain-header-value'";
+    assert_eq!(bookclerk_config::redact_str(quoted), quoted);
+    redact_sign_in(&SocketConnectRequest {
+        headers: vec![
+            header("AUTHORIZATION", "Token made-by-the-plugin.1"),
+            header("Authorization", "whole-value-key"),
+            header("X-Client", "plain-header-value"),
+        ],
+        ..SocketConnectRequest::default()
+    });
+    let logged = bookclerk_config::redact_str(quoted);
+    assert!(!logged.contains("made-by-the-plugin"), "{logged}");
+    assert!(!logged.contains("whole-value-key"), "{logged}");
+    assert!(logged.contains("plain-header-value"), "{logged}");
+}
+
+#[test]
 fn the_broker_plan_is_the_front_door_alone() {
     let files = tempfile::tempdir().expect("files");
     let broker = idle_broker(files.path());

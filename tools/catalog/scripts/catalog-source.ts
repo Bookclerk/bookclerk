@@ -7,7 +7,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { parquetReadObjects } from "hyparquet";
 
-import { indexPath, MANIFEST_KEY, parseManifest, type Manifest } from "../storage.ts";
+import { overlayRecords } from "../changes.ts";
+import type { NameEntry } from "../name-runs.ts";
+import {
+  generations,
+  indexPath,
+  MANIFEST_KEY,
+  parseManifest,
+  type GenerationFiles,
+  type Manifest,
+} from "../storage.ts";
 
 /** The file sets a pack reads. */
 export type CatalogSet = "index" | "records";
@@ -17,8 +26,9 @@ export interface CatalogSource {
   /** The generation's name. */
   readonly generation: string;
   /**
-   * The rows of every file of a set, files in name order. One file is held
-   * at a time.
+   * The rows of every file of a set, files in name order, with the changes
+   * since the base applied (changes.ts). One file of the base and one of
+   * the changes are held at a time.
    *
    * @param set - The set.
    * @yields Each row.
@@ -129,16 +139,82 @@ export async function liveSource(origin: string, firstWait = FIRST_WAIT): Promis
     // Not JSON: malformed like any other.
   }
   if (manifest === undefined) throw new Error("the catalog's manifest is malformed");
-  const { generation, indexSizes, records } = manifest;
-  const files: Record<CatalogSet, readonly string[]> = {
-    index: indexSizes.flatMap((size, shard) => (size > 0 ? [indexPath(generation, shard)] : [])),
-    records: records.map((file) => file.path),
+  const read = async function* (paths: readonly string[]): AsyncGenerator<Row> {
+    for (const path of paths) yield* await rowsOf(await download(`${origin}/${path}`, firstWait));
   };
+  const recordRows = (files: GenerationFiles): AsyncGenerator<Row> =>
+    read(files.records.map((file) => file.path));
+  const { changes } = manifest;
+  const live = generations(manifest);
   return {
-    generation,
+    generation: manifest.generation,
     async *rows(set) {
-      for (const path of files[set])
-        yield* await rowsOf(await download(`${origin}/${path}`, firstWait));
+      if (set === "index")
+        for (const { generation, indexSizes } of live)
+          yield* read(
+            indexSizes.flatMap((size, shard) => (size > 0 ? [indexPath(generation, shard)] : [])),
+          );
+      else if (changes === undefined) yield* recordRows(manifest);
+      else yield* overlaidRows(recordRows(manifest), recordRows(changes));
     },
   };
+}
+
+/** One row of a file, by column. */
+type Row = Record<string, unknown>;
+
+/**
+ * Applies the changes to the base's record rows, key by key: both come in
+ * key order, so only one key's rows are held.
+ *
+ * @param base - The base's rows.
+ * @param changes - The changes' rows.
+ * @yields The rows a reader of the live catalog sees, in key order.
+ */
+export async function* overlaidRows(
+  base: AsyncIterable<Row>,
+  changes: AsyncIterable<Row>,
+): AsyncGenerator<Row> {
+  const olds = byKey(base);
+  const news = byKey(changes);
+  let old = await olds.next();
+  let changed = await news.next();
+  while (old.done !== true || changed.done !== true) {
+    // A key is hex digits, so text order is the files' order.
+    const oldKey = old.done === true ? undefined : old.value.key;
+    const newKey = changed.done === true ? undefined : changed.value.key;
+    if (old.done !== true && (newKey === undefined || old.value.key < newKey)) {
+      yield* old.value.rows;
+      old = await olds.next();
+      continue;
+    }
+    if (changed.done === true) break;
+    const both = old.done !== true && oldKey === newKey;
+    const rows = both ? old.value.rows : [];
+    yield* overlayRecords(
+      rows as unknown as NameEntry[],
+      changed.value.rows as unknown as NameEntry[],
+    ) as unknown as Row[];
+    if (both) old = await olds.next();
+    changed = await news.next();
+  }
+}
+
+/**
+ * Groups rows that share a key.
+ *
+ * @param rows - Rows in key order.
+ * @yields Each key and its rows.
+ */
+async function* byKey(rows: AsyncIterable<Row>): AsyncGenerator<{ key: string; rows: Row[] }> {
+  let group: { key: string; rows: Row[] } | undefined;
+  for await (const row of rows) {
+    const key = String(row["key"]);
+    if (group?.key !== key) {
+      if (group !== undefined) yield group;
+      group = { key, rows: [] };
+    }
+    group.rows.push(row);
+  }
+  if (group !== undefined) yield group;
 }

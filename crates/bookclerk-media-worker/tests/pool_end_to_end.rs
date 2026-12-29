@@ -449,8 +449,14 @@ async fn pool_processes_covers_concurrently_on_one_worker() {
     assert!(pool.has_worker(), "{}", pool.summary());
 
     // The worker's own JPEG output is a valid JPEG input too.
-    let set = pool.process_cover(PNG.to_vec()).await.expect("png");
-    let jpeg = set.get(bookclerk_media::CoverSize::Full).to_vec();
+    let set = pool
+        .process_cover(PNG.to_vec(), bookclerk_media::CoverSizes::all())
+        .await
+        .expect("png");
+    let jpeg = set
+        .get(bookclerk_media::CoverSize::Full)
+        .expect("full")
+        .to_vec();
     let mut tasks = Vec::new();
     for n in 0..8 {
         let pool = Arc::clone(&pool);
@@ -459,26 +465,36 @@ async fn pool_processes_covers_concurrently_on_one_worker() {
         } else {
             jpeg.clone()
         };
-        tasks.push(tokio::spawn(async move { pool.process_cover(input).await }));
+        tasks.push(tokio::spawn(async move {
+            pool.process_cover(input, bookclerk_media::CoverSizes::all())
+                .await
+        }));
     }
     for task in tasks {
         let set = task.await.expect("join").expect("cover");
         assert_eq!((set.width, set.height), (1, 1));
         for size in bookclerk_media::CoverSize::ALL {
-            assert!(set.get(size).starts_with(&[0xFF, 0xD8, 0xFF]));
+            assert!(set
+                .get(size)
+                .is_some_and(|jpeg| jpeg.starts_with(&[0xFF, 0xD8, 0xFF])));
         }
     }
 
     // A refusal answers that cover only; the worker keeps serving.
     let err = pool
-        .process_cover(b"<svg onload=alert(1)>".to_vec())
+        .process_cover(
+            b"<svg onload=alert(1)>".to_vec(),
+            bookclerk_media::CoverSizes::all(),
+        )
         .await
         .expect_err("refused");
     assert!(
         matches!(err, bookclerk_media::MediaError::Cover(_)),
         "{err:?}"
     );
-    pool.process_cover(PNG.to_vec()).await.expect("still up");
+    pool.process_cover(PNG.to_vec(), bookclerk_media::CoverSizes::all())
+        .await
+        .expect("still up");
 }
 
 /// A file on local disk, read by range the way a storage plugin would be.
@@ -714,7 +730,10 @@ async fn turning_isolation_off_still_uses_the_worker() {
         .await
         .expect("tags");
     assert_eq!(record.container, bookclerk_tags::Container::Mp4);
-    let cover = pool.process_cover(PNG.to_vec()).await.expect("cover");
+    let cover = pool
+        .process_cover(PNG.to_vec(), bookclerk_media::CoverSizes::all())
+        .await
+        .expect("cover");
     assert_eq!((cover.width, cover.height), (1, 1));
     let mut pcm = pool
         .open_pcm(size, 0, LocalFile(input))

@@ -12,11 +12,13 @@
 //!   start with SOI, end with EOI and have three components sampled 1×1
 //!   (4:4:4, never 4:2:0);
 //! - the full image's frame header matches the reported size and fits in
-//!   2400 px; each smaller size has an image exactly when the full one is
-//!   larger than it, whose longer side is that size and whose shorter side
-//!   keeps the shape to within a pixel.
+//!   2400 px; the full one stands for each smaller size it already fits, and
+//!   any other has an image whose longer side is that size and whose shorter
+//!   side keeps the shape to within a pixel;
+//! - one size asked for alone, from the full image as the cache does it, is
+//!   the only image made and has the same dimensions.
 
-use bookclerk_cover::{process, CoverError};
+use bookclerk_cover::{process, CoverError, CoverSet, CoverSize, CoverSizes, Rendition};
 
 /// The longer side of each size below the full one, in pixels.
 const EDGES: [u32; 6] = [128, 240, 360, 540, 720, 1080];
@@ -40,7 +42,7 @@ pub fn check(data: &[u8]) {
     if data.len() > MAX_INPUT_BYTES {
         return;
     }
-    let result = process(data);
+    let result = process(data, CoverSizes::all());
     if data.is_empty() {
         assert_eq!(result, Err(CoverError::Empty));
         return;
@@ -58,6 +60,7 @@ pub fn check(data: &[u8]) {
         return;
     };
     let [smaller @ .., full] = &set.images;
+    let full = jpeg(full).expect("a full image");
     let (width, height) = frame(full).expect("full image is a JPEG");
     assert_eq!((width, height), (set.width, set.height), "reported size");
     assert!(width >= 1 && height >= 1, "empty image");
@@ -66,10 +69,10 @@ pub fn check(data: &[u8]) {
     assert_eq!(smaller.len(), EDGES.len(), "one image for each size");
     for (image, edge) in smaller.iter().zip(EDGES) {
         if longest <= edge {
-            assert!(image.is_empty(), "{edge} repeats the full image");
+            assert_eq!(image, &Rendition::AsFull, "{edge} repeats the full image");
             continue;
         }
-        let (w, h) = frame(image).expect("smaller image is a JPEG");
+        let (w, h) = frame(jpeg(image).expect("an image")).expect("smaller image is a JPEG");
         assert_eq!(w.max(h), edge, "{w}x{h} for {edge}");
         for (side, of) in [(w, width), (h, height)] {
             // side / edge = of / longest, to within a pixel and never zero.
@@ -80,6 +83,31 @@ pub fn check(data: &[u8]) {
                 "{w}x{h} is not the shape of {width}x{height}"
             );
         }
+    }
+    check_alone(&set, full);
+}
+
+/// Checks that the thumbnail asked for alone, from the full image, is all
+/// that is made and is as large as the one made with the others.
+fn check_alone(set: &CoverSet, full: &[u8]) {
+    let alone = process(full, CoverSizes::only(CoverSize::Thumb)).expect("full image reads back");
+    let [thumb, others @ ..] = &alone.images;
+    assert!(
+        others.iter().all(|image| jpeg(image).is_none()),
+        "made a size nobody asked for"
+    );
+    assert_eq!(
+        jpeg(thumb).map(frame),
+        jpeg(&set.images[0]).map(frame),
+        "another size from the full image"
+    );
+}
+
+/// The JPEG of a size, when one was made.
+fn jpeg(image: &Rendition) -> Option<&[u8]> {
+    match image {
+        Rendition::Jpeg(jpeg) => Some(jpeg),
+        Rendition::NotMade | Rendition::AsFull => None,
     }
 }
 

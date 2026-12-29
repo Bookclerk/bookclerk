@@ -192,6 +192,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
+| `public_url` | The address of a cover, as a store or a metadata source gave it, before a plugin is given it | `bookclerk-library::is_public_url` |
 | `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` or `/scan`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
@@ -446,7 +447,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   refused. An accepted cover yields JPEGs whose markers and frame
   headers, read byte by byte rather than by the `image` crate, show 4:4:4
   sampling, the reported size for the full image, at most 2400 px, and a
-  smaller image of the same shape for exactly the sizes below it. The shared
+  smaller image of the same shape for exactly the sizes below it. One size
+  asked for alone, from the full image, is the only one made and has the same
+  dimensions. The shared
   oracle is `fuzz/oracles/cover_process.rs`, replayed from
   `bookclerk-cover`, whose replay test also regenerates the image seeds.
 - **`cover_token`**: a token opens only when an independent HMAC-SHA256
@@ -2185,6 +2188,12 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   one paragraph and in order, no empty paragraph, no control character,
   and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
+- **`public_url`**: the input is an address. An accepted one starts with
+  `https://`, has a host that nothing signs in to, holds no control
+  character and no backslash, and is at most 2,048 bytes; a plainly written
+  one is accepted. The rules are read from the text, without the URL parser
+  the crate uses. The shared oracle is `fuzz/oracles/public_url.rs`,
+  replayed from `bookclerk-library`.
 - **`transcript_words`**: reading never panics, and a refused segment
   leaves no word behind. An accepted one holds words of 1 to 160 bytes,
   each once, in byte order and said at least once; written again they
@@ -3278,6 +3287,15 @@ The tests and corpora live in `tools/catalog/` (see the
     facts within their bounds, and its stored text reads back the same. A
     bad claim is refused in its place, and bodies built only from valid
     values are accepted whole.
+- **Catalog manifest** (`parseManifest` in `storage.ts`). It reads
+  `manifest.json`, which the Open Library import writes and the import and
+  every lookup read back from the bucket. Its list of replaced generations
+  decides which files are deleted.
+  - Test and corpus: `catalog-manifest.fuzz.test.ts`,
+    `corpus/catalog_manifest/`.
+  - Oracle: an independent reading. Every file is in its generation's
+    folder, first keys do not fall, the changes are not relative to
+    themselves, and no replaced generation is a live one.
 - **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
   reads `contributed/manifest.json`, which the claim fold writes and the
   fold and every lookup read back from the bucket.
@@ -3358,8 +3376,10 @@ The tests and corpora live in `tools/catalog/` (see the
     between, match zlib byte for byte and pass the trailer check.
     Corrupted streams either raise `InflateError` or decode to exactly what
     zlib decodes, and are accepted exactly when zlib accepts them.
-- **Dump line parser** (`parseDumpLine` in `ol-dump.ts`). It reads one
-  line of an Open Library dump into a record or a skip reason.
+- **Dump line parser** (`parseDumpLine` and `changedSince` in
+  `ol-dump.ts`). It reads one line of an Open Library dump into a record or
+  a skip reason. An import of changes first passes over the lines whose date
+  is before a day, without parsing them.
   - Test and corpus: `ol-dump.fuzz.test.ts`, `corpus/ol_dump/`.
   - Oracle: an independent reading of the result. The id matches the
     line's key, text is trimmed and within its cap without a cut surrogate
@@ -3367,7 +3387,8 @@ The tests and corpora live in `tools/catalog/` (see the
     identifier is already in its normalized spelling. A kept description
     has the raw text's characters (spacing and control characters aside),
     plain lines and no more than its cap; a dropped one was empty or
-    longer than the cap.
+    longer than the cap. A line is passed over exactly when its fourth
+    field, split off and read as numbers, is a date before the day.
 - **Identifier normalization** (`normalize` in `identifiers.ts`).
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
@@ -3393,8 +3414,14 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
   - Oracle: every accepted URL, read by the WHATWG URL parser, is HTTPS on
     an allowed host with no port, query, user or `latest` link, and the
-    dumps (editions, authors, works) differ; payloads made only of
-    plainly valid values are accepted.
+    dumps (editions, authors, works) differ; an import of changes names
+    all five dumps, another generation as its base and a real day; payloads
+    made only of plainly valid values are accepted.
+- **Latest dump address** (`dumpDay` in `ol-schedule.ts`). It reads the
+  redirect Open Library answers with, which names the dump to import.
+  - Test and corpus: `dump-location.fuzz.test.ts`, `corpus/dump_location/`.
+  - Oracle: an accepted address, read by the WHATWG URL parser, is exactly
+    the archive.org file of the editions dump of one real day.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
   reads the body of an autocomplete request, and the text one of our own
   Workers passes to the `CatalogBooks` entrypoint.
@@ -4722,6 +4749,24 @@ replays the corpus and runs seeded mutation fuzzing on its text in
   earlier than it began, and has a finite time heard above zero. The
   cursor it writes reads back, and it either moves on one page or ends
   the pass with a floor no lower than before.
+
+### Discord guest
+
+The Discord plugin reads what the hosted bot sends inside the jailed isolate.
+`test/fuzz.test.ts` replays the corpora and runs seeded mutation fuzzing (on
+the parsed JSON tree and on the text) in `npm test` (the `workerd_guests`
+check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run. The other
+direction, what the plugin sends, goes through the bot's own parsers in
+`test/guest.test.ts`.
+
+- **Bot message** (`parseFrame` in
+  `crates/bookclerk-plugins/optional/integration-discord/src/frames.ts`).
+  Corpus `fuzz/frame/`. Oracle: a table with one regular expression per
+  field of each message. The result matches it exactly, so nothing the
+  protocol doesn't name is kept.
+- **Registration reply** (`parseRegistered` in `src/connection.ts`). Corpus
+  `fuzz/registered/`. Oracle: an independent reading of the JSON. An id is
+  taken exactly when it is 22 base64url characters.
 
 ### Bestseller lists guest
 

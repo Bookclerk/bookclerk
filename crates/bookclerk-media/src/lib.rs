@@ -55,7 +55,7 @@ mod tag_worker;
 mod worker_pipe;
 
 pub use archive::{check_report as check_archive_report, extract_archive};
-pub use bookclerk_cover::{CoverSet, CoverSize};
+pub use bookclerk_cover::{CoverSet, CoverSize, CoverSizes, Rendition};
 /// The trim window of [`remux_trimmed_async`]. The parser itself is not
 /// re-exported: a file nobody vouches for is parsed in the worker.
 pub use bookclerk_mp4::TrimRange;

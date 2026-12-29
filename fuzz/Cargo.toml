@@ -1456,6 +1456,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "public_url"
+path = "fuzz_targets/public_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "transcript_words"
 path = "fuzz_targets/transcript_words.rs"
 test = false

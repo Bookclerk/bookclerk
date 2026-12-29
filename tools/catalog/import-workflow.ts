@@ -1,8 +1,9 @@
 // The Open Library import as a Cloudflare Workflow
 // (docs/adr/global-catalog.md#open-library-import).
 //
-// Started by hand (`wrangler workflows trigger`) with a generation name and
-// the editions dump's URL; there is no route that starts it. The steps
+// Started by the schedule (ol-schedule.ts) or by hand (`wrangler workflows
+// trigger`) with a generation name and the dumps' URLs; there is no route
+// that starts it. The steps
 // themselves live in ol-import.ts; this file binds them to the B2 bucket
 // (bucket.ts), the claims object (claims.ts) and HTTP range requests for
 // the dump.
@@ -39,11 +40,14 @@ export interface ImportEnv extends BucketEnv {
  * @param bucket - The catalog bucket.
  * @param claim - Records a claim atomically; true when this call made it or
  *   the same bytes were already claimed.
+ * @param lease - Takes, renews or (for 0 seconds) gives up a lease
+ *   atomically; false when another holder has it.
  * @returns The store.
  */
 export function bucketStore(
   bucket: CatalogBucket,
   claim: (key: string, bytes: Uint8Array) => Promise<boolean>,
+  lease: Store["lease"],
 ): Store {
   return {
     get: (key, range) => bucket.get(key, range),
@@ -54,6 +58,7 @@ export function bucketStore(
       await bucket.put(key, bytes);
       return true;
     },
+    lease,
     list: (prefix, cursor) => bucket.list(prefix, cursor),
     delete: (keys) => bucket.delete(keys),
   };
@@ -69,7 +74,11 @@ export function bucketStore(
  */
 export function importStore(env: ImportEnv): Store {
   const claims = env.CLAIMS.getByName("claims");
-  return bucketStore(b2Bucket(bucketConfig(env)), (key, bytes) => claims.putIfAbsent(key, bytes));
+  return bucketStore(
+    b2Bucket(bucketConfig(env)),
+    (key, bytes) => claims.putIfAbsent(key, bytes),
+    (key, holder, seconds) => claims.lease(key, holder, Math.floor(Date.now() / 1000), seconds),
+  );
 }
 
 /**
@@ -141,6 +150,9 @@ export function startImport(
     instanceId,
     params.authorsUrl === undefined ? undefined : httpSource(params.authorsUrl, fetcher),
     params.worksUrl === undefined ? undefined : httpSource(params.worksUrl, fetcher),
+    [params.deletesUrl, params.redirectsUrl].flatMap((url) =>
+      url === undefined ? [] : [httpSource(url, fetcher)],
+    ),
   );
 }
 

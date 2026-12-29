@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "generation": "ol-a",
+  "indexSizes": "SIZES",
+  "names": {
+    "names": [
+      { "path": "names/ol-a/names/000-000.parquet", "first": "a", "size": 7 },
+      { "path": "names/ol-a/names/000-001.parquet", "first": "é", "size": 9 }
+    ],
+    "sounds": [{ "path": "names/ol-a/sounds/000-000.parquet", "first": "", "size": 5 }]
+  },
+  "records": [{ "path": "records/ol-a/000-000.parquet", "first": "", "size": 3 }],
+  "changes": {
+    "generation": "ol-b",
+    "indexSizes": "SIZES",
+    "records": [{ "path": "records/ol-b/000-000.parquet", "first": "k", "size": 4 }]
+  },
+  "retired": [
+    { "generation": "ol-c", "at": 1000 },
+    { "generation": "ol-b-try2", "at": 0 }
+  ]
+}

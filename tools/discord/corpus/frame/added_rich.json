@@ -1,0 +1,20 @@
+{
+ "type": "added",
+ "id": "r5",
+ "guild": "300000000000000001",
+ "books": [
+  {
+   "title": "Dune",
+   "authors": [
+    "Frank Herbert"
+   ],
+   "narrators": [
+    "Scott Brick"
+   ],
+   "series": "Dune 1",
+   "minutes": 1262,
+   "cover": "https://m.media-amazon.com/images/I/dune.jpg"
+  }
+ ],
+ "more": 0
+}

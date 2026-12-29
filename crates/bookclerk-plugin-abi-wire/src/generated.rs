@@ -8605,6 +8605,11 @@ pub struct LibraryEdition {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isbn: Option<String>,
+    /// The public `https` address of its cover, as the store or a metadata source
+    /// gave it. It names no one, but whoever loads it is seen by that site.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
 }
 
 /// A series, author or narrator.
@@ -20842,6 +20847,9 @@ pub fn write_library_edition(
     if let Some(value) = &v.isbn {
         b.set_isbn(value);
     }
+    if let Some(value) = &v.cover_url {
+        b.set_cover_url(value);
+    }
     Ok(())
 }
 
@@ -20862,6 +20870,7 @@ pub fn read_library_edition(
         published_at: opt_text(r.get_published_at()?)?,
         asin: opt_text(r.get_asin()?)?,
         isbn: opt_text(r.get_isbn()?)?,
+        cover_url: opt_text(r.get_cover_url()?)?,
     })
 }
 

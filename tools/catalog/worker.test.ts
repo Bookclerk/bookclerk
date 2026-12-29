@@ -811,6 +811,32 @@ describe("worker", () => {
       "the dense prefix spends only its own budget",
     );
     assert.equal(got.get(0xbbbbb)?.truncated, false);
+
+    // The same files as changes over a base: a record they were not read as
+    // far as may be out of date, so the base's is left out.
+    const old = (fourth: number, fifth: number): NameEntry => {
+      const cid = Uint8Array.of(0xaa, 0xaa, 0xa0, fourth, fifth, ...new Array<number>(11).fill(0));
+      return { key: recordKey(cid), name: '{"name":"old"}', kind: RECORD_KINDS.person, cid };
+    };
+    const [baseFile] = nameFiles(
+      buildNameRun([old(0, 0), old(0xff, 0)]),
+      10_000,
+      undefined,
+      RECORD_LAYOUT,
+    );
+    assert.ok(baseFile !== undefined);
+    const path = nameFilePath("g-old", "records", 0, 0);
+    local.set(path, baseFile.bytes);
+    const over = {
+      ...manifest,
+      generation: "g-old",
+      records: [{ path, first: baseFile.first, size: baseFile.bytes.length }],
+      changes: manifest,
+    };
+    const joined = (await lookupRecords([0xaaaaa], over, read, new FooterCache())).get(0xaaaaa);
+    assert.equal(joined?.truncated, true);
+    assert.equal(joined?.records.length, RECORD_LAYOUT.rowGroup * RECORD_GROUPS_PER_PREFIX);
+    assert.ok(!JSON.stringify(joined?.records).includes("old"));
   });
 
   it("answers record reads by id prefix", async () => {

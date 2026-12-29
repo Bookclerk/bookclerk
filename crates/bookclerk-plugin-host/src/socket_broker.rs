@@ -476,6 +476,7 @@ impl SocketBroker {
     /// The broker's refusal or dial failure, or `unavailable` when the
     /// broker cannot be started.
     pub async fn connect(&self, request: SocketConnectRequest) -> AbiResult<SocketInfo> {
+        redact_sign_in(&request);
         // Checked here too so a full instance is refused without a dial.
         self.inner.check_capacity()?;
         // A broker that is stopping after its last close may drop the
@@ -1103,6 +1104,19 @@ async fn pump_local(inner: Weak<Inner>, id: String, mut inbound: mpsc::Receiver<
             }
         };
         deliver(&inner, event).await;
+    }
+}
+
+/// Registers the credential a plugin opens a socket with for log redaction:
+/// it may have made it itself, so no setting or stored secret names it.
+fn redact_sign_in(request: &SocketConnectRequest) {
+    for header in &request.headers {
+        if header.name.eq_ignore_ascii_case("authorization") {
+            let value = header.value.trim();
+            // Without its scheme, which is no secret.
+            let credential = value.split_once(' ').map_or(value, |(_, rest)| rest.trim());
+            bookclerk_config::register_temporary_secret(credential);
+        }
     }
 }
 

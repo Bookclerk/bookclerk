@@ -108,6 +108,7 @@ import { startFeedRun, type FeedRun } from "./feed-runs.ts";
 import { NOTICE_PATH, parseHubCall, readNotice, topicHash } from "./podcast-hubs.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
+import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
   parseFingerprintManifest,
@@ -153,6 +154,7 @@ import {
   bucketRanges,
   type BlockReader,
   type Manifest,
+  manifestVersion,
 } from "./storage.ts";
 
 /** Path prefix the Worker serves under on the shared API host. */
@@ -239,6 +241,9 @@ export const EPISODE_CRON = "40 4 * * *";
 /** The cron that starts an hour's podcast feed checks (feed-runs.ts), as wrangler.toml writes it. */
 export const FEED_CRON = "5 * * * *";
 
+/** wrangler.toml's cron that looks for a new Open Library dump (ol-schedule.ts). */
+export const OPEN_LIBRARY_CRON = "41 5 * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -282,6 +287,8 @@ export interface Env extends BucketEnv {
    * (import-switch.ts). Unset or empty, none does.
    */
   readonly SCHEDULED_IMPORTS?: string;
+  /** The Open Library import (import-workflow.ts), bound where it is deployed. */
+  readonly OL_IMPORT?: Workflow;
   /**
    * The intake database (migrations/), bound where contributions are
    * taken. Without it the contribution routes answer 503.
@@ -697,7 +704,7 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   const rows: Record<string, [string, number, string][]> = {};
   for (const [prefix, found] of results)
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
-  return json({ generation: manifest.generation, rows }, 200);
+  return json({ generation: manifestVersion(manifest), rows }, 200);
 }
 
 /**
@@ -743,7 +750,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   }
   return json(
     {
-      generation: manifest.generation,
+      generation: manifestVersion(manifest),
       ...(Object.keys(sources).length === 0 ? {} : { sources }),
       records: out,
       truncated,
@@ -1088,7 +1095,7 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   );
   return json(
     {
-      generation: manifest.generation,
+      generation: manifestVersion(manifest),
       entries: found.map((e) => [e.name === "" ? e.key : e.name, e.kind, hex(e.cid)]),
     },
     200,
@@ -1714,6 +1721,36 @@ export async function handle(request: Request, env: Env, deps?: Deps): Promise<R
   }
 }
 
+/**
+ * Starts the import of a new Open Library dump, when there is one and
+ * SCHEDULED_IMPORTS names the source. What came of it goes to the log.
+ *
+ * @param env - Bindings.
+ * @param bucket - The catalog bucket; the deployed Worker's when left out.
+ * @param fetcher - fetch; tests replace it.
+ */
+export async function scheduleOpenLibrary(
+  env: Pick<Env, "OL_IMPORT" | "SCHEDULED_IMPORTS"> & BucketEnv,
+  bucket?: CatalogBucket,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (env.OL_IMPORT === undefined) return;
+  if (!importEnabled(env.SCHEDULED_IMPORTS, "openlibrary")) {
+    console.log(JSON.stringify({ import: "openlibrary", started: false }));
+    return;
+  }
+  // Read anew: a cached manifest could start an import that is done.
+  const manifest = await readManifest(bucket ?? b2Bucket(bucketConfig(env)));
+  // The first generation is published by hand; there is nothing to update before it.
+  if (manifest === undefined) {
+    console.error(JSON.stringify({ import: "openlibrary", error: "no manifest" }));
+    return;
+  }
+  const outcome = await startOpenLibrary(env.OL_IMPORT as ImportStarter, manifest, fetcher);
+  const log = outcome.state === "failed" ? console.error : console.log;
+  log(JSON.stringify({ import: "openlibrary", ...outcome }));
+}
+
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, env);
@@ -1764,6 +1801,10 @@ export default {
           )
         : "off";
       console.log(JSON.stringify({ import: "episode-search", outcome }));
+      return;
+    }
+    if (controller.cron === OPEN_LIBRARY_CRON) {
+      await scheduleOpenLibrary(env);
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
