@@ -15016,7 +15016,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node.",
+        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node. Destinations and\nscopes the operator turned down in the plugin's earlier approval stay out,\nand destinations they added stay in, unless `reset` is set.",
         "operationId": "approve_plugin_version",
         "parameters": [
           {
@@ -15039,7 +15039,7 @@
           }
         ],
         "requestBody": {
-          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "description": "What to leave out; no body approves everything but what the earlier approval denied or refused.",
           "content": {
             "application/json": {
               "schema": {
@@ -15058,7 +15058,7 @@
                   },
                   "reset": {
                     "type": "boolean",
-                    "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+                    "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
                     "example": false
                   }
                 },
@@ -99732,7 +99732,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
             "example": false
           }
         },

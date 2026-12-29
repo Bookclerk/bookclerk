@@ -3730,3 +3730,46 @@ async fn a_refused_scope_respawns_the_guest_and_survives_an_upgrade() {
     let afresh = crate::approve_version_request(&version, None, &BTreeSet::new()).unwrap();
     assert!(afresh.scopes.contains(&progress));
 }
+
+/// Approving an installed version again, or the version after it, keeps the
+/// operator's network answers; only starting afresh takes the request as is.
+#[tokio::test]
+async fn a_version_approved_again_keeps_denied_destinations() {
+    let world = open_world(false).await;
+    let manifest = fixture_manifest("fxdep", "outbound", false).replace(
+        "mode = \"outbound\"\n",
+        "mode = \"outbound\"\ntcp = [{ host = \"db.example\", ports = [5432] }, \
+         { host = \"ads.example\", ports = [443] }]\n",
+    );
+    publish_manifest(&world, "0.2.0", &manifest, None, crate::Activate::Always).await;
+    let version = load_active_version(&world.store, &world.key)
+        .await
+        .unwrap()
+        .expect("active");
+    let approve = |earlier: Option<&PluginGrant>| {
+        crate::approve_version_request(&version, earlier, &BTreeSet::new()).unwrap()
+    };
+    let hosts = |grant: &PluginGrant| -> Vec<String> {
+        grant.tcp.iter().map(|tcp| tcp.host.clone()).collect()
+    };
+    let request = approve(None);
+    assert_eq!(hosts(&request), ["ads.example", "db.example"]);
+
+    let mut draft = request.clone();
+    draft.tcp.retain(|tcp| tcp.host != "ads.example");
+    draft.tcp.insert(crate::TcpGrant {
+        host: "mirror.example".into(),
+        ports: vec![5432],
+    });
+    let answered = crate::validate_approved_grant(&draft, &request).unwrap();
+    let once = approve(Some(&answered));
+    for grant in [&once, &approve(Some(&once))] {
+        assert_eq!(hosts(grant), ["db.example", "mirror.example"]);
+        assert_eq!(grant.operator_denied_tcp, answered.operator_denied_tcp);
+    }
+
+    draft.network_mode = "deny".into();
+    let offline = crate::validate_approved_grant(&draft, &request).unwrap();
+    assert_eq!(approve(Some(&offline)).network_mode, "deny");
+    assert_eq!(hosts(&approve(None)), hosts(&request));
+}

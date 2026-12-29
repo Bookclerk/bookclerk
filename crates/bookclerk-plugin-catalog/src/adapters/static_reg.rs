@@ -2,7 +2,6 @@
 
 use bookclerk_tls::ureq;
 use std::fs;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +9,7 @@ use crate::adapters::RegistryAdapter;
 use crate::catalog::{CatalogHit, SearchQuery, CATALOG_DTO_SCHEMA_VERSION};
 use crate::coordinate::{PackageCoordinate, RegistrySource};
 use crate::error::{CatalogError, Result};
-use crate::install::check_remote_url;
+use crate::install::{check_remote_url, local_path};
 use crate::kind::RuntimeIdentity;
 use crate::manifest::BookclerkPackageManifest;
 
@@ -40,8 +39,8 @@ pub struct StaticPackage {
 ///
 /// Returns an error when the operation fails.
 pub fn load_static_index(path_or_url: &str) -> Result<StaticIndex> {
-    let path = path_or_url.strip_prefix("file://").unwrap_or(path_or_url);
-    if Path::new(path).exists() {
+    let path = local_path(path_or_url);
+    if path.exists() {
         let text = fs::read_to_string(path)?;
         return Ok(serde_json::from_str(&text)?);
     }
@@ -203,6 +202,31 @@ mod tests {
         // One that may be fetched is: nothing listens on this port.
         let err = load_static_index("http://127.0.0.1:1/index.json").unwrap_err();
         assert!(err.to_string().contains("fetch failed"), "{err}");
+    }
+
+    /// A local index or package is found by its path, by `file://` before
+    /// the path as is, and by a proper URL, where a space is `%20` and a
+    /// Windows drive follows a slash.
+    #[test]
+    fn a_local_index_is_read_by_path_or_by_url() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["plain", "with space", "100%25"] {
+            let index = dir.path().join(folder).join("index.json");
+            fs::create_dir(index.parent().unwrap()).unwrap();
+            fs::write(&index, r#"{"schema_version": 1}"#).unwrap();
+            let path = index.to_str().unwrap().to_owned();
+            let url = url::Url::from_file_path(&index).unwrap().to_string();
+            for from in [path.clone(), format!("file://{path}"), url] {
+                let loaded = load_static_index(&from).expect(&from);
+                assert_eq!(loaded.schema_version, 1);
+                let copy = dir.path().join("copy");
+                let source = crate::install::ArtifactSource::LocalFiles;
+                crate::install::fetch_artifact(&from, &copy, true, source).expect(&from);
+                assert_eq!(fs::read(&copy).unwrap(), fs::read(&index).unwrap());
+                fs::remove_file(copy).unwrap();
+            }
+        }
+        assert!(load_static_index("file:///no/such/index.json").is_err());
     }
 
     fn sample_manifest(id: &str) -> BookclerkPackageManifest {
