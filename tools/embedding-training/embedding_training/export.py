@@ -11,7 +11,7 @@ import random
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from .catalog import Kind, parsed, printed_id, record_files, table
+from .catalog import Kind, parsed, printed_id, record_files, table, whole_records
 from .files import bucket, write_json, write_lines
 from .settings import Environment, Recipe
 from .testsets import left_out
@@ -135,10 +135,11 @@ def export(environment: Environment, recipe: Recipe, limit: int | None = None) -
     series = wikidata_series(environment)
     counts: collections.Counter[str] = collections.Counter()
     works: dict[str, dict[str, Any]] = {}
-    for path in record_files(environment.paths.open_library_records, limit):
+    files = record_files(environment.paths.open_library_records, limit)
+    for rows in whole_records(table(path, [Kind.WORK, Kind.WORK_DESCRIPTION]) for path in files):
         descriptions: dict[str, str] = {}
         records: dict[str, dict[str, Any]] = {}
-        for key, kind, record in parsed(described(table(path, [Kind.WORK, Kind.WORK_DESCRIPTION]))):
+        for key, kind, record in parsed(described(rows)):
             if kind is Kind.WORK:
                 records[key] = record
             else:
@@ -196,8 +197,7 @@ def described(rows: pa.Table) -> pa.Table:
     Parsing the JSON of every work takes far longer than looking at the keys.
 
     Args:
-        rows: Works and work descriptions of one file, which holds both rows
-            of a work.
+        rows: Works and work descriptions, both rows of a work together.
 
     Returns:
         The rows of works with both.
@@ -223,7 +223,7 @@ def in_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     counts = collections.Counter(name for row in rows for name in set(row["series"]))
     return [
-        {name: row[name] for name in ("text", "series", "authors")}
+        {name: row[name] for name in ("id", "text", "series", "authors")}
         for row in rows
         if any(counts[name] > 1 for name in row["series"])
     ]

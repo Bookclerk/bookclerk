@@ -184,7 +184,7 @@ def phrases(environment: Environment, embed: Embed) -> dict[str, Any]:
     ]
     own = np.array([place for place, _ in asked])
     scores = embed([phrase for _, phrase in asked]) @ embed([book["text"] for book in books]).T
-    before = (scores > scores[np.arange(len(own)), own][:, None]).sum(1)
+    before = scoring.places(scores, own)
     result: dict[str, Any] = {}
     for name, most in (("first", 1), ("in the first ten", 10)):
         found = (before < most).astype(float)

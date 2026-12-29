@@ -63,6 +63,30 @@ def write_lines(path: Path, rows: Iterable[Any]) -> int:
     return count
 
 
+def drop_unfinished(path: Path) -> None:
+    """Cuts off a last line that was not written to its end.
+
+    For files that a step adds lines to and that it may be stopped in. What
+    was on that line is made again.
+
+    Args:
+        path: The file; nothing happens when there is none.
+    """
+    if not path.exists():
+        return
+    with path.open("rb+") as file:
+        end = file.seek(0, os.SEEK_END)
+        while end:
+            start = max(0, end - 65_536)
+            file.seek(start)
+            newline = file.read(end - start).rfind(b"\n")
+            if newline >= 0:
+                file.truncate(start + newline + 1)
+                return
+            end = start
+        file.truncate(0)
+
+
 def write_json(path: Path, value: Any) -> None:
     """Writes one indented JSON value.
 

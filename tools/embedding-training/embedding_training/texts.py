@@ -82,19 +82,24 @@ def name_forms(name: str) -> set[str]:
         name: A person's name, as "First Last" or "Last, First".
 
     Returns:
-        The name in plain lowercase letters, in both orders, with and
-        without spaces.
+        The name in lowercase without accents, in both orders, with and
+        without spaces. Letters of other scripts are kept; a name that mixes
+        scripts is also given by its Latin letters alone. Never holds an
+        empty form.
     """
 
-    def fold(text: str) -> str:
+    def folds(text: str) -> set[str]:
         """Drops accents, punctuation and case."""
-        ascii_only = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-        return " ".join(words(ascii_only))
+        apart = unicodedata.normalize("NFKD", text)
+        bare = "".join(letter for letter in apart if not unicodedata.combining(letter))
+        latin = apart.encode("ascii", "ignore").decode()
+        return {" ".join(words(bare)), " ".join(words(latin))}
 
-    forms = {fold(name)}
+    forms = folds(name)
     parts = name.split(",")
     if len(parts) == 2:
-        forms.add(fold(f"{parts[1]} {parts[0]}"))
+        forms |= folds(f"{parts[1]} {parts[0]}")
+    forms.discard("")
     return forms | {form.replace(" ", "") for form in forms}
 
 

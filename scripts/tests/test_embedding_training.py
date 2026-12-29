@@ -10,6 +10,8 @@ answer is held against an oracle that reads the reply on its own.
 
 from __future__ import annotations
 
+import importlib.util
+import itertools
 import json
 import os
 import random
@@ -34,6 +36,8 @@ from embedding_training import (  # noqa: E402
     catalog,
     export,
     files,
+    general,
+    index_words,
     pairs,
     phrases,
     settings,
@@ -164,6 +168,61 @@ class ReplyTests(unittest.TestCase):
                 read(name)
 
 
+def expected_sentence(line: str) -> tuple[str, str] | None:
+    """Independent oracle: a line's language and sentence, or ``None``."""
+    while line.endswith("\n"):
+        line = line[:-1]
+    _, first, rest = line.partition("\t")
+    language, second, rest = rest.partition("\t")
+    text = rest.partition("\t")[0]
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    known = len(language) == 3 and all(letter in letters for letter in language)
+    return (language, text) if first and second and known and len(text) >= 12 else None
+
+
+def expected_paragraphs(text: str) -> list[str]:
+    """Independent oracle: reads markup one character at a time."""
+    parts, at = [""], 0
+    while at < len(text):
+        end = text.find(">", at) if text[at] == "<" else -1
+        if end >= 0:
+            parts.append("")
+            at = end + 1
+        else:
+            parts[-1] += text[at]
+            at += 1
+    joined = [" ".join(part.split()) for part in parts]
+    return [part for part in joined if len(part) >= 200]
+
+
+class ArchiveTests(unittest.TestCase):
+    """What the downloaded text collections hold."""
+
+    #: Fragments that mutations splice in.
+    FRAGMENTS = (b"\t", b"\n", b"<", b">", b"<P>", b"eng", b" ", b"\xff", b"\x1c", b"x" * 100)
+
+    def changed(self, name: str, chance: random.Random) -> list[str]:
+        """The corpus of one reader and mutations of it, decoded as it is."""
+        with mock.patch(f"{__name__}.FRAGMENTS", list(self.FRAGMENTS)):
+            return [data.decode("utf-8", "replace") for data in inputs(name, chance)]
+
+    def test_sentences_match_the_oracle(self) -> None:
+        accepted = 0
+        for line in self.changed("tatoeba", random.Random(4)):
+            found = general.sentence(line)
+            self.assertEqual(found, expected_sentence(line), line[:200])
+            accepted += found is not None
+        self.assertGreater(accepted, 100)
+
+    def test_paragraphs_match_the_oracle(self) -> None:
+        accepted = 0
+        for text in self.changed("europarl", random.Random(5))[:10_000]:
+            found = list(general.paragraphs(text))
+            self.assertEqual(found, expected_paragraphs(text), text[:200])
+            accepted += bool(found)
+        self.assertGreater(accepted, 100)
+
+
 class SettingsTests(unittest.TestCase):
     """The two settings files."""
 
@@ -223,6 +282,16 @@ class SettingsTests(unittest.TestCase):
             path.write_text(text.replace("steps = 150\n", ""), encoding="utf-8")
             with self.assertRaisesRegex(settings.SettingsError, "tune.steps"):
                 settings.read(settings.Recipe, path)
+
+    def test_a_model_folder_is_relative_to_the_settings_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "environment.toml"
+            example = (TOOL / "environment.example.toml").read_text(encoding="utf-8")
+            path.write_text(example + '"a/b" = "models/base"\n', encoding="utf-8")
+            found = settings.read(settings.Environment, path)
+            self.assertEqual(found.models["a/b"], path.resolve().parent / "models" / "base")
+            found = settings.read(settings.Environment, path, ["models.a/b=other"])
+            self.assertEqual(found.models["a/b"], path.resolve().parent / "other")
 
 
 class CatalogTests(unittest.TestCase):
@@ -333,7 +402,7 @@ class DataTests(unittest.TestCase):
 
     def test_the_series_test_needs_two_books_of_a_series(self) -> None:
         rows = [
-            {"text": t, "authors": [], "series": s}
+            {"id": f"W{t}", "text": t, "authors": [], "series": s}
             for t, s in (
                 ("1", ["x"]),
                 ("2", ["x", "y"]),
@@ -429,6 +498,29 @@ class FileTests(unittest.TestCase):
             self.assertEqual(files.differences(folder, listed), ["differs: a", "missing: b"])
 
 
+class ResumeTests(unittest.TestCase):
+    """What a stopped step left behind."""
+
+    def test_only_an_unfinished_last_line_is_cut_off(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rows.jsonl"
+            files.drop_unfinished(path)
+            self.assertFalse(path.exists())
+            long = b"x" * 200_000
+            for held, kept in (
+                (b"", b""),
+                (b'{"a": 1}\n', b'{"a": 1}\n'),
+                (b'{"a": 1}\n{"b"', b'{"a": 1}\n'),
+                (b'{"a": 1}\n{"b": 2}', b'{"a": 1}\n'),
+                (b'{"a"', b""),
+                (b"1\n" + long, b"1\n"),
+                (long, b""),
+            ):
+                path.write_bytes(held)
+                files.drop_unfinished(path)
+                self.assertEqual(path.read_bytes(), kept)
+
+
 class BarTests(unittest.TestCase):
     """The verdict on a model."""
 
@@ -458,6 +550,210 @@ class BarTests(unittest.TestCase):
         del model["same work en-es"]
         with self.assertRaises(KeyError):
             self.failing(model)
+
+    def test_no_model_name_stands_for_another_form(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            environment = settings.read(
+                settings.Environment, TOOL / "environment.example.toml", [f"paths.work={folder}"]
+            )
+            found = {
+                bar.score_file(environment, name, full)
+                for name in ("a", "a-32", "32-bit")
+                for full in (False, True)
+            }
+        self.assertEqual(len(found), 6)
+
+    def test_an_agreement_just_under_the_bar_misses(self) -> None:
+        self.assertFalse(bar.Verdict(bar.AGREEMENT, 0.992, 0.99, 0.98996).passes)
+
+
+class NameTests(unittest.TestCase):
+    """How an owned book's author is found in the catalog."""
+
+    def test_two_spellings_meet(self) -> None:
+        for one, other in (
+            ("Saki", "SAKI"),
+            ("Ovid", "ovid"),
+            ("Александр Пушкин", "Пушкин, Александр"),
+            ("村上春樹", "村上春樹"),
+            ("Brontë, Charlotte", "Charlotte Bronte"),
+        ):
+            with self.subTest(one=one):
+                self.assertTrue(texts.name_forms(one) & texts.name_forms(other))
+        self.assertFalse(texts.name_forms("Лев Толстой") & texts.name_forms("Фёдор Достоевский"))
+        for name in ("", "...", "Анна", "Saki"):
+            self.assertNotIn("", texts.name_forms(name))
+
+    def test_other_names_of_a_person_count(self) -> None:
+        people = [
+            ("0" * 31 + "1", {"name": "Jane Marrow", "alternateNames": ["Ellis Thornby"]}),
+            ("0" * 31 + "2", {"name": "Ellis Thornby"}),
+            ("0" * 31 + "3", {"name": "Ellis Marrow", "alternateNames": []}),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            books = Path(folder) / "own.jsonl"
+            changes = [f"paths.work={folder}", f"paths.own_books={books}"]
+            example = TOOL / "environment.example.toml"
+            environment = settings.read(settings.Environment, example, changes)
+            with self.assertRaises(settings.SettingsError):
+                testsets.owned_authors(environment)
+            files.write_lines(books, [{"authors": ["Ellis Thornby"]}])
+            with (
+                mock.patch.object(testsets, "record_files", lambda _: [Path("x")]),
+                mock.patch.object(testsets, "table", lambda *_: None),
+                mock.patch.object(
+                    testsets, "parsed", lambda _: [(k, catalog.Kind.PERSON, r) for k, r in people]
+                ),
+            ):
+                testsets.find_owned_authors(environment)
+            found = testsets.owned_authors(environment)
+        self.assertEqual(found, {catalog.printed_id("P", key) for key, _ in people[:2]})
+
+
+class IndexWordTests(unittest.TestCase):
+    """The same examples as the tests of ``bookclerk-search``'s text.rs."""
+
+    def words(self, text: str) -> str:
+        return " ".join(word for word, _ in index_words.pieces(text))
+
+    def test_what_is_written_and_typed_are_the_same_words(self) -> None:
+        for written, typed in (
+            ("Harry Potter and the Sorcerer’s Stone", "harry potter and the sorcerers stone"),
+            ("Les Misérables", "les miserables"),
+            ("J. K. Rowling", "JK Rowling"),
+            ("J.R.R. Tolkien", "j r r tolkien"),
+            ("Dune: Messiah", "dune messiah"),
+            ("Smørrebrød", "smorrebrod"),
+            ("The A.B.C. Murders", "the abc murders"),
+        ):
+            self.assertEqual(self.words(written), self.words(typed))
+        self.assertEqual(self.words("I, Robot"), "i robot")
+        self.assertEqual(self.words(" -- \U0001f41d "), "")
+        self.assertEqual(self.words("x" * 41), "")
+        self.assertEqual(self.words("X & Y"), "x y")
+
+    def test_compounds_and_elisions_keep_their_other_spelling(self) -> None:
+        for text, also in (
+            ("Spider-Man", ["spiderman"]),
+            ("L'Étranger", ["etranger"]),
+            ("O'Brien", ["brien"]),
+            ("Ender's Game", []),
+            ("J.K.", []),
+        ):
+            self.assertEqual(index_words.pieces(text)[0][1], also)
+
+    def test_a_question_leaves_out_common_words(self) -> None:
+        with mock.patch.object(index_words, "stemmed", lambda found: found):
+            self.assertEqual(
+                index_words.question_stems("The Dragon of the North"), {"dragon", "north"}
+            )
+            self.assertEqual(index_words.question_stems("To the"), {"to", "the"})
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy, which the plan job lacks")
+class NumberTests(unittest.TestCase):
+    """The parts that need numpy; run where the requirements are installed."""
+
+    def test_a_pair_that_never_counts_is_no_answer(self) -> None:
+        import numpy as np
+        from embedding_training import scoring
+
+        vectors, none = np.eye(2), np.zeros((2, 2), bool)
+        self.assertEqual(scoring.same_label(vectors, np.array(["a", "b"]), none), 0)
+        self.assertEqual(scoring.same_label(vectors, np.array(["a", "a"]), none), 1)
+
+    def test_of_equal_scores_one_comes_first(self) -> None:
+        import numpy as np
+        from embedding_training import scoring
+
+        places = scoring.places(np.zeros((3, 3)), np.arange(3))
+        self.assertEqual(places.tolist(), [0, 1, 2])
+        found = scoring.finds(np.ones((3, 1)), np.ones((3, 1)))
+        self.assertEqual((places == 0).tolist(), (found == 1).tolist())
+
+    def test_vectors_of_other_books_are_refused(self) -> None:
+        import numpy as np
+        from embedding_training import teachers
+
+        hub = settings.Hub("a/b", "1")
+        made = teachers.marks(["one", "two", "three"], hub, "told")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "train.npy"
+            with self.assertRaises(settings.SettingsError):
+                teachers.check_marks(path, made)
+            np.save(teachers.marks_path(path), made)
+            teachers.check_marks(path, made)
+            teachers.check_marks(path, made[:2])
+            for other in (
+                teachers.marks(["two", "one", "three"], hub, "told"),
+                teachers.marks(["one", "two", "three", "four"], hub, "told"),
+                teachers.marks(["one", "two", "three"], hub, "else"),
+                teachers.marks(["one", "two", "three"], settings.Hub("a/b", "2"), "told"),
+            ):
+                with self.assertRaises(settings.SettingsError):
+                    teachers.check_marks(path, other)
+
+    def test_a_split_that_holds_nothing_out_is_not_kept(self) -> None:
+        from embedding_training import own
+
+        books = [{"item": str(i), "authors": ["One"], "series": []} for i in range(50)]
+        example = TOOL / "environment.example.toml"
+        with tempfile.TemporaryDirectory() as folder:
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            with (
+                mock.patch.object(own, "owned_books", lambda _: books),
+                self.assertRaises(settings.SettingsError),
+            ):
+                own.split(environment)
+            self.assertFalse(environment.file("own", "split.json").exists())
+
+    def test_another_spelling_of_a_held_out_author_is_noticed(self) -> None:
+        from embedding_training import own
+
+        books = [{"item": "1", "authors": ["Ann Lee"], "series": []}]
+        books.append({"item": "2", "authors": ["ANN  LEE"], "series": []})
+        example = TOOL / "environment.example.toml"
+        with tempfile.TemporaryDirectory() as folder:
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            files.write_json(environment.file("own", "split.json"), {"held": ["1"]})
+            with self.assertRaises(ValueError):
+                own.held_out(environment, books)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "needs pyarrow")
+    def test_a_record_that_two_files_share_stays_whole(self) -> None:
+        import pyarrow as pa
+
+        rows = [("a", 2), ("a", 5), ("b", 2), ("c", 2), ("c", 5), ("d", 5)]
+        for cuts in ((), (1,), (2,), (4,), (1, 1, 4), (3, 4, 5)):
+            edges = [0, *cuts, len(rows)]
+            tables = [
+                pa.table(
+                    {
+                        "key": pa.array([k for k, _ in rows[a:b]], pa.string()),
+                        "kind": pa.array([n for _, n in rows[a:b]], pa.int64()),
+                    }
+                )
+                for a, b in itertools.pairwise(edges)
+            ]
+            found = [t["key"].to_pylist() for t in catalog.whole_records(tables)]
+            self.assertEqual([key for part in found for key in part], [key for key, _ in rows])
+            seen = [key for part in found for key in set(part)]
+            self.assertEqual(len(seen), len(set(seen)), cuts)
+
+    def test_equal_similarities_leave_it_to_the_words(self) -> None:
+        import numpy as np
+        from embedding_training import search_weights
+
+        self.assertEqual(search_weights.standing(np.full((2, 50), 0.3)).tolist(), [[0.0] * 50] * 2)
+        found = search_weights.standing(np.array([[0.0, 0.0, 0.0, 1.0]]))
+        self.assertGreater(found[0, 3], 0)
+
+    def test_the_base_model_keeps_its_own_nodes(self) -> None:
+        from embedding_training import graph
+
+        recipe = settings.read(settings.Recipe, TOOL / "recipe.toml")
+        self.assertEqual(graph.kept_nodes(recipe, "base"), recipe.pack.base_full_precision)
+        self.assertEqual(graph.kept_nodes(recipe, "first"), recipe.pack.full_precision)
 
 
 class CardTests(unittest.TestCase):
@@ -559,6 +855,20 @@ class TranscriptTests(unittest.TestCase):
             self.assertLessEqual(end, window.part.start + window.part.duration)
         self.assertGreaterEqual(found[0].start, 900)
         self.assertLessEqual(found[-1].start + transcribe.SECONDS, 16500)
+
+    def test_a_short_window_is_placed_by_its_own_middle(self) -> None:
+        parts = self.parts(*[60] * 20)
+        chapters = [{"title": str(i), "start": 60 * i, "end": 60 * i + 60} for i in range(20)]
+        silence = [0.0] * (60 * transcribe.SAMPLE_RATE)
+        with mock.patch.object(transcribe, "decode", lambda _: silence):
+            found = transcribe.transcribe_book(
+                {"title": "T", "authors": [], "narrators": [], "series": [], "chapters": chapters},
+                parts,
+                lambda _sound, _told: " ".join(f"word{i}" for i in range(200)),
+            )
+        self.assertTrue(found)
+        for passage in found:
+            self.assertEqual(passage["chapter"], passage["start_ms"] // 60_000 + 1)
 
     def test_a_short_file_gives_one_window_from_its_start(self) -> None:
         (window,) = transcribe.windows(self.parts(60), [])

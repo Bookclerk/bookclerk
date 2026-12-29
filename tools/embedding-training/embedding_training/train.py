@@ -22,8 +22,8 @@ from .card import check_card
 from .evaluate import quick
 from .files import read_lines
 from .models import LENGTHS, Embedder, contrast, drift, freeze_tokens, load
-from .settings import Environment, Recipe
-from .teachers import vectors_path
+from .settings import Environment, Recipe, SettingsError
+from .teachers import WATCHED, check_marks, marks, vectors_path
 from .testsets import not_trained_on
 from .texts import body
 
@@ -33,8 +33,9 @@ BOOK_TOKENS = 320
 #: Sharpness of the teachers' and of the student's comparisons.
 TEACHER_HEAT, STUDENT_HEAT = 0.03, 0.05
 
-#: Rows of the validation books the loss is watched on.
-WATCHED = 5120
+#: Rows in a batch of search phrases, and in one of second descriptions, each
+#: by another author.
+AUTHORS = 64
 
 
 def compare(scores: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -73,26 +74,26 @@ def copy_loss(vectors: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 class TeacherVectors:
     """The saved vectors of all teachers for one file of books."""
 
-    def __init__(self, environment: Environment, recipe: Recipe, split: str, rows: int) -> None:
+    def __init__(
+        self, environment: Environment, recipe: Recipe, split: str, texts: Sequence[str]
+    ) -> None:
         """Opens the files.
 
         Args:
             environment: Where they are, and the device to compare on.
             recipe: The teachers.
             split: ``train`` or ``val``.
-            rows: Rows that will be asked for.
+            texts: The books that will be asked for, from the first.
 
         Raises:
-            ValueError: A file has fewer rows.
+            SettingsError: A file's vectors are of other books.
         """
         self.device = environment.device.train
         self.files = []
-        for teacher in recipe.teachers.models:
+        for teacher, hub in recipe.teachers.models.items():
             path = vectors_path(environment, teacher, split)
-            file = np.load(path, mmap_mode="r")
-            if len(file) < rows:
-                raise ValueError(f"{path} has {len(file)} rows, not {rows}")
-            self.files.append(file)
+            check_marks(path, marks(texts, hub, recipe.teachers.instruction))
+            self.files.append(np.load(path, mmap_mode="r"))
 
     def similarities(self, places: np.ndarray) -> torch.Tensor:
         """Compares books as the teachers see them.
@@ -113,6 +114,25 @@ class TeacherVectors:
         return total / len(self.files)
 
 
+def enough_authors(name: str, rows: Sequence[dict[str, Any]], count: int) -> None:
+    """Refuses rows by too few authors to fill a batch.
+
+    Args:
+        name: The rows' file, for the message.
+        rows: The rows a goal draws from.
+        count: First authors a batch needs.
+
+    Raises:
+        SettingsError: There are fewer.
+    """
+    found = len({row["g"] for row in rows})
+    if found < count:
+        raise SettingsError(
+            f"{name} has rows by {found} authors that may be trained on, and a batch needs"
+            f" {count}: make more, or set the goal's weight to 0"
+        )
+
+
 def different_authors(
     rows: Sequence[dict[str, Any]], count: int, chance: np.random.RandomState
 ) -> list[dict[str, Any]]:
@@ -121,7 +141,7 @@ def different_authors(
     Another book by the same author is then never counted as a wrong answer.
 
     Args:
-        rows: What to draw from.
+        rows: What to draw from; ``enough_authors`` has checked them.
         count: How many.
         chance: The random numbers to use.
 
@@ -180,6 +200,10 @@ class Goals:
         self.descriptions = [row for row in pairs if row["kind"] == "desc"]
         self.second = rows("second.jsonl", self.weights.second_descriptions)
         self.phrases = rows("phrases.jsonl", self.weights.phrases)
+        if self.weights.second_descriptions:
+            enough_authors("second.jsonl", self.second, AUTHORS)
+        if self.weights.phrases:
+            enough_authors("phrases.jsonl", self.phrases, AUTHORS)
 
     def backward(self) -> None:
         """Adds every goal's gradients for one step."""
@@ -209,7 +233,7 @@ class Goals:
 
     def search(self) -> torch.Tensor:
         """A phrase finds the book it was written for."""
-        rows = different_authors(self.phrases, 64, self.chance)
+        rows = different_authors(self.phrases, AUTHORS, self.chance)
         phrases = [row["phrases"][self.chance.randint(len(row["phrases"]))] for row in rows]
         books = [row["text"] for row in rows]
         return contrast(
@@ -221,7 +245,7 @@ class Goals:
 
         Half of the time it has no title, so that the words do the work.
         """
-        rows = different_authors(self.second, 64, self.chance)
+        rows = different_authors(self.second, AUTHORS, self.chance)
         first = [row["a"] if self.chance.rand() < 0.5 else body(row["a"]) for row in rows]
         second = [row["b"] for row in rows]
         return contrast(
@@ -255,8 +279,8 @@ def train(environment: Environment, recipe: Recipe, name: str) -> str:
     texts = [book["text"] for book in books]
     kept_out = not_trained_on(environment)
     used = np.array([i for i, book in enumerate(books) if kept_out.allows(book)])
-    teachers = TeacherVectors(environment, recipe, "train", len(books))
-    watching = TeacherVectors(environment, recipe, "val", len(watched))
+    teachers = TeacherVectors(environment, recipe, "train", texts)
+    watching = TeacherVectors(environment, recipe, "val", [book["text"] for book in watched])
     goals = Goals(environment, recipe, student, chance)
     before = torch.from_numpy(student.embed(texts)).half() if weights.book_anchor else None
 

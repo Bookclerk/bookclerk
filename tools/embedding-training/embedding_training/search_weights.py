@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import collections
 import math
-import re
-import unicodedata
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .index_words import question_stems, stems
 from .own import content_vectors, owned_books, series_of, texts_of
 from .scoring import shared
 from .settings import Environment
@@ -35,21 +34,21 @@ DRAWS = 20
 Field = dict[str, tuple[np.ndarray, np.ndarray]]
 
 
-def stems(text: str) -> list[str]:
-    """Splits text as the search index does.
+def standing(similarities: np.ndarray) -> np.ndarray:
+    """Puts similarities on the scale of the words' scores.
 
     Args:
-        text: Any text.
+        similarities: A row for each question.
 
     Returns:
-        English stems, without accents and apostrophes.
+        How far each stands above its row's mean, 1 for eight standard
+        deviations or more. A row of equal similarities gives zeros, so that
+        the words alone decide.
     """
-    import snowballstemmer
-
-    folded = unicodedata.normalize("NFKD", text.lower())
-    folded = "".join(letter for letter in folded if not unicodedata.combining(letter))
-    found = re.findall(r"[^\W_]+", re.sub("['’‘ʼ`]", "", folded))
-    result: list[str] = snowballstemmer.stemmer("english").stemWords(found)
+    spread = similarities.std(1, keepdims=True)
+    above = similarities - similarities.mean(1, keepdims=True)
+    alike = spread <= np.finfo(np.float32).eps
+    result: np.ndarray = np.clip(np.where(alike, 0, above / np.where(alike, 1, spread)) / 8, 0, 1)
     return result
 
 
@@ -133,7 +132,7 @@ def search_weights(
     asked = embed([second for _, second in halves])
     written = embed([f"{title}\n{first}" for title, (first, _) in zip(titles, halves, strict=True)])
     content = content_vectors(embed, passages)
-    questions = [set(stems(second)) for _, second in halves]
+    questions = [question_stems(second) for _, second in halves]
     text = field(
         [
             collections.Counter(stems(stored(book, first)))
@@ -157,8 +156,7 @@ def search_weights(
         # The mean of both similarities. A mean vector scaled back to length
         # 1 would favor books with a transcript.
         meaning = asked @ np.where(has[:, None], (content + written) / 2, written).T
-        spread = meaning.std(1, keepdims=True)
-        meaning = np.clip((meaning - meaning.mean(1, keepdims=True)) / spread / 8, 0, 1)
+        meaning = standing(meaning)
         for worth in worths:
             words_found = word_scores(questions, text, spoken, count, worth)
             first = (0.5 * meaning + 0.5 * words_found).argmax(1)

@@ -61,7 +61,7 @@ def base_file(environment: Environment, recipe: Recipe, name: str) -> Path:
         The file.
     """
     if folder := environment.models.get(recipe.base.repository):
-        return Path(folder) / name
+        return folder / name
     from huggingface_hub import hf_hub_download
 
     repository, revision = recipe.base.repository, recipe.base.revision
@@ -125,6 +125,19 @@ def graph_files(environment: Environment, name: str) -> tuple[Path, Path]:
     return environment.file(*folder, "model.onnx"), environment.file(*folder, "model-int8.onnx")
 
 
+def kept_nodes(recipe: Recipe, name: str) -> tuple[str, ...]:
+    """Says which nodes of a model stay in 32-bit floats.
+
+    Args:
+        recipe: The lists.
+        name: The model, or ``base``.
+
+    Returns:
+        The nodes' names.
+    """
+    return recipe.pack.base_full_precision if name == BASE else recipe.pack.full_precision
+
+
 def make_graphs(environment: Environment, recipe: Recipe, name: str) -> str:
     """Writes a model's 32-bit and 8-bit graphs.
 
@@ -151,8 +164,7 @@ def make_graphs(environment: Environment, recipe: Recipe, name: str) -> str:
     fill_graph(graph, published, trained)
     full, rounded = graph_files(environment, name)
     onnx.save(graph, str(full))
-    keep = recipe.pack.base_full_precision if name == BASE else recipe.pack.full_precision
-    model_packs().quantize_graph(full, rounded, keep)
+    model_packs().quantize_graph(full, rounded, kept_nodes(recipe, name))
     return f"{full.stat().st_size / 1e6:.1f} MB, {rounded.stat().st_size / 1e6:.1f} MB in 8 bits"
 
 
@@ -287,7 +299,7 @@ def try_precision(environment: Environment, recipe: Recipe, name: str) -> str:
     texts = check_texts()
     wanted = runner(environment, recipe, full, threads=1).embed(texts, together=1)
     trial = environment.file("graphs", name, "trial.onnx")
-    kept = recipe.pack.full_precision
+    kept = kept_nodes(recipe, name)
     lines = []
     for extra in ("", *(node for node in nodes if node not in kept)):
         model_packs().quantize_graph(full, trial, [*kept, extra] if extra else kept)

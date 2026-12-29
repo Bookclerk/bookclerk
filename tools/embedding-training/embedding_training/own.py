@@ -25,7 +25,7 @@ from .card import check_card
 from .export import Groups
 from .files import read_lines, write_json
 from .scoring import shared, spread, unit
-from .settings import Environment, Recipe
+from .settings import Environment, Recipe, SettingsError
 from .testsets import not_trained_on
 from .texts import body, book_text
 
@@ -83,6 +83,18 @@ def series_of(books: Sequence[dict[str, Any]]) -> list[list[str]]:
     return [[series["name"] for series in book["series"]] for book in books]
 
 
+def folded(name: str) -> str:
+    """Drops the case and extra spaces of a name.
+
+    Args:
+        name: An author or a series.
+
+    Returns:
+        What two spellings of it share.
+    """
+    return " ".join(name.lower().split())
+
+
 def draw_split(books: Sequence[dict[str, Any]], seed: int) -> list[str]:
     """Chooses the books that are held out for good.
 
@@ -96,16 +108,11 @@ def draw_split(books: Sequence[dict[str, Any]], seed: int) -> list[str]:
     Returns:
         The held-out books' ids, sorted.
     """
-
-    def fold(name: str) -> str:
-        """Ignores case and spacing."""
-        return " ".join(name.lower().split())
-
     groups = Groups()
     names = series_of(books)
     for book, series in zip(books, names, strict=True):
-        keys = [f"author:{fold(a)}" for a in book["authors"]] + [
-            f"series:{fold(s)}" for s in series
+        keys = [f"author:{folded(a)}" for a in book["authors"]] + [
+            f"series:{folded(s)}" for s in series
         ]
         groups.join([f"book:{book['item']}", *keys])
     members: dict[str, list[str]] = collections.defaultdict(list)
@@ -133,12 +140,18 @@ def split(environment: Environment, seed: int = 20261227) -> str:
     Raises:
         FileExistsError: There is a split. Another one would put books a
             model has trained on among its test.
+        SettingsError: Nothing can be held out.
     """
     path = environment.file("own", "split.json")
     if path.exists():
         raise FileExistsError(f"{path} is fixed; no second split is drawn")
     books = owned_books(environment)
     held = draw_split(books, seed)
+    if not held:
+        raise SettingsError(
+            "no book can be held out: every group of books with shared authors or series is"
+            f" larger than a fifth of the {len(books)} transcribed books; add other books"
+        )
     write_json(path, {"seed": seed, "books": len(books), "held": held})
     return f"{len(held)} of {len(books)} books held out for good"
 
@@ -162,7 +175,8 @@ def held_out(environment: Environment, books: Sequence[dict[str, Any]]) -> np.nd
     mask = np.array([book["item"] in names for book in books])
     if mask.sum() != len(names):
         raise ValueError(f"{len(names) - int(mask.sum())} held-out books are missing")
-    for groups in ([book["authors"] for book in books], series_of(books)):
+    for names_of in ([book["authors"] for book in books], series_of(books)):
+        groups = [[folded(name) for name in group] for group in names_of]
         inside = {name for group, held in zip(groups, mask, strict=True) if held for name in group}
         outside = {n for group, held in zip(groups, mask, strict=True) if not held for n in group}
         if inside & outside:

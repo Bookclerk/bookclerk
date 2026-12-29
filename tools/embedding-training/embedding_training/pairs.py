@@ -17,7 +17,17 @@ import random
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
-from .catalog import ONE_LANGUAGE, Kind, key_of, parsed, printed_id, record_files, table, with_keys
+from .catalog import (
+    ONE_LANGUAGE,
+    Kind,
+    key_of,
+    parsed,
+    printed_id,
+    record_files,
+    table,
+    whole_records,
+    with_keys,
+)
 from .files import bucket, write_lines
 from .settings import Environment, Recipe
 from .testsets import LeftOut, left_out, owned_authors
@@ -130,6 +140,7 @@ def by_language(environment: Environment, tests: LeftOut) -> Iterator[dict[str, 
 
     works: dict[str, dict[str, Any]] = {}
     descriptions: dict[str, dict[str, str]] = collections.defaultdict(dict)
+    longest: dict[tuple[str, str], int] = {}
     keys = pa.array([*map(key_of, titles), *editions], pa.string())
     for path in record_files(environment.paths.open_library_records):
         rows = with_keys(table(path, [Kind.WORK, Kind.EDITION_DESCRIPTION]), keys)
@@ -139,7 +150,8 @@ def by_language(environment: Environment, tests: LeftOut) -> Iterator[dict[str, 
             elif key in editions:
                 work, language = editions[key]
                 text = plain(record["text"])
-                if len(text) >= max(SHORTEST_PAIRED, len(descriptions[work].get(language, "")) + 1):
+                if len(text) >= max(SHORTEST_PAIRED, longest.get((work, language), 0) + 1):
+                    longest[work, language] = len(text)
                     descriptions[work][language] = text[:DESCRIPTION_CHARS]
 
     for work, spoken in titles.items():
@@ -284,10 +296,10 @@ def second_descriptions(environment: Environment) -> str:
 
     pairs = []
     wanted = pa.array([key_of(work) for work in editions], pa.string())
-    for path in files:
+    kinds = [Kind.WORK, Kind.WORK_DESCRIPTION]
+    for rows in whole_records(with_keys(table(path, kinds), wanted) for path in files):
         works: dict[str, dict[str, Any]] = {}
         own: dict[str, str] = {}
-        rows = with_keys(table(path, [Kind.WORK, Kind.WORK_DESCRIPTION]), wanted)
         for key, kind, record in parsed(rows):
             work = printed_id("W", key)
             if kind is Kind.WORK:

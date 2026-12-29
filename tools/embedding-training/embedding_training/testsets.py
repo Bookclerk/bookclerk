@@ -15,7 +15,7 @@ from typing import Any
 
 from .catalog import Kind, open_library_key, parsed, printed_id, record_files, table, with_keys
 from .files import read_lines, write_json, write_lines
-from .settings import Environment
+from .settings import Environment, SettingsError
 from .texts import book_text, name_forms, plain
 
 #: The committed lists.
@@ -119,17 +119,22 @@ def owned_authors(environment: Environment) -> frozenset[str]:
         environment: Where the work folder is.
 
     Returns:
-        Printed ids; empty when ``left-out`` has not run.
+        Printed ids; empty when no audiobooks are listed.
+
+    Raises:
+        SettingsError: Audiobooks are listed, and ``left-out`` has not run.
     """
     path = environment.file(*OWNED_AUTHORS)
+    if environment.paths.own_books is not None and not path.exists():
+        raise SettingsError("paths.own_books is set: run left-out first")
     return frozenset(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else frozenset()
 
 
 def find_owned_authors(environment: Environment) -> str:
     """Finds the authors of the owned audiobooks in the catalog.
 
-    People are matched by name, so those who share a name with such an author
-    are left out too.
+    People are matched by any of their names, so those who share one with
+    such an author are left out too.
 
     Args:
         environment: Where the audiobooks' list and the record files are.
@@ -137,16 +142,16 @@ def find_owned_authors(environment: Environment) -> str:
     Returns:
         A summary with counts only.
     """
-    names: set[str] = set()
-    if environment.paths.own_books is not None:
-        names = {n for book in read_lines(environment.paths.own_books) for n in book["authors"]}
-    wanted = {form for name in names for form in name_forms(name) if len(form) > 4}
+    if environment.paths.own_books is None:
+        return "no audiobooks are listed in paths.own_books"
+    names = {n for book in read_lines(environment.paths.own_books) for n in book["authors"]}
+    wanted = {form for name in names for form in name_forms(name)}
     found: set[str] = set()
-    if wanted:
-        for path in record_files(environment.paths.open_library_records):
-            for key, _, record in parsed(table(path, [Kind.PERSON])):
-                if not wanted.isdisjoint(name_forms(record["name"])):
-                    found.add(printed_id("P", key))
+    for path in record_files(environment.paths.open_library_records):
+        for key, _, record in parsed(table(path, [Kind.PERSON])):
+            known = (record["name"], *record.get("alternateNames", ()))
+            if any(not wanted.isdisjoint(name_forms(name)) for name in known):
+                found.add(printed_id("P", key))
     write_json(environment.file(*OWNED_AUTHORS), sorted(found))
     return f"{len(names)} names, {len(found)} people left out"
 

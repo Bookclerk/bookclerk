@@ -10,7 +10,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -116,6 +116,31 @@ def table(path: Path, kinds: Collection[Kind]) -> pa.Table:
     rows = pq.read_table(path, columns=["key", "name", "kind"], use_threads=False)
     wanted = pa.array([int(kind) for kind in kinds], rows["kind"].type)
     return rows.filter(pc.is_in(rows["kind"], wanted))
+
+
+def whole_records(tables: Iterable[pa.Table]) -> Iterator[pa.Table]:
+    """Keeps all rows of a record together when files end inside it.
+
+    Args:
+        tables: What ``table`` gave for each file, in the files' order, which
+            is that of the keys.
+
+    Yields:
+        The same rows. The last record of each table comes with the next one.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    held: pa.Table | None = None
+    for rows in tables:
+        if held is not None:
+            rows = pa.concat_tables([held, rows])
+        if len(rows):
+            last = pc.equal(rows["key"], rows["key"][-1])
+            held = rows.filter(last)
+            yield rows.filter(pc.invert(last))
+    if held is not None:
+        yield held
 
 
 def with_keys(rows: pa.Table, keys: pa.Array) -> pa.Table:

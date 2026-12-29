@@ -161,7 +161,7 @@ trained on:
 The 765 same-genre books, the 758 translated novels and the 2,154
 development books were in no goal, by work or by author. The held-out
 audiobooks were not affected by this either; they have
-[a small overlap of their own](#limits).
+[small overlaps of their own](#limits).
 
 Scored again on the works that no goal had seen, with both models in 32
 bits:
@@ -231,11 +231,28 @@ Each step below is run as:
 venv/bin/python -m embedding_training <step>
 ```
 
+### List your own audiobooks
+
+This part is optional. The last step and the line of the bar about the right
+series need 50 audiobooks or more. List them now, before you make the data,
+so that the first stage never learns from their authors' books.
+
+Write one JSON object a line, with the audio files in playing order, and set
+`paths.own_books` to the file:
+
+```json
+{"item": "1", "title": "…", "subtitle": null, "authors": ["…"], "narrators": ["…"], "series": [{"name": "…", "sequence": "1"}], "description": {"text": "…"}, "files": ["book.m4b"]}
+```
+
+> [!WARNING]
+> Books added later are not left out of what was already made. Run
+> `left-out` and every step after it again, up to the training.
+
 ### Make the data
 
 | Step | What it does |
 | --- | --- |
-| `left-out` | Finds the authors of your audiobooks, whose books the first stage then skips |
+| `left-out` | Finds the authors of your audiobooks in the catalog, by any name it has for them. The later steps skip their books, and refuse to run without this one when `paths.own_books` is set |
 | `export` | Writes the training books, split by author. `--files 40` reads a small part for a trial |
 | `test-books` | Adds descriptions to the test lists |
 | `wikipedia` | Fetches the introductions for the title tests |
@@ -262,36 +279,32 @@ venv/bin/python -m embedding_training train first
 ```
 
 `teach` saves the teachers' vectors and is by far the longest step. It can
-be stopped and goes on where it was. `train` took about four and a half
+be stopped and goes on where it was. Beside the vectors it keeps what they
+were made from, so vectors of other books or another teacher are refused.
+`train` took about four and a half
 hours on a 12 GB card, and saves only at the end.
 
 With `device.busy_mib` set, both stop with exit code 75 when other programs
 hold more than that much memory of the card `device.train` names.
 
-### Use your own audiobooks
+### Tune on your own audiobooks
 
-This part is optional and needs 50 books or more. Without it, the first stage's weights are the model,
+Without audiobooks, skip this part: the first stage's weights are the model,
 and `bar` cannot judge the line about the right series.
 
-1. List your books in a file and set `paths.own_books` to it. One JSON
-   object a line, with the audio files in playing order:
+1. Run `transcribe`. It hears sixteen windows of each book.
 
-   ```json
-   {"item": "1", "title": "…", "subtitle": null, "authors": ["…"], "narrators": ["…"], "series": [{"name": "…", "sequence": "1"}], "description": {"text": "…"}, "files": ["book.m4b"]}
-   ```
+2. Run `split` once. It holds out a fifth of the books for good, whole
+   authors and whole series together, and refuses to draw again. When one
+   author or series ties most of the books together, nothing can be held
+   out and it says so.
 
-2. Run `transcribe`. It hears sixteen windows of each book.
-
-3. Run `split` once. It holds out a fifth of the books for good, whole
-   authors and whole series together, and refuses to draw again.
-
-4. Run `tune first final`.
-
-> [!WARNING]
-> Run `left-out` before `train`. Otherwise the first stage learns from
-> books by the authors that the held-out audiobooks are meant to test.
+3. Run `tune first final`.
 
 ### Pack and judge
+
+The commands name the tuned model, `final`. Without the last step, write
+`first` in its place.
 
 1. Make the graphs of Bekko and of your model:
 
@@ -320,8 +333,9 @@ To ship the result, follow [Embedding model packs](model-packs.md).
 ### Keep what you used
 
 `manifest` writes the size and SHA-256 of every file in the work folder.
-Keep it with a copy of the folder, and `manifest --check` tells later
-whether anything changed. The work folder holds your transcripts, so keep
+Keep it with a copy of the folder. `manifest --check work/manifest.json`
+tells later whether anything changed; give it the path of the manifest you
+kept. The work folder holds your transcripts, so keep
 the copy private.
 
 ## Will I get the same model?
@@ -361,6 +375,10 @@ From the same weights, `graph` gives the same bytes every time.
 `search-weights final` repeats the library's search score over your own
 audiobooks for several weights of a spoken word. It gave the figures in
 [What is said in a book](taste-evaluation.md#what-is-said-in-a-book).
+It has since been brought closer to the search: initials, compounds and
+elisions are split as the index splits them, and the most common words of a
+question are left out. No figure moved by more than half a point, and all are
+within one point of that table, which still has the earlier run.
 
 ## Limits
 
@@ -372,10 +390,20 @@ audiobooks for several weights of a spoken word. It gave the figures in
   `bookclerk-a8m-1` was made, the last step did not leave the owned
   audiobooks' authors out of the translation pairs. Of its 21,600 draws, 42
   (23 different pairs) were by authors of the 109 held-out books, and 15 of
-  those books have such an author. The first stage used none of these pairs.
+  those books have such an author. The first stage used none of these 23 pairs.
   The last step was repeated with other pairs in their place, on three
   seeds: every held-out book got the same result, so the scores above
   stand. `pairs` now leaves these authors out.
+- **Some authors were missed under another name.** The held-out audiobooks'
+  authors were matched by the catalog's main name for a person only. Eight
+  more people have one of those names as an alternate name; some are the
+  same author, others only share a name. The first stage trained on 16 of
+  their books, 16 of their translation pairs and 5 of their pairs of
+  descriptions, and the last step drew 2 of the pairs. 32 of the 109 books
+  are concerned. On the other 77 the right series comes first for 87.0%,
+  against 76.6% with Bekko, a larger gain than on all 109 (87.2% against
+  79.8%), so the gain does not rest on them. `left-out` now reads alternate
+  names too.
 - **Rounding has little to spare**: the agreement is 0.993 against a bar of
   0.99, and the layers left in 32 bits were picked on the same check texts.
 - **The phrases of the test and of the training share a writer**, so part

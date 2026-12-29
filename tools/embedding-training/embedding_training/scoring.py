@@ -73,15 +73,34 @@ def same_label(
         answers: True for the books that may be an answer; None means all.
 
     Returns:
-        The mean over the books that ask. With ``answers``, those are the
-        books that may not be an answer.
+        The mean over all answers. With ``answers``, the books that ask are
+        those that may not be an answer. A book with fewer than ten possible
+        answers gives those it has.
     """
     scores = np.where(blocked, NEVER, vectors @ vectors.T)
     np.fill_diagonal(scores, NEVER)
     asking = np.ones(len(vectors), bool) if answers is None else ~answers
     offered = np.ones(len(vectors), bool) if answers is None else answers
-    nearest = np.argsort(-scores[np.ix_(asking, offered)], axis=1)[:, :10]
-    return float(np.mean(labels[offered][nearest] == labels[asking][:, None]))
+    scores = scores[np.ix_(asking, offered)]
+    nearest = np.argsort(-scores, axis=1)[:, :10]
+    counts = np.take_along_axis(scores, nearest, axis=1) > NEVER
+    return float(np.mean((labels[offered][nearest] == labels[asking][:, None])[counts]))
+
+
+def places(scores: np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Says where each question's own answer stands.
+
+    Args:
+        scores: A row of scores for each question.
+        own: The column of each question's answer.
+
+    Returns:
+        How many answers come before it. Of equal scores the first column
+        comes first, as in ``finds``.
+    """
+    mine = scores[np.arange(len(own)), own][:, None]
+    earlier = np.arange(scores.shape[1])[None, :] < own[:, None]
+    return np.asarray(((scores > mine) | ((scores == mine) & earlier)).sum(1))
 
 
 def five_books(vectors: np.ndarray, labels: np.ndarray, blocked: np.ndarray) -> float:

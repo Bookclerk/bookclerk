@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .files import read_lines
+from .files import drop_unfinished, read_lines
 from .settings import Environment, Recipe
 from .testsets import owned_authors
 from .texts import body, words
@@ -186,6 +186,7 @@ def phrases(environment: Environment, recipe: Recipe) -> str:
     with concurrent.futures.ThreadPoolExecutor(environment.chat.parallel) as pool:
         for name, source, count, shortest in jobs:
             out = environment.file("data", name)
+            drop_unfinished(out)
             done = {row["work"] for row in read_lines(out)} if out.exists() else set()
             books = choose(environment, environment.file("data", source), count, shortest)
             todo = iter([book for book in books if book["work"] not in done])

@@ -147,7 +147,7 @@ def load(
     torch.set_num_threads(environment.device.threads)
     folder = environment.models.get(hub.repository)
     model = SentenceTransformer(
-        folder or hub.repository,
+        str(folder or hub.repository),
         revision=None if folder else hub.revision,
         device=environment.device.train,
         model_kwargs={"dtype": torch.float16 if half else torch.float32},

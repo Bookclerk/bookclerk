@@ -98,7 +98,7 @@ def loaded(environment: settings.Environment, recipe: settings.Recipe, name: str
 
 
 def score(environment: settings.Environment, recipe: settings.Recipe, given: Any) -> str:
-    """Scores a model and saves ``scores/<name>.json``.
+    """Scores a model and saves the file that ``bar`` reads.
 
     Args:
         environment: Where the work folder is.
@@ -116,9 +116,9 @@ def score(environment: settings.Environment, recipe: settings.Recipe, given: Any
     result |= evaluate.everything(environment, embed, given.phrases)
     if environment.file("own", "split.json").exists():
         result |= own.library_scores(environment, embed)
-    result[bar.AGREEMENT] = round(graph.agreement(environment, recipe, given.name), 4)
-    form = "-32" if given.full_precision else ""
-    write_json(environment.file("scores", f"{given.name}{form}.json"), result)
+    # Not rounded: 0.98996 must not pass a bar of 0.99.
+    result[bar.AGREEMENT] = graph.agreement(environment, recipe, given.name)
+    write_json(bar.score_file(environment, given.name, given.full_precision), result)
     return json.dumps(result, indent=1)
 
 

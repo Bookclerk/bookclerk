@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .card import split_device
-from .files import read_lines
+from .files import drop_unfinished, read_lines
 from .settings import Environment, SettingsError
 from .texts import runs, words
 
@@ -211,7 +211,7 @@ def transcribe_book(
             text = better(text, again, told) if usable(text, place, len(texts)) else again
         if not usable(text, place, len(texts)):
             continue
-        middle = window.start + SECONDS / 2
+        middle = window.start + seconds / 2
         numbers = [i for i, c in enumerate(chapters, 1) if c["start"] <= middle < c["end"]]
         passages.append(
             {
@@ -305,6 +305,7 @@ def transcribe(environment: Environment) -> str:
         return " ".join(segment.text.strip() for segment in segments).strip()
 
     out = environment.file("own", "transcripts.jsonl")
+    drop_unfinished(out)
     done = {book["item"] for book in read_lines(out)} if out.exists() else set()
     books = list(read_lines(environment.paths.own_books))
     failed = count = 0

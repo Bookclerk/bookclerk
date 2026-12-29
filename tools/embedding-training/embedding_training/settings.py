@@ -221,7 +221,7 @@ class Environment:
     speech: Speech
     wikipedia: Wikipedia
     #: Local folders to use for Hugging Face repositories.
-    models: dict[str, str]
+    models: dict[str, Path]
 
     def file(self, *parts: str) -> Path:
         """Gives a path in the work folder and makes the folders above it.

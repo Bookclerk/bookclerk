@@ -2595,6 +2595,15 @@ A maintainer runs `tools/embedding-training` by hand; no workflow does.
     introduction must be the start of one of them, under a title that was
     asked. Replies built from known renames and texts must give those texts
     back.
+- **Sentence and debate readers** (`sentence` and `paragraphs` in
+  `tools/embedding-training/embedding_training/general.py`). Downloaded
+  archives of Tatoeba and Europarl give general text that the model is kept
+  steady on. The archives themselves are read by Python's `tarfile`, and
+  nothing is unpacked to disk.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/tatoeba/` and `europarl/`.
+  - Oracle: a line cut at its tabs one at a time, and a scan of the
+    markup one character at a time. Both must give exactly the same texts.
 
 The model files and catalog records the scripts read are not a boundary of
 this kind: models are pinned to a commit and none of their code is run, and

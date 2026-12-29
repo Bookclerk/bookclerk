@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 from typing import Any
 
 from .settings import Bar, Environment, Recipe
@@ -45,6 +46,22 @@ class Verdict:
         return self.model >= self.bar
 
 
+def score_file(environment: Environment, name: str, full_precision: bool = False) -> Path:
+    """Says where a model's scores are.
+
+    Args:
+        environment: Where the work folder is.
+        name: The model.
+        full_precision: Whether the 32-bit form was scored.
+
+    Returns:
+        The file. The 32-bit scores have a folder of their own, so that no
+        model's name can stand for them.
+    """
+    folder = ("32-bit",) if full_precision else ()
+    return environment.file("scores", *folder, f"{name}.json")
+
+
 def judge(base: dict[str, Any], model: dict[str, Any], bar: Bar) -> list[Verdict]:
     """Applies the bar.
 
@@ -78,13 +95,13 @@ def report(environment: Environment, recipe: Recipe, name: str) -> tuple[str, bo
         A table, and whether every line passes.
     """
     base, model = (
-        json.loads(environment.file("scores", f"{which}.json").read_text(encoding="utf-8"))
+        json.loads(score_file(environment, which).read_text(encoding="utf-8"))
         for which in ("base", name)
     )
     verdicts = judge(base, model, recipe.bar)
     lines = [f"{'measure':38} {'base':>8} {'bar':>8} {'model':>8}"]
     lines += [
-        f"{v.measure:38} {v.base:8.4g} {v.bar:8.4g} {v.model:8.4g}  {'ok' if v.passes else 'MISSES'}"
+        f"{v.measure:38} {v.base:8.5g} {v.bar:8.5g} {v.model:8.5g}  {'ok' if v.passes else 'MISSES'}"
         for v in verdicts
     ]
     passes = all(verdict.passes for verdict in verdicts)
