@@ -208,11 +208,16 @@ impl LibraryStore {
             let mut stores: BTreeSet<Option<String>> = BTreeSet::new();
             for row in &rows {
                 let key = (row.destination.clone(), row.storage_key.clone());
-                // The print and the text must be of the same bytes.
+                // The print and the text must be of the same bytes. The file
+                // is asked too, for the store these bytes came from.
                 let file = stored
                     .get(&key)
                     .filter(|file| file.written_at == row.written_at);
-                let (Some(file), Some(print)) = (file, prints.get(&key)) else {
+                let print = prints
+                    .get(&key)
+                    .filter(|(written_at, _)| *written_at == row.written_at)
+                    .map(|(_, print)| print);
+                let (Some(file), Some(print)) = (file, print) else {
                     break;
                 };
                 files.push(print.digest.clone());

@@ -324,11 +324,12 @@ impl LibraryStore {
     }
 
     /// The print of the bytes now at each audio file of `edition_ids` that
-    /// has one, by file.
+    /// has one, by file, with the `written_at` of the bytes it was made of:
+    /// a file read before may have been replaced since.
     pub(super) async fn current_prints_of(
         &self,
         edition_ids: &[String],
-    ) -> Result<HashMap<FileKey, AudioFingerprint>> {
+    ) -> Result<HashMap<FileKey, (String, AudioFingerprint)>> {
         Ok(find_chunked_paged::<prints::Entity, _>(
             self,
             edition_ids,
@@ -344,7 +345,10 @@ impl LibraryStore {
         .into_iter()
         .filter_map(|row| {
             let print = audio_fingerprint(&row)?;
-            Some(((row.destination, row.storage_key), print))
+            Some((
+                (row.destination, row.storage_key),
+                (row.written_at, print),
+            ))
         })
         .collect())
     }
@@ -355,7 +359,12 @@ impl LibraryStore {
         edition_ids: &[String],
     ) -> Result<HashMap<String, Vec<FingerprintedCopy>>> {
         let rows = self.audio_files_of(edition_ids).await?;
-        let current = self.current_prints_of(edition_ids).await?;
+        let current: HashMap<FileKey, AudioFingerprint> = self
+            .current_prints_of(edition_ids)
+            .await?
+            .into_iter()
+            .map(|(file, (_, print))| (file, print))
+            .collect();
         let mut identifiers = self.wire_identifiers_of(edition_ids).await?;
         let works = self
             .works_of_editions(edition_ids.iter().cloned().collect())
