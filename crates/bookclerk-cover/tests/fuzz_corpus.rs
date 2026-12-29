@@ -91,6 +91,8 @@ fn process_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let alpha = image::DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, _| {
         Rgba([200, 10, 10, (x * 100) as u8])
     }));
+    // Rounding its height once for 128 px, or by way of 360 px, differs.
+    let rounding = image::DynamicImage::ImageRgb8(RgbImage::from_pixel(361, 182, Rgb([1, 2, 3])));
     let png = encoded(&wide, ImageFormat::Png);
     let mut big_header = encoded(&tall(), ImageFormat::Png);
     // IHDR width and height (bytes 16..24) claim 6000 × 6000.
@@ -98,6 +100,7 @@ fn process_seeds() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("wide.png", png.clone()),
         ("alpha.png", encoded(&alpha, ImageFormat::Png)),
+        ("rounding.png", encoded(&rounding, ImageFormat::Png)),
         ("tall.jpg", encoded(&tall(), ImageFormat::Jpeg)),
         ("wide.jpg", encoded(&wide, ImageFormat::Jpeg)),
         ("alpha.webp", encoded(&alpha, ImageFormat::WebP)),

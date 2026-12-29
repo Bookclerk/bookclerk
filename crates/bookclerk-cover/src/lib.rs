@@ -359,7 +359,7 @@ pub fn process(bytes: &[u8], sizes: CoverSizes) -> Result<CoverSet, CoverError> 
     let (source_width, source_height) = (source.width, source.height);
     let fingerprint = fingerprint::fingerprint_rgb(source_width, source_height, &source.pixels);
     let full = if source.longest() > FULL_MAX_EDGE {
-        fit(&source, FULL_MAX_EDGE)?
+        resize(&source, fitted(source.width, source.height, FULL_MAX_EDGE))?
     } else {
         source
     };
@@ -381,9 +381,11 @@ pub fn process(bytes: &[u8], sizes: CoverSizes) -> Result<CoverSet, CoverError> 
                 .iter()
                 .rfind(|image| image.longest() >= edge * 2)
                 .unwrap_or(&full);
-            let fitted = fit(from, edge)?;
-            *image = Rendition::Jpeg(encode(&fitted, THUMB_QUALITY, false)?);
-            made.push(fitted);
+            // The full image decides the shape, so a size has the same one
+            // whichever others are made with it.
+            let resized = resize(from, fitted(full.width, full.height, edge))?;
+            *image = Rendition::Jpeg(encode(&resized, THUMB_QUALITY, false)?);
+            made.push(resized);
         }
     }
     Ok(CoverSet {
@@ -476,9 +478,9 @@ fn fitted(width: u32, height: u32, edge: u32) -> (u32, u32) {
     (scale(width), scale(height))
 }
 
-/// Resizes `image` to fit `edge`, or clones it when it already fits.
-fn fit(image: &Rgb, edge: u32) -> Result<Rgb, CoverError> {
-    let (width, height) = fitted(image.width, image.height, edge);
+/// Resizes `image` to `width` by `height` pixels, or clones it when it
+/// already has that size.
+fn resize(image: &Rgb, (width, height): (u32, u32)) -> Result<Rgb, CoverError> {
     if (width, height) == (image.width, image.height) {
         return Ok(image.clone());
     }
@@ -645,6 +647,17 @@ mod tests {
         let none = process(&source, CoverSizes::NONE).expect("processed");
         assert_eq!(none.fingerprint, first.fingerprint);
         assert!(CoverSize::ALL.iter().all(|&size| none.get(size).is_none()));
+    }
+
+    /// Rounding 361 × 182 to 360 px and that to 128 px would lose a row.
+    #[test]
+    fn a_size_has_one_shape_whichever_others_are_made() {
+        let source = png(361, 182, false);
+        for sizes in [CoverSizes::all(), CoverSizes::only(CoverSize::Thumb)] {
+            let set = process(&source, sizes).expect("processed");
+            let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb).expect("made"));
+            assert_eq!((w, h), (128, 65), "{sizes:?}");
+        }
     }
 
     #[test]
