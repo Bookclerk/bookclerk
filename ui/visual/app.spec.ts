@@ -3444,6 +3444,8 @@ test("a patron adds a webhook and picks what it gets", async ({ page }) => {
   const sent: { method: string; path: string; body: unknown }[] = [];
   await page.route("**/api/me/notifications/**", (route) => {
     const request = route.request();
+    // The bell reads the inbox; only what the page writes counts here.
+    if (request.method() === "GET") return route.fallback();
     sent.push({
       method: request.method(),
       path: new URL(request.url()).pathname,

@@ -1230,12 +1230,26 @@ async fn storage_of(library: &LibraryStore, files_dir: Option<&Path>) -> Storage
     path = "/api/auth/me",
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
-        (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse),
+        (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse, headers(("bookclerk-live-marks" = Option<String>, description = "Where each topic of the caller's live socket stands, as `topic=mark` pairs between commas. The socket's first frame carries the same marks, so a page can tell what changed since this answer."))),
         (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false, "acquires_books": false, "plays_books": false})),
         (status = 503, description = "The session, or the user it belongs to, could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
     ),
 )]
 pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    // Read before the answer: the page's panels read after it, so what these
+    // marks say is never newer than what a panel shows.
+    let marks = bookclerkd_core::live::marks_header(&state, &headers).await;
+    let mut answer = me_answer(state, headers).await;
+    if let Some(marks) = marks.filter(|_| answer.status() == StatusCode::OK) {
+        answer
+            .headers_mut()
+            .insert(bookclerkd_core::live::MARKS_HEADER, marks);
+    }
+    answer
+}
+
+/// The answer of [`me`], without the live marks.
+async fn me_answer(state: Arc<AppState>, headers: HeaderMap) -> Response {
     let auth = state.auth_snapshot().await;
 
     if !auth.enabled {

@@ -2219,6 +2219,17 @@
         "responses": {
           "200": {
             "description": "Who the caller is (operator, portal user, or impersonation).",
+            "headers": {
+              "bookclerk-live-marks": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Where each topic of the caller's live socket stands, as `topic=mark` pairs between commas. The socket's first frame carries the same marks, so a page can tell what changed since this answer."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

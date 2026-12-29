@@ -46,6 +46,32 @@ export type LiveTopic =
   | "notifications"
   | "accounts";
 
+/**
+ * How far each topic had come when the daemon answered: an opaque text per
+ * topic that is another one after every change.
+ */
+export type LiveMarks = ReadonlyMap<string, string>;
+
+/** Response header `GET /api/auth/me` carries its {@link LiveMarks} in. */
+export const LIVE_MARKS_HEADER = "bookclerk-live-marks";
+
+/**
+ * Reads the {@link LIVE_MARKS_HEADER} header, `topic=mark` pairs between
+ * commas.
+ *
+ * @param header - The header's value, or `null` when the answer has none.
+ * @returns The marks; a pair that does not parse is left out, so its topic
+ *   counts as changed.
+ */
+export function parseLiveMarks(header: string | null): LiveMarks {
+  const marks = new Map<string, string>();
+  for (const pair of (header ?? "").split(",")) {
+    const [topic, mark] = pair.trim().split("=");
+    if (topic && mark) marks.set(topic, mark);
+  }
+  return marks;
+}
+
 /** Connection state of a {@link LiveClient}. */
 export type LiveState = "idle" | "connecting" | "open" | "closed";
 
@@ -99,14 +125,25 @@ export function backoffDelay(attempt: number, random: number): number {
  * @param data - The message payload.
  * @returns The frame, or `null` for anything unexpected.
  */
-function parseFrame(data: unknown): { type: "hello" | "changed"; topics: LiveTopic[] } | null {
+function parseFrame(
+  data: unknown,
+): { type: "hello" | "changed"; topics: LiveTopic[]; marks: LiveMarks } | null {
   if (typeof data !== "string") return null;
   try {
-    const body = JSON.parse(data) as { v?: unknown; type?: unknown; topics?: unknown };
+    const body = JSON.parse(data) as {
+      v?: unknown;
+      type?: unknown;
+      topics?: unknown;
+      marks?: unknown;
+    };
     if (body.v !== 1 || (body.type !== "hello" && body.type !== "changed")) return null;
     if (!Array.isArray(body.topics)) return null;
     const topics = body.topics.filter((topic): topic is LiveTopic => typeof topic === "string");
-    return { type: body.type, topics };
+    const marks = new Map<string, string>();
+    for (const [topic, mark] of Object.entries(body.marks ?? {})) {
+      if (typeof mark === "string") marks.set(topic, mark);
+    }
+    return { type: body.type, topics, marks };
   } catch {
     return null;
   }
@@ -127,6 +164,12 @@ export class LiveClient {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private failures = 0;
   private current: LiveState = "idle";
+  /** What the page knew before its panels read; spent on the first hello. */
+  private known: LiveMarks | null = null;
+  /** Topics the first hello left alone because the panels had read them. */
+  private spared: LiveTopic[] = [];
+  /** Whether a panel has ever listened here. */
+  private listened = false;
 
   /**
    * @param env - Location, socket factory, and jitter source.
@@ -145,6 +188,33 @@ export class LiveClient {
   }
 
   /**
+   * Takes the marks the daemon sent with an answer the page waited for
+   * before it showed any panel. Every panel then reads later than the marks,
+   * so the first hello needs to refresh only topics whose mark differs. Marks
+   * that come once a panel has listened say nothing about when that panel
+   * read, and are ignored.
+   *
+   * @param marks - The daemon's marks, from {@link parseLiveMarks}.
+   */
+  knownBefore(marks: LiveMarks) {
+    if (!this.listened) this.known = marks;
+  }
+
+  /**
+   * Notes that a read of the library failed. The first hello leaves alone
+   * what did not change, on the ground that the panels have just read it; the
+   * panel behind this read did not. Panels are then refreshed as if the
+   * daemon had sent no marks: at the first hello, or now when it has passed.
+   * That happens once, so a server that keeps failing is not asked in a loop.
+   */
+  readFailed() {
+    this.known = null;
+    const spared = this.spared;
+    this.spared = [];
+    if (spared.length > 0) this.dispatch(spared);
+  }
+
+  /**
    * Calls `onChange` with the changed topics among `topics` until the
    * returned function is called.
    *
@@ -155,6 +225,7 @@ export class LiveClient {
   subscribe(topics: readonly LiveTopic[], onChange: (topics: LiveTopic[]) => void): () => void {
     const subscriber: Subscriber = { topics: new Set(topics), onChange };
     this.subscribers.add(subscriber);
+    this.listened = true;
     if (!this.socket && !this.retry) this.open();
     return () => {
       this.subscribers.delete(subscriber);
@@ -206,9 +277,17 @@ export class LiveClient {
         this.setState("open");
         // The daemon's baseline is read just before `hello`: a change that
         // landed after a panel's own read but before the baseline (or while
-        // the socket was down) is never announced, so every hello counts as
-        // a change to the topics it advertises.
-        this.dispatch(frame.topics);
+        // the socket was down) is never announced, so a hello counts as a
+        // change to the topics it advertises. Only the page's first one can
+        // tell what did not change since before the panels read.
+        const known = this.known;
+        this.known = null;
+        const same = (topic: LiveTopic) => {
+          const before = known?.get(topic);
+          return before !== undefined && before === frame.marks.get(topic);
+        };
+        this.spared = frame.topics.filter(same);
+        this.dispatch(frame.topics.filter((topic) => !same(topic)));
         return;
       }
       this.dispatch(frame.topics);
@@ -277,6 +356,14 @@ export function liveClient(): LiveClient {
   return shared;
 }
 
+/**
+ * Tells the page's client that a read failed ({@link LiveClient.readFailed});
+ * nothing when no panel has asked for one yet.
+ */
+export function noteReadFailed() {
+  shared?.readFailed();
+}
+
 /** How {@link watchLive} refreshes. */
 export interface LiveRefreshOptions {
   /** Poll interval while the socket is not open; 0 for none. */
@@ -287,6 +374,75 @@ export interface LiveRefreshOptions {
    * while open.
    */
   openPollMs?: number;
+}
+
+/** How many times as long as a refresh took it is left alone afterwards. */
+const REST_TIMES = 4;
+
+/** Longest a refresh is left alone, however slow the server is. */
+export const REST_MAX_MS = 10_000;
+
+/** A refresh with no answer by now no longer holds up the next one. */
+export const REFRESH_LOST_MS = 30_000;
+
+/**
+ * Paces refreshes that live updates ask for by how fast the server answers.
+ *
+ * A job that writes rows changes a topic many times a minute, and each change
+ * asks for the panel's routes again. On a small server those reads take
+ * longer than the next change takes to arrive, so they would pile up behind
+ * the page the reader is waiting for. Here one refresh runs at a time and
+ * then rests {@link REST_TIMES} times as long as it took, up to
+ * {@link REST_MAX_MS}; whatever changed meanwhile is read by one refresh
+ * when the rest ends. A fast server is asked at once, as before.
+ *
+ * @param refresh - Re-reads the panel's routes. Its promise covers those
+ *   reads only: a lookup at a store that it starts would delay the next
+ *   refresh. One that returns nothing is over at once and never waits.
+ * @returns `ask` to refresh now or as soon as the pace allows, and `stop` to
+ *   drop a waiting refresh.
+ */
+export function paced(refresh: () => void | Promise<void>): { ask: () => void; stop: () => void } {
+  let busy = false;
+  let waiting = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const after = (ms: number, then: () => void) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      then();
+    }, ms);
+  };
+  const ready = () => {
+    busy = false;
+    if (waiting && !stopped) run();
+  };
+  const run = () => {
+    waiting = false;
+    const answer = refresh();
+    if (!answer) return;
+    busy = true;
+    const started = Date.now();
+    let over = false;
+    const end = () => {
+      if (over || stopped) return;
+      over = true;
+      after(Math.min(REST_MAX_MS, (Date.now() - started) * REST_TIMES), ready);
+    };
+    after(REFRESH_LOST_MS, end);
+    answer.then(end, end);
+  };
+  return {
+    ask: () => {
+      if (busy) waiting = true;
+      else run();
+    },
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
 }
 
 /**
@@ -329,7 +485,12 @@ export function watchLive(
 
 /**
  * React binding of {@link watchLive} on the shared client. `refresh` may
- * change between renders without reconnecting.
+ * change between renders without reconnecting. A slow server is asked less
+ * often ({@link paced}).
+ *
+ * It does not make the panel's first read: a socket that opens skips the
+ * topics that did not change since the page asked who is signed in, so the
+ * panel reads for itself when it mounts (`useLoad`).
  *
  * @param topics - Topics that should trigger a refresh.
  * @param refresh - Re-reads the panel's routes.
@@ -354,12 +515,21 @@ export function useLiveRefresh(
   const state = useSyncExternalStore(subscribeState, () => (enabled ? liveClient().state : "idle"));
   const key = [...topics].sort().join(",");
   const { pollMs, openPollMs } = options;
+  // One pace for as long as the panel is shown. An answer can change the
+  // intervals or disable the watch below; a change that arrived while it was
+  // on its way must still be read.
+  const pace = useRef<ReturnType<typeof paced> | null>(null);
+  useEffect(() => {
+    const own = paced(() => latest.current());
+    pace.current = own;
+    return own.stop;
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     return watchLive(
       liveClient(),
       key.split(",").filter(Boolean) as LiveTopic[],
-      () => void latest.current(),
+      () => pace.current?.ask(),
       { pollMs, openPollMs },
     );
   }, [enabled, key, pollMs, openPollMs]);

@@ -305,7 +305,13 @@ impl LibraryStore {
     ///
     /// Returns the read errors of [`Self::activity_jobs`].
     pub async fn open_failures(&self) -> Result<Vec<ActivityJob>> {
-        self.open_failures_beside(&self.active_jobs().await?).await
+        let newest = self.newest_failures(0).await?;
+        if newest.0.is_empty() {
+            // Nothing failed: what is waiting or running decides nothing.
+            return Ok(Vec::new());
+        }
+        self.open_failures_from(newest, &self.active_jobs().await?)
+            .await
     }
 
     /// The running jobs, then the newest waiting ones. The running jobs are
@@ -343,6 +349,18 @@ impl LibraryStore {
     /// Work that has been made up for does not count towards the limit: the
     /// failures are read on until enough open ones are found.
     async fn open_failures_beside(&self, active: &[JobRecord]) -> Result<Vec<ActivityJob>> {
+        self.open_failures_from(self.newest_failures(0).await?, active)
+            .await
+    }
+
+    /// [`Self::open_failures_beside`], given the first read of
+    /// [`Self::newest_failures`].
+    async fn open_failures_from(
+        &self,
+        newest: (Vec<JobRecord>, bool),
+        active: &[JobRecord],
+    ) -> Result<Vec<ActivityJob>> {
+        let mut first = Some(newest);
         let mut open = Vec::new();
         // A download asked for again under another of the book's ids counts:
         // it is among the active ones, a newer failure, or has ended as
@@ -350,7 +368,10 @@ impl LibraryStore {
         // one is known by the time an older one is judged.
         let mut asked = HashMap::new();
         for read in 0..FAILED_READS {
-            let (failed, last) = self.newest_failures(read * FAILED_WORK).await?;
+            let (failed, last) = match first.take() {
+                Some(newest) => newest,
+                None => self.newest_failures(read * FAILED_WORK).await?,
+            };
             if !failed.is_empty() {
                 let mut jobs = failed;
                 if read == 0 {

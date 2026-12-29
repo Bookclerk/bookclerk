@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",

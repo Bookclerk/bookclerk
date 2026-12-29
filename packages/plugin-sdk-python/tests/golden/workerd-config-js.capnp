@@ -30,7 +30,7 @@ const pluginWorker :Workerd.Worker = (
   modules = [
     (name = "index.js", esModule = embed "/modules/index.js"),
     (name = "@bookclerk/plugin-sdk/workerd", esModule = embed ".bookclerk/sdk-workerd.js"),
-    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-workerd.js")
+    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-alias.js")
   ],
   compatibilityDate = "2026-08-01",
   
@@ -42,7 +42,7 @@ const adapterWorker :Workerd.Worker = (
   modules = [
     (name = "adapter.js", esModule = embed ".bookclerk/adapter.js"),
     (name = "@bookclerk/plugin-sdk/workerd", esModule = embed ".bookclerk/sdk-workerd.js"),
-    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-workerd.js")
+    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-alias.js")
   ],
   compatibilityDate = "2026-08-01",
   
