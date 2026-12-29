@@ -32,6 +32,7 @@ const FRAGMENTS = [
   '"worksUrl"',
   '"changes"',
   '"since"',
+  "2026-12-01",
   "2026-02-30",
   "LATEST",
   "%2F",
@@ -128,6 +129,7 @@ function check(text: string, label: string): void {
   assert.match(base, /^[a-z0-9-]{1,40}$/, `${label}: base`);
   assert.notEqual(base, parsed.generation, `${label}: base is another generation`);
   assert.equal(new Date(since).toISOString().slice(0, 10), since, `${label}: a real day`);
+  assert.ok(since <= base.slice(3, 13), `${label}: from the base's day or before`);
   const { url, authorsUrl, worksUrl, deletesUrl, redirectsUrl } = parsed;
   const urls = [url, authorsUrl, worksUrl, deletesUrl, redirectsUrl].map((u) => u ?? "");
   for (const u of urls) checkUrl(u, `${label} changes`);

@@ -10,7 +10,7 @@
 import type { AsyncBuffer, FileMetaData } from "hyparquet";
 
 import type { CatalogBucket } from "./bucket.ts";
-import { overlayRecords } from "./changes.ts";
+import { overlayRecords, settledKeys } from "./changes.ts";
 import { compareBytes, INDEX_SHARDS } from "./identifiers.ts";
 import {
   MAX_NAME_GROUPS,
@@ -479,7 +479,7 @@ export const MAX_RECORD_ROWS = 4000;
  *   (Wikidata's own rows); each is read under the same prefix with a
  *   budget of its own, and its entries join the base's records.
  * @returns The records under each prefix, in id order, and whether each
- *   read was cut short.
+ *   read was cut short; a record whose changes were not read is left out.
  */
 export async function lookupRecords(
   prefixes: readonly number[],
@@ -492,6 +492,7 @@ export async function lookupRecords(
   for (const prefix of prefixes) {
     const entries: NameEntry[] = [];
     let truncated = false;
+    let cut = false;
     const changed: NameEntry[] = [];
     for (const files of [manifest.records, ...layers, manifest.changes?.records ?? []]) {
       const found = await readPrefixEntries(
@@ -502,12 +503,18 @@ export async function lookupRecords(
         readBlock,
         footers,
       );
-      const into = files === manifest.changes?.records ? changed : entries;
-      for (const entry of found.entries) into.push(entry);
+      const over = files === manifest.changes?.records;
+      for (const entry of found.entries) (over ? changed : entries).push(entry);
       truncated ||= found.truncated;
+      cut ||= over && found.truncated;
     }
+    // What the changes say of a record they were not read as far as is
+    // unknown, so the base's may be out of date: it is left out as unread.
+    const settled = cut ? settledKeys(changed) : undefined;
+    const known = (list: NameEntry[]): NameEntry[] =>
+      settled === undefined ? list : list.filter((e) => settled(e.key));
     results.set(prefix, {
-      records: recordAnswers(overlayRecords(entries, changed)),
+      records: recordAnswers(overlayRecords(known(entries), known(changed))),
       truncated,
     });
   }
@@ -529,7 +536,7 @@ const RECORD_GROUPS_PER_ID = 4;
  * @param layers - Other sources' record files, as in lookupRecords.
  * @returns The record, or undefined when the catalog has none.
  * @throws Error when the read stopped at its budget before it met the
- *   record's own data: unread is not absent.
+ *   record's own data, or what the changes say of it: unread is not absent.
  */
 export async function readRecord(
   key: string,
@@ -546,7 +553,8 @@ export async function readRecord(
   const [changed, ...others] = read.map((found) => found.entries);
   const [record] = recordAnswers(overlayRecords(others.flat(), changed ?? []));
   // Links alone also make a record, so what tells is its own data.
-  if (record?.data === undefined && read.some((found) => found.truncated))
+  const stale = read[0]?.truncated === true && !settledKeys(changed ?? [])(key);
+  if (stale || (record?.data === undefined && read.some((found) => found.truncated)))
     throw new Error("a record's read was cut short");
   return record;
 }

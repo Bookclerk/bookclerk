@@ -271,6 +271,26 @@ test("an identifier of a merged record leads to the one that is left", async () 
   assert.ok(seen[2]?.prefixes.includes(gone.slice(0, 5)));
   const { groups } = await editions(client, editionsParams([isbn]));
   assert.deepEqual(groups[0]?.workIdentifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+  // A record after the one that answers may be cut short, one before it not:
+  // it may be the one to answer with.
+  const cutShort = (rowsGiven: unknown, digits: string): ReturnType<typeof service>["client"] => {
+    const cut = service((request) => {
+      if (request.path === PATHS.lookup)
+        return Response.json({ ...answer, rows: { [prefix]: rowsGiven } });
+      if (request.path !== PATHS.records || !request.prefixes.includes(digits)) return undefined;
+      const { records } = fixture("editions") as { records: Record<string, unknown[]> };
+      const asked = request.prefixes.map((p): [string, unknown[]] => [p, records[p] ?? []]);
+      return Response.json({ records: Object.fromEntries(asked), truncated: [digits] });
+    });
+    return cut.client;
+  };
+  await assert.rejects(lookup(cutShort(rows, "00000"), lookupParams([isbn])), {
+    code: "unavailable",
+  });
+  const last = "f".repeat(32);
+  const after = [...all.slice(0, at + 1), [key, own[1], last], ...all.slice(at + 1)];
+  const [first] = await lookup(cutShort(after, "fffff"), lookupParams([isbn]));
+  assert.equal(first?.title, "Project Hail Mary");
   // Nothing is left when every record is gone.
   const none = answering(rows.filter((row) => row !== own));
   assert.deepEqual(await lookup(none.client, lookupParams([isbn])), []);

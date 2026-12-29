@@ -77,7 +77,7 @@ import {
 import type { NameFile } from "./name-files.ts";
 import { buildNameRun, RUN_SETS, type NameEntry, type NameSet, type RunSet } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
-import { changedSince, parseDumpLine, type SkipReason } from "./ol-dump.ts";
+import { isDay, changedSince, parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import {
   descriptionJson,
   editionData,
@@ -414,7 +414,8 @@ export function parseImportParams(value: unknown): ImportParams | undefined {
 }
 
 /**
- * Validates what an import of changes is relative to.
+ * Validates what an import of changes is relative to. The base's name must
+ * hold its dump's day, which `since` may not be after.
  *
  * @param value - Untrusted value.
  * @returns The base and the day, or undefined when malformed.
@@ -424,19 +425,10 @@ function parseChanges(value: unknown): ChangesParams | undefined {
   const { base, since } = value as Record<string, unknown>;
   if (typeof base !== "string" || !/^[a-z0-9-]{1,40}$/.test(base)) return undefined;
   if (typeof since !== "string" || !isDay(since)) return undefined;
+  // A later day would leave out what changed between the base and it.
+  const built = generationDay(base);
+  if (built === undefined || since > built) return undefined;
   return { base, since };
-}
-
-/**
- * Whether a text is a real day written `YYYY-MM-DD`.
- *
- * @param text - The text.
- * @returns True when it is.
- */
-export function isDay(text: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
-  const time = Date.parse(`${text}T00:00:00Z`);
-  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
 }
 
 /**
@@ -1143,7 +1135,8 @@ export async function partitionStep(
  * @param now - The time, in seconds since the epoch.
  * @throws RangeError when there is not one size per shard.
  * @throws Error when the base is no longer live, what is live comes from a
- *   later dump, or another run is changing the manifest.
+ *   later dump, the generation was replaced already, or another run is
+ *   changing the manifest.
  */
 export async function publishStep(
   store: Store,
@@ -1169,8 +1162,8 @@ export async function publishStep(
  * @param base - The generation the changes are relative to; undefined for a
  *   full import.
  * @param now - The time, in seconds since the epoch.
- * @throws Error when the base is no longer live, or what is live comes from
- *   a later dump.
+ * @throws Error when the base is no longer live, what is live comes from a
+ *   later dump, or the generation was replaced already.
  */
 async function publishFiles(
   store: Store,
@@ -1184,6 +1177,9 @@ async function publishFiles(
   // Two imports can overlap, and a delayed one must not take the catalog back.
   if (newest !== undefined && (generationDay(newest) ?? "") > (generationDay(generation) ?? "~"))
     throw new Error(`${newest} is live, from a later dump than ${generation}`);
+  // A step retried after another import replaced what it published.
+  if (live?.retired?.some((old) => old.generation === generation))
+    throw new Error(`${generation} was replaced already`);
   let next: Manifest = files;
   const replaced: string[] = [];
   if (base !== undefined) {

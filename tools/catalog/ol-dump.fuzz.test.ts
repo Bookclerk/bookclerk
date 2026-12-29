@@ -190,6 +190,9 @@ function checkDescription(
 /** Days a line's date is compared with: before, among and after the corpus's. */
 const DAYS = ["0000-01-01", "2010-04-13", "2026-12-15", "9999-12-31"];
 
+/** The digits. */
+const DIGITS = "0123456789";
+
 /** What the mutator splices into a date. */
 const DATE_PARTS = [
   "\t",
@@ -203,6 +206,9 @@ const DATE_PARTS = [
   " ",
   "Z",
   "2026-12-15",
+  "2026-02-30T",
+  "T99:99",
+  "T23:59:59.5",
   "\n",
   "\u0661",
 ];
@@ -219,9 +225,39 @@ function only(text: string, allowed: string): boolean {
 }
 
 /**
+ * Whether a year, month and day are one of the calendar's.
+ *
+ * @param parts - The three numbers.
+ * @returns True when they are.
+ */
+function realDay([year = 0, month = 0, day = 0]: readonly number[]): boolean {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  return day >= 1 && day <= days;
+}
+
+/**
+ * Whether a text is a time of day: hours and minutes, then perhaps seconds
+ * and a fraction of one.
+ *
+ * @param text - The text.
+ * @returns True when it is.
+ */
+function isClock(text: string): boolean {
+  const [clock = "", fraction, ...more] = text.split(".");
+  const parts = clock.split(":");
+  return (
+    more.length === 0 &&
+    (parts.length === 3 || (parts.length === 2 && fraction === undefined)) &&
+    (fraction === undefined || only(fraction, DIGITS)) &&
+    parts.every((p, i) => p.length === 2 && only(p, DIGITS) && Number(p) < (i === 0 ? 24 : 60))
+  );
+}
+
+/**
  * Checks what a line's date says against an independent reading: a line is
- * passed over only when its fourth field is a date before the day, with or
- * without a time.
+ * passed over only when its fourth field is a real date before the day, with
+ * or without a time of day.
  *
  * @param line - Input line.
  * @param label - Name for failure messages.
@@ -231,8 +267,9 @@ function checkDate(line: string, label: string): void {
   const parts = date.split("-");
   const dated =
     parts.map((part) => part.length).join() === "4,2,2" &&
-    parts.every((part) => only(part, "0123456789")) &&
-    (time.length === 0 || (time.length === 1 && only(time[0] ?? "", "0123456789:.")));
+    parts.every((part) => only(part, DIGITS)) &&
+    realDay(parts.map(Number)) &&
+    (time.length === 0 || (time.length === 1 && isClock(time[0] ?? "")));
   for (const day of DAYS) {
     const before = Number(parts.join("")) < Number(day.replaceAll("-", ""));
     assert.equal(changedSince(line, day), !(dated && before), `${label}: changed since ${day}`);
@@ -247,6 +284,18 @@ describe("changedSince fuzz", () => {
       if (!changedSince(text, "9999-12-31")) passedOver++;
     }
     assert.ok(passedOver > 0, "some seeds have a date");
+  });
+
+  it("counts a line whose date is none as changed", () => {
+    const line = (date: string): string => `/type/work\t/works/OL1W\t1\t${date}\t{}`;
+    for (const date of ["2026-02-28T10:00:00.123456", "2024-02-29", "2026-02-28T23:59"]) {
+      assert.equal(changedSince(line(date), "2026-12-01"), false, date);
+      checkDate(line(date), date);
+    }
+    for (const date of ["2026-02-29", "2026-13-01", "2026-02-28T24:00:00", "2026-02-28T10:60"]) {
+      assert.equal(changedSince(line(date), "2026-12-01"), true, date);
+      checkDate(line(date), date);
+    }
   });
 
   it("survives seeded mutations of the line and of its date", () => {

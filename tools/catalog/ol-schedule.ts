@@ -8,7 +8,8 @@
 // so nothing starts until every file answers. The answers come from outside
 // and are parsed here, sans-IO; the import checks its parameters again.
 
-import { generationDay, isDay, type ImportParams } from "./ol-import.ts";
+import { isDay } from "./ol-dump.ts";
+import { generationDay, type ImportParams } from "./ol-import.ts";
 import { manifestVersion, type Manifest } from "./storage.ts";
 
 /** Days after its dump at which the base is built anew instead of adding to its changes. */

@@ -919,7 +919,10 @@ once. A failed import is tried again the next day under a new name, three
 times in all, and is then left to a person, with an error in the Worker's
 log. An import of changes refuses to publish when its base is no longer
 live, and every import refuses when what is live comes from a later dump, so
-a delayed one never takes the catalog back.
+a delayed one never takes the catalog back. Failed attempts are counted by
+their Workflow instances, which are kept for 30 days, the longest Workflows
+allows. A dump that failed three times is therefore tried again only when no
+newer one has come out within that time.
 
 The manifest lists replaced generations with the time they were replaced.
 The first import that ends two weeks later deletes their files and those of

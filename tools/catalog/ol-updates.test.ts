@@ -470,6 +470,15 @@ describe("replaced generations", () => {
     assert.equal(store.leases.size, 0);
   });
 
+  it("do not become live again when a step is retried late", async () => {
+    const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
+    const store = new MemoryStore();
+    await publishStep(store, "ol-a", sizes);
+    await publishStep(store, "ol-b", sizes);
+    await assert.rejects(publishStep(store, "ol-a", sizes), /replaced already/);
+    assert.equal(live(store).generation, "ol-b");
+  });
+
   it("wait while another import changes the manifest", async () => {
     const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
     const store = new MemoryStore();

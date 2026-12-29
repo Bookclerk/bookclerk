@@ -19,6 +19,19 @@ const OWN_KINDS: ReadonlySet<number> = new Set([
 ]);
 
 /**
+ * Tells which keys a read of the changes settled when it stopped early.
+ *
+ * @param changes - The entries read, in key order.
+ * @returns A test of a key: true when every change of its own record was
+ *   read, so the base's record may answer or was replaced.
+ */
+export function settledKeys(changes: readonly NameEntry[]): (key: string) => boolean {
+  const last = changes[changes.length - 1]?.key ?? "";
+  const stated = changes.some((e) => e.key === last && OWN_KINDS.has(e.kind));
+  return (key) => key < last || (key === last && stated);
+}
+
+/**
  * Joins record entries of the base with those of the changes, read under
  * the same keys.
  *

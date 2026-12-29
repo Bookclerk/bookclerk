@@ -211,7 +211,7 @@ export async function findBook(client, ask, people) {
             if (found === undefined)
                 return undefined;
             ids = found.ids;
-            const read = await client.records(ids, "E", found.wanted);
+            const read = await client.records(ids, "E", found.wanted, "first");
             id = found.wanted.find((one) => read.has(one));
             if (id === undefined)
                 return undefined;
@@ -238,7 +238,7 @@ export async function findBook(client, ask, people) {
         const found = indexRun(await client.rows(key), key, ask.id);
         if (found === undefined)
             return undefined;
-        const read = await client.records(found.ids, "W", found.wanted);
+        const read = await client.records(found.ids, "W", found.wanted, "first");
         const id = found.wanted.find((one) => read.has(one));
         if (id === undefined)
             return undefined;
@@ -262,7 +262,9 @@ export async function findBook(client, ask, people) {
     if (book === undefined)
         return undefined;
     const records = people === "authors"
-        ? await client.records(books.flatMap((b) => b.authorIds), "P", book.authorIds)
+        ? // A run of many editions has more authors than one request takes.
+            // All are read, so that the requests never tell which book it is.
+            await readAll(client, books.flatMap((b) => b.authorIds), "P", new Set(book.authorIds))
         : new Map();
     return {
         ...(book.edition === undefined ? {} : { edition: book.edition }),

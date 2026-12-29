@@ -305,8 +305,20 @@ function withDescription(json: Record<string, unknown>): { description?: string 
   return d === undefined ? {} : { description: d };
 }
 
-/** A dump's last_modified field: a UTC time without a zone. */
-const MODIFIED = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+)?$/;
+/**
+ * Whether a text is a real day written `YYYY-MM-DD`.
+ *
+ * @param text - The text.
+ * @returns True when it is.
+ */
+export function isDay(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const time = Date.parse(`${text}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
+}
+
+/** A dump's last_modified field: a day and mostly a UTC time without a zone. */
+const MODIFIED = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?$/;
 
 /**
  * Whether a dump line's record changed on or after a day, told from its
@@ -326,7 +338,9 @@ export function changedSince(line: string, since: string): boolean {
   const end = line.indexOf("\t", start);
   const modified = line.slice(start, end < 0 ? undefined : end);
   // Both start with a date written alike, so text order is time order.
-  return !MODIFIED.test(modified) || modified >= since;
+  if (modified >= since) return true;
+  const day = MODIFIED.exec(modified)?.[1];
+  return day === undefined || !isDay(day);
 }
 
 /**

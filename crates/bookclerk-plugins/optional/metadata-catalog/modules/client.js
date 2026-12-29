@@ -303,13 +303,15 @@ export class CatalogClient {
      *   distinct prefixes are not read.
      * @param letter - What the ids name.
      * @param needed - The ids the answer depends on; the others are cover.
+     * @param rule - Whether the answer needs all of them, or the first of them
+     *   that exists.
      * @returns The records by id, neighbours of the asked ids included; empty
      *   without a request when no id is given.
      * @throws {ProviderFailure} When the request fails, or `unavailable` when
      *   a needed record is missing from a part the service did not read to its
      *   end, which must not pass for a record that does not exist.
      */
-    async records(ids, letter, needed) {
+    async records(ids, letter, needed, rule = "all") {
         const prefixes = new Set();
         for (const id of ids) {
             const digits = catalogIdHex(id, letter);
@@ -320,7 +322,9 @@ export class CatalogClient {
             return new Map();
         // Sorted, so the order says nothing about which one was wanted.
         const answer = parseRecords(await this.ask(PATHS.records, [...prefixes].sort()), prefixes);
-        const cut = needed.some((id) => {
+        // Those after the first that exists do not matter to it.
+        const found = rule === "first" ? needed.findIndex((id) => answer.records.has(id)) : -1;
+        const cut = (found === -1 ? needed : needed.slice(0, found)).some((id) => {
             const digits = catalogIdHex(id, letter);
             return (digits !== undefined && !answer.records.has(id) && answer.truncated.has(prefixOf(digits)));
         });

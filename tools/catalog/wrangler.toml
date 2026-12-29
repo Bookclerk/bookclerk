@@ -89,6 +89,12 @@ name = "bookclerk-catalog-ol-import"
 binding = "OL_IMPORT"
 class_name = "OpenLibraryImport"
 
+# The schedule counts a dump's failed attempts by their instances, so they are
+# kept as long as Workflows allows; a newer dump comes within the month.
+[workflows.default_retention]
+success_retention = "30 days"
+error_retention = "30 days"
+
 # The Wikidata import (wikidata-import.ts): a Container that streams the
 # dump and packs the facts files, run by the WikidataImport object, which
 # copies the files into the bucket itself. The first cron starts a run at
