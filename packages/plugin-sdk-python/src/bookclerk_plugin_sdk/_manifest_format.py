@@ -536,7 +536,7 @@ def _bindings(src: Table) -> Any:
                     parts("library", "books", "downloads", "holdings", "fingerprints", "listings"),
                 ),
                 ("activity", parts("activity", *activity)),
-                ("discover", parts("discover", "search", "shelves")),
+                ("discover", parts("discover", "search", "shelves", "matches")),
                 ("patrons", row(src, "patrons")),
             ]
         )
