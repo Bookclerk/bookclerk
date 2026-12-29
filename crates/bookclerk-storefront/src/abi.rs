@@ -16,7 +16,7 @@ use bookclerk_plugin_abi as abi;
 use bookclerk_plugin_abi::genre_labels::{
     bounded_genre_labels, genre_labels_from_text, genre_labels_text,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 
 use crate::money::{CreditSale, OfferTerms};
 use crate::types::{
@@ -419,11 +419,14 @@ fn known_credit_sale(sale: CreditSale) -> Option<abi::CreditSale> {
     (sale != CreditSale::Unknown).then(|| sale.into())
 }
 
-/// A wire time as UTC; anything but an RFC 3339 time is absent.
+/// A wire time as UTC; anything but an RFC 3339 time is absent. So is a time
+/// whose offset moves it out of the years 0 to 9999, which RFC 3339 text
+/// could not state again.
 fn wire_time(text: Option<&str>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text?)
         .ok()
         .map(|at| at.to_utc())
+        .filter(|at| (0..=9999).contains(&at.year()))
 }
 
 /// Zero for a `FREE` label: a zero price crosses the wire as absent, so only

@@ -1143,6 +1143,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "offer_terms"
+path = "fuzz_targets/offer_terms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "throttle_reason"
 path = "fuzz_targets/throttle_reason.rs"
 test = false

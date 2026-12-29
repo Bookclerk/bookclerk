@@ -889,8 +889,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storefront"
-# The throttle classifier oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
+# The throttle classifier and offer oracles are shared with the replay tests through `#[path]`.
+paths = [
+    "fuzz/corpus/throttle_reason/**",
+    "fuzz/oracles/throttle_reason.rs",
+    "fuzz/corpus/offer_terms/**",
+    "fuzz/oracles/offer_terms.rs",
+]
 
 [[test_input]]
 package = "bookclerk-node-proto"

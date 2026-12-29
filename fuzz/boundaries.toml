@@ -1269,6 +1269,13 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.offer_terms]
+crate = "bookclerk-storefront"
+boundary = "The offer on a storefront guest's catalog hit and purchase hint: prices, sale end and credits"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.throttle_reason]
 crate = "bookclerk-storefront"
 boundary = "A store's refusal text, classified as a throttle or a plain refusal"
