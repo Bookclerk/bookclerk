@@ -97,10 +97,10 @@ A list holds 25 books, at most 3 from one person. A poll holds 10, so with
 more on the list `/vote` asks which ones to use. The others wait for the next
 round.
 
-The catalog is reached through the `CATALOG` binding, which is commented out
-in `wrangler.toml` until the catalog is deployed. Without it nothing is
-suggested, `/recommend` finds no themes, and books are nominated by title and
-author.
+The catalog is reached through the `CATALOG` binding, so the
+`bookclerk-catalog` Worker has to exist before the bot is deployed. When the
+catalog doesn't answer, nothing is suggested, `/recommend` finds no themes,
+and books are nominated by title and author.
 
 ## Develop
 
@@ -155,10 +155,12 @@ Without any of the settings below it posts a notice and deploys nothing.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
 5. It sets that adding the bot to a server asks for View Channel, Send
-   Messages and Embed Links, and adding it to a person's own account for
-   nothing more than its commands. Then it registers `COMMANDS` (`commands.ts`), replacing the
-   ones Discord has. Someone who added the bot to their own account gets all
-   of them but `/pair` and `/unpair`, which need the bot in the server.
+   Messages, Embed Links, Create Polls and Read Message History, which
+   `/pick` needs to read the votes. Adding it to a person's own account asks
+   for nothing more than its commands. Then it registers `COMMANDS`
+   (`commands.ts`), replacing the ones Discord has. Someone who added the bot
+   to their own account gets all but the ones for pairing and for a club's
+   list, which need the bot in the server.
 6. It gives Discord the address. Discord calls it with good and bad
    signatures before it accepts it, and from then on the bot answers people.
 
@@ -172,6 +174,12 @@ These have no setting in Discord's API:
    application, so set it before anyone else uses the bot.
 3. Terms of service for the bot's users have to be written before the bot is
    submitted for verification.
+
+### After the first deploy with book clubs
+
+Try a whole round in a test server. Discord's documentation exempts a bot's
+own messages from the Message Content intent, which should let `/pick` read
+the votes of its poll. If it doesn't, `/pick` says it has no votes to count.
 
 ### Turn it off
 

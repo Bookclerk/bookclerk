@@ -96,7 +96,7 @@ describe("setup", () => {
         "0": {
           oauth2_install_params: {
             scopes: ["applications.commands", "bot"],
-            permissions: "19456",
+            permissions: "562949953506304",
           },
         },
         "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },

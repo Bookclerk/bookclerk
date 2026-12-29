@@ -13,11 +13,11 @@
 
 import { COMMANDS } from "../commands.ts";
 import { API } from "../discord.ts";
-import { POSTING } from "../interactions.ts";
+import { SERVER_PERMISSIONS } from "../interactions.ts";
 import { isObject } from "../library-key.ts";
 
-/** What adding the bot to a server asks for: all that `/pair` checks. */
-export const PERMISSIONS = String(POSTING);
+/** What adding the bot to a server asks for. */
+export const PERMISSIONS = String(SERVER_PERMISSIONS);
 
 /** Largest reply read, in UTF-16 code units. */
 export const MAX_REPLY = 256 * 1024;

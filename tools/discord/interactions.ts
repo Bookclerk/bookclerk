@@ -24,10 +24,16 @@ const MANAGE = 0x8n | 0x20n;
 const ADMINISTRATOR = 0x8n;
 
 /** What the bot needs in a channel: View Channel, Send Messages, Embed Links. */
-export const POSTING = 0x400n | 0x800n | 0x4000n;
+const POSTING = 0x400n | 0x800n | 0x4000n;
 
 /** Permission bit for posting a poll. */
 const POLLS = 1n << 49n;
+
+/** What reading a poll's votes needs: Read Message History. */
+const HISTORY = 0x1_0000n;
+
+/** What adding the bot to a server asks for: all that its commands use there. */
+export const SERVER_PERMISSIONS = POSTING | POLLS | HISTORY;
 
 /** Most days Discord keeps a poll open. */
 export const MAX_POLL_DAYS = 32;

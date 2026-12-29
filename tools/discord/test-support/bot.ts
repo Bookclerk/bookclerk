@@ -44,14 +44,16 @@ export const PUBLIC_KEY: string = [
   .join("");
 
 /**
- * The bindings, with limits that never refuse.
+ * The bindings, with limits that never refuse and no catalog: that is another
+ * Worker, which does not run here. Tests that ask it bring their own.
  *
  * @param extra - Bindings to replace.
  * @returns The bindings.
  */
 export function testEnv(extra: Partial<Env> = {}): Env {
+  const { CATALOG: _catalog, ...own } = bindings;
   return {
-    ...bindings,
+    ...own,
     DISCORD_BOT_KEY: PUBLIC_KEY,
     LIMIT_LIBRARY: OPEN,
     LIMIT_REGISTER: OPEN,

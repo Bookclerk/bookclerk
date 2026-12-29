@@ -23,8 +23,8 @@ export interface Env {
   /** The routing database (migrations/). */
   readonly ROUTING?: D1Database;
   /**
-   * The global catalog's Worker. Absent until it is deployed; books are then
-   * nominated by title and author.
+   * The global catalog's Worker. Without it books are nominated by title
+   * and author.
    */
   readonly CATALOG?: CatalogBooks;
   /** One object per library, holding its sockets. */

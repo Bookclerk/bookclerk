@@ -28,12 +28,11 @@ binding = "ROUTING"
 migrations_dir = "migrations"
 
 # The global catalog's private entrypoint (catalog.ts). A deploy fails while
-# the Worker it names does not exist, so it is left out until the catalog is
-# deployed. The bot then suggests no books; everything else works.
-# [[services]]
-# binding = "CATALOG"
-# service = "bookclerk-catalog"
-# entrypoint = "CatalogBooks"
+# the Worker it names does not exist.
+[[services]]
+binding = "CATALOG"
+service = "bookclerk-catalog"
+entrypoint = "CatalogBooks"
 
 # Rate limits (requests per 60 s). Counters are keyed by client IP, Discord
 # user id or library id in Cloudflare's rate limiter; no address is stored.
