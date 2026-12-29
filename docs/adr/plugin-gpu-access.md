@@ -75,10 +75,11 @@ node, older NVIDIA drivers, macOS and Windows were not measured.
 4. **The grant is the measured minimum.** On Linux with NVIDIA's driver it
    is `/dev/nvidiactl`, one `/dev/nvidia<N>` per card, and
    `/dev/nvidia-uvm`; and, because CUDA needs it, the right to create one
-   Unix `SOCK_SEQPACKET` socket and to bind and listen on it. `connect`,
-   `accept` and every send and receive on such a socket stay refused, so it
-   cannot carry a byte. Nothing under `/dev/dri`, `/sys` or `/proc` is
-   added, and the guest still starts no process.
+   kind of socket, a Unix `SOCK_SEQPACKET` one, and to bind and listen on
+   it. A jail that takes the socket loses `connect`, `accept` and `accept4`
+   for every socket, so it can neither reach nor answer anyone, and only a
+   guest with no network is offered it. Nothing under `/dev/dri`, `/sys` or
+   `/proc` is added, and the guest still starts no process.
 5. **CUDA first, then Vulkan, then the CPU.** The plugin tries each in that
    order in one process: it lists the devices, runs a small trial on the
    one it found, and takes the next when the trial fails. It accepts only a
@@ -118,7 +119,9 @@ node, older NVIDIA drivers, macOS and Windows were not measured.
   kind of Unix socket again, which
   [the kernels record](linux-jail-kernels.md) had closed. It cannot connect
   or accept, so the socket reaches nothing, but the seccomp filter has one
-  more shape to keep right and to test.
+  more shape to keep right and to test. Another program of the same user
+  can connect to the listening socket; it is never answered, but NVIDIA's
+  driver then keeps one core busy until the guest ends.
 - CUDA needs `libdevice.10.bc`, which belongs to NVIDIA's CUDA toolkit and
   not to the driver. NVIDIA's licence names it among the files an
   application may carry, so the GPU build of a plugin carries it,
