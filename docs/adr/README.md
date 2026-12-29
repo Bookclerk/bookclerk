@@ -213,6 +213,9 @@ a later change supersedes one, its **Status** says so.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.
+- [Giving a jailed plugin a GPU](plugin-gpu-access.md) (proposed): a
+  declared capability whose device files the host names, automatic for
+  first-party model plugins, with CUDA first, then Vulkan, then the CPU.
 
 ## Adding a record
 
