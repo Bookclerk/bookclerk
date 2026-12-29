@@ -305,6 +305,30 @@ function withDescription(json: Record<string, unknown>): { description?: string 
   return d === undefined ? {} : { description: d };
 }
 
+/** A dump's last_modified field: a UTC time without a zone. */
+const MODIFIED = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+)?$/;
+
+/**
+ * Whether a dump line's record changed on or after a day, told from its
+ * last_modified field alone, so an unchanged record's JSON is never parsed.
+ *
+ * @param line - One line without its newline.
+ * @param since - The day, as `YYYY-MM-DD` in UTC.
+ * @returns False only for a line whose field is a time before that day; a
+ *   line whose field cannot be read counts as changed.
+ */
+export function changedSince(line: string, since: string): boolean {
+  let start = 0;
+  for (let tab = 0; tab < 3; tab++) {
+    start = line.indexOf("\t", start) + 1;
+    if (start === 0) return true;
+  }
+  const end = line.indexOf("\t", start);
+  const modified = line.slice(start, end < 0 ? undefined : end);
+  // Both start with a date written alike, so text order is time order.
+  return !MODIFIED.test(modified) || modified >= since;
+}
+
 /**
  * Parses one dump line.
  *

@@ -4,8 +4,9 @@
 // parseImportParams is an untrusted-input boundary (fuzzing ADR decision
 // 6). Accepted parameters are checked against independent properties of
 // each URL (HTTPS, an allowed host, no port, query, user or `latest`, and
-// different dumps), and any payload whose fields match a strict
-// pattern of plainly valid values must be accepted.
+// different dumps, and all five of them for an import of changes), and any
+// payload whose fields match a strict pattern of plainly valid values must
+// be accepted.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -29,6 +30,9 @@ const FRAGMENTS = [
   "example.com",
   '"authorsUrl"',
   '"worksUrl"',
+  '"changes"',
+  '"since"',
+  "2026-02-30",
   "LATEST",
   "%2F",
   "\\",
@@ -77,6 +81,9 @@ function check(text: string, label: string): void {
   const parsed = parseImportParams(value);
   const o = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   const plain =
+    o["changes"] === undefined &&
+    o["deletesUrl"] === undefined &&
+    o["redirectsUrl"] === undefined &&
     typeof o["generation"] === "string" &&
     /^[a-z0-9-]{1,40}$/.test(o["generation"]) &&
     typeof o["url"] === "string" &&
@@ -110,6 +117,21 @@ function check(text: string, label: string): void {
       `${label}: three dumps`,
     );
   }
+  assert.equal(parsed.deletesUrl !== undefined, parsed.changes !== undefined, `${label}: deletes`);
+  assert.equal(
+    parsed.redirectsUrl !== undefined,
+    parsed.changes !== undefined,
+    `${label}: redirects`,
+  );
+  if (parsed.changes === undefined) return;
+  const { base, since } = parsed.changes;
+  assert.match(base, /^[a-z0-9-]{1,40}$/, `${label}: base`);
+  assert.notEqual(base, parsed.generation, `${label}: base is another generation`);
+  assert.equal(new Date(since).toISOString().slice(0, 10), since, `${label}: a real day`);
+  const { url, authorsUrl, worksUrl, deletesUrl, redirectsUrl } = parsed;
+  const urls = [url, authorsUrl, worksUrl, deletesUrl, redirectsUrl].map((u) => u ?? "");
+  for (const u of urls) checkUrl(u, `${label} changes`);
+  assert.equal(new Set(urls).size, 5, `${label}: five dumps`);
 }
 
 describe("parseImportParams fuzz", () => {

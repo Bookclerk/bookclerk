@@ -1,8 +1,9 @@
 // The Open Library import as a Cloudflare Workflow
 // (docs/adr/global-catalog.md#open-library-import).
 //
-// Started by hand (`wrangler workflows trigger`) with a generation name and
-// the editions dump's URL; there is no route that starts it. The steps
+// Started by the schedule (ol-schedule.ts) or by hand (`wrangler workflows
+// trigger`) with a generation name and the dumps' URLs; there is no route
+// that starts it. The steps
 // themselves live in ol-import.ts; this file binds them to the B2 bucket
 // (bucket.ts), the claims object (claims.ts) and HTTP range requests for
 // the dump.
@@ -141,6 +142,9 @@ export function startImport(
     instanceId,
     params.authorsUrl === undefined ? undefined : httpSource(params.authorsUrl, fetcher),
     params.worksUrl === undefined ? undefined : httpSource(params.worksUrl, fetcher),
+    [params.deletesUrl, params.redirectsUrl].flatMap((url) =>
+      url === undefined ? [] : [httpSource(url, fetcher)],
+    ),
   );
 }
 

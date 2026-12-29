@@ -3383,8 +3383,14 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
   - Oracle: every accepted URL, read by the WHATWG URL parser, is HTTPS on
     an allowed host with no port, query, user or `latest` link, and the
-    dumps (editions, authors, works) differ; payloads made only of
-    plainly valid values are accepted.
+    dumps (editions, authors, works) differ; an import of changes names
+    all five dumps, another generation as its base and a real day; payloads
+    made only of plainly valid values are accepted.
+- **Latest dump address** (`dumpDay` in `ol-schedule.ts`). It reads the
+  redirect Open Library answers with, which names the dump to import.
+  - Test and corpus: `dump-location.fuzz.test.ts`, `corpus/dump_location/`.
+  - Oracle: an accepted address, read by the WHATWG URL parser, is exactly
+    the archive.org file of the editions dump of one real day.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
   reads the body of an autocomplete request, and the text one of our own
   Workers passes to the `CatalogBooks` entrypoint.

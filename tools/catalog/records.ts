@@ -113,6 +113,12 @@ export const RECORD_KINDS = {
    * correct its `media` (EditionMediaData).
    */
   workEditionMedia: 36,
+  /**
+   * Open Library deleted the record or merged it into another since the base
+   * was built, keyed by the record. Only a generation of changes holds these;
+   * overlayRecords (changes.ts) applies them, and no answer shows them.
+   */
+  removed: 60,
 } as const;
 
 /** A record entry's kind code. */
@@ -154,6 +160,7 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   38: "wikidata",
   30: "openlibrary",
   36: "wikidata",
+  60: "openlibrary",
 };
 
 /**
@@ -617,6 +624,8 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   38: "work",
   30: "work",
   36: "work",
+  // Any of the three; an answer never shows one.
+  60: "work",
 };
 
 /** A series as its record holds it. */
@@ -933,6 +942,8 @@ export function recordAnswers(
     if (!isRecordKind(e.kind)) continue;
     const type = RECORD_KIND_OF[e.kind] as RecordAnswer["type"];
     switch (e.kind) {
+      case RECORD_KINDS.removed:
+        continue;
       case RECORD_KINDS.editionOf:
         draft(e.key, type).editions.push(formatId({ kind: "edition", bytes: e.cid }));
         continue;
@@ -1230,7 +1241,8 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
       kind === RECORD_KINDS.workTranslationOf ||
       kind === RECORD_KINDS.workTranslation ||
       kind === RECORD_KINDS.audioEdition ||
-      kind === RECORD_KINDS.workEditionMedia)
+      kind === RECORD_KINDS.workEditionMedia ||
+      kind === RECORD_KINDS.removed)
   );
 }
 

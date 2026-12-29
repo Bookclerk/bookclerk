@@ -79,10 +79,11 @@ simple = { limit = 1200, period = 60 }
 
 # TOKEN_SECRET is a secret (wrangler secret put), never in this file.
 
-# The Open Library import (import-workflow.ts), started by hand with
+# The Open Library import (import-workflow.ts). The last cron below looks
+# for a new dump every day at 05:41 UTC and starts it, when
+# SCHEDULED_IMPORTS names `openlibrary`. By hand:
 # `wrangler workflows trigger bookclerk-catalog-ol-import '{"generation":
-# "ol-YYYY-MM-DD", "url": "<dated editions dump>"}'`. Nothing starts it
-# automatically.
+# "ol-YYYY-MM-DD", "url": "<dated editions dump>"}'`.
 [[workflows]]
 name = "bookclerk-catalog-ol-import"
 binding = "OL_IMPORT"
@@ -101,7 +102,7 @@ class_name = "OpenLibraryImport"
 # layers the fold publishes (fingerprint-merge.ts), a few shards a run,
 # every ten minutes from 2 past; the fold's own run merges too.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "41 5 * * *"]
 
 [[containers]]
 class_name = "WikidataImport"

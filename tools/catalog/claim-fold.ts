@@ -53,6 +53,7 @@ import {
 } from "./records.ts";
 import {
   lookupPrefixes,
+  manifestVersion,
   readRecord,
   type BlockReader,
   type FooterCache,
@@ -636,7 +637,7 @@ async function weighPage(
     // replaced once two libraries agree on another value.
     const facts = { ...held?.data.facts, ...weighed.facts };
     const { title } = facts;
-    const placed = held === undefined || held.base === base.generation;
+    const placed = held === undefined || held.base === manifestVersion(base);
     const silent = weighed.sources.length === 0 && weighed.ids.length === 0;
     if (title === undefined || (placed && silent)) continue;
     const ids = new Map<string, Identifier>();
@@ -679,12 +680,12 @@ async function weighPage(
     const rows = rowsOf(bytes, own, full, ids, known);
     if (before.get(subject) === rowsText(rows)) {
       const place = db.prepare("UPDATE claimed_editions SET base = ? WHERE subject = ?");
-      statements.push([place.bind(base.generation, subject)]);
+      statements.push([place.bind(manifestVersion(base), subject)]);
       continue;
     }
     moved += 1;
     statements.push(
-      publishStatements(db, subject, recordKey(bytes), full, rows, base.generation, now),
+      publishStatements(db, subject, recordKey(bytes), full, rows, manifestVersion(base), now),
     );
   }
   // Each edition's statements are one batch; the queue is settled last, so

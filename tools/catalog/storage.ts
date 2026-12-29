@@ -10,6 +10,7 @@
 import type { AsyncBuffer, FileMetaData } from "hyparquet";
 
 import type { CatalogBucket } from "./bucket.ts";
+import { overlayRecords } from "./changes.ts";
 import { compareBytes, INDEX_SHARDS } from "./identifiers.ts";
 import {
   MAX_NAME_GROUPS,
@@ -36,9 +37,9 @@ export const MANIFEST_KEY = "manifest.json";
 /** A generation name: a dated label such as `ol-2026-12-01`. */
 const GENERATION_PATTERN = /^[a-z0-9-]{1,40}$/;
 
-/** What the manifest says is live. */
-export interface Manifest {
-  /** The live generation; its files sit under `index/<generation>/`. */
+/** One generation's files. */
+export interface GenerationFiles {
+  /** The generation; its files sit under `index/<generation>/`. */
   readonly generation: string;
   /** Size in bytes of each index shard's file, by shard; 0 when the shard is empty. */
   readonly indexSizes: readonly number[];
@@ -47,6 +48,37 @@ export interface Manifest {
   /** The record files, in id order (records.ts). */
   readonly records: readonly NameFile[];
 }
+
+/** A generation no reader uses since another replaced it. */
+export interface RetiredGeneration {
+  /** The generation. */
+  readonly generation: string;
+  /** When it was replaced, in seconds since the epoch. */
+  readonly at: number;
+}
+
+/** What the manifest says is live. */
+export interface Manifest extends GenerationFiles {
+  /** Everything that changed since the base (changes.ts); absent when the base is current. */
+  readonly changes?: GenerationFiles;
+  /** Replaced generations whose files are not deleted yet; absent when there are none. */
+  readonly retired?: readonly RetiredGeneration[];
+}
+
+/**
+ * Names exactly which files answer: the base's generation, and the
+ * changes' after a plus sign when there are any.
+ *
+ * @param manifest - The live manifest.
+ * @returns The name.
+ */
+export function manifestVersion(manifest: Manifest): string {
+  const { generation, changes } = manifest;
+  return changes === undefined ? generation : `${generation}+${changes.generation}`;
+}
+
+/** Most replaced generations a manifest may list. */
+export const MAX_RETIRED = 64;
 
 /** UTF-8 encoder: name files sort by UTF-8 bytes. */
 const utf8 = new TextEncoder();
@@ -87,16 +119,15 @@ function parseNameFiles(value: unknown, generation: string, set: RunSet): NameFi
 }
 
 /**
- * Validates a manifest the import wrote.
+ * Validates the files of one generation in a manifest.
  *
- * @param value - The parsed manifest JSON.
- * @returns The manifest, or undefined when it is malformed.
+ * @param value - Untrusted value.
+ * @returns The files, or undefined when they are malformed.
  */
-export function parseManifest(value: unknown): Manifest | undefined {
+function parseGeneration(value: unknown): GenerationFiles | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { version, generation, indexSizes, names, records } = value as Record<string, unknown>;
-  if (version !== 1 || typeof generation !== "string" || !GENERATION_PATTERN.test(generation))
-    return undefined;
+  const { generation, indexSizes, names, records } = value as Record<string, unknown>;
+  if (typeof generation !== "string" || !GENERATION_PATTERN.test(generation)) return undefined;
   if (!Array.isArray(indexSizes) || indexSizes.length !== INDEX_SHARDS) return undefined;
   if (!indexSizes.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0))
     return undefined;
@@ -112,6 +143,51 @@ export function parseManifest(value: unknown): Manifest | undefined {
     indexSizes: indexSizes as number[],
     names: { names: byName, sounds: bySound },
     records: byId,
+  };
+}
+
+/**
+ * Validates a manifest's list of replaced generations.
+ *
+ * @param value - Untrusted value.
+ * @param live - The live generations, which may not be listed.
+ * @returns The list, or undefined when it is malformed.
+ */
+function parseRetired(value: unknown, live: readonly string[]): RetiredGeneration[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_RETIRED) return undefined;
+  const out: RetiredGeneration[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { generation, at } = item as Record<string, unknown>;
+    if (typeof generation !== "string" || !GENERATION_PATTERN.test(generation)) return undefined;
+    if (live.includes(generation)) return undefined;
+    if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) return undefined;
+    out.push({ generation, at });
+  }
+  return out;
+}
+
+/**
+ * Validates a manifest the import wrote.
+ *
+ * @param value - The parsed manifest JSON.
+ * @returns The manifest, or undefined when it is malformed.
+ */
+export function parseManifest(value: unknown): Manifest | undefined {
+  const base = parseGeneration(value);
+  if (base === undefined) return undefined;
+  const { version, changes, retired } = value as Record<string, unknown>;
+  if (version !== 1) return undefined;
+  const over = changes === undefined ? undefined : parseGeneration(changes);
+  if (changes !== undefined && (over === undefined || over.generation === base.generation))
+    return undefined;
+  const live = [base, ...(over === undefined ? [] : [over])].map((g) => g.generation);
+  const old = retired === undefined ? undefined : parseRetired(retired, live);
+  if (retired !== undefined && old === undefined) return undefined;
+  return {
+    ...base,
+    ...(over === undefined ? {} : { changes: over }),
+    ...(old === undefined ? {} : { retired: old }),
   };
 }
 
@@ -242,17 +318,54 @@ export class FooterCache {
 }
 
 /**
- * Answers a batch of prefixes from the live generation.
+ * Answers a batch of prefixes from the live generation and its changes.
+ *
+ * A row the base has and the changes no longer would stays until the next
+ * full import: an identifier taken off an edition still leads to it, and
+ * the edition's own record tells.
  *
  * @param prefixes - Validated prefixes.
  * @param manifest - The live manifest.
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
- * @returns The rows under each prefix.
+ * @returns The rows under each prefix, in key order and without duplicates.
  */
 export async function lookupPrefixes(
   prefixes: readonly number[],
   manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, IndexRow[]>> {
+  const base = await generationRows(prefixes, manifest, readBlock, footers);
+  if (manifest.changes === undefined) return base;
+  const changes = await generationRows(prefixes, manifest.changes, readBlock, footers);
+  for (const [prefix, rows] of changes) {
+    if (rows.length === 0) continue;
+    const merged = new Map<string, IndexRow>();
+    for (const row of [...(base.get(prefix) ?? []), ...rows])
+      merged.set(`${row.key.join()} ${row.scheme} ${row.cid.join()}`, row);
+    base.set(
+      prefix,
+      [...merged.values()].sort(
+        (a, b) => compareBytes(a.key, b.key) || a.scheme - b.scheme || compareBytes(a.cid, b.cid),
+      ),
+    );
+  }
+  return base;
+}
+
+/**
+ * Answers a batch of prefixes from one generation.
+ *
+ * @param prefixes - Validated prefixes.
+ * @param manifest - The generation's files.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The rows under each prefix.
+ */
+async function generationRows(
+  prefixes: readonly number[],
+  manifest: GenerationFiles,
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
@@ -272,11 +385,11 @@ export async function lookupPrefixes(
 }
 
 /**
- * Answers an autocomplete request from the live generation: for each key
- * the request reads as, reads the files the key can be in, in order,
- * within one budget of MAX_NAME_GROUPS row groups for the whole request,
- * so a broad prefix with a rare kind cannot make one request read a large
- * part of a set.
+ * Answers an autocomplete request from the live generation and its
+ * changes: for each key the request reads as, reads the files the key can
+ * be in, in order, within one budget of MAX_NAME_GROUPS row groups for the
+ * whole request in each of the two, so a broad prefix with a rare kind
+ * cannot make one request read a large part of a set.
  *
  * @param request - The validated request.
  * @param manifest - The live manifest.
@@ -291,34 +404,46 @@ export async function lookupNames(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<NameEntry[]> {
-  const files = manifest.names[request.set];
   const keep = (e: NameEntry): boolean => request.kind === undefined || e.kind === request.kind;
-  const budget: ReadBudget = { groups: MAX_NAME_GROUPS };
   const found = new Map<string, NameEntry>();
-  for (const key of request.keys) {
-    let count = 0;
-    for (const i of prefixFiles(files, key)) {
-      if (count >= request.limit || budget.groups <= 0) break;
-      const listed = files[i];
-      if (listed === undefined) continue;
-      const file = blockFile(listed.path, listed.size, readBlock);
-      const metadata = await footers.get(listed.path, file);
-      for (const e of await readNamePrefix(
-        file,
-        metadata,
-        key,
-        request.limit - count,
-        budget,
-        keep,
-      )) {
-        count++;
-        found.set(`${e.key}\u0000${e.name}\u0000${e.kind}\u0000${e.cid.join(",")}`, e);
+  for (const { names } of generations(manifest)) {
+    const files = names[request.set];
+    const budget: ReadBudget = { groups: MAX_NAME_GROUPS };
+    for (const key of request.keys) {
+      let count = 0;
+      for (const i of prefixFiles(files, key)) {
+        if (count >= request.limit || budget.groups <= 0) break;
+        const listed = files[i];
+        if (listed === undefined) continue;
+        const file = blockFile(listed.path, listed.size, readBlock);
+        const metadata = await footers.get(listed.path, file);
+        for (const e of await readNamePrefix(
+          file,
+          metadata,
+          key,
+          request.limit - count,
+          budget,
+          keep,
+        )) {
+          count++;
+          found.set(`${e.key}\u0000${e.name}\u0000${e.kind}\u0000${e.cid.join(",")}`, e);
+        }
       }
     }
   }
   return [...found.values()]
     .sort((a, b) => compareBytes(utf8.encode(a.key), utf8.encode(b.key)))
     .slice(0, request.limit);
+}
+
+/**
+ * The generations that answer together.
+ *
+ * @param manifest - The live manifest.
+ * @returns The base, then its changes when there are any.
+ */
+export function generations(manifest: Manifest): GenerationFiles[] {
+  return manifest.changes === undefined ? [manifest] : [manifest, manifest.changes];
 }
 
 /** What the records route found under one prefix. */
@@ -367,7 +492,8 @@ export async function lookupRecords(
   for (const prefix of prefixes) {
     const entries: NameEntry[] = [];
     let truncated = false;
-    for (const files of [manifest.records, ...layers]) {
+    const changed: NameEntry[] = [];
+    for (const files of [manifest.records, ...layers, manifest.changes?.records ?? []]) {
       const found = await readPrefixEntries(
         files,
         formatPrefix(prefix),
@@ -376,10 +502,14 @@ export async function lookupRecords(
         readBlock,
         footers,
       );
-      for (const entry of found.entries) entries.push(entry);
+      const into = files === manifest.changes?.records ? changed : entries;
+      for (const entry of found.entries) into.push(entry);
       truncated ||= found.truncated;
     }
-    results.set(prefix, { records: recordAnswers(entries), truncated });
+    results.set(prefix, {
+      records: recordAnswers(overlayRecords(entries, changed)),
+      truncated,
+    });
   }
   return results;
 }
@@ -409,11 +539,12 @@ export async function readRecord(
   layers: readonly (readonly NameFile[])[] = [],
 ): Promise<RecordAnswer | undefined> {
   const read = await Promise.all(
-    [manifest.records, ...layers].map((files) =>
+    [manifest.changes?.records ?? [], manifest.records, ...layers].map((files) =>
       readPrefixEntries(files, key, RECORD_GROUPS_PER_ID, MAX_RECORD_ROWS, readBlock, footers),
     ),
   );
-  const [record] = recordAnswers(read.flatMap((found) => found.entries));
+  const [changed, ...others] = read.map((found) => found.entries);
+  const [record] = recordAnswers(overlayRecords(others.flat(), changed ?? []));
   // Links alone also make a record, so what tells is its own data.
   if (record?.data === undefined && read.some((found) => found.truncated))
     throw new Error("a record's read was cut short");

@@ -72,6 +72,8 @@ plugin. The design is in the
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
 | `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
+| `changes.ts` | Joins the base's records with those changed since |
+| `ol-schedule.ts` | Finds a new Open Library dump and starts its import, of the changes or of everything |
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
 | `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
@@ -132,7 +134,7 @@ less than a week (`rollout_active_grace_period` in `wrangler.toml`): its work
 is on the Container's own disk and would be lost.
 
 Every scheduled import is off until the Actions variable
-`CATALOG_SCHEDULED_IMPORTS` names its source, such as `wikidata`. Separate
+`CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary` or `wikidata`. Separate
 several with commas, and run the workflow after changing it. Contributions
 stay off as well: their routes answer 503 while the intake database is not
 bound in `wrangler.toml`.
