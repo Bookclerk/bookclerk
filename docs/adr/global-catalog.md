@@ -285,6 +285,8 @@ edition. So the `catalog` plugin follows two rules:
   requests, so repeated lookups do not narrow it down. Across one book's
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
+  When the Worker cuts an answer short, the run's later requests still go
+  out before the call fails, so stopping early does not single out a book.
 
 Placing many books at once (`editions`) sends all their prefixes
 together, each with its whole run. If two of them were one book, that

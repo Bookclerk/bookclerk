@@ -189,6 +189,17 @@ export async function sessionBody(url: string, at: number, workBits: number): Pr
   return JSON.stringify({ v: 1, key, at, nonce, sig: base64Url(new Uint8Array(sig)) });
 }
 
+/** What one read of records found. */
+export interface RecordRead {
+  /** The records by id, neighbours of the asked ids included. */
+  readonly records: Map<string, CatalogRecord>;
+  /**
+   * Whether a needed record is missing from a part the service did not read
+   * to its end, which must not pass for a record that does not exist.
+   */
+  readonly cut: boolean;
+}
+
 /** A signed-in connection to the catalog. One lives as long as the isolate. */
 export class CatalogClient {
   /** How to reach the catalog. */
@@ -404,24 +415,22 @@ export class CatalogClient {
    * @param needed - The ids the answer depends on; the others are cover.
    * @param rule - Whether the answer needs all of them, or the first of them
    *   that exists.
-   * @returns The records by id, neighbours of the asked ids included; empty
+   * @returns The records, neighbours of the asked ids included; none
    *   without a request when no id is given.
-   * @throws {ProviderFailure} When the request fails, or `unavailable` when
-   *   a needed record is missing from a part the service did not read to its
-   *   end, which must not pass for a record that does not exist.
+   * @throws {ProviderFailure} When the request fails.
    */
   async records(
     ids: Iterable<string>,
     letter: IdLetter,
     needed: readonly string[],
     rule: "all" | "first" = "all",
-  ): Promise<Map<string, CatalogRecord>> {
+  ): Promise<RecordRead> {
     const prefixes = new Set<string>();
     for (const id of ids) {
       const digits = catalogIdHex(id, letter);
       if (digits !== undefined && prefixes.size < MAX_PREFIXES) prefixes.add(prefixOf(digits));
     }
-    if (prefixes.size === 0) return new Map();
+    if (prefixes.size === 0) return { records: new Map(), cut: false };
     // Sorted, so the order says nothing about which one was wanted.
     const answer = parseRecords(await this.ask(PATHS.records, [...prefixes].sort()), prefixes);
     // Those after the first that exists do not matter to it.
@@ -432,7 +441,6 @@ export class CatalogClient {
         digits !== undefined && !answer.records.has(id) && answer.truncated.has(prefixOf(digits))
       );
     });
-    if (cut) throw new ProviderFailure("unavailable", "The catalog's answer was cut short");
-    return answer.records;
+    return { records: answer.records, cut };
   }
 }

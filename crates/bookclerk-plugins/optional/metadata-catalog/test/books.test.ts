@@ -855,6 +855,72 @@ test("a wanted record in a part cut short is a failure to try again", async () =
   }
 });
 
+test("an answer cut short sends the same requests whichever book was wanted", async () => {
+  const key = await indexKey({ scheme: "isbn", value: ISBN });
+  const prefix = key.slice(0, 5);
+  /** A made-up record's 32 digits: `n` in a prefix of its own. */
+  const digits = (n: number): string => n.toString(16).padStart(5, "0").padEnd(32, "0");
+  // Four keys of three editions each, every one with a work and six authors
+  // of its own: more authors than one request takes.
+  const editionAt = (n: number): object => ({
+    id: catalogId("E", digits(0x100 + n)),
+    type: "edition",
+    data: {
+      title: `Book ${n}`,
+      publishers: [],
+      work: catalogId("W", digits(0x200 + n)),
+      authors: [0, 1, 2, 3, 4, 5].map((i) => catalogId("P", digits(0x300 + 6 * n + i))),
+      series: [],
+      languages: [],
+      covers: [],
+      identifiers: [],
+    },
+  });
+  const recordAt = (n: number): object => {
+    if (n < 0x200) return editionAt(n - 0x100);
+    if (n < 0x300)
+      return {
+        id: catalogId("W", digits(n)),
+        type: "work",
+        data: { title: `Book ${n - 0x200}`, authors: [], subjects: [] },
+      };
+    return { id: catalogId("P", digits(n)), type: "person", data: { name: `Person ${n}` } };
+  };
+  const keys = [key, ...["1", "2", "3"].map((n) => prefix.padEnd(31, "0") + n)].sort();
+  /** What a lookup sends when the asked key has the editions of `group`. */
+  const sent = async (group: number, missing: number) => {
+    const others = [0, 1, 2, 3].filter((g) => g !== group);
+    const rows = keys.flatMap((k) => {
+      const g = k === key ? group : (others.shift() ?? 0);
+      return [0, 1, 2].map((i) => [k, 1, digits(0x100 + 3 * g + i)]);
+    });
+    const { client, seen } = service((request) => {
+      if (request.path === PATHS.lookup) return Response.json({ rows: { [prefix]: rows } });
+      if (request.path !== PATHS.records) return undefined;
+      const records = request.prefixes.map((p): [string, object[]] => {
+        const n = Number.parseInt(p, 16);
+        return [p, n === missing ? [] : [recordAt(n)]];
+      });
+      const truncated = request.prefixes.filter((p) => Number.parseInt(p, 16) === missing);
+      return Response.json({ records: Object.fromEntries(records), truncated });
+    });
+    const code = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }])).then(
+      () => "found",
+      (err: unknown) => (err as { code?: string }).code,
+    );
+    return { code, requests: seen.slice(1).map((s) => `${s.path} ${s.prefixes.join()}`) };
+  };
+  // An edition, a work and an author of the first key's editions.
+  for (const missing of [0x100, 0x200, 0x300]) {
+    const wanted = await sent(0, missing);
+    const cover = await sent(1, missing);
+    assert.equal(wanted.code, "unavailable");
+    assert.equal(cover.code, "found");
+    assert.equal(wanted.requests.length, 5, "the authors take two requests");
+    assert.deepEqual(wanted.requests, cover.requests);
+  }
+});
+
 test("titles fold to the index's spelling", () => {
   assert.equal(normalizeTitle("The Café & Æther"), "cafe and aether");
   assert.equal(normalizeTitle("The"), "the");

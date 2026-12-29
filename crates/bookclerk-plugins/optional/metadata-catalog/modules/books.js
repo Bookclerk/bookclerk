@@ -9,7 +9,7 @@
  * and every call about a book goes through the same steps, so a later call
  * for its plot or its author sends what the lookup sent and adds nothing.
  */
-import { ARTICLE_LICENCE, LAST_EDITION_SCHEME, LIBRIVOX, MAX_PREFIXES, SOURCE_SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, normalizeSource, openLibraryCatalogId, prefixOf, schemeCode, titleKey, } from "./protocol.js";
+import { ARTICLE_LICENCE, LAST_EDITION_SCHEME, LIBRIVOX, MAX_PREFIXES, ProviderFailure, SOURCE_SCHEMES, TITLE_SCHEME, catalogId, catalogIdHex, coverOf, foldLetters, indexKey, normalizeAsin, normalizeIsbn, normalizeOlid, normalizeSource, openLibraryCatalogId, prefixOf, schemeCode, titleKey, } from "./protocol.js";
 /** Most identifiers of editions one call tries, each on its own. */
 export const MAX_EDITION_TRIES = 2;
 /** Edition identifiers in the order they are tried: the likeliest known first. */
@@ -188,6 +188,70 @@ function recordRun(records, id) {
     return coverOf(ids, ids.indexOf(id));
 }
 /**
+ * The record reads of one answer. A read the service cut short does not end
+ * them: the reads after it go on, and only then does the answer fail. An
+ * answer that failed at once would send fewer requests than its cover's, and
+ * so tell which record of the run was wanted.
+ */
+class Steps {
+    /** The catalog connection. */
+    client;
+    /** Whether a record the answer depends on was in a part cut short. */
+    cut = false;
+    /**
+     * @param client - The catalog connection.
+     */
+    constructor(client) {
+        this.client = client;
+    }
+    /**
+     * Reads the records of one request ({@link CatalogClient.records}).
+     *
+     * @param ids - Catalog ids of one kind.
+     * @param letter - What the ids name.
+     * @param needed - The ids the answer depends on.
+     * @param rule - Whether it needs all of them, or the first that exists.
+     * @returns The records by id.
+     * @throws {ProviderFailure} When the request fails.
+     */
+    async records(ids, letter, needed, rule = "all") {
+        const read = await this.client.records(ids, letter, needed, rule);
+        if (read.cut)
+            this.cut = true;
+        return read.records;
+    }
+    /**
+     * Reads any number of records, as many requests as that takes.
+     *
+     * @param ids - Catalog ids of one kind.
+     * @param letter - What the ids name.
+     * @param needed - The ids the answer depends on.
+     * @returns The records by id.
+     * @throws {ProviderFailure} When a request fails.
+     */
+    async all(ids, letter, needed) {
+        const all = new Map();
+        const sorted = [...new Set(ids)].sort();
+        for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
+            const part = sorted.slice(at, at + MAX_PREFIXES);
+            const wanted = part.filter((id) => needed.has(id));
+            for (const [id, record] of await this.records(part, letter, wanted))
+                all.set(id, record);
+        }
+        return all;
+    }
+    /**
+     * Ends the reads.
+     *
+     * @throws {ProviderFailure} `unavailable` when a needed record was in a
+     *   part cut short, which must not pass for a record that does not exist.
+     */
+    finish() {
+        if (this.cut)
+            throw new ProviderFailure("unavailable", "The catalog's answer was cut short");
+    }
+}
+/**
  * Finds the book one ask names, with a lookup and up to three record reads.
  *
  * @param client - The catalog connection.
@@ -201,6 +265,7 @@ export async function findBook(client, ask, people) {
     let run;
     let wanted;
     let works;
+    const steps = new Steps(client);
     if (!namesWork(ask)) {
         let id;
         let ids;
@@ -211,46 +276,44 @@ export async function findBook(client, ask, people) {
             if (found === undefined)
                 return undefined;
             ids = found.ids;
-            const read = await client.records(ids, "E", found.wanted, "first");
-            id = found.wanted.find((one) => read.has(one));
-            if (id === undefined)
-                return undefined;
-            editions = read;
+            editions = await steps.records(ids, "E", found.wanted, "first");
+            id = found.wanted.find((one) => editions.has(one));
         }
         else {
             id = ask.id;
-            editions = await client.records([id], "E", [id]);
+            editions = await steps.records([id], "E", [id]);
             const cover = recordRun(editions, id);
-            if (cover === undefined)
+            if (cover === undefined) {
+                steps.finish();
                 return undefined;
+            }
             ids = cover;
         }
-        wanted = ids.indexOf(id);
-        const workId = editions.get(id)?.work;
+        wanted = id === undefined ? -1 : ids.indexOf(id);
+        const workId = id === undefined ? undefined : editions.get(id)?.work;
         run = ids.map((id) => {
             const edition = editions.get(id);
             return edition === undefined ? { workId: undefined } : { edition, workId: edition.work };
         });
-        works = await client.records(run.flatMap((b) => b.workId ?? []), "W", workId === undefined ? [] : [workId]);
+        works = await steps.records(run.flatMap((b) => b.workId ?? []), "W", workId === undefined ? [] : [workId]);
     }
     else if (ask.kind === "index") {
         const key = await indexKey(ask.id);
         const found = indexRun(await client.rows(key), key, ask.id);
         if (found === undefined)
             return undefined;
-        const read = await client.records(found.ids, "W", found.wanted, "first");
-        const id = found.wanted.find((one) => read.has(one));
-        if (id === undefined)
-            return undefined;
-        works = read;
-        wanted = found.ids.indexOf(id);
+        works = await steps.records(found.ids, "W", found.wanted, "first");
+        const id = found.wanted.find((one) => works.has(one));
+        wanted = id === undefined ? -1 : found.ids.indexOf(id);
         run = found.ids.map((workId) => ({ workId }));
     }
     else {
-        works = await client.records([ask.id], "W", [ask.id]);
+        works = await steps.records([ask.id], "W", [ask.id]);
         const cover = recordRun(works, ask.id);
-        if (cover === undefined)
+        if (cover === undefined) {
+            steps.finish();
             return undefined;
+        }
         wanted = cover.indexOf(ask.id);
         run = cover.map((workId) => ({ workId }));
     }
@@ -259,13 +322,14 @@ export async function findBook(client, ask, people) {
         return { edition, work, authorIds: authorIds(edition, work) };
     });
     const book = books[wanted];
-    if (book === undefined)
-        return undefined;
     const records = people === "authors"
         ? // A run of many editions has more authors than one request takes.
             // All are read, so that the requests never tell which book it is.
-            await readAll(client, books.flatMap((b) => b.authorIds), "P", new Set(book.authorIds))
+            await steps.all(books.flatMap((b) => b.authorIds), "P", new Set(book?.authorIds))
         : new Map();
+    steps.finish();
+    if (book === undefined)
+        return undefined;
     return {
         ...(book.edition === undefined ? {} : { edition: book.edition }),
         ...(book.work === undefined ? {} : { work: book.work }),
@@ -455,27 +519,6 @@ export async function lookup(client, params) {
     return [];
 }
 /**
- * Reads any number of records, as many requests as that takes.
- *
- * @param client - The catalog connection.
- * @param ids - Catalog ids of one kind.
- * @param letter - What the ids name.
- * @param needed - The ids the answer depends on.
- * @returns The records by id.
- * @throws {ProviderFailure} When a request fails.
- */
-async function readAll(client, ids, letter, needed) {
-    const all = new Map();
-    const sorted = [...new Set(ids)].sort();
-    for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
-        const part = sorted.slice(at, at + MAX_PREFIXES);
-        const wanted = part.filter((id) => needed.has(id));
-        for (const [id, record] of await client.records(part, letter, wanted))
-            all.set(id, record);
-    }
-    return all;
-}
-/**
  * One of a work's audio editions as the host takes it.
  *
  * @param edition - The edition.
@@ -566,7 +609,8 @@ export async function editions(client, params) {
     // Nothing is needed here: the service cuts the same crowded prefixes short
     // each time, and one such book must not fail the whole batch again and
     // again. It is left out instead.
-    const records = await readAll(client, editionIds, "E", NOTHING);
+    const steps = new Steps(client);
+    const records = await steps.all(editionIds, "E", NOTHING);
     for (const [identifier, ids] of wantedEditions) {
         const workId = ids.flatMap((id) => records.get(id) ?? [])[0]?.work;
         if (workId !== undefined)
@@ -577,7 +621,7 @@ export async function editions(client, params) {
         if (ask.kind === "edition")
             editionIds.push(...(recordRun(records, ask.id) ?? []));
     workIds.push(...editionIds.flatMap((id) => records.get(id)?.work ?? []));
-    const works = await readAll(client, workIds, "W", NOTHING);
+    const works = await steps.all(workIds, "W", NOTHING);
     const groups = [];
     for (const [identifier, ids] of wantedWorks) {
         const [work] = ids.flatMap((one) => works.get(one) ?? []);
@@ -669,7 +713,8 @@ export async function search(client, params) {
     const each = worksEach(run.map((title) => titles.get(title)?.length ?? 0));
     const worksOf = (title) => (titles.get(title) ?? []).slice(0, each);
     const wanted = new Set(worksOf(key));
-    const works = await readAll(client, run.flatMap(worksOf), "W", wanted);
+    const steps = new Steps(client);
+    const works = await steps.all(run.flatMap(worksOf), "W", wanted);
     const candidates = [...wanted].flatMap((id) => works.get(id) ?? []);
     // Every work's first author before any second one, so a cut costs least.
     const read = run.flatMap(worksOf).flatMap((id) => works.get(id) ?? []);
@@ -677,7 +722,8 @@ export async function search(client, params) {
     for (let place = 0; place < MAX_AUTHORS; place++)
         for (const work of read)
             authors.push(...work.authors.slice(place, place + 1));
-    const people = await readAll(client, [...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS), "P", new Set(candidates.flatMap((work) => authorIds(undefined, work))));
+    const people = await steps.all([...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS), "P", new Set(candidates.flatMap((work) => authorIds(undefined, work))));
+    steps.finish();
     return candidates
         .map((work) => ({
         work,
@@ -816,5 +862,8 @@ export async function person(client, params) {
     }
     if (id === undefined)
         return personAnswer(undefined);
-    return personAnswer((await client.records([id], "P", [id])).get(id));
+    const steps = new Steps(client);
+    const record = (await steps.records([id], "P", [id])).get(id);
+    steps.finish();
+    return personAnswer(record);
 }
