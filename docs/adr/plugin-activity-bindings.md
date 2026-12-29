@@ -1,6 +1,7 @@
 # ADR: Bindings for what plugins change for patrons
 
-- **Status:** Accepted (2026-12-23)
+- **Status:** Accepted (2026-12-23); a second way to link an account is
+  added by [Plugin link codes](plugin-link-codes.md)
 - **Date:** 2026-12-23
 - **Related:** [Plugin consent scopes](plugin-consent-scopes.md),
   [Host event names](host-event-names.md),

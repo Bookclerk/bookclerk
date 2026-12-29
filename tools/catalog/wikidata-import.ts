@@ -5,13 +5,16 @@
 // The object starts the Container, posts the start, and then ticks every
 // TICK_SECONDS: polling the job, copying its facts files into the B2
 // bucket with the Worker's bucket key, and publishing the manifest last
-// (wikidata-job-protocol.ts). The Container holds no bucket credentials.
+// (wikidata-job-protocol.ts). The job joins the facts to the live catalog,
+// whose files it reads through the Worker (catalog-outbound.ts), so the
+// Container holds no bucket credentials.
 // Once the run is published or has failed, the object stops the
 // Container; a Container that stops on its own fails the run.
 
 import { Container } from "@cloudflare/containers";
 
 import { b2Bucket, bucketConfig, type CatalogBucket } from "./bucket.ts";
+import { CATALOG_HOST, serveCatalogFile } from "./catalog-outbound.ts";
 import type { Env } from "./worker.ts";
 import { RETRY_SECONDS, runTick, TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 
@@ -131,3 +134,16 @@ export class WikidataImport extends Container<Env> {
       } satisfies ImportState);
   }
 }
+
+/** The bucket client the Container's reads share, so its B2 session is reused. */
+let readBucket: CatalogBucket | undefined;
+
+// Assigned rather than declared as a static field: a field would define a
+// property of its own and never reach the base class's setter, which is
+// what registers the handler.
+WikidataImport.outboundByHost = {
+  [CATALOG_HOST]: (request: Request, env: Env) => {
+    readBucket ??= b2Bucket(bucketConfig(env));
+    return serveCatalogFile(request, readBucket);
+  },
+};

@@ -40,7 +40,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "activity.ratings": ["list", "save", "remove"],
   "activity.reviews": ["list", "save", "remove"],
   "discover.shelves": ["list", "get"],
-  patrons: ["list", "linkUrl", "link_url", "linked", "unlink"],
+  patrons: ["list", "linkUrl", "link_url", "linked", "unlink", "redeemCode", "redeem_code"],
 };
 
 /**

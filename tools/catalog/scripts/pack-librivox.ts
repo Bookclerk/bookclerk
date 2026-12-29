@@ -43,6 +43,7 @@ import {
 import { RECORD_KINDS, recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import { FACTS_GENERATION_PATTERN } from "../wikidata-facts.ts";
+import { folderSource } from "./catalog-source.ts";
 import {
   editionSummaries,
   identifierText,
@@ -231,14 +232,10 @@ if (catalog !== undefined && catalogGeneration !== undefined) {
   ];
   // Every edition counts: one left out could be the one that shows a number
   // leads to a second work.
-  const named = await idsByIdentifier(catalog, catalogGeneration, wanted, Infinity);
+  const source = folderSource(catalog, catalogGeneration);
+  const named = await idsByIdentifier(source, wanted, Infinity);
   for (const [id, cids] of named) for (const cid of cids) addEdition(id, cid);
-  const editions = await editionSummaries(
-    catalog,
-    catalogGeneration,
-    new Set(viaEdition.keys()),
-    noteWork,
-  );
+  const editions = await editionSummaries(source, new Set(viaEdition.keys()), noteWork);
   for (const [key, { title, work }] of editions)
     if (work !== undefined)
       for (const id of viaEdition.get(key) ?? []) addEvidence(id, work, title);

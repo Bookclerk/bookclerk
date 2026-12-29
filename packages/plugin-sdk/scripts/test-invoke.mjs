@@ -823,6 +823,15 @@ class Ai extends AiEntrypoint {
           link: await PATRONS.linkUrl({ externalId: "9", label: "@riley" }),
           linked: [await PATRONS.linked("known"), await PATRONS.linked("other")],
           unlinked: await PATRONS.unlink("9"),
+          redeemed: [
+            await PATRONS.redeemCode({
+              kind: "patron",
+              code: "ABCD-2345",
+              externalId: "9",
+              label: "@riley",
+            }),
+            await PATRONS.redeemCode({ kind: "library", codeHash: "h" }),
+          ],
         };
       }
       // So do `env.LIBRARY` and `env.DISCOVER`.
@@ -1206,6 +1215,7 @@ const granted = {
           "/patrons/link": { url: "https://l/#t", expiresAtUnixMs: 1 },
           "/patrons/linked": { patronId: body.externalId === "known" ? "7" : null },
           "/patrons/unlink": {},
+          "/patrons/redeem": { patronId: body.kind === "patron" ? "7" : null },
         }[u.pathname],
       );
     }
@@ -3419,6 +3429,7 @@ const jobParams = (commandType) => ({
     link: { url: "https://l/#t", expiresAtUnixMs: 1 },
     linked: ["7", undefined],
     unlinked: undefined,
+    redeemed: ["7", undefined],
   });
   assert.ok(granted.activity.every((r) => r.auth === "Bearer bindtok"));
   const book = { asin: "B0X" };
@@ -3436,6 +3447,8 @@ const jobParams = (commandType) => ({
       ["/patrons/linked", { externalId: "known" }],
       ["/patrons/linked", { externalId: "other" }],
       ["/patrons/unlink", { externalId: "9" }],
+      ["/patrons/redeem", { kind: "patron", code: "ABCD-2345", externalId: "9", label: "@riley" }],
+      ["/patrons/redeem", { kind: "library", codeHash: "h" }],
     ],
   );
 

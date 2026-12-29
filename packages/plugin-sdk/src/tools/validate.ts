@@ -254,6 +254,11 @@ export type Manifest = {
    * consumers are `queue(batch)` triggers on the host outbox.
    */
   queues?: QueuesToml;
+  /**
+   * `[link_codes]` — codes made in the web app that link an account
+   * elsewhere to a patron, or connect something for the whole library.
+   */
+  link_codes?: LinkCodesToml;
   /** `[work_fs]`: native plugins only; refused with `runtime = "workerd"`. */
   work_fs?: { binding?: string };
   /**
@@ -497,6 +502,24 @@ export type EventProducerToml = {
   /** Why the plugin publishes the event, shown on the consent screen (one line). */
   reason?: string;
 };
+
+/** `[link_codes]`: the link codes the plugin takes, at least one kind. */
+export interface LinkCodesToml {
+  /** The plugin's queue the host announces each code on, as a JSON `LinkCodeMade`. */
+  queue: string;
+  /** Codes that link a patron's account elsewhere to them. */
+  patron?: LinkCodeKindToml;
+  /** Codes an Administrator makes, that connect something for everyone. */
+  library?: LinkCodeKindToml;
+}
+
+/** What the web app says about one kind of link code. */
+export interface LinkCodeKindToml {
+  /** What is linked, such as `Discord`: one line of at most 40 characters. */
+  name: string;
+  /** Where to type the code: one line of at most 200 characters. */
+  hint: string;
+}
 
 /** `[queues]` producers and consumers. */
 export type QueuesToml = {
@@ -2287,6 +2310,7 @@ export function validateManifest(m: Manifest): void {
   validateEventTables(m);
   validateBindingRows(m);
   validateQueues(m);
+  validateLinkCodes(m);
   validateKvNamespaces(m);
 }
 
@@ -3492,6 +3516,62 @@ function validateBindingRows(m: Manifest): void {
   const rows = new Map<string, unknown>(bindingRows(m).map(({ area, row }) => [area, row]));
   for (const part of BINDING_PARTS) {
     if (rows.has(part.area)) validateBindingRow(part, rows.get(part.area));
+  }
+}
+
+/** Longest `name` of a kind of link code, in Unicode scalar values. */
+export const MAX_LINK_CODE_NAME_CHARS = 40;
+
+/** Longest `hint` of a kind of link code, in Unicode scalar values. */
+export const MAX_LINK_CODE_HINT_CHARS = 200;
+
+/**
+ * Validates `[link_codes]` as the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateLinkCodes(m: Manifest): void {
+  const table = "plugin.toml: link_codes";
+  const codes: unknown = m.link_codes;
+  if (codes === undefined) return;
+  const fields = (field: string, value: unknown, known: string[]): Record<string, unknown> => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`${field} must be a table`);
+    }
+    const unknown = Object.keys(value).find((key) => !known.includes(key));
+    if (unknown !== undefined) throw new Error(`${field} has an unknown field \`${unknown}\``);
+    return value as Record<string, unknown>;
+  };
+  const { queue, ...kinds } = fields(table, codes, ["queue", "patron", "library"]);
+  if (typeof queue !== "string") throw new Error(`${table}.queue must be a string`);
+  if (!(m.queues?.consumers ?? []).some((consumer) => consumer.queue === queue)) {
+    throw new Error(`${table}.queue \`${queue}\` must be one of the plugin's [[queues.consumers]]`);
+  }
+  if (!m.bindings?.patrons?.access.includes("write")) {
+    throw new Error(`${table} needs \`[bindings.patrons]\` with \`write\` in \`access\``);
+  }
+  if (Object.keys(kinds).length === 0) {
+    throw new Error(`${table} needs \`[link_codes.patron]\` or \`[link_codes.library]\``);
+  }
+  for (const kind of ["patron", "library"]) {
+    if (kinds[kind] === undefined) continue;
+    const row = fields(`${table}.${kind}`, kinds[kind], ["name", "hint"]);
+    for (const [key, max] of [
+      ["name", MAX_LINK_CODE_NAME_CHARS],
+      ["hint", MAX_LINK_CODE_HINT_CHARS],
+    ] as const) {
+      const text = row[key];
+      if (
+        typeof text !== "string" ||
+        !text.trim() ||
+        [...text].length > max ||
+        // eslint-disable-next-line no-control-regex
+        /[\u0000-\u001f\u007f-\u009f]/.test(text)
+      ) {
+        throw new Error(`${table}.${kind}.${key} must be one line of 1 to ${max} characters`);
+      }
+    }
   }
 }
 

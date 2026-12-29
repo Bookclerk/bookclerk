@@ -8,9 +8,9 @@ plugin. The design is in the
 [global catalog ADR](../../docs/adr/global-catalog.md).
 
 > [!NOTE]
-> Nothing here is deployed yet, and no import runs. A deploy workflow is
-> added once the catalog's Cloudflare account is settled; the Worker will
-> then serve `api.bookclerk.app/catalog/`.
+> The Worker is not deployed yet: [Deploy](#deploy) lists what it needs.
+> It will serve `api.bookclerk.app/catalog/`, and starts no import by itself
+> until one is turned on.
 
 ## What is here
 
@@ -80,13 +80,17 @@ plugin. The design is in the
 | `scripts/build-search.ts` | Builds the search files from the exported works and the embedding job's vectors |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers |
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
+| `catalog-outbound.ts` | What the Worker answers a Container's job that reads the catalog's own files |
+| `import-switch.ts` | Which sources the schedule may import by itself |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
 | `Dockerfile` | The Wikidata import job's Container image |
-| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter, the plot fetch and the pack, serves the files |
+| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the steps, serves the files |
+| `scripts/wikidata-steps.ts` | The job's steps: the filter, the plot and bio fetches and the pack |
 | `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
-| `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article |
+| `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article, or the introduction of each kept person's |
 | `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files, record files and their manifest                                  |
-| `scripts/pack-support.ts` | What the packing scripts share: lookups in a catalog generation on disk, and sorted runs merged into record files |
+| `scripts/pack-support.ts` | What the packing scripts share: lookups in a catalog generation, and sorted runs merged into record files |
+| `scripts/catalog-source.ts` | The catalog generation a pack joins to: a folder, or the live one over HTTP |
 | `scripts/fetch-librivox.ts` | Downloads LibriVox's catalog feed into a folder of pages |
 | `scripts/pack-librivox.ts` | Packs those pages into LibriVox record files and their manifest |
 
@@ -100,13 +104,45 @@ npm test
 ```
 
 `npm test` runs the Worker's tests in the Workers runtime and the gzip
-decoder's fuzz test in Node, where `node:zlib` is its oracle.
+decoder's fuzz test in Node, where `node:zlib` is its oracle, with the test
+that runs the Wikidata pack.
+
+## Deploy
+
+`.github/workflows/catalog-deploy.yml` deploys the Worker when this folder
+changes on `main`, and on demand. It deploys nothing, and says what is
+missing, until all of this is set:
+
+1. The organization variable `DOMAIN`. The Worker is served at
+   `api.<DOMAIN>`.
+2. The secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, with a
+   token that covers `bookclerk-catalog` (see
+   [API token permissions](../../docs/contributing/automation.md#api-token-permissions)
+   and
+   [First deploy of a new Worker](../../docs/contributing/automation.md#first-deploy-of-a-new-worker)).
+3. The secrets `CATALOG_B2_KEY_ID` and `CATALOG_B2_APPLICATION_KEY`: a
+   Backblaze application key limited to the catalog's bucket, able to list,
+   read, write and delete files.
+
+The first deploy creates the key that signs access tokens as the Worker
+secret `TOKEN_SECRET`; nobody holds a copy.
+
+A deploy with a new Container image does not stop an import that has run for
+less than a week (`rollout_active_grace_period` in `wrangler.toml`): its work
+is on the Container's own disk and would be lost.
+
+Every scheduled import is off until the Actions variable
+`CATALOG_SCHEDULED_IMPORTS` names its source, such as `wikidata`. Separate
+several with commas, and run the workflow after changing it. Contributions
+stay off as well: their routes answer 503 while the intake database is not
+bound in `wrangler.toml`.
 
 ## Bucket
 
 The catalog's files live in a private Backblaze B2 bucket, reached over
 B2's native API. `wrangler.toml` names the bucket (`B2_BUCKET`); an
-application key restricted to that bucket is set as two secrets:
+application key restricted to that bucket is set as two secrets, by the
+deploy or by hand:
 
 ```bash
 npx wrangler secret put B2_KEY_ID

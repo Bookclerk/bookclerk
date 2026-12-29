@@ -6,9 +6,11 @@
 //! services routes: a one-time link address's token
 //! (`POST /api/me/connected-services/pending` and `/confirm`,
 //! [`parse_patron_link_body`]), which decides whether an outside account is
-//! linked to the patron, and the link to end
+//! linked to the patron, the link to end
 //! (`POST /api/me/connected-services/remove`,
-//! [`parse_patron_link_removal`]). An input's first byte picks the body:
+//! [`parse_patron_link_removal`]), and the plugin to make a link code for
+//! (`POST /api/me/connected-services/code`, and an Administrator's
+//! `POST /api/plugins/link-codes`; [`parse_link_code_request`]). An input's first byte picks the body:
 //!
 //! - `t`: the rest is a token body. Accepted exactly when it is one JSON
 //!   object with no key written twice whose only key is `token`, a string of
@@ -18,6 +20,9 @@
 //!   object with no key written twice whose only keys are `plugin_key`, any
 //!   string, and `external_id`, a string of 1 to 256 bytes without control
 //!   characters. Both are kept as sent.
+//! - `c`: the rest is a code body. Accepted exactly when it is one JSON
+//!   object with no key written twice whose only key is `plugin_key`, any
+//!   string, which is kept as sent.
 //!
 //! The bodies are checked against this file's own reading of the bytes as an
 //! untyped JSON value. Any other first byte is not checked. That an accepted
@@ -25,7 +30,9 @@
 //! of the database statements, which the library's store tests check under
 //! every database profile.
 
-use bookclerk_library::{parse_patron_link_body, parse_patron_link_removal};
+use bookclerk_library::{
+    parse_link_code_request, parse_patron_link_body, parse_patron_link_removal,
+};
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
 
@@ -55,6 +62,7 @@ pub fn check(data: &[u8]) -> bool {
     match data.split_first() {
         Some((b't', body)) => check_token(body),
         Some((b'r', body)) => check_removal(body),
+        Some((b'c', body)) => check_code(body),
         _ => false,
     }
 }
@@ -95,6 +103,16 @@ fn check_removal(body: &[u8]) -> bool {
                 .any(|c| matches!(c, '\0'..='\x1f' | '\x7f'..='\u{9f}'));
         known.then(|| (plugin_key.to_owned(), external_id.to_owned()))
     });
+    assert_eq!(got, want, "{shown:?}");
+    want.is_some()
+}
+
+/// Checks one code body.
+fn check_code(body: &[u8]) -> bool {
+    let shown = String::from_utf8_lossy(body);
+    let got = parse_link_code_request(body);
+    let want = object_of(body, &["plugin_key"])
+        .and_then(|fields| Some(fields.get("plugin_key")?.as_str()?.to_owned()));
     assert_eq!(got, want, "{shown:?}");
     want.is_some()
 }
