@@ -25,6 +25,11 @@ const LEVEL_DB: f32 = 3.0;
 /// Fewest measures a judgement is made from: half a second.
 const FEWEST_STEPS: usize = 50;
 
+/// Most measures that must be loud for audio to hold speech: half a
+/// second, so a short sentence in a long silence is still heard, and a
+/// click is not.
+const SPEECH_STEPS: usize = 50;
+
 /// How far up from the quiet level towards the loud level sound counts as
 /// loud.
 const LOUD_SHARE: f32 = 0.35;
@@ -53,6 +58,9 @@ pub struct Loudness {
     quiet: f32,
     /// The level a tenth of the measures are over.
     loud: f32,
+    /// The level the loudest tenth of the measures are over, or the
+    /// loudest [`SPEECH_STEPS`] when that is fewer.
+    peak: f32,
 }
 
 impl Loudness {
@@ -85,7 +93,9 @@ impl Loudness {
         let mut sorted = steps.clone();
         sorted.sort_by(f32::total_cmp);
         let at = |index: usize| sorted.get(index).copied().unwrap_or(-90.0);
+        let loudest = (sorted.len() / 10).clamp(1, SPEECH_STEPS);
         Self {
+            peak: at(sorted.len().saturating_sub(loudest)),
             quiet: at(sorted.len() / 20),
             loud: at(sorted.len() * 9 / 10),
             steps,
@@ -94,11 +104,14 @@ impl Loudness {
 
     /// Whether the audio may hold speech: long enough to judge, not
     /// silent and not one level sound.
+    ///
+    /// Half a second of sound above the rest is enough, wherever it is:
+    /// a few words in a long silence are speech.
     #[must_use]
     pub fn has_speech(&self) -> bool {
         self.steps.len() >= FEWEST_STEPS
-            && self.loud > SILENCE_DB
-            && self.loud - self.quiet > LEVEL_DB
+            && self.peak > SILENCE_DB
+            && self.peak - self.quiet > LEVEL_DB
     }
 
     /// Whether measure `index` is loud.
@@ -227,6 +240,10 @@ mod tests {
         assert!(!Loudness::of(&audio(100, &[])).has_speech());
         // A steady tone: loud, but level.
         assert!(!Loudness::of(&audio(100, &[(0, 100)])).has_speech());
+        // A click in a long silence is not speech; a second of sound is.
+        assert!(!Loudness::of(&audio(3000, &[(1000, 1002)])).has_speech());
+        assert!(Loudness::of(&audio(3000, &[(1000, 1100)])).has_speech());
+        assert!(Loudness::of(&audio(3000, &[(2940, 3000)])).has_speech());
         // Under half a second there is nothing to judge by.
         let short = audio(40, &[(10, 30)]);
         assert!(!Loudness::of(&short).has_speech());
