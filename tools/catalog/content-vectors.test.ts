@@ -613,6 +613,7 @@ describe("the content vectors route", () => {
       bucket,
       now: () => NOW,
       readBlock: () => Promise.reject(new Error("reads nothing")),
+      readRange: () => Promise.reject(new Error("reads nothing")),
     };
     return handle(
       new Request(url, {

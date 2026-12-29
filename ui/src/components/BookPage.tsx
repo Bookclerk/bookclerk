@@ -35,7 +35,7 @@ import { storeLinksOf, storeOffers } from "@/lib/bookDetail";
 import { titleFromExample, titleFromWork, useOpenBook } from "@/lib/bookNav";
 import type { SourceRating } from "@/lib/bookPage";
 import { combineRatings, ratersOf } from "@/lib/bookRatings";
-import type { BookRoute, BookSeed } from "@/lib/bookRoute";
+import { seedOfPage, type BookRoute, type BookSeed } from "@/lib/bookRoute";
 import { storeLabel } from "@/lib/catalogTitle";
 import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
@@ -137,6 +137,8 @@ function LibrarianTools({ work, onChanged }: { work: WorkDetail; onChanged: () =
 
 /** Everything on the page once the book is known. */
 function BookBody({
+  route,
+  seed,
   data,
   detail,
   role,
@@ -147,7 +149,7 @@ function BookBody({
   data: BookPageData;
   detail: TitleDetail;
   back: ReactNode;
-} & Pick<BookPageProps, "role" | "library" | "onSearch">) {
+} & Pick<BookPageProps, "route" | "seed" | "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const serverCan = useServerCan();
   const { names, record, format } = data;
@@ -184,6 +186,8 @@ function BookBody({
   return (
     <>
       <BookHero
+        route={route}
+        seed={seedOfPage(seed, data.title, format)}
         detail={detail}
         work={work}
         formats={formats}
@@ -200,7 +204,6 @@ function BookBody({
           data.recordingHeld || detail.library_edition_id
             ? undefined
             : {
-                narrators: detail.narrators ?? null,
                 price: bestOffer(data.hints),
                 wished: Boolean(detail.wishlist_uuid),
                 wish: detail.wishlist_uuid ? null : data.sendWish,

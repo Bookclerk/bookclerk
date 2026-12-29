@@ -100,9 +100,7 @@ pub async fn run_new_book_deliveries(
     event: DomainEventRecord,
     delivery: EventDeliveryRecord,
 ) {
-    let batch =
-        crate::library_index::claim_ready(library, node_id, NEW_BOOKS_CONSUMER_ID, event, delivery)
-            .await;
+    let batch = crate::event_worker::claim_host_batch(library, node_id, event, delivery).await;
     let mut editions = Vec::new();
     let mut readable = Vec::new();
     for (event, delivery) in &batch {

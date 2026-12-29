@@ -7,6 +7,7 @@ import {
   Activity,
   Bookmark,
   BookOpen,
+  Captions,
   Check,
   Globe,
   Library,
@@ -410,8 +411,11 @@ export function MoreMenu({
   onClose,
   onFailed,
 }: {
-  player: Pick<Player, "setLanguage" | "markFinished" | "stop">;
-  state: Pick<PlayerState, "language" | "languages" | "status" | "target">;
+  player: Pick<Player, "setLanguage" | "setCaptions" | "markFinished" | "stop">;
+  state: Pick<
+    PlayerState,
+    "language" | "languages" | "status" | "target" | "captioned" | "captionsOn"
+  >;
   settings: PlayerSettings;
   extras: Pick<PlayerExtras, "series" | "author" | "patrons">;
   actions: Pick<PlayerActions, "openBook" | "openEntity">;
@@ -426,7 +430,11 @@ export function MoreMenu({
   return (
     <div className="flex flex-col">
       {workId ? (
-        <button type="button" className={menuRow} onClick={() => actions.openBook(workId)}>
+        <button
+          type="button"
+          className={menuRow}
+          onClick={() => actions.openBook({ work: workId })}
+        >
           <BookOpen aria-hidden="true" className="h-5 w-5" />
           Go to the book
         </button>
@@ -477,6 +485,18 @@ export function MoreMenu({
               </option>
             ))}
           </select>
+        </label>
+      ) : null}
+      {state.captioned ? (
+        <label className={cn(menuRow, "cursor-pointer")}>
+          <Captions aria-hidden="true" className="h-5 w-5" />
+          <span className="flex-1">Captions</span>
+          <input
+            type="checkbox"
+            className={cn("mr-1.5 h-5 w-5 shrink-0 accent-player-accent", playerFocus)}
+            checked={state.captionsOn}
+            onChange={(event) => player.setCaptions(event.target.checked)}
+          />
         </label>
       ) : null}
       <label className={menuRow}>

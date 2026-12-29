@@ -6,23 +6,22 @@
 //! its data directory, with the language packs present there. The host
 //! puts verified model files in that directory and removes them.
 //!
-//! A run goes through three modules:
+//! A run goes through three modules, the first and last shared with the
+//! search-words Worker:
 //!
-//! 1. [`text`] turns a text into the model's token ids with the whole
+//! 1. [`bookclerk_text_model::text`] turns a text into the model's token ids with the whole
 //!    vocabulary (`bookclerk-sentencepiece`).
 //! 2. [`model`] reads each token's table rows from the row packs on disk
 //!    ([`rows`], `bookclerk-model-pack`) and spells a token whose row is missing with
 //!    smaller pieces.
-//! 3. [`engine`] runs the cut ONNX graph on those rows with `rten`.
+//! 3. [`bookclerk_text_model::engine`] runs the cut ONNX graph on those rows with `rten`.
 //!
 //! The layout of a model directory is described in
 //! `docs/internals/model-packs.md`.
 
-pub mod engine;
 pub mod model;
 pub mod plugin;
 pub mod rows;
-pub mod text;
 
 /// Plugin id advertised in `describe()`; models are named `@embedder/<model id>`.
 pub const ID: &str = "embedder";

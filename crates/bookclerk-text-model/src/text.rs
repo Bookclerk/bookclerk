@@ -11,7 +11,7 @@ use bookclerk_sentencepiece::{Tokenizer, TokenizerError, WORD_BOUNDARY};
 /// Why a tokenizer could not be set up.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TextError {
-    /// The tokenizer file is not a SentencePiece Lite model this plugin
+    /// The tokenizer file is not a SentencePiece Lite model this crate
     /// reads.
     #[error("tokenizer: {0}")]
     Tokenizer(#[from] TokenizerError),
@@ -272,6 +272,45 @@ impl TextEncoder {
             .collect()
     }
 
+    /// The ids the graph runs on for a text, each with a row.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text as the caller gave it.
+    /// * `role` - Which text prefix goes before it.
+    /// * `has_row` - Whether a token's table row can be read.
+    ///
+    /// # Returns
+    ///
+    /// The framed ids, and whether some token had no row and was spelled
+    /// with smaller pieces.
+    pub fn resolve(
+        &self,
+        text: &str,
+        role: Role,
+        has_row: impl Fn(u32) -> bool,
+    ) -> (Vec<u32>, bool) {
+        let body = self.body_ids(text, role);
+        let mut fallback = false;
+        let mut resolved = Vec::with_capacity(body.len());
+        for id in body {
+            if has_row(id) {
+                resolved.push(id);
+                continue;
+            }
+            fallback = true;
+            for spelled in self.spell(id) {
+                resolved.push(if has_row(spelled) {
+                    spelled
+                } else {
+                    self.unknown
+                });
+            }
+        }
+        // Spelling makes a text longer; the frame cuts it at the limit again.
+        (self.frame(resolved), fallback)
+    }
+
     /// Id of the unknown token.
     #[must_use]
     pub fn unknown_id(&self) -> u32 {
@@ -286,7 +325,7 @@ mod tests {
 
     /// The 640-piece tokenizer fixture of `bookclerk-sentencepiece`.
     pub(crate) const TINY_TOKENIZER: &[u8] =
-        include_bytes!("../../../../bookclerk-sentencepiece/tests/fixtures/tiny.spm.fb");
+        include_bytes!("../../bookclerk-sentencepiece/tests/fixtures/tiny.spm.fb");
 
     /// A tokenizer description over the fixture.
     fn spec() -> TokenizerSpec {
@@ -389,7 +428,7 @@ mod tests {
     #[test]
     fn a_tokenizer_without_a_leading_boundary_keeps_a_leading_space() {
         let plain: &[u8] =
-            include_bytes!("../../../../bookclerk-sentencepiece/tests/fixtures/plain.spm.fb");
+            include_bytes!("../../bookclerk-sentencepiece/tests/fixtures/plain.spm.fb");
         let plain_reference = |text: &str| {
             Tokenizer::from_bytes(plain.to_vec())
                 .unwrap()
@@ -447,6 +486,24 @@ mod tests {
             );
         }
         assert_eq!(encoder.spell(1_000_000), [3]);
+    }
+
+    #[test]
+    fn a_token_without_a_row_is_spelled_or_becomes_unknown() {
+        let encoder = encoder(&spec(), 64);
+        let text = "A detective in Victorian London";
+        let framed = encoder.frame(encoder.body_ids(text, Role::Query));
+        assert_eq!(
+            encoder.resolve(text, Role::Query, |_| true),
+            (framed.clone(), false)
+        );
+        let missing = framed[1];
+        let (ids, fallback) = encoder.resolve(text, Role::Query, |id| id != missing);
+        assert!(fallback);
+        assert!(!ids.contains(&missing));
+        let (ids, fallback) = encoder.resolve(text, Role::Query, |_| false);
+        assert!(fallback);
+        assert!(ids[1..ids.len() - 1].iter().all(|id| *id == 3));
     }
 
     #[test]

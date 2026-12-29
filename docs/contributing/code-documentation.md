@@ -29,7 +29,7 @@ CI runs the same script, and the docs must build cleanly.
 - **crates.io and docs.rs:** the guest SDK crates
   (`bookclerk-plugin-sdk`, `bookclerk-plugin-abi` with
   `bookclerk-plugin-abi-sql` and `bookclerk-plugin-abi-wire`,
-  `bookclerk-plugin-manifest`) render from rustdoc.
+  `bookclerk-plugin-manifest`, `bookclerk-paths`) render from rustdoc.
 - **npm and PyPI:** `@bookclerk/plugin-sdk` (TypeDoc) and
   `bookclerk-plugin-sdk` (pdoc) mirror the same contract.
 - **Contributors:** public items can be found without reading call sites.

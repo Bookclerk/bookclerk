@@ -215,37 +215,77 @@ export function embedText(fields: EmbedFields): string {
 /** Most genres and subjects in a work's genre line. */
 export const TEXT_GENRES = 8;
 
+/** What a work's texts are built from. */
+export interface WorkFields {
+  /** Its title: Open Library's, else Wikidata's label; never empty. */
+  readonly title: string;
+  /** Its first TEXT_AUTHORS authors with a known name. */
+  readonly authors: readonly string[];
+  /** Its series. */
+  readonly series: readonly string[];
+  /** Its first TEXT_GENRES genres. */
+  readonly genres: readonly string[];
+  /** Its description, or the Wikipedia plot when it has none; may be empty. */
+  readonly description: string;
+}
+
 /**
- * A work's embedding text from its record as the records route answers
- * it, every source joined and folded (records.ts, recordAnswers).
+ * A work's fields from its record as the records route answers it, every
+ * source joined and folded (records.ts, recordAnswers).
  *
  * @param record - The work's answer.
  * @param names - Person names by catalog id; authors missing from it are left out.
- * @returns The library-format text (embedText): the title (Open Library's,
- *   else Wikidata's label), the first TEXT_GENRES resolved genres as the
- *   genre line, and the description, or the Wikipedia plot when the work
- *   has none; undefined for a record that is not a work or has no title.
+ * @returns The fields, or undefined for a record that is not a work or has
+ *   no title.
  */
-export function recordText(
+export function workFields(
   record: RecordAnswer,
   names: ReadonlyMap<string, string>,
-): string | undefined {
+): WorkFields | undefined {
   if (record.type !== "work") return undefined;
   const work = record.data !== undefined && "subjects" in record.data ? record.data : undefined;
   const own = work?.title.trim() ?? "";
   const title = own === "" ? (record.wikidata?.label ?? "").trim() : own;
   if (title === "") return undefined;
-  const authors = (work?.authors ?? [])
-    .map((id) => names.get(id)?.trim() ?? "")
-    .filter((name) => name !== "")
-    .slice(0, TEXT_AUTHORS);
-  const genres = (record.resolved?.genres ?? []).slice(0, TEXT_GENRES).map((g) => g.value);
-  const series = (record.resolved?.series ?? []).map((s) => s.value.name);
-  return embedText({
+  return {
     title,
-    authors: authors.join(", "),
-    series: series.join(", "),
-    genres: genres.join(", "),
+    authors: (work?.authors ?? [])
+      .map((id) => names.get(id)?.trim() ?? "")
+      .filter((name) => name !== "")
+      .slice(0, TEXT_AUTHORS),
+    series: (record.resolved?.series ?? []).map((s) => s.value.name),
+    genres: (record.resolved?.genres ?? []).slice(0, TEXT_GENRES).map((g) => g.value),
     description: record.description?.text ?? record.plot?.text ?? "",
+  };
+}
+
+/**
+ * A work's embedding text.
+ *
+ * @param fields - The work's fields.
+ * @returns The library-format text (embedText).
+ */
+export function workText(fields: WorkFields): string {
+  return embedText({
+    title: fields.title,
+    authors: fields.authors.join(", "),
+    series: fields.series.join(", "),
+    genres: fields.genres.join(", "),
+    description: fields.description,
   });
+}
+
+/**
+ * A work's embedding text from its record.
+ *
+ * @param record - The work's answer.
+ * @param names - Person names by catalog id.
+ * @returns The text, or undefined for a record without workFields.
+ */
+export function recordText(
+  record: RecordAnswer,
+  names: ReadonlyMap<string, string>,
+): string | undefined {
+  const fields = workFields(record, names);
+  return fields === undefined ? undefined : workText(fields);
 }

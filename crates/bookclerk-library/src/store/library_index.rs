@@ -2181,6 +2181,41 @@ impl LibraryStore {
             .map(|x| x.work_id))
     }
 
+    /// The works many listings belong to: [`Self::work_of_listing`] in three
+    /// lookups for the whole set.
+    ///
+    /// # Returns
+    ///
+    /// Work ids by listing id; a listing the library no longer has is
+    /// missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn works_by_listing(
+        &self,
+        listing_ids: &[String],
+    ) -> Result<BTreeMap<String, String>> {
+        let ids: Vec<String> = listing_ids
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let listings =
+            super::library_model::find_chunked::<store_listings::Entity, _>(self, &ids, |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?;
+        let editions = listings.iter().map(|l| l.edition_id.clone()).collect();
+        let works = self.works_of_editions(editions).await?;
+        Ok(listings
+            .into_iter()
+            .filter_map(|l| works.get(&l.edition_id).map(|w| (l.id, w.clone())))
+            .collect())
+    }
+
     /// The top-level works of `edition_ids` that are held (their page index
     /// row counts a holding), in id order: the works whose rows a change to
     /// those editions' covers or text can show on the library page.

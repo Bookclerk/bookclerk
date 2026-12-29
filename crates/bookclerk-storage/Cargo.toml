@@ -19,6 +19,7 @@ tempfile.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 bookclerk-config.workspace = true
+bookclerk-paths.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -39,7 +40,12 @@ watch = ["dep:notify"]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = [
+  "Wdk_Storage_FileSystem",
+  "Wdk_System_SystemServices",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+] }
 
 [dev-dependencies]
 # The crate's own tests always cover the local watcher.

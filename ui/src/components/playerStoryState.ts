@@ -40,6 +40,9 @@ const deps: PlayerDeps = {
   saveSpeed: () => {},
   loadVolume: () => null,
   saveVolume: () => {},
+  captions: unused,
+  loadCaptions: () => null,
+  saveCaptions: () => {},
 };
 
 /** A book with no cover, so a story loads no image. */
@@ -68,6 +71,9 @@ export const paused: PlayerState = {
   language: null,
   languages: [],
   movedFrom: null,
+  captioned: false,
+  captionsOn: false,
+  caption: null,
   finished: false,
   error: null,
 };

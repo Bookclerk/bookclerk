@@ -138,6 +138,7 @@ boundary extends it.
 | `cookie_write` | Whether a state-changing request may use a session cookie: its method, path and `Cookie`, `Origin`, `Referer` and `Host` headers | `bookclerk-config::CookieWrite::allowed` |
 | `output_copies`              | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-config::OutputCopy`, `validate_copies`                                                                                                                                                                                                                                                                                                                                                           |
 | `output_languages`           | The languages a library keeps from a delivery with several audio streams: the `languages` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) and the `output.languages` setting                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-config::OutputLanguage`, `validate_output_languages`, `parse_output_languages`                                                                                                                                                                                                                                                                                                                   |
+| `folder_rules` | Which folders an operator may let a plugin read or write (a storage plugin's root, a requested host file): the resolved path against the protected folders, their holes and the files directory | `bookclerk-config::FolderRules` |
 | `destination_id`             | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::DestinationId::new`                                                                                                                                                                                                                                                                                                                                                                      |
 | `cache_settings`             | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-config::parse_cache_setting`                                                                                                                                                                                                                                                                                                                                                                     |
 | `traceparent`                | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::trace_context::TraceParent::parse`                                                                                                                                                                                                                                                                                                                                                       |
@@ -439,10 +440,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   oracle is `fuzz/oracles/download_sink_key.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`cover_process`**: an input without a JPEG, PNG or WebP signature is
-  refused. An accepted cover yields three JPEGs whose markers and frame
+  refused. An accepted cover yields JPEGs whose markers and frame
   headers, read byte by byte rather than by the `image` crate, show 4:4:4
-  sampling, the reported size for the full image, and edges within 2400,
-  360 and 128 px that never grow from one size to the next. The shared
+  sampling, the reported size for the full image, at most 2400 px, and a
+  smaller image of the same shape for exactly the sizes below it. The shared
   oracle is `fuzz/oracles/cover_process.rs`, replayed from
   `bookclerk-cover`, whose replay test also regenerates the image seeds.
 - **`cover_token`**: a token opens only when an independent HMAC-SHA256
@@ -523,6 +524,15 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   survives a JSON round trip and a round trip through its text form. The
   shared oracle is `fuzz/oracles/output_languages.rs`, replayed from
   `bookclerk-config`.
+- **`folder_rules`**: one rule or question per line, a letter and a path:
+  `s` a system folder, `h` a hole in one, `a` an always-protected folder,
+  `f` the files directory, anything else a path to judge. Reading is refused
+  exactly in an always-protected folder, or in a system folder outside every
+  hole. Handing a folder over is refused exactly for that too, except that a
+  files directory holding no system folder counts as a hole, and for a
+  folder that holds a protected one. The oracle compares lists of path
+  parts, and checks the folder each refusal names. The shared oracle is
+  `fuzz/oracles/folder_rules.rs`, replayed from `bookclerk-config`.
 - **`destination_id`**: the input is the id as received, read as UTF-8
   lossily. It is accepted exactly when it is 1 to 64 bytes, each a
   lowercase ASCII letter, a digit, `_` or `-`, checked byte by byte, so no
@@ -3437,6 +3447,29 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **Search bodies** (`parseSearchRequest` and `checkSearch` in
+  `search-request.ts`). They read what someone typed into a search, from the
+  REST route, the `search_books` tool and the `CatalogBooks` entrypoint.
+  - Test and corpus: `search-request.fuzz.test.ts`, `corpus/search_request/`.
+  - Oracle: an independent validator (only `text` and `limit`, a text of at
+    most 1,600 characters with a word in it, a whole limit from 1 to 50)
+    accepts exactly the same bodies, as a REST body and as a tool's
+    arguments, and yields the same search.
+- **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
+  `search/manifest.json`, which an operator publishes from a build that ran
+  outside Cloudflare.
+  - Test and corpus: `search-manifest.fuzz.test.ts`,
+    `corpus/search_manifest/`.
+  - Oracle: an independent validator of the names, the counts' bounds and the
+    file sizes that follow from them accepts exactly the same documents.
+- **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
+  in `search-files.ts`). They read the bytes of that build's files.
+  - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`
+    (posting lists in hex).
+  - Oracle: a posting-list decoder written by value rather than by bits
+    yields the same weights. A search over files with damaged or missing
+    bytes ends, and answers at most the books asked for, each with a work id,
+    a title and a score from 0 to 1.
 - **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
   in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
   MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
@@ -3859,6 +3892,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+
+### Search-words Worker
+
+`tools/search-words/` adds no parser of its own. The words people type go to
+`Tokenizer::encode`, and the model's files to `PackManifest::parse`,
+`RowIndex::parse` and `Tokenizer::from_bytes`, all covered by the
+[`model_pack` and `sentencepiece_model`](#rust-boundaries) targets. Each file
+is checked against a pinned SHA-256 before it is used.
 
 ### Website Worker
 

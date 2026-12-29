@@ -141,9 +141,17 @@ covers` process turns each download into the JPEGs Bookclerk serves:
 3. It computes the image's 64-bit perceptual hash, which Bookclerk
    stores to tell whether two covers show the same artwork (see
    [Cover fingerprints](../adr/cover-fingerprints.md)).
-4. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
-   and 360 px (quality 85) and the full image up to 2400 px (quality 90,
-   progressive).
+4. It resizes with a Lanczos filter and writes 4:4:4 JPEGs with a longest
+   side of 128, 240, 360, 540, 720 and 1080 px (quality 85), and the full
+   image up to 2400 px (quality 90, progressive). It never enlarges a cover,
+   and a size the cover already fits is not written twice: the full image
+   answers for it.
+
+The web app measures each cover on the page and asks for the smallest size
+that covers the pixels it is drawn on, so a cover is sharp on a
+high-density screen and small in a list. A picture cropped to fill its frame,
+such as a portrait in a square, is asked for again in a larger size once its
+shape is known.
 
 Unlike a media job, a cover needs no file, so this process is confined to
 no path and no network before it reads its first image, and then serves
@@ -250,8 +258,8 @@ and the player asks for the first its audio element can play
 
 | Format | Container | Media type | Sample rates |
 | --- | --- | --- | --- |
-| `opus` | Ogg | `audio/ogg; codecs=opus` | 8, 12, 16, 24 or 48 kHz |
-| `aac` | ADTS (AAC-LC) | `audio/aac` | 8 to 48 kHz, the nine common rates |
+| `opus` | MP4 | `audio/mp4; codecs=opus` | 8, 12, 16, 24 or 48 kHz |
+| `aac` | MP4 (AAC-LC) | `audio/mp4; codecs=mp4a.40.2` | 8 to 48 kHz, the nine common rates |
 | `mp3` | MP3 | `audio/mpeg` | 8, 12, 16, 24, 32 or 48 kHz |
 
 The sample keeps the source's channels (mono, or stereo for anything
@@ -264,8 +272,12 @@ format offers it, else the nearest one above (48 kHz at most).
 Every format is encoded at a constant bit rate where each frame or packet
 has the same length, so when the file states its duration the sample's
 size is known before it is encoded. MP3 opens with an Info frame stating
-the frame count; Opus pages carry a fixed number of packets; an AAC
-sample starts with about 46 ms of encoder silence. The Opus encoder
+the frame count. Opus and AAC are laid in an MP4 whose index comes before
+the audio, so a browser knows the length from the first bytes: for an Ogg
+or ADTS file it would ask for the last part before playing the first, and
+wait for the whole cut. The index also skips the silence an encoder puts
+in front. A file that states no duration has no such index to write, so
+its sample is MP3 whichever format was asked for. The Opus encoder
 writes packets of varying size, so the worker caps each at the fixed size
 and pads the ones that come out shorter. From 64 kbit/s up none do; below
 that, about a tenth of the sample is padding. The worker sends

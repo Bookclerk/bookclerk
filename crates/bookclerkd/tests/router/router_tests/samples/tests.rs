@@ -33,7 +33,8 @@ async fn read(response: Response) -> (StatusCode, HeaderMap, Vec<u8>) {
 
 #[tokio::test]
 async fn a_sample_is_served_whole_or_by_range() {
-    let bytes: Vec<u8> = (0..10u8).collect();
+    // Enough of an MP4 to be known as one.
+    let bytes = b"\0\0\0\x20ftypM4".to_vec();
     let whole = || SampleBody::Whole(bytes.clone());
     let (status, headers, body) = read(sample_response(
         whole(),
@@ -43,7 +44,7 @@ async fn a_sample_is_served_whole_or_by_range() {
     ))
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::CONTENT_TYPE], "audio/ogg; codecs=opus");
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/mp4; codecs=opus");
     assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
     assert_eq!(headers[header::CONTENT_LENGTH], "10");
     assert_eq!(body, bytes);
@@ -56,9 +57,9 @@ async fn a_sample_is_served_whole_or_by_range() {
     ))
     .await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(headers[header::CONTENT_TYPE], "audio/aac");
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/mp4; codecs=mp4a.40.2");
     assert_eq!(headers[header::CONTENT_RANGE], "bytes 2-4/10");
-    assert_eq!(body, vec![2, 3, 4]);
+    assert_eq!(body, bytes[2..5]);
     let past = HeaderValue::from_static("bytes=10-");
     let (status, headers, _) = read(sample_response(
         whole(),
@@ -263,8 +264,8 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
             json!({
                 "edition_sample_path": uri(&held),
                 "formats": [
-                    {"format": "opus", "content_type": "audio/ogg; codecs=opus"},
-                    {"format": "aac", "content_type": "audio/aac"},
+                    {"format": "opus", "content_type": "audio/mp4; codecs=opus"},
+                    {"format": "aac", "content_type": "audio/mp4; codecs=mp4a.40.2"},
                     {"format": "mp3", "content_type": "audio/mpeg"},
                 ],
             })
@@ -284,8 +285,8 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
         let formats = [
             ("", "audio/mpeg", &[0xff_u8][..]),
             ("?format=mp3", "audio/mpeg", &[0xff][..]),
-            ("?format=opus", "audio/ogg; codecs=opus", &b"OggS"[..]),
-            ("?format=aac", "audio/aac", &[0xff][..]),
+            ("?format=opus", "audio/mp4; codecs=opus", &[][..]),
+            ("?format=aac", "audio/mp4; codecs=mp4a.40.2", &[][..]),
         ];
         for (query, content_type, magic) in formats {
             let sample_uri = format!("{}{query}", uri(&held));
@@ -294,6 +295,13 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
             assert_eq!(headers[header::CONTENT_TYPE], content_type);
             assert_eq!(headers[header::CACHE_CONTROL], EDITION_CACHE_CONTROL);
             assert!(body.starts_with(magic), "{query}: encoded, not the WAV");
+            if magic.is_empty() {
+                // The index comes before the audio, so a player needs
+                // nothing from the end to start.
+                assert_eq!(body[4..8], *b"ftyp", "{query}");
+                let at = |kind: &[u8]| body.windows(4).position(|w| w == kind).unwrap();
+                assert!(at(b"moov") < at(b"mdat"), "{query}");
+            }
             // The source states its duration, so the size is known while
             // the sample is cut, and a range is served from it.
             assert_eq!(

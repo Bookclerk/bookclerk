@@ -47,6 +47,13 @@ enabled = true
 enabled = true
 invocation_logs = false
 
+# Turns a search's words into a vector (docs/adr/global-catalog.md#search).
+# That Worker is deployed first: a binding needs the Worker it names.
+[[services]]
+binding = "SEARCH_WORDS"
+service = "bookclerk-search-words"
+entrypoint = "SearchWords"
+
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
 name = "LIMIT_BASIC"
