@@ -684,6 +684,12 @@ service binding to its `SearchWords` entrypoint.
   128 MB an isolate gets.
 - The words are used for the one call and never logged or stored.
 
+The same Worker has a second entrypoint, `TextVectors`, for the texts of books
+and episodes that changed. It takes up to 64 texts a call and makes each vector
+as a library makes its own (`KindPlan`: the pieces averaged, then the genre
+line added). Search words and texts to be found get the prefix the model was
+trained with for each.
+
 We did not use a hosted embedding service: the vector must come from the
 same model and revision as the works' vectors, and the words would leave our
 own Workers.
@@ -777,9 +783,11 @@ of run:
 | Podcasts | Hourly, from the shows' own feeds ([Feed checks](#feed-checks)) | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
 
 Only a work whose text changed is embedded again. That runs in a Worker,
-with the model compiled to Wasm. At an assumed 2 million changed texts a
-month and 25 to 50 ms each it is under $2 of Workers CPU time (estimated,
-not measured). Embedding all 42 million works, which a new model needs,
+with the model compiled to Wasm. The model takes 9 ms for a title
+or a genre line and about 160 ms for a description (measured in Node on one
+core), and about one work in twenty has a description. So 2 million changed
+texts a month would take about $1 of Workers CPU time (estimated; nothing has
+run on Cloudflare). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
