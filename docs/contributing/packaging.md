@@ -380,6 +380,8 @@ models until it does (see
   changes any of them gets a full build. The check against the published model and the pin comparison run on a
   reused pack too, and on `main` the publish and attest jobs still run:
   publishing a pack the registry already holds uploads nothing.
+- A model whose upstream files are over 1 GiB (`whisper-large-v3-turbo`)
+  uses neither cache: every run downloads its files and builds its pack.
 - A pull request that touches the builder, the pack layout, the tokenizer
   or the plugin builds and checks the model, once it is ready for
   review. A push to `main` on the same paths, and a manual run from
