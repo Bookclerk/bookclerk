@@ -427,7 +427,7 @@ mod tests {
     use sea_orm::sea_query::Expr;
 
     async fn store_in(dir: &std::path::Path) -> LibraryStore {
-        let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
             .await
             .expect("open sqlite file");
         crate::apply_host_schema(&db).await.expect("schema");

@@ -762,9 +762,11 @@ in step with this one, as Markdown that the website and agents read.
   builds the tree and commits it there, with a `Source-Commit: <sha>`
   trailer naming the commit it was built from. A build identical to the
   docs `main` adds no commit.
-- **Bursts publish the newest commit only.** Runs on `main` share one
-  concurrency group that cancels the older run. A run whose commit is no
-  longer the tip of `main` when it reaches the publish step skips it.
+- **Bursts publish the newest commit only.** Runs on `main` take turns. A
+  run whose commit is no longer the tip of `main` when its turn comes ends
+  successfully without building, and one that `main` passes while it
+  builds skips the publish. No run is cancelled, because GitHub shows a
+  cancelled run as a failed commit.
 - **A published release tags the matching docs commit** (the one whose
   trailer names the release's commit) with the same tag name. When no
   `main` commit matches because a burst skipped it, the release's build is
@@ -781,7 +783,7 @@ rendered pages in a cache that is never cleared (see
 [Caching](../../tools/site/README.md#caching) in the site's README).
 
 1. `site-deploy.yml` runs after every successful `docs-publish` run, as
-   well as on its own triggers.
+   well as on its own triggers. Deploys take turns; none is cancelled.
 2. It asks the docs repository which commit `main` and each release tag
    stand at and bakes those commits into the Worker.
 3. The Worker reads and caches each docs version by its baked commit, so
@@ -954,6 +956,9 @@ shows it as "Last updated", in the reader's own time zone.
 
 ### Jobs and safety
 
+- **`current`** has no secrets and a read-only token. It compares the
+  pushed commit with the tip of `main` and lets the build start only for
+  the newest.
 - **`build`** has no secrets and a read-only token. It runs
   `scripts/docs-markdown.py` and uploads the tree as an artifact.
 - **`publish`** checks out only `scripts/docs-publish.py` from the default

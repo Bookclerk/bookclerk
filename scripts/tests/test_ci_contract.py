@@ -1750,6 +1750,34 @@ def step_selects(step: dict, test: dict) -> bool:
     return any(f in name for f in step["filters"])
 
 
+class SupersededPushRunsTest(unittest.TestCase):
+    """Runs that only the newest push needs end early instead of being cancelled.
+
+    GitHub shows a commit as failed when a run on it was cancelled, so a
+    burst of merges would leave red marks on main with nothing wrong.
+    """
+
+    WORKFLOWS = ("docs-publish.yml", "visual-recheck.yml", "site-deploy.yml")
+
+    def _load(self, name: str) -> dict:
+        return yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+
+    def test_runs_wait_their_turn(self) -> None:
+        for name in self.WORKFLOWS:
+            with self.subTest(workflow=name):
+                conc = self._load(name)["concurrency"]
+                # The default queue keeps one waiting run and cancels the rest.
+                self.assertEqual(conc.get("queue"), "max")
+                self.assertNotIn("cancel-in-progress", conc)
+
+    def test_docs_build_only_for_the_newest_commit(self) -> None:
+        jobs = self._load("docs-publish.yml")["jobs"]
+        self.assertEqual(jobs["build"]["needs"], "current")
+        self.assertEqual(jobs["build"]["if"], "needs.current.outputs.build == 'true'")
+        self.assertEqual(jobs["publish"]["needs"], "build")
+        self.assertNotIn("secrets.", str(jobs["current"]))
+
+
 class VisualRecheckWorkflowTests(unittest.TestCase):
     """`visual-recheck.yml` runs CI's visual check and keeps pull request code unprivileged."""
 
@@ -1769,10 +1797,13 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
         visual = self.recheck["jobs"]["visual"]
         # CI's OSV remediation step only applies to a called remediation run.
         ci_steps = [s for s in self.ci["steps"] if s.get("uses") != PRIVATE_HEAD_ACTION]
-        self.assertEqual(self._shape(visual["steps"]), self._shape(ci_steps))
+        # The recheck's own first step ends the job early once main has moved.
+        tip, *visual_steps = visual["steps"]
+        self.assertEqual(tip["id"], "tip")
+        self.assertEqual(self._shape(visual_steps), self._shape(ci_steps))
         self.assertEqual(visual["container"], self.ci["container"])
         self.assertEqual(visual["timeout-minutes"], self.ci["timeout-minutes"])
-        for step, ci_step in zip(visual["steps"], ci_steps):
+        for step, ci_step in zip(visual_steps, ci_steps):
             self.assertEqual(step.get("uses"), ci_step.get("uses"), step.get("name"))
 
     def test_pull_request_code_runs_without_secrets_or_write_access(self) -> None:
@@ -1782,7 +1813,7 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name]["permissions"], {"contents": "read"})
                 self.assertNotIn("secrets.", str(jobs[name]))
-                checkout = jobs[name]["steps"][0]
+                checkout = next(s for s in jobs[name]["steps"] if "actions/checkout" in s.get("uses", ""))
                 self.assertEqual(checkout["with"]["ref"], "${{ matrix.target.merge }}")
                 self.assertIs(checkout["with"]["persist-credentials"], False)
         # Targets come from main's code, uploaded before any pull request code runs.
@@ -1792,6 +1823,17 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
         self.assertEqual(jobs["visual"]["needs"], ["targets", "plan"])
         upload = next(s for s in targets["steps"] if "upload-artifact" in s.get("uses", ""))
         self.assertEqual(upload["with"]["name"], "recheck-targets")
+
+    def test_a_superseded_recheck_ends_early(self) -> None:
+        """Every step after a tip check waits for it, and a run that stops there counts no targets."""
+        for name in ("targets", "visual"):
+            first, *rest = self.recheck["jobs"][name]["steps"]
+            self.assertEqual(first["id"], "tip")
+            for step in rest:
+                with self.subTest(job=name, step=step.get("name") or step.get("uses")):
+                    self.assertIn("steps.tip.outputs.current == 'true'", step["if"])
+        targets = self.recheck["jobs"]["targets"]
+        self.assertEqual(targets["outputs"]["count"], "${{ steps.pick.outputs.count || '0' }}")
 
     def test_bot_proposes_only_for_rechecks_of_the_default_branch(self) -> None:
         on = self.baselines.get("on", self.baselines.get(True))

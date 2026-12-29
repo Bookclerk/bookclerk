@@ -37,7 +37,7 @@ fn plugin_keys() -> BTreeMap<&'static str, String> {
 
 /// A fresh library in `dir`, schema applied.
 async fn fresh(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
     bookclerk_library::apply_host_schema(&db)

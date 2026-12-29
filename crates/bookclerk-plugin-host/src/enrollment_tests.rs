@@ -49,7 +49,7 @@ fn stage_tree(files: &Path, id: &str, manifest: &str) {
 }
 
 async fn file_store(path: &Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(path)
+    let db = bookclerk_plugin_database_sqlite::open_migrated(path)
         .await
         .expect("open sqlite file");
     bookclerk_library::apply_host_schema(&db)

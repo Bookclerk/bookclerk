@@ -3300,7 +3300,7 @@ mod tests {
     async fn query_page_fetches_at_most_limit_plus_one() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3343,7 +3343,7 @@ mod tests {
     async fn query_page_rejects_row_larger_than_scalar_cap() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3375,7 +3375,7 @@ mod tests {
     async fn query_page_rejects_overflowing_cursors() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3415,7 +3415,7 @@ mod tests {
     async fn query_page_rejects_data_modifying_cte_without_mutating() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3447,7 +3447,7 @@ mod tests {
     async fn query_page_allows_volatile_read_only_expression() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3464,7 +3464,7 @@ mod tests {
     async fn query_page_allows_delete_keyword_inside_literal() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3499,7 +3499,7 @@ mod tests {
         let scope = crate::SessionScope::new();
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3597,7 +3597,7 @@ mod tests {
         let lane = LanePermit {
             _lane: Some(Arc::clone(&lanes).acquire_owned().await.expect("lane")),
         };
-        let conn = bookclerk_plugin_database_sqlite::open_memory()
+        let conn = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("sqlite");
         let txn_id = spawn_txn_worker(
@@ -3641,7 +3641,7 @@ mod tests {
     /// way.
     #[tokio::test]
     async fn an_expired_worker_is_told_apart_from_a_lost_one() {
-        let conn = bookclerk_plugin_database_sqlite::open_memory()
+        let conn = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("sqlite");
         let expired = spawn_txn_worker(
@@ -3689,7 +3689,7 @@ mod tests {
     /// at that deadline: the commit that follows is refused, not sent.
     #[tokio::test]
     async fn a_late_started_worker_keeps_its_callers_deadline() {
-        let conn = bookclerk_plugin_database_sqlite::open_memory()
+        let conn = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("sqlite");
         // The deadline passed before the worker ever ran, as if scheduling
@@ -3780,7 +3780,7 @@ mod tests {
         use bookclerk_plugin_abi::PluginErrorCode;
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3828,7 +3828,7 @@ mod tests {
     #[tokio::test]
     async fn binding_lanes_bound_batches_and_skip_engines_without_lanes() {
         use bookclerk_plugin_abi::PluginErrorCode;
-        let sqlite = bookclerk_plugin_database_sqlite::open_memory()
+        let sqlite = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .unwrap();
         let none = ConnectionLanes::for_connection(&sqlite);
@@ -3913,7 +3913,7 @@ mod tests {
         use bookclerk_plugin_abi::{DbCapabilities, ExecuteStreamLimits};
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -3961,7 +3961,7 @@ mod tests {
     #[tokio::test]
     async fn guest_execute_streamed_on_an_explicit_connection_reads_rows() {
         use bookclerk_plugin_abi::{DbCapabilities, ExecuteStreamLimits};
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .unwrap();
         guest_execute_request_on(
@@ -4001,7 +4001,7 @@ mod tests {
         use bookclerk_plugin_abi::PluginErrorCode;
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4150,7 +4150,7 @@ mod tests {
     async fn a_batch_of_admissible_statements_stops_at_the_whole_batch_budget() {
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4446,7 +4446,7 @@ mod tests {
         };
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4493,7 +4493,7 @@ mod tests {
         };
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4562,7 +4562,7 @@ mod tests {
         };
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4626,7 +4626,7 @@ mod tests {
         };
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4683,7 +4683,7 @@ mod tests {
         };
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
+            bookclerk_plugin_database_sqlite::open_memory_unchecked()
                 .await
                 .unwrap(),
         )
@@ -4805,7 +4805,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_guest_ledger_create_is_idempotent_on_sqlite() {
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("memory");
         assert_repeated_guest_ledger_init(&db).await;

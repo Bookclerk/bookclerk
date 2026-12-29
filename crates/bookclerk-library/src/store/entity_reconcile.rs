@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use bookclerk_resolve::labels::is_full_cast_credit;
 use bookclerk_resolve::{BookTitle, CreditRole, Level, Place};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait};
 use uuid::Uuid;
 
 use super::library_model::{find_chunked_columns, find_chunked_paged};
@@ -1053,16 +1053,21 @@ impl LibraryStore {
         use series_entries::Column as E;
         // Series where two entries stand at one place. One work with entries
         // in two languages counts too, and drops out below.
+        let shared_places = series_entries::Entity::find()
+            .select_only()
+            .column(E::SeriesId)
+            .filter(E::SortPosition.is_not_null())
+            .group_by(E::SeriesId)
+            .group_by(E::SortPosition)
+            .having(Expr::cust("COUNT(*) > 1"))
+            .into_query();
         let crowded: Vec<String> = self
             .read_by_key::<_, SharedKey>(
                 series_entries::Entity::find()
                     .select_only()
                     .column_as(E::SeriesId, "key")
-                    .filter(E::SortPosition.is_not_null())
-                    .group_by(E::SeriesId)
-                    .having(Expr::cust(
-                        "COUNT(DISTINCT sort_position) < COUNT(sort_position)",
-                    )),
+                    .filter(E::SeriesId.in_subquery(shared_places))
+                    .group_by(E::SeriesId),
                 E::SeriesId,
             )
             .await?

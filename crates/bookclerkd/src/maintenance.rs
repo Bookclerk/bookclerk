@@ -385,7 +385,7 @@ mod tests {
         files: &std::path::Path,
     ) -> (bookclerk_library::LibraryStore, Arc<crate::api::AppState>) {
         std::fs::write(files.join("config.toml"), "").unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(db_path)
+        let db = bookclerk_plugin_database_sqlite::open_migrated(db_path)
             .await
             .unwrap();
         bookclerk_library::apply_host_schema(&db).await.unwrap();

@@ -3422,7 +3422,7 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
 async fn list_jobs_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open(&path)
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
         .await
         .expect("open");
     crate::host_schema::apply_host_schema(&db)
@@ -3456,7 +3456,7 @@ async fn list_jobs_reads_through_a_peer_sqlite_lock() {
 async fn has_held_titles_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open(&path)
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
         .await
         .expect("open");
     crate::host_schema::apply_host_schema(&db)
@@ -5203,9 +5203,13 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     let _barrier_owner = super::event_outbox::own_snapshot_claim_barrier().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lib.db");
-    let db1 = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let db1 = bookclerk_plugin_database_sqlite::open_migrated(&path)
+        .await
+        .unwrap();
     crate::apply_host_schema(&db1).await.unwrap();
-    let db2 = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let db2 = bookclerk_plugin_database_sqlite::open_migrated(&path)
+        .await
+        .unwrap();
     let store1 = LibraryStore::from_connection(db1.clone());
     let created = persist_outbox_event(
         &store1,
@@ -5258,8 +5262,11 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     super::event_outbox::set_snapshot_claim_barrier(None);
     ra.expect("join a").expect("dispatch a");
     rb.expect("join b").expect("dispatch b");
-    let store =
-        LibraryStore::from_connection(bookclerk_plugin_database_sqlite::open(&path).await.unwrap());
+    let store = LibraryStore::from_connection(
+        bookclerk_plugin_database_sqlite::open_migrated(&path)
+            .await
+            .unwrap(),
+    );
     let has_alpha = store
         .get_event_delivery(&format!("{id}:alpha"))
         .await

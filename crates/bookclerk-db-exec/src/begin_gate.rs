@@ -30,6 +30,19 @@ tokio::task_local! {
     static READS_UNCAPPED: ();
 }
 
+/// Refuses a plain statement whose SQL the plugin host would refuse to
+/// send.
+pub type StatementCheck = fn(&Statement, StatementPath) -> Result<(), DbErr>;
+
+/// Which way SeaORM sent a plain statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementPath {
+    /// A statement whose rows the caller reads.
+    Query,
+    /// A statement the caller only runs.
+    Execute,
+}
+
 /// Switch and counter shared between a [`BeginGate`] and its
 /// [`BeginGateHandle`].
 #[derive(Debug, Default)]
@@ -41,6 +54,9 @@ struct GateState {
     /// The result limits plain reads are held to, once set: rows, encoded
     /// result bytes and cell bytes ([`ReadCaps`]).
     read_caps: Mutex<Option<ReadCaps>>,
+    /// Checks the SQL of each plain statement before the engine sees it,
+    /// once set.
+    statement_check: Mutex<Option<StatementCheck>>,
     /// Plain reads from the code under test so far.
     reads: AtomicU64,
     /// Rows those reads returned.
@@ -188,6 +204,18 @@ impl BeginGateHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = caps;
     }
+
+    /// Runs `check` on every plain statement outside an atomic batch before
+    /// the engine sees it (`None` lifts the check). An engine accepts more
+    /// SQL than the contract does, so without this a query can pass its
+    /// test and be refused in production.
+    pub fn check_statements(&self, check: Option<StatementCheck>) {
+        *self
+            .0
+            .statement_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = check;
+    }
 }
 
 /// An engine proxy whose `begin()` can be refused.
@@ -216,9 +244,10 @@ where
     BATCH_IN_PROGRESS.scope((), batch).await
 }
 
-/// Runs `read` with plain reads let past the [`ReadCaps`] set by
-/// [`BeginGateHandle::cap_reads`]: for a test's own look at the tables,
-/// which no plugin serves in production.
+/// Runs `read` with plain statements let past the [`ReadCaps`] and the
+/// [`StatementCheck`] set by [`BeginGateHandle::cap_reads`] and
+/// [`BeginGateHandle::check_statements`]: for a test's own look at the
+/// tables, which no plugin serves in production.
 pub async fn with_uncapped_reads<F, T>(read: F) -> T
 where
     F: std::future::Future<Output = T>,
@@ -244,6 +273,24 @@ impl BeginGate {
         self.state.refusing.load(Ordering::SeqCst) && BATCH_IN_PROGRESS.try_with(|()| ()).is_err()
     }
 
+    /// Runs the armed [`StatementCheck`] on a statement the code under test
+    /// sends on its own. An in-process adapter's batch
+    /// ([`crate::with_batch_scope`]) was checked before it was lowered for
+    /// the engine, and reads adapter tables the host never names.
+    fn check(&self, statement: &Statement, path: StatementPath) -> Result<(), DbErr> {
+        let check = *self
+            .state
+            .statement_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match check {
+            Some(check) if is_own_statement() && crate::current_batch_scope().is_none() => {
+                check(statement, path)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Clears this task's refusal fault, if the pending fault is ours.
     ///
     /// Returns true when a refused transaction was being closed, so the
@@ -261,20 +308,26 @@ impl BeginGate {
     }
 }
 
+/// Whether the current task's statements come from the code under test on
+/// their own: not from an atomic batch and not from [`with_uncapped_reads`].
+fn is_own_statement() -> bool {
+    BATCH_IN_PROGRESS.try_with(|()| ()).is_err() && READS_UNCAPPED.try_with(|()| ()).is_err()
+}
+
 #[async_trait]
 impl ProxyDatabaseTrait for BeginGate {
     async fn query(&self, statement: Statement) -> Result<Vec<ProxyRow>, DbErr> {
         if is_txn_broken() {
             return Err(txn_broken_err());
         }
+        let own = is_own_statement();
+        self.check(&statement, StatementPath::Query)?;
         let rows = self.inner.query(statement).await?;
         let caps = *self
             .state
             .read_caps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let own = BATCH_IN_PROGRESS.try_with(|()| ()).is_err()
-            && READS_UNCAPPED.try_with(|()| ()).is_err();
         if own {
             // Counted whether or not the reply is then refused: the
             // statement was sent either way.
@@ -301,6 +354,7 @@ impl ProxyDatabaseTrait for BeginGate {
         if is_txn_broken() {
             return Err(txn_broken_err());
         }
+        self.check(&statement, StatementPath::Execute)?;
         self.inner.execute(statement).await
     }
 
@@ -404,6 +458,35 @@ mod tests {
             *engine.lock().unwrap(),
             ["begin", "commit", "begin", "rollback", "start_rollback"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_statement_the_check_refuses_never_reaches_the_engine() {
+        let (gate, handle, engine) = gate();
+        let probe = |sql: &str| Statement::from_string(sea_orm::DbBackend::Sqlite, sql);
+        handle.check_statements(Some(|statement, _| {
+            if statement.sql.contains("refused") {
+                return Err(DbErr::Custom("outside the contract".into()));
+            }
+            Ok(())
+        }));
+        gate.query(probe("SELECT 1")).await.unwrap();
+        let err = gate.query(probe("SELECT refused")).await.unwrap_err();
+        assert!(err.to_string().contains("outside the contract"), "{err}");
+        let err = gate.execute(probe("DELETE refused")).await.unwrap_err();
+        assert!(err.to_string().contains("outside the contract"), "{err}");
+        assert_eq!(*engine.lock().unwrap(), ["query"]);
+        assert_eq!(handle.read_tally().statements, 1);
+        // A batch checks its own statements, and a test's own look at the
+        // tables is not held to the contract.
+        with_batch_in_progress(gate.query(probe("SELECT refused")))
+            .await
+            .unwrap();
+        with_uncapped_reads(gate.query(probe("SELECT refused")))
+            .await
+            .unwrap();
+        handle.check_statements(None);
+        gate.query(probe("SELECT refused")).await.unwrap();
     }
 
     #[tokio::test]

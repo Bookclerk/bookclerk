@@ -23,7 +23,7 @@ use bookclerk_config::foreground;
 use bookclerk_discover::{DiscoverError, Embedder, VectorSource};
 use bookclerk_integrations::{AiRouter, AI_RUN_TIMEOUT};
 use bookclerk_library::{
-    EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore, VectorSpace,
+    DiscoverSubject, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore, VectorSpace,
 };
 use bookclerk_plugin_abi::ai::embedding_vectors;
 use bookclerk_plugin_abi::{
@@ -486,8 +486,8 @@ const EMBED_FAILURE_HOLD: chrono::Duration = chrono::Duration::hours(1);
 /// model has hardly started on, ranks on the stand-in as before. So does a
 /// ranking within [`EMBED_FAILURE_HOLD`] of a failed embedding turn: it
 /// does not wait on a job that may keep failing. The embedding job ranks
-/// every stored feed again when it ends, also when it fails, and a page
-/// with no feed yet asks for a ranking on its next read.
+/// every stored feed again when it ends, also when it fails, and with them
+/// every subject whose first ranking waited ([`rerank_every_feed`]).
 ///
 /// # Errors
 ///
@@ -653,8 +653,9 @@ async fn embed_on_other_nodes(state: &AppState) {
 }
 
 /// Runs a `discover_embed` job: embeds every work whose vector is missing
-/// or stale with this node's model, then ranks every stored feed again
-/// when the vectors rankings read changed.
+/// or stale with this node's model, then ranks every stored feed again,
+/// and every subject still without one, when the vectors rankings read
+/// changed.
 ///
 /// The embedding runs in slices of [`EMBED_SLICE`] under the Discover
 /// gate, so a ranking waits a slice at most, and the job stops between
@@ -876,27 +877,55 @@ async fn works_without_vector(library: &LibraryStore, space: &VectorSpace) -> an
     Ok(works.saturating_sub(covered))
 }
 
-/// Queues a ranking for every subject that has a stored feed, and answers
-/// how many were queued.
+/// Queues a ranking for every subject that has a stored feed or stored
+/// candidates, and answers how many were queued.
+///
+/// A subject with candidates and no feed is one whose first ranking waited
+/// for the embedding ([`ranking_waits_for_embedding`]): nothing else ranks
+/// it until someone reads its page. Those go first, so a full queue leaves
+/// out only subjects that still have shelves to show.
 async fn rerank_every_feed(state: &AppState, library: &LibraryStore) -> usize {
-    let subjects = match library.list_discover_feed_subjects().await {
+    let ranked = match library.list_discover_feed_subjects().await {
         Ok(subjects) => subjects,
         Err(err) => {
             tracing::warn!(error = %err, "could not list the discover feeds to rank again");
             return 0;
         }
     };
+    let mut subjects = match library.list_discover_fetched_subjects().await {
+        Ok(fetched) => {
+            let ranked: std::collections::HashSet<String> =
+                ranked.iter().map(DiscoverSubject::key).collect();
+            fetched
+                .into_iter()
+                .filter(|subject| !ranked.contains(&subject.key()))
+                .collect()
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "could not list the discover subjects still to be ranked");
+            Vec::new()
+        }
+    };
+    subjects.extend(ranked);
     let mut queued = 0;
-    for subject in subjects {
+    for subject in &subjects {
         match crate::discover_jobs::enqueue_discover_feed(
             state,
-            &subject,
+            subject,
             JobTrigger::Scheduler,
             Duration::ZERO,
         )
         .await
         {
-            Ok(_) => queued += 1,
+            Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => queued += 1,
+            Ok(AdmitJob::QueueFull) => {
+                tracing::warn!(
+                    queued,
+                    subjects = subjects.len(),
+                    "the job queue is full; the remaining discover rankings were not queued"
+                );
+                break;
+            }
             Err(err) => {
                 tracing::warn!(subject = %subject.key(), error = %err, "could not queue the discover ranking");
             }
@@ -1325,9 +1354,23 @@ pub(crate) mod tests {
         assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
         embed_turn_ended(&state, true, Utc::now() - EMBED_FAILURE_HOLD).await;
         assert!(ranking_waits_for_embedding(&state, &library).await.unwrap());
+        // A person whose first ranking is the one that waits has candidates
+        // and no feed: the embedding queues that ranking when it is done.
+        let newcomer = DiscoverSubject::User(7);
+        library
+            .mark_discover_fetch(&newcomer, Utc::now())
+            .await
+            .unwrap();
+        assert!(library
+            .get_discover_feed(&newcomer)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(pending(&library, JobKind::DiscoverFeed).await, 0);
         run_discover_embed(&state, &payload(&state).await, None)
             .await
             .unwrap();
+        assert_eq!(pending(&library, JobKind::DiscoverFeed).await, 1);
         assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
 
         // No model on the node: the stand-in serves, nothing waits.

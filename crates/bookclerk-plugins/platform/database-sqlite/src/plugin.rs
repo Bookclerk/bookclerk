@@ -540,7 +540,9 @@ mod tests {
     /// framed reply of the same batch `execute` would run.
     #[tokio::test]
     async fn dedicated_session_streams_the_reply() {
-        let conn = crate::sqlite::open_memory().await.expect("memory db");
+        let conn = crate::sqlite::open_memory_unchecked()
+            .await
+            .expect("memory db");
         let database = SqliteDatabase {
             dedicated: Some(conn),
             unit_path: None,
@@ -612,7 +614,9 @@ mod tests {
     /// again, so a result of more than half the cap still fits.
     #[tokio::test]
     async fn streamed_rows_count_once_against_the_row_cap() {
-        let conn = crate::sqlite::open_memory().await.expect("memory db");
+        let conn = crate::sqlite::open_memory_unchecked()
+            .await
+            .expect("memory db");
         let database = SqliteDatabase {
             dedicated: Some(conn),
             unit_path: None,
@@ -721,7 +725,11 @@ mod tests {
         );
 
         let memory = SqliteDatabase {
-            dedicated: Some(crate::sqlite::open_memory().await.expect("memory db")),
+            dedicated: Some(
+                crate::sqlite::open_memory_unchecked()
+                    .await
+                    .expect("memory db"),
+            ),
             unit_path: None,
         };
         assert_eq!(
@@ -741,7 +749,9 @@ mod tests {
     /// connection, as the platform guest does for the host library.
     #[tokio::test]
     async fn shared_session_streams_through_the_process_connection() {
-        let conn = crate::sqlite::open_memory().await.expect("memory db");
+        let conn = crate::sqlite::open_memory_unchecked()
+            .await
+            .expect("memory db");
         set_connection(conn).await;
         let database = SqliteDatabase {
             dedicated: None,

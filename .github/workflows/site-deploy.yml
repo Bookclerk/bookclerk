@@ -76,7 +76,10 @@ permissions:
 
 concurrency:
   group: site-deploy
-  cancel-in-progress: false
+  # Every deploy waits its turn. The default keeps only the newest waiting
+  # run and cancels the others, and GitHub marks the commit of a cancelled
+  # run as failed.
+  queue: max
 
 # No job here may restore or save a cache
 # (docs/contributing/ci.md#who-may-write-the-cache).

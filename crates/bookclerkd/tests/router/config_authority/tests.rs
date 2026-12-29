@@ -182,7 +182,7 @@ async fn daemon_state() -> (
     let files = tempfile::tempdir().unwrap();
     let files_path = files.path();
     std::fs::write(files_path.join("config.toml"), "").unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -1768,7 +1768,7 @@ async fn daemon_reconcile_registers_a_job_trigger_storage_plugin_as_a_destinatio
         "deny",
     );
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .expect("sqlite");
     bookclerk_library::apply_host_schema(&db)
@@ -2068,7 +2068,7 @@ async fn daemon_reconcile_installs_and_runs_a_local_archive() {
     let plugin_key = stage_audible_package(files_path, &toml);
     let plugin_key_for_lookup = plugin_key.clone();
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .expect("sqlite");
     bookclerk_library::apply_host_schema(&db)
@@ -2250,7 +2250,7 @@ async fn daemon_job_lookup_reaches_both_instances_of_one_key() {
         .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
     let plugin_key = stage_audible_package(files_path, &toml);
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .expect("sqlite");
     bookclerk_library::apply_host_schema(&db)
@@ -2394,7 +2394,7 @@ async fn daemon_reload_keeps_deployed_sessions() {
         .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
     let plugin_key = stage_audible_package(files_path, &toml);
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .expect("sqlite");
     bookclerk_library::apply_host_schema(&db)

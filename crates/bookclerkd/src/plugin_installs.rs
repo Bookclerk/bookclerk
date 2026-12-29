@@ -795,7 +795,7 @@ mod tests {
         stage_package(files_path, "ga1", "0.1.0");
         stage_package(files_path, "ga2", "0.2.0");
 
-        let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
             .await
             .unwrap();
         bookclerk_library::apply_host_schema(&db).await.unwrap();

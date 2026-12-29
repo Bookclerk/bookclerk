@@ -1087,7 +1087,8 @@ method is an `async fn` returning `Result<…>`.
   connection with the host schema, or
   `bookclerk_db_testkit_store::sqlite::open_store_memory` /
   `open_store` (a dev-dependency on `bookclerk-db-testkit-store`) for a
-  `LibraryStore`.
+  `LibraryStore`. All of them refuse a statement outside the SQL contract
+  (see [Testing against the limits](../plugins/database-limits.md#testing-against-the-limits)).
 
 CRUD runs on typed **SeaORM entities** (see
 [`crate::entities`](../../crates/bookclerk-library-schema/src/entities)): one

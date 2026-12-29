@@ -21,7 +21,7 @@ const PLUGIN: &str = "path:file:///tmp/store#store";
 const BRANCH: &str = "branch-b";
 
 async fn store_in(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
     crate::apply_host_schema(&db).await.expect("schema");

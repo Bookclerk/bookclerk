@@ -297,7 +297,7 @@ mod tests {
     #[tokio::test]
     async fn cache_limits_follow_the_library_document_and_the_node_override() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
             .await
             .expect("open");
         bookclerk_library::apply_host_schema(&db)

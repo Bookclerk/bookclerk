@@ -27,7 +27,7 @@ pub(crate) const PLUGIN: &str = "path:file:///tmp/store#audible";
 pub(crate) const BRANCH: &str = "window-w";
 
 async fn store_in(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
     crate::apply_host_schema(&db).await.expect("schema");
@@ -1075,7 +1075,9 @@ async fn snapshots_keep_published_editions_during_an_interleaved_orphan_sweep() 
     use sea_orm::ConnectionTrait;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
+        .await
+        .unwrap();
     crate::apply_host_schema(&db).await.unwrap();
     let writer = LibraryStore::from_connection(db);
     writer.db().execute_unprepared(

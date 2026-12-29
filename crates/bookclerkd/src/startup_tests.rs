@@ -26,7 +26,7 @@ pub(crate) async fn opened(
     )
     .unwrap();
     config.paths().ensure_dirs().unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();

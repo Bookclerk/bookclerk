@@ -25,7 +25,7 @@ pub(super) async fn memory_store() -> LibraryStore {
 }
 
 pub(super) async fn file_store(path: &Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(path)
+    let db = bookclerk_plugin_database_sqlite::open_migrated(path)
         .await
         .expect("open sqlite file");
     crate::apply_host_schema(&db).await.expect("schema");
@@ -724,8 +724,12 @@ async fn begin_waits_for_a_peer_sqlite_writer() {
     use sea_orm::TransactionTrait;
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");
-    let holder = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
-    let waiter = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let holder = bookclerk_plugin_database_sqlite::open_migrated(&path)
+        .await
+        .unwrap();
+    let waiter = bookclerk_plugin_database_sqlite::open_migrated(&path)
+        .await
+        .unwrap();
     // Native engine connections contend on the file lock the host retries on.
     #[allow(clippy::disallowed_methods)]
     let txn = holder.begin().await.expect("holder begin");
@@ -1982,7 +1986,7 @@ async fn joining_revoking_and_leaving_change_the_libraries_topic() {
     };
     let _lock = crate::master_key::master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     crate::apply_host_schema(&db).await.unwrap();

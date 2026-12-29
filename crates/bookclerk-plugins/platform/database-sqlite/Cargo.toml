@@ -25,9 +25,13 @@ path = "src/main.rs"
 # Production guests ship with no default features so `cargo build -p` /
 # `cargo build-app` does not compile `bookclerk-library-schema` into the sqlite binary.
 default = []
-# Test helper that applies the host schema (`open_memory`). Store openers
-# live in `bookclerk-db-testkit-store`.
-host-helpers = ["dep:bookclerk-library-schema"]
+# Test helper that applies the host schema and checks statements against it
+# (`open_memory`). Store openers live in `bookclerk-db-testkit-store`.
+host-helpers = [
+    "dep:bookclerk-library-schema",
+    "bookclerk-db-exec/test-support",
+    "bookclerk-library-schema/test-support",
+]
 
 [[test]]
 name = "adapter_conformance"

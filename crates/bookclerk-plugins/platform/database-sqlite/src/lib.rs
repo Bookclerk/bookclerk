@@ -20,6 +20,6 @@ pub mod plugin;
 pub mod sqlite;
 mod vfs;
 
-#[cfg(feature = "host-helpers")]
-pub use sqlite::open_memory;
 pub use sqlite::{checkpoint_open_databases, drop_unit_files, open, open_memory_unmigrated};
+#[cfg(feature = "host-helpers")]
+pub use sqlite::{open_memory, open_memory_unchecked, open_migrated};

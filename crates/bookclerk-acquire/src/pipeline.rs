@@ -8324,7 +8324,7 @@ pub(crate) mod tests {
             copies.clone(),
         )
         .await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(result.from_library);
@@ -8371,7 +8371,7 @@ pub(crate) mod tests {
             let before = fetches.load(Ordering::SeqCst);
             let copies = OneCopy::of(copy);
             let req = copy_req(&store, &cache, job.clone(), &product, &uuid, copies.clone()).await;
-            let result = acquire_book(&store, &destinations, req, &source)
+            let result = Box::pin(acquire_book(&store, &destinations, req, &source))
                 .await
                 .unwrap();
             assert!(!result.from_library);
@@ -8430,7 +8430,7 @@ pub(crate) mod tests {
             OneCopy::of(copy),
         )
         .await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(!result.from_library);
@@ -8443,7 +8443,7 @@ pub(crate) mod tests {
         let none = Arc::new(OneCopy::default());
         let before = fetches.load(Ordering::SeqCst);
         let req = copy_req(&store, &cache, job, "B00NONE", &uuid, none.clone()).await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(!result.from_library);

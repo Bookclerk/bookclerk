@@ -140,7 +140,7 @@ fn record(product_id: &str, title: &str, author: &str, author_id: &str) -> Catal
 /// A fresh library in `dir`, schema applied, seeded with Audible alone and
 /// records of three titles.
 async fn seeded(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
     bookclerk_library::apply_host_schema(&db)

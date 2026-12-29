@@ -172,7 +172,7 @@ struct World {
 }
 
 async fn file_store(path: &Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(path)
+    let db = bookclerk_plugin_database_sqlite::open_migrated(path)
         .await
         .expect("open sqlite");
     bookclerk_library::apply_host_schema(&db)

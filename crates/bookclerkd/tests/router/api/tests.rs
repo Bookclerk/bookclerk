@@ -2880,7 +2880,7 @@ async fn mixed_settings_request_does_not_commit_events() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -2969,7 +2969,7 @@ async fn refused_settings_reload_keeps_the_previous_config() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3087,7 +3087,7 @@ async fn events_only_settings_patch_commits() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3163,7 +3163,7 @@ async fn diagnostics_reports_list_newest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     let store = LibraryStore::from_connection(db);
@@ -3225,7 +3225,7 @@ async fn cache_settings_patch_commits_to_the_database_only() {
     )
     .unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3319,7 +3319,7 @@ async fn effective_output_values_are_the_applied_revision() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3393,7 +3393,7 @@ async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3518,7 +3518,7 @@ async fn output_settings_revision_tracks_the_document_not_the_applied_runtime() 
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -3639,7 +3639,7 @@ async fn reload_events_read_failure_keeps_the_previous_runtime() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();

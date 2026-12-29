@@ -5,7 +5,7 @@ use super::*;
 /// An empty library, and the folder it lives in.
 async fn library() -> (tempfile::TempDir, LibraryStore) {
     let files = tempfile::tempdir().unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_migrated(&files.path().join("library.db"))
         .await
         .unwrap();
     bookclerk_library::apply_host_schema(&db).await.unwrap();

@@ -199,7 +199,7 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
             .await
             .unwrap();
         bookclerk_library::apply_host_schema(&db).await.unwrap();
@@ -308,7 +308,7 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_migrated(&files_path.join("library.db"))
             .await
             .unwrap();
         bookclerk_library::apply_host_schema(&db).await.unwrap();

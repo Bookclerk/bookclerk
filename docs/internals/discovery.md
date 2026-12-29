@@ -864,8 +864,9 @@ When the model already holds vectors for part of the library, at most
 (it holds a vector for fewer than 9 in 10 works), the ranking job does
 not rank on the stand-in at all: it queues the `discover_embed` job and
 leaves the stored shelves as they are (a page with none keeps its
-placeholders and asks again on its next read). The embedding job ranks
-every stored feed again when it ends. Ranking on the stand-in there gave
+placeholders). The embedding job ranks every stored feed again when it
+ends, and also every person whose stores were asked but who has no shelves
+yet, since their first ranking is one that waited. Ranking on the stand-in there gave
 poor shelves for a minute that then reshuffled; the hosted demo's first
 shelves did both, since a session's first fetch adds store works the
 baked vectors do not cover.
@@ -874,7 +875,7 @@ The ranking reads the model's space at once, with no wait, when it holds
 a vector for at least 9 in 10 works. It ranks on the stand-in as before
 when the model holds no vector yet, when more than 256 works lack one,
 and for an hour after an embedding turn on the node failed; a failed
-turn also ranks every stored feed again, so no shelves wait on a job
+turn also ranks them all again, so no shelves wait on a job
 that ended.
 
 A candidate fetch itself embeds nothing. It builds the taste's profile
