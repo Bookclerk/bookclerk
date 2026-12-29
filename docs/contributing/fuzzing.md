@@ -3743,6 +3743,13 @@ The tests and corpora live in `tools/catalog/` (see the
     every start of a file gives either nothing or that answer; the file
     before it is always on Podcast Index's own host; an accepted request
     holds one number and nothing else.
+- **Requests for similar podcasts** (`parseSimilarRequest` in
+  `podcast-similar.ts`). It reads the body of
+  `POST /catalog/v1/podcasts/similar`.
+  - Test and corpus: `similar-request.fuzz.test.ts`,
+    `corpus/similar_request/`.
+  - Oracle: a check that takes the body's names and values apart by itself
+    accepts the same requests, with the same show and limit.
 - **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
   `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
   feed's answer, which anyone can write, and the calls to

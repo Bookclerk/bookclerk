@@ -106,6 +106,18 @@ export interface FeedTrailer {
   readonly season?: number;
 }
 
+/** A live broadcast that is announced or under way. */
+export interface FeedLive {
+  /** Its title. */
+  readonly title: string;
+  /** Whether it is on now; otherwise it is still to come. */
+  readonly on: boolean;
+  /** When it starts, seconds since the Unix epoch. */
+  readonly start: number;
+  /** When it is planned to end. */
+  readonly end?: number;
+}
+
 /** A transcript of an episode. */
 export interface FeedTranscript {
   /** Its address. */
@@ -156,6 +168,8 @@ export interface ShowTags extends SharedTags {
   readonly publisher?: FeedLink;
   /** Its trailers. */
   readonly trailers?: readonly FeedTrailer[];
+  /** Its live broadcasts, now and to come. */
+  readonly live?: readonly FeedLive[];
 }
 
 /** What an episode's tags say. */
@@ -348,6 +362,31 @@ function trailerOf({ text, attributes }: FeedTag): FeedTrailer | undefined {
 }
 
 /**
+ * Whether a `podcast:liveItem` is neither to come nor on.
+ *
+ * @param tag - The element.
+ * @returns True when it has ended, or does not say.
+ */
+export function isOver({ attributes }: FeedTag): boolean {
+  return !/^\s*(?:pending|live)\s*$/i.test(attributes.get("status") ?? "");
+}
+
+/**
+ * Reads a `podcast:liveItem`.
+ *
+ * @param tag - The element, with its title as the text.
+ * @returns The broadcast, or undefined without a title and a start.
+ */
+function liveOf(tag: FeedTag): FeedLive | undefined {
+  const title = short(tag.text);
+  const start = dateSeconds(tag.attributes.get("start"));
+  const end = dateSeconds(tag.attributes.get("end"));
+  if (title === undefined || start === undefined || isOver(tag)) return undefined;
+  const on = tag.attributes.get("status")?.trim().toLowerCase() === "live";
+  return { title, on, start, ...(end === undefined || end < start ? {} : { end }) };
+}
+
+/**
  * Reads a `podcast:transcript`.
  *
  * @param tag - The element.
@@ -436,6 +475,7 @@ export function showTags(tags: FeedTags): ShowTags {
   const recommends = all(tags, "podroll", linkOf);
   const publisher = all(tags, "publisher", linkOf)?.[0];
   const trailers = all(tags, "trailer", trailerOf);
+  const live = all(tags, "liveitem", liveOf);
   return {
     ...(guid === undefined ? {} : { guid }),
     ...(medium === undefined || medium === "podcast" ? {} : { medium }),
@@ -444,6 +484,7 @@ export function showTags(tags: FeedTags): ShowTags {
     ...(recommends === undefined ? {} : { recommends }),
     ...(publisher === undefined ? {} : { publisher }),
     ...(trailers === undefined ? {} : { trailers }),
+    ...(live === undefined ? {} : { live }),
   };
 }
 
