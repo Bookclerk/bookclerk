@@ -37,12 +37,15 @@ pub enum AttemptOutcome {
     NotChecked,
 }
 
-/// Why [`SignInGate::begin`] did not let an attempt through.
+/// Why a [`SignInGate`] did not let an attempt through, or did not check a
+/// password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateRefusal {
-    /// There were too many refusals; how long to wait.
+    /// There were too many refusals, or too many passwords to check; how long
+    /// to wait.
     TooMany(Duration),
-    /// The attempt could not be counted.
+    /// The attempt could not be counted, or a fault kept the password from
+    /// being checked.
     Unavailable,
 }
 
@@ -69,6 +72,30 @@ pub trait SignInGate: Send + Sync {
         request: &Parts,
         attempt: PortalAttempt<'_>,
     ) -> Result<Box<dyn CountedAttempt>, GateRefusal>;
+
+    /// Whether a password typed into a store's sign-in form is one of the
+    /// library's own: a browser may have filled in the login it saved for
+    /// the library's address, which no plugin may get.
+    ///
+    /// Every call is counted for the person, so the answer cannot be used to
+    /// guess someone's password.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - The portal identity whose store sign-in it is.
+    /// * `username` - The username sent with it, if any.
+    /// * `password` - The password; never logged or stored.
+    ///
+    /// # Errors
+    ///
+    /// [`GateRefusal`] when it was not checked; the password must not
+    /// be handed on then.
+    async fn is_library_login(
+        &self,
+        identity_id: i64,
+        username: Option<&str>,
+        password: &str,
+    ) -> Result<bool, GateRefusal>;
 }
 
 /// An attempt [`SignInGate::begin`] let through. Dropped unsettled, it stays

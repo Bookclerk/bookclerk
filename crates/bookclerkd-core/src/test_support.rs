@@ -33,6 +33,7 @@ pub fn control_plane_test_state(store: LibraryStore, config: bookclerk_config::C
         work_lock: Mutex::new(()),
         discover_gate: Arc::new(Semaphore::new(1)),
         work_vectors: Arc::default(),
+        taste_jobs: Default::default(),
         integrations: Arc::new(RwLock::new(
             bookclerk_integrations::IntegrationRegistry::new(),
         )),

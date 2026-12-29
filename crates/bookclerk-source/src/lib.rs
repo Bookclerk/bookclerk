@@ -105,7 +105,8 @@ pub struct PersonalWriteReply {
 
 pub use options::DownloadOptions;
 pub use personal_sync::{
-    sync_personal_state, sync_personal_state_before_play, PersonalSyncSummary,
+    sync_first_wanted_titles, sync_personal_state, sync_personal_state_before_play,
+    PersonalSyncSummary,
 };
 pub use registry::SourceRegistry;
 

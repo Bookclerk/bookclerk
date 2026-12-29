@@ -6,7 +6,7 @@
 //! sync job reads through here, asks the store, and writes back through
 //! here. Writes are atomic batches, never interactive transactions.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
@@ -17,11 +17,13 @@ use super::personal_merge::{
 };
 use crate::models::ReadingShelf;
 use bookclerk_node_proto::PersonKind;
+use bookclerk_plugin_abi::TypedDbStatement;
 
 use super::person_records::person_change;
 use super::personal_events::ChangeOrigin;
-use super::playback::{FinishedBy, ProgressWrite, PositionCut, 
-    progress_statements, reaches_end, PlaybackMs, EditionProgressEdit, ProgressStatements, ProgressEvent,
+use super::playback::{
+    progress_statements, reaches_end, EditionProgressEdit, FinishedBy, PlaybackMs, PositionCut,
+    ProgressStatements, ProgressWrite,
 };
 use super::user_title_state::{
     title_state_edit_statements_at, FieldEdit, FieldTimes, UserStateEdit,
@@ -1094,15 +1096,7 @@ impl LibraryStore {
     }
 
     /// Writes the values a sync pulled from a store, or a plugin set, for
-    /// one title.
-    ///
-    /// Each part (position, title state, review) is written only over the
-    /// row `title` was read from: a patron's change that landed while the
-    /// store was being read wins, and that field merges again next run.
-    ///
-    /// A review a store holds keeps the patron's choice about posting. One a
-    /// plugin wrote is never posted: the patron did not write it, so it stays
-    /// in the library until they save it themselves.
+    /// one title ([`Self::apply_personal_pulls`] for one).
     ///
     /// # Arguments
     ///
@@ -1125,263 +1119,99 @@ impl LibraryStore {
         title: &PersonalTitle,
         pull: &PersonalPull,
     ) -> Result<PulledFields> {
-        let mut written = PulledFields::default();
-        let before = self.personal_state(user_id, &title.work_id).await?;
-        if let Some(position) = pull.position.and_then(PlaybackMs::new) {
-            let now = now_str();
-            // Position only: no work is passed, so a pull to the end of the
-            // recording never marks the work finished outside the title
-            // state's own guarded write below (the store's finished flag
-            // syncs as its own field). A position short of the end means
-            // the patron resumed the edition at the store, so it is no
-            // longer complete here either: a play session opens a complete
-            // edition at the start, which would drop the pulled position.
-            let at_end = title
-                .local
-                .runtime_ms
-                .and_then(PlaybackMs::new)
-                .is_some_and(|runtime| reaches_end(position, runtime));
-            let ProgressStatements { statements, .. } = progress_statements(
-                user_id,
-                &title.edition_id,
-                None,
-                &EditionProgressEdit {
-                    position: Some(position),
-                    duration: None,
-                    finished: (!at_end).then_some(false),
-                },
-                ProgressWrite {
-                    now: &now,
-                    position_at: Some(&store_time(pull.changed_at.position, &now)),
-                    cut: PositionCut::Of(title.local.cut),
-                    by: FinishedBy::Edit,
-                },
-            );
-            let mut statements = statements;
-            // The store names it the last place heard, and does not say how
-            // the patron got there, so it counts as heard.
-            let stored = self
-                .edition_progress(user_id, &title.edition_id)
-                .await?;
-            let place = super::playback::HeardPlace {
-                user_id,
-                edition_id: &title.edition_id,
-                language: stored.as_ref().and_then(|row| row.language.as_deref()),
-                position,
-                cut: title.local.cut,
-            };
-            statements.extend(place.raise(&now));
-            statements.extend(person_change(
-                user_id,
-                PersonKind::Progress,
-                &title.edition_id,
-                &now,
-            ));
-            let key = RowKey {
-                table: "edition_progress",
-                column: "edition_id",
-                user_id,
-                id: &title.edition_id,
-            };
-            written.position = self
-                .run_unchanged(&key, title.stamps.progress.as_deref(), &now, statements)
-                .await?
-                .is_some();
-            if written.position {
-                if let Some(progress) = self.edition_progress(user_id, &title.edition_id).await? {
-                    self.publish_progress_event(
-                        ProgressEvent::Updated,
-                        &progress,
-                        Some(&title.work_id),
-                        None,
-                        origin,
-                    )
-                    .await;
-                }
-            }
-        }
-        if pull.finished.is_some()
-            || pull.ratings.is_some()
-            || pull.status.is_some()
-            || pull.dates.is_some()
-        {
-            let rating = |value: Option<u32>| match value {
-                Some(halves) => FieldEdit::Set(Ratings::stars(halves)),
-                None => FieldEdit::Clear,
-            };
-            let text = |value: Option<String>| match value {
-                Some(v) => FieldEdit::Set(v),
-                None => FieldEdit::Clear,
-            };
-            let mut edit = UserStateEdit {
-                is_finished: pull.finished,
-                ..UserStateEdit::default()
-            };
-            if let Some(ratings) = pull.ratings.as_ref() {
-                let ratings = ratings.clone().unwrap_or_default();
-                edit.rating_overall = rating(ratings.overall);
-                edit.rating_performance = rating(ratings.performance);
-                edit.rating_story = rating(ratings.story);
-            }
-            if let Some(status) = pull.status {
-                edit.reading_status = match status {
-                    Some(shelf) => FieldEdit::Set(shelf),
-                    None => FieldEdit::Clear,
-                };
-            }
-            if let Some(dates) = pull.dates.as_ref() {
-                let dates = dates.clone().unwrap_or_default();
-                edit.started_on = text(dates.started_on);
-                edit.finished_on = text(dates.finished_on);
-            }
-            let now = now_str();
-            let finished_at = store_time(pull.changed_at.finished, &now);
-            let ratings_at = store_time(pull.changed_at.ratings, &now);
-            let status_at = store_time(pull.changed_at.status, &now);
-            let dates_at = store_time(pull.changed_at.dates, &now);
-            let (mut statements, bump) = title_state_edit_statements_at(
-                user_id,
-                &title.work_id,
-                &edit,
-                &now,
-                Some(FieldTimes {
-                    finished: &finished_at,
-                    ratings: &ratings_at,
-                    status: &status_at,
-                    dates: &dates_at,
-                }),
-            );
-            statements.extend(person_change(
-                user_id,
-                PersonKind::TitleState,
-                &title.work_id,
-                &now,
-            ));
-            let key = RowKey {
-                table: "user_title_state",
-                column: "work_id",
-                user_id,
-                id: &title.work_id,
-            };
-            if let Some(reply) = self
-                .run_unchanged(&key, title.stamps.state.as_deref(), &now, statements)
-                .await?
-            {
-                written.finished = pull.finished.is_some();
-                written.ratings = pull.ratings.is_some();
-                written.status = pull.status.is_some();
-                written.dates = pull.dates.is_some();
-                if let Some(bump) = bump {
-                    self.record_browse_change(&reply, bump, &title.work_id);
-                }
-            }
-        }
-        if let Some(review) = pull.review.as_ref() {
-            let now = now_str();
-            let changed_at = store_time(pull.changed_at.review, &now);
-            // The marker goes first: once a removal ran, the row the guard
-            // reads is gone.
-            let mut statements: Vec<_> =
-                person_change(user_id, PersonKind::Review, &title.work_id, &now).into();
-            statements.extend(review_statements(
-                user_id,
-                &title.work_id,
-                review.as_ref(),
-                match origin {
-                    ChangeOrigin::Plugin(_) => Some(false),
-                    ChangeOrigin::Patron
-                    | ChangeOrigin::Store(_)
-                    | ChangeOrigin::Library
-                    | ChangeOrigin::Import
-                    | ChangeOrigin::Host => None,
-                },
-                &now,
-                &changed_at,
-            ));
-            let key = RowKey {
-                table: "user_reviews",
-                column: "work_id",
-                user_id,
-                id: &title.work_id,
-            };
-            written.review = self
-                .run_unchanged(&key, title.stamps.review.as_deref(), &now, statements)
-                .await?
-                .is_some();
-        }
-        self.publish_personal_changes(user_id, &title.work_id, &before, origin)
-            .await;
-        Ok(written)
+        let written = self
+            .apply_personal_pulls(user_id, origin, &[(title, pull.clone())])
+            .await?;
+        Ok(written.first().copied().unwrap_or_default())
     }
 
-    /// Runs `statements` as one batch that writes only while `key`'s row
-    /// is as it was read: its `updated_at` is still `stamp` (or, with no
-    /// `stamp`, the row is still missing), or is `now`, which only this
-    /// batch writes.
+    /// Writes the values a sync pulled from a store, or a plugin set, for
+    /// several titles, sharing their reads and their batches.
+    ///
+    /// Each part (position, title state, review) of a title is written only
+    /// over the row `title` was read from: a patron's change that landed
+    /// while the store was being read wins, and that field merges again next
+    /// run.
+    ///
+    /// A review a store holds keeps the patron's choice about posting. One a
+    /// plugin wrote is never posted: the patron did not write it, so it stays
+    /// in the library until they save it themselves.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `origin` - Who changed the values, for the events.
+    /// * `pulls` - Each title as it was read before the sync, with the
+    ///   values the store holds.
     ///
     /// # Returns
     ///
-    /// The batch's reply when it wrote, `None` when the row had changed.
+    /// The fields that were written, for each of `pulls` in order.
     ///
     /// # Errors
     ///
-    /// Returns the database error.
-    async fn run_unchanged(
+    /// Returns the database error. The batches before it stay written.
+    pub async fn apply_personal_pulls(
         &self,
-        key: &RowKey<'_>,
-        stamp: Option<&str>,
-        now: &str,
-        statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
-    ) -> Result<Option<bookclerk_plugin_abi::ExecuteReply>> {
-        let RowKey {
-            table,
-            column,
-            user_id,
-            id,
-        } = *key;
-        let (condition, params) = match stamp {
-            Some(stamp) => (
-                format!(
-                    "EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
-                     AND (updated_at = ? OR updated_at = ?))"
-                ),
-                vec![
-                    batch::int(user_id),
-                    batch::text(id),
-                    batch::text(stamp),
-                    batch::text(now),
-                ],
-            ),
-            None => (
-                format!(
-                    "NOT EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
-                     AND updated_at <> ?)"
-                ),
-                vec![batch::int(user_id), batch::text(id), batch::text(now)],
-            ),
-        };
-        let mut guarded = statements
+        user_id: i64,
+        origin: ChangeOrigin<'_>,
+        pulls: &[(&PersonalTitle, PersonalPull)],
+    ) -> Result<Vec<PulledFields>> {
+        let mut written = vec![PulledFields::default(); pulls.len()];
+        let works: Vec<String> = pulls
+            .iter()
+            .filter(|(_, pull)| !pull.is_empty())
+            .map(|(title, _)| title.work_id.clone())
+            .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|statement| batch::guarded(statement, &condition, &params))
-            .collect::<Result<Vec<_>>>()?;
-        let probe = guarded.len();
-        guarded.push(batch::query(
-            &format!("SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? AND updated_at = ?"),
-            vec![batch::int(user_id), batch::text(id), batch::text(now)],
-            1,
-        ));
-        let operation_id = format!("store-personal-pull-{}", uuid::Uuid::new_v4());
-        let reply = self
-            .execute_host_batch(batch::request(&operation_id, guarded))
-            .await?;
-        // A pulled review removal leaves no row: it wrote when its delete,
-        // the statement before the probe, took the row that was read.
-        let removed = probe
-            .checked_sub(1)
-            .is_some_and(|last| batch::rows_affected(&reply, last) > 0);
-        let wrote = !batch::rows(&reply, probe).is_empty()
-            || (table == "user_reviews" && stamp.is_some() && removed);
-        Ok(wrote.then_some(reply))
+            .collect();
+        if works.is_empty() {
+            return Ok(written);
+        }
+        let before = self.personal_states(user_id, &works).await?;
+        let played: Vec<String> = pulls
+            .iter()
+            .filter(|(_, pull)| pull.position.is_some())
+            .map(|(title, _)| title.edition_id.clone())
+            .collect();
+        let progress = self.editions_progress(user_id, &played).await?;
+        let mut shared = GuardedWrites::new(self);
+        for (index, (title, pull)) in pulls.iter().enumerate() {
+            let language = progress
+                .get(&title.edition_id)
+                .and_then(|row| row.language.as_deref());
+            shared.add(index, position_write(user_id, title, pull, language))?;
+            shared.add(index, state_write(user_id, title, pull))?;
+            shared.add(index, review_write(user_id, title, pull, origin))?;
+        }
+        // What went in before an error is still told.
+        let (parts, failed) = shared.run().await;
+        let mut moved = Vec::new();
+        for (index, part) in parts {
+            let (Some(fields), Some((title, pull))) = (written.get_mut(index), pulls.get(index))
+            else {
+                continue;
+            };
+            match part {
+                PulledPart::Position => {
+                    fields.position = true;
+                    moved.push((title.edition_id.clone(), title.work_id.clone()));
+                }
+                PulledPart::State => {
+                    fields.finished = pull.finished.is_some();
+                    fields.ratings = pull.ratings.is_some();
+                    fields.status = pull.status.is_some();
+                    fields.dates = pull.dates.is_some();
+                }
+                PulledPart::Review => fields.review = true,
+            }
+        }
+        self.publish_pulled(user_id, &moved, &works, &before, origin)
+            .await;
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(written),
+        }
     }
 
     /// Records the baselines of several titles of one account.
@@ -1720,17 +1550,407 @@ pub(crate) fn review_statements(
     }
 }
 
-/// The row a guarded pull writes over.
-#[derive(Debug, Clone, Copy)]
-struct RowKey<'a> {
-    /// The table.
+/// The part of a title's pulled state one guarded group writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PulledPart {
+    /// The listening position (`edition_progress`).
+    Position,
+    /// The finished flag, ratings, shelf and dates (`user_title_state`).
+    State,
+    /// The review (`user_reviews`).
+    Review,
+}
+
+/// One part of a title's pulled state, to be written only over the row it
+/// was merged from.
+struct GuardedWrite {
+    /// The part.
+    part: PulledPart,
+    /// The row it writes.
     table: &'static str,
-    /// The key column next to `user_id`.
+    /// The table's key column next to `user_id`.
     column: &'static str,
     /// The patron.
     user_id: i64,
     /// The value of `column`.
-    id: &'a str,
+    id: String,
+    /// The row's `updated_at` when it was read; `None` when there was none.
+    stamp: Option<String>,
+    /// The `updated_at` this write gives the row, which no other write has.
+    now: String,
+    /// The statements.
+    statements: Vec<TypedDbStatement>,
+    /// Where the browse-revision bump sits in `statements`, when one does.
+    bump: Option<usize>,
+}
+
+/// How to read one group's outcome from its batch's reply.
+struct GuardedGroup {
+    /// The caller's index of the title.
+    index: usize,
+    /// The part it writes.
+    part: PulledPart,
+    /// The position of the statement that asks whether it wrote.
+    probe: usize,
+    /// The statement before the probe removes the row when the pull does,
+    /// so its count tells as well.
+    removes: bool,
+    /// The position of the browse-revision bump, when the group has one.
+    bump: Option<usize>,
+    /// The value of the row's key column.
+    id: String,
+}
+
+/// Guarded writes of several titles, cut into batches the database takes.
+struct GuardedWrites<'a> {
+    /// The library.
+    library: &'a LibraryStore,
+    /// The open batch.
+    open: WriteBatches,
+    /// How many statements it holds.
+    open_len: usize,
+    /// Its groups.
+    open_groups: Vec<GuardedGroup>,
+    /// The closed batches with their groups, in order.
+    closed: Vec<(Vec<TypedDbStatement>, Vec<GuardedGroup>)>,
+}
+
+/// What [`GuardedWrites::run`] wrote: the caller's index and the part.
+type WrittenParts = Vec<(usize, PulledPart)>;
+
+impl<'a> GuardedWrites<'a> {
+    /// No writes yet.
+    fn new(library: &'a LibraryStore) -> Self {
+        Self {
+            library,
+            open: WriteBatches::new(library.db_capabilities(), "store personal state"),
+            open_len: 0,
+            open_groups: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+
+    /// Adds `write` for the title at `index`, when there is one. Its
+    /// statements run only while the row is as it was read: its `updated_at`
+    /// is still the stamp (or, with no stamp, the row is still missing), or
+    /// is the write's own time, which only this group writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a statement cannot be guarded or encoded.
+    fn add(&mut self, index: usize, write: Option<GuardedWrite>) -> Result<()> {
+        let Some(write) = write else {
+            return Ok(());
+        };
+        let GuardedWrite {
+            part,
+            table,
+            column,
+            user_id,
+            id,
+            stamp,
+            now,
+            statements,
+            bump,
+        } = write;
+        let (condition, params) = match &stamp {
+            Some(stamp) => (
+                format!(
+                    "EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
+                     AND (updated_at = ? OR updated_at = ?))"
+                ),
+                vec![
+                    batch::int(user_id),
+                    batch::text(&id),
+                    batch::text(stamp),
+                    batch::text(&now),
+                ],
+            ),
+            None => (
+                format!(
+                    "NOT EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
+                     AND updated_at <> ?)"
+                ),
+                vec![batch::int(user_id), batch::text(&id), batch::text(&now)],
+            ),
+        };
+        let mut guarded = statements
+            .into_iter()
+            .map(|statement| batch::guarded(statement, &condition, &params))
+            .collect::<Result<Vec<_>>>()?;
+        let probe = guarded.len();
+        guarded.push(batch::query(
+            &format!("SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? AND updated_at = ?"),
+            vec![batch::int(user_id), batch::text(&id), batch::text(&now)],
+            1,
+        ));
+        let len = guarded.len();
+        let group = |at: usize| GuardedGroup {
+            index,
+            part,
+            probe: at + probe,
+            removes: part == PulledPart::Review && stamp.is_some(),
+            bump: bump.map(|bump| at + bump),
+            id: id.clone(),
+        };
+        // A group too large to share a batch (a long review) goes alone,
+        // after everything before it.
+        match self.open.push_group(guarded.clone()) {
+            Ok(None) => {}
+            Ok(Some(batch)) => {
+                self.closed
+                    .push((batch, std::mem::take(&mut self.open_groups)));
+                self.open_len = 0;
+            }
+            Err(_) => {
+                self.close();
+                self.closed.push((guarded, vec![group(0)]));
+                return Ok(());
+            }
+        }
+        self.open_groups.push(group(self.open_len));
+        self.open_len += len;
+        Ok(())
+    }
+
+    /// Closes the open batch, when it holds anything.
+    fn close(&mut self) {
+        let open = std::mem::replace(
+            &mut self.open,
+            WriteBatches::new(self.library.db_capabilities(), "store personal state"),
+        );
+        if let Some(batch) = open.finish() {
+            self.closed
+                .push((batch, std::mem::take(&mut self.open_groups)));
+        }
+        self.open_len = 0;
+    }
+
+    /// Runs the batches in order, up to the first that fails.
+    ///
+    /// # Returns
+    ///
+    /// The parts that were written, leaving out one whose row had changed,
+    /// and the error that ended the run early.
+    async fn run(mut self) -> (WrittenParts, Option<LibraryError>) {
+        self.close();
+        let mut wrote = Vec::new();
+        for (statements, groups) in self.closed {
+            let operation_id = format!("store-personal-pull-{}", uuid::Uuid::new_v4());
+            let reply = match self
+                .library
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await
+            {
+                Ok(reply) => reply,
+                Err(err) => return (wrote, Some(err)),
+            };
+            for group in groups {
+                // A pulled review removal leaves no row: it wrote when its
+                // delete, the statement before the probe, took the row that
+                // was read.
+                let removed = group.removes
+                    && group
+                        .probe
+                        .checked_sub(1)
+                        .is_some_and(|last| batch::rows_affected(&reply, last) > 0);
+                if batch::rows(&reply, group.probe).is_empty() && !removed {
+                    continue;
+                }
+                if let Some(bump) = group.bump {
+                    self.library.record_browse_change(&reply, bump, &group.id);
+                }
+                wrote.push((group.index, group.part));
+            }
+        }
+        (wrote, None)
+    }
+}
+
+/// The write of the position `pull` holds for `title`, when it holds one.
+///
+/// # Arguments
+///
+/// * `user_id` - The patron.
+/// * `title` - The title as it was read.
+/// * `pull` - The store's values.
+/// * `language` - The language of the patron's stored progress.
+fn position_write(
+    user_id: i64,
+    title: &PersonalTitle,
+    pull: &PersonalPull,
+    language: Option<&str>,
+) -> Option<GuardedWrite> {
+    let position = pull.position.and_then(PlaybackMs::new)?;
+    let now = now_str();
+    // Position only: no work is passed, so a pull to the end of the
+    // recording never marks the work finished outside the title state's own
+    // guarded write (the store's finished flag syncs as its own field). A
+    // position short of the end means the patron resumed the edition at the
+    // store, so it is no longer complete here either: a play session opens a
+    // complete edition at the start, which would drop the pulled position.
+    let at_end = title
+        .local
+        .runtime_ms
+        .and_then(PlaybackMs::new)
+        .is_some_and(|runtime| reaches_end(position, runtime));
+    let ProgressStatements { mut statements, .. } = progress_statements(
+        user_id,
+        &title.edition_id,
+        None,
+        &EditionProgressEdit {
+            position: Some(position),
+            duration: None,
+            finished: (!at_end).then_some(false),
+        },
+        ProgressWrite {
+            now: &now,
+            position_at: Some(&store_time(pull.changed_at.position, &now)),
+            cut: PositionCut::Of(title.local.cut),
+            by: FinishedBy::Edit,
+        },
+    );
+    // The store names it the last place heard, and does not say how the
+    // patron got there, so it counts as heard.
+    let place = super::playback::HeardPlace {
+        user_id,
+        edition_id: &title.edition_id,
+        language,
+        position,
+        cut: title.local.cut,
+    };
+    statements.extend(place.raise(&now));
+    statements.extend(person_change(
+        user_id,
+        PersonKind::Progress,
+        &title.edition_id,
+        &now,
+    ));
+    Some(GuardedWrite {
+        part: PulledPart::Position,
+        table: "edition_progress",
+        column: "edition_id",
+        user_id,
+        id: title.edition_id.clone(),
+        stamp: title.stamps.progress.clone(),
+        now,
+        statements,
+        bump: None,
+    })
+}
+
+/// The write of the finished flag, ratings, shelf and dates `pull` holds for
+/// `title`, when it holds any.
+fn state_write(user_id: i64, title: &PersonalTitle, pull: &PersonalPull) -> Option<GuardedWrite> {
+    if pull.finished.is_none()
+        && pull.ratings.is_none()
+        && pull.status.is_none()
+        && pull.dates.is_none()
+    {
+        return None;
+    }
+    let rating = |value: Option<u32>| match value {
+        Some(halves) => FieldEdit::Set(Ratings::stars(halves)),
+        None => FieldEdit::Clear,
+    };
+    let text = |value: Option<String>| match value {
+        Some(v) => FieldEdit::Set(v),
+        None => FieldEdit::Clear,
+    };
+    let mut edit = UserStateEdit {
+        is_finished: pull.finished,
+        ..UserStateEdit::default()
+    };
+    if let Some(ratings) = pull.ratings.as_ref() {
+        let ratings = ratings.clone().unwrap_or_default();
+        edit.rating_overall = rating(ratings.overall);
+        edit.rating_performance = rating(ratings.performance);
+        edit.rating_story = rating(ratings.story);
+    }
+    if let Some(status) = pull.status {
+        edit.reading_status = match status {
+            Some(shelf) => FieldEdit::Set(shelf),
+            None => FieldEdit::Clear,
+        };
+    }
+    if let Some(dates) = pull.dates.as_ref() {
+        let dates = dates.clone().unwrap_or_default();
+        edit.started_on = text(dates.started_on);
+        edit.finished_on = text(dates.finished_on);
+    }
+    let now = now_str();
+    let (mut statements, bump) = title_state_edit_statements_at(
+        user_id,
+        &title.work_id,
+        &edit,
+        &now,
+        Some(FieldTimes {
+            finished: &store_time(pull.changed_at.finished, &now),
+            ratings: &store_time(pull.changed_at.ratings, &now),
+            status: &store_time(pull.changed_at.status, &now),
+            dates: &store_time(pull.changed_at.dates, &now),
+        }),
+    );
+    statements.extend(person_change(
+        user_id,
+        PersonKind::TitleState,
+        &title.work_id,
+        &now,
+    ));
+    Some(GuardedWrite {
+        part: PulledPart::State,
+        table: "user_title_state",
+        column: "work_id",
+        user_id,
+        id: title.work_id.clone(),
+        stamp: title.stamps.state.clone(),
+        now,
+        statements,
+        bump,
+    })
+}
+
+/// The write of the review `pull` holds for `title` (or of its removal),
+/// when it holds one.
+fn review_write(
+    user_id: i64,
+    title: &PersonalTitle,
+    pull: &PersonalPull,
+    origin: ChangeOrigin<'_>,
+) -> Option<GuardedWrite> {
+    let review = pull.review.as_ref()?;
+    let now = now_str();
+    let changed_at = store_time(pull.changed_at.review, &now);
+    // The marker goes first: once a removal ran, the row the guard reads is
+    // gone.
+    let mut statements: Vec<TypedDbStatement> =
+        person_change(user_id, PersonKind::Review, &title.work_id, &now).into();
+    statements.extend(review_statements(
+        user_id,
+        &title.work_id,
+        review.as_ref(),
+        match origin {
+            ChangeOrigin::Plugin(_) => Some(false),
+            ChangeOrigin::Patron
+            | ChangeOrigin::Store(_)
+            | ChangeOrigin::Library
+            | ChangeOrigin::Import
+            | ChangeOrigin::Host => None,
+        },
+        &now,
+        &changed_at,
+    ));
+    Some(GuardedWrite {
+        part: PulledPart::Review,
+        table: "user_reviews",
+        column: "work_id",
+        user_id,
+        id: title.work_id.clone(),
+        stamp: title.stamps.review.clone(),
+        now,
+        statements,
+        bump: None,
+    })
 }
 
 /// One title a store account holds.

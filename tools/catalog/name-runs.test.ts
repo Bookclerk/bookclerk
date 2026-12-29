@@ -131,6 +131,7 @@ function memoryStore(): {
       },
       put: async (key: string, bytes: Uint8Array) => void objects.set(key, bytes),
       putIfAbsent: async () => true,
+      lease: async () => true,
       list: async () => ({ keys: [] }),
       delete: async () => undefined,
     },
@@ -301,6 +302,7 @@ describe("name import plan", () => {
       get: async (key: string) => objects.get(key),
       put: async (key: string, bytes: Uint8Array) => void objects.set(key, bytes),
       putIfAbsent: async () => true,
+      lease: async () => true,
       list: async () => ({ keys: [] }),
       delete: async () => undefined,
     };
@@ -400,10 +402,10 @@ describe("import step budget", () => {
     // + sounds (3 + 1 + 128) + works (1 + 1 + 16 look-alike parts) +
     // records (2 + 64 groups for look-alike runs + 1 + 128) + 1 publish +
     // cleanup of 600 + 7 + 15 + 7 + 3 + 5 + 1,024 look-alike runs + 128
-    // objects.
+    // objects + 64 for deleting replaced generations.
     assert.equal(
       stepsNeeded({ decode: 100, indexGroups: 7, nameGroups: [7, 3, 1, 2] }),
-      1 + 100 + 7 + 256 + 136 + 132 + 18 + 195 + 1 + 3,
+      1 + 100 + 7 + 256 + 136 + 132 + 18 + 195 + 1 + 3 + 64,
     );
     // An import whose decoding alone fits can still need too many steps.
     assert.ok(

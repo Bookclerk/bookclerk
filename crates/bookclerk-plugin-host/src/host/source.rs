@@ -2634,6 +2634,7 @@ impl ContentSource for ExternalSource {
                 .collect(),
             body: answer.body,
             finished: answer.finished,
+            form: answer.form,
         })
     }
 

@@ -8,7 +8,7 @@ use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// A client whose API calls go to `server`.
-fn client_for_server(server: &MockServer) -> Client {
+pub(crate) fn client_for_server(server: &MockServer) -> Client {
     let auth = Authenticator::from_value(json!({
         "country_code": "us",
         "identity": {"customer_id": "amzn1.account.TEST"},
