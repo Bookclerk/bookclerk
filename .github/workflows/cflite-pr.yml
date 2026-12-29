@@ -26,6 +26,8 @@ on:
       - "crates/bookclerk-plugin-sdk/**"
       - "crates/bookclerk-resolve/**"
       - "crates/bookclerk-node-proto/**"
+      - "crates/bookclerk-oidc/**"
+      - "crates/bookclerk-acquire/**"
       - "crates/bookclerk-cover/**"
       - "crates/bookclerk-fingerprint/**"
       - "crates/bookclerk-transcript/**"

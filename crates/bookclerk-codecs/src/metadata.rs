@@ -23,8 +23,19 @@ const BOOKCLERK_MEAN: &str = "app.bookclerk";
 /// Common iTunes freeform mean (ffprobe often surfaces these without the mean).
 const ITUNES_MEAN: &str = "com.apple.iTunes";
 
-/// Copies input to output when needed, then writes MP3 or M4B tags from the fixup request.
-pub(crate) fn fixup_audiobook_sync(req: &FixupRequest) -> Result<()> {
+/// Copies input to output when needed, then writes the request's tags, cover
+/// and chapters into it with the writer its container calls for.
+///
+/// # Arguments
+///
+/// * `req` - The files, the tags to write, and how to treat chapters the
+///   file already has.
+///
+/// # Errors
+///
+/// Returns an error when the file is of no container this build writes tags
+/// into, is too damaged to edit, or cannot be read or written.
+pub fn fixup_audiobook_sync(req: &FixupRequest) -> Result<()> {
     tracing::info!(
         input = %req.input.display(),
         output = %req.output.display(),
@@ -119,11 +130,14 @@ fn set_freeform(tag: &mut Mp4Tag, mean: &'static str, name: &'static str, value:
 
 /// Writes audiobook MP4 tags and optional QuickTime chapters onto an existing M4B.
 fn fixup_m4b(req: &FixupRequest) -> Result<()> {
+    crate::chapters_mp4::check_movie_timescale(&req.output)?;
     // mp4ameta decodes the first chapter track it finds and fails on a title
     // it cannot read, so another stream's list could stop the tagging. Whose
-    // chapters the file has is asked below instead.
+    // chapters the file has is asked below instead. Nothing here needs the
+    // codec's details either.
     let read_cfg = ReadConfig {
         read_chapter_track: false,
+        read_audio_info: false,
         ..ReadConfig::DEFAULT
     };
     let mut tag = Mp4Tag::read_with_path(&req.output, &read_cfg)
@@ -827,6 +841,21 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn a_book_with_no_timescale_is_refused_not_a_crash() {
+        let file = tempfile::NamedTempFile::new().expect("file");
+        crate::package_m4b::package_m4b_from_pcm(&[0i16; 44_100], 44_100, 1, file.path(), &[])
+            .expect("package");
+        let mut book = std::fs::read(file.path()).expect("read");
+        let mvhd = book.windows(4).position(|at| at == b"mvhd").expect("mvhd");
+        // Version and flags, then two times, then the timescale.
+        book[mvhd + 16..mvhd + 20].fill(0);
+        std::fs::write(file.path(), &book).expect("write");
+        let err = fixup_audiobook_sync(&mp3_request(file.path(), &[], false)).expect_err("refused");
+        assert!(err.to_string().contains("timescale"), "{err}");
+        assert_eq!(std::fs::read(file.path()).expect("read"), book, "unchanged");
     }
 
     #[test]
