@@ -7,6 +7,7 @@ saved vectors, as often as it likes.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -75,7 +76,7 @@ def check_marks(vectors: Path, wanted: np.ndarray) -> None:
     if not np.array_equal(saved[: len(wanted)], wanted):
         raise SettingsError(
             f"{vectors} was made from other books, another model or another instruction;"
-            " move it away and run teach"
+            " move it away and run teach, or see trust-vectors if it has no marks"
         )
 
 
@@ -101,6 +102,51 @@ def rows_done(note: Path) -> int:
         Rows that are complete.
     """
     return int(note.read_text(encoding="utf-8")) if note.exists() else 0
+
+
+def trust_vectors(environment: Environment, recipe: Recipe, teacher: str) -> str:
+    """Writes the marks of vectors that were saved without them.
+
+    Nothing shows what such vectors were made from. This takes them to be of
+    the books in the work folder, by the recipe's teacher and instruction.
+    Vectors that have marks are checked as ever, and their marks stay.
+
+    Args:
+        environment: Where the work folder is.
+        recipe: The teachers and how many books are trained on.
+        teacher: The teacher's name in the recipe.
+
+    Returns:
+        A summary with the counts.
+
+    Raises:
+        SettingsError: There are no vectors, their number does not fit the
+            books, some were never filled in, or their marks differ.
+    """
+    summary = []
+    for split in ("val", "train"):
+        path = vectors_path(environment, teacher, split)
+        if not path.exists():
+            raise SettingsError(f"there is no {path}")
+        vectors = np.load(path, mmap_mode="r")
+        books = read_lines(environment.file("data", f"{split}.jsonl"))
+        texts = [book["text"] for book in itertools.islice(books, len(vectors))]
+        more = next(books, None) is not None
+        most = recipe.train.books if split == "train" else WATCHED
+        if len(texts) < len(vectors) or (more and len(vectors) < most):
+            raise SettingsError(f"{path} has {len(vectors)} rows, which does not fit the books")
+        made_from = marks(texts, recipe.teachers.models[teacher], recipe.teachers.instruction)
+        if marks_path(path).exists():
+            check_marks(path, made_from)
+            summary.append(f"{split}: {len(texts)} rows had marks")
+            continue
+        for start in range(0, len(vectors), BLOCK):
+            block = vectors[start : start + BLOCK]
+            if not (np.isfinite(block).all() and block.any(axis=1).all()):
+                raise SettingsError(f"{path} has rows that were never filled in")
+        np.save(marks_path(path), made_from)
+        summary.append(f"{split}: {len(texts)} rows trusted")
+    return f"{teacher}: " + ", ".join(summary)
 
 
 def teach(environment: Environment, recipe: Recipe, teacher: str) -> str:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,28 @@ RECIPE = Path(__file__).resolve().parents[1] / "recipe.toml"
 
 #: Exit status when the graphics card is taken, as in sysexits.h: try later.
 TRY_LATER = 75
+
+
+def model_name(text: str) -> str:
+    """Checks what a model is called on the command line.
+
+    Every step puts the name into file names, so it must not lead to another
+    folder.
+
+    Args:
+        text: The name.
+
+    Returns:
+        The same name.
+
+    Raises:
+        argparse.ArgumentTypeError: It is not a plain name.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", text):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a plain name of letters, digits, '.', '_' and '-'"
+        )
+    return text
 
 
 def arguments() -> argparse.ArgumentParser:
@@ -55,25 +78,27 @@ def arguments() -> argparse.ArgumentParser:
     step("phrases", "have a chat model write search phrases")
     teach = step("teach", "save a teacher's vectors")
     teach.add_argument("teacher", nargs="*", help="names in the recipe; all when left out")
+    trust = step("trust-vectors", "accept saved vectors that have no marks, unverified")
+    trust.add_argument("teacher", nargs="*", help="names in the recipe; all when left out")
     train = step("train", "run the first stage")
-    train.add_argument("name", help="what to call the weights")
+    train.add_argument("name", type=model_name, help="what to call the weights")
     step("transcribe", "hear windows of the owned audiobooks")
     step("split", "hold out a fifth of the owned audiobooks for good")
     tune = step("tune", "run the last step")
-    tune.add_argument("start", help="the first stage's weights")
-    tune.add_argument("name", help="what to call the new ones")
+    tune.add_argument("start", type=model_name, help="the first stage's weights")
+    tune.add_argument("name", type=model_name, help="what to call the new ones")
     graph = step("graph", "write a model's ONNX graphs")
-    graph.add_argument("name", help="the weights, or base")
+    graph.add_argument("name", type=model_name, help="the weights, or base")
     precision = step("precision", "try leaving more of the graph in 32 bits")
-    precision.add_argument("name")
+    precision.add_argument("name", type=model_name)
     score = step("score", "run every test on a model")
-    score.add_argument("name", help="the graphs, or base")
+    score.add_argument("name", type=model_name, help="the graphs, or base")
     score.add_argument("--full-precision", action="store_true", help="score the 32-bit graph")
     score.add_argument("--phrases", action="store_true", help="run the phrase test too")
     bar = step("bar", "compare a model's scores with the base model's")
-    bar.add_argument("name")
+    bar.add_argument("name", type=model_name)
     weights = step("search-weights", "try what a spoken word counts in the library's search")
-    weights.add_argument("name", help="the graphs, or base")
+    weights.add_argument("name", type=model_name, help="the graphs, or base")
     weights.add_argument("--worth", type=float, nargs="+", default=[0, 0.25, 0.5, 0.75, 1])
     weights.add_argument("--share", type=float, default=0.5, help="books with a transcript, 0 to 1")
     listing = step("manifest", "write the checksums of the work folder")
@@ -174,6 +199,11 @@ def run(environment: settings.Environment, recipe: settings.Recipe, given: Any) 
 
             names = given.teacher or list(recipe.teachers.models)
             return "\n".join(teach(environment, recipe, name) for name in names), True
+        case "trust-vectors":
+            from .teachers import trust_vectors
+
+            names = given.teacher or list(recipe.teachers.models)
+            return "\n".join(trust_vectors(environment, recipe, name) for name in names), True
         case "train":
             from .train import train
 

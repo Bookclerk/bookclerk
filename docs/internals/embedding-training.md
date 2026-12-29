@@ -281,6 +281,21 @@ venv/bin/python -m embedding_training train first
 `teach` saves the teachers' vectors and is by far the longest step. It can
 be stopped and goes on where it was. Beside the vectors it keeps what they
 were made from, so vectors of other books or another teacher are refused.
+
+Vectors saved before the scripts did that, such as those of
+`bookclerk-a8m-1`, have no such marks. To use them again, put them and the
+`data` files they were made from in the work folder and run:
+
+```bash
+venv/bin/python -m embedding_training trust-vectors
+```
+
+> [!WARNING]
+> This takes your word for it. It checks the number of rows and that none is
+> empty, but not that the vectors belong to these books, this teacher and
+> this instruction. Check the files with `manifest --check` first, and do not
+> run `export` again in between.
+
 `train` took about four and a half
 hours on a 12 GB card, and saves only at the end.
 

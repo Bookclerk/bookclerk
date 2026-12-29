@@ -10,7 +10,10 @@ answer is held against an oracle that reads the reply on its own.
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -563,6 +566,23 @@ class BarTests(unittest.TestCase):
             }
         self.assertEqual(len(found), 6)
 
+    def test_a_model_name_leads_to_no_other_folder(self) -> None:
+        command_line = importlib.import_module("embedding_training.__main__")
+        for name in ("base", "final", "a-32", "32-bit", "bookclerk-a8m-1", "v1.2_b"):
+            self.assertEqual(command_line.arguments().parse_args(["score", name]).name, name)
+        wrong = ("32-bit/a", "a/b", "a\\b", "/a", "../a", "a/", ".", "..", ".a", "", " ", "a\n")
+        steps = (["score"], ["bar"], ["graph"], ["precision"], ["train"], ["tune", "first"])
+        for name in wrong:
+            for step in (*steps, ["search-weights"]):
+                with (
+                    self.subTest(step=step, name=name),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    command_line.arguments().parse_args([*step, name])
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                command_line.arguments().parse_args(["tune", name, "final"])
+
     def test_an_agreement_just_under_the_bar_misses(self) -> None:
         self.assertFalse(bar.Verdict(bar.AGREEMENT, 0.992, 0.99, 0.98996).passes)
 
@@ -692,6 +712,37 @@ class NumberTests(unittest.TestCase):
             ):
                 with self.assertRaises(settings.SettingsError):
                     teachers.check_marks(path, other)
+
+    def test_vectors_without_marks_can_be_trusted(self) -> None:
+        import numpy as np
+        from embedding_training import teachers
+
+        recipe = settings.read(settings.Recipe, TOOL / "recipe.toml")
+        teacher, hub = next(iter(recipe.teachers.models.items()))
+        example = TOOL / "environment.example.toml"
+        with tempfile.TemporaryDirectory() as folder:
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            texts = [f"book {i}" for i in range(5)]
+            paths = {s: teachers.vectors_path(environment, teacher, s) for s in ("val", "train")}
+            for split, path in paths.items():
+                data = environment.file("data", f"{split}.jsonl")
+                files.write_lines(data, [{"text": text} for text in texts])
+                np.save(path, np.ones((5, 3), np.float16))
+            wanted = teachers.marks(texts, hub, recipe.teachers.instruction)
+            empty = np.ones((5, 3), np.float16)
+            empty[4] = 0
+            for wrong in (np.ones((4, 3)), np.ones((6, 3)), empty):
+                np.save(paths["train"], wrong)
+                with self.assertRaises(settings.SettingsError):
+                    teachers.trust_vectors(environment, recipe, teacher)
+                self.assertFalse(teachers.marks_path(paths["train"]).exists())
+            np.save(paths["train"], np.ones((5, 3), np.float16))
+            teachers.trust_vectors(environment, recipe, teacher)
+            for path in paths.values():
+                teachers.check_marks(path, wanted)
+            np.save(teachers.marks_path(paths["val"]), wanted[::-1])
+            with self.assertRaises(settings.SettingsError):
+                teachers.trust_vectors(environment, recipe, teacher)
 
     def test_a_split_that_holds_nothing_out_is_not_kept(self) -> None:
         from embedding_training import own
