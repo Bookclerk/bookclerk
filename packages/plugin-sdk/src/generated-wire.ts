@@ -2345,6 +2345,24 @@ export interface PatronsUnlinkResults {
 }
 
 /**
+ * Params envelope of `Patrons.redeemCode`.
+ *
+ * @internal
+ */
+export interface PatronsRedeemCodeParams {
+  params: T.RedeemCodeParams;
+}
+
+/**
+ * Results envelope of `Patrons.redeemCode`.
+ *
+ * @internal
+ */
+export interface PatronsRedeemCodeResults {
+  result: T.RedeemCodeReply;
+}
+
+/**
  * Params envelope of `Library.search`.
  *
  * @internal
@@ -14296,6 +14314,144 @@ export const PatronLinkedReplyCodec: StructCodec<T.PatronLinkedReply> = {
 };
 
 /**
+ * Wire codec for `LinkCodeMade` (2 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LinkCodeMadeCodec: StructCodec<T.LinkCodeMade> = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.LINK_CODE_KINDS, v.kind ?? A.LINK_CODE_KINDS[0]!, "LinkCodeKind"));
+    s.setText(0, v.codeHash ?? "");
+    s.setUint64(1, BigInt(v.expiresAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(A.LINK_CODE_KINDS, s.getUint16(0), "LinkCodeKind"),
+      codeHash: s.getText(0),
+      expiresAtUnixMs: Number(s.getUint64(1)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `RedeemCodeParams` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const RedeemCodeParamsCodec: StructCodec<T.RedeemCodeParams> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.LINK_CODE_KINDS, v.kind ?? A.LINK_CODE_KINDS[0]!, "LinkCodeKind"));
+    if (v.code !== undefined) {
+      s.setText(0, v.code ?? "");
+    }
+    if (v.codeHash !== undefined) {
+      s.setText(1, v.codeHash ?? "");
+    }
+    if (v.externalId !== undefined) {
+      s.setText(2, v.externalId ?? "");
+    }
+    if (v.label !== undefined) {
+      s.setText(3, v.label ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.RedeemCodeParams = {
+      kind: fromOrd(A.LINK_CODE_KINDS, s.getUint16(0), "LinkCodeKind"),
+    };
+    const codeValue = s.getText(0);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    const codeHashValue = s.getText(1);
+    if (!(codeHashValue === "")) {
+      out.codeHash = codeHashValue;
+    }
+    const externalIdValue = s.getText(2);
+    if (!(externalIdValue === "")) {
+      out.externalId = externalIdValue;
+    }
+    const labelValue = s.getText(3);
+    if (!(labelValue === "")) {
+      out.label = labelValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `CodeRedeemed` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const CodeRedeemedCodec: StructCodec<T.CodeRedeemed> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.CodeRedeemed = {
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RedeemCodeReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RedeemCodeReplyCodec: StructCodec<T.RedeemCodeReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          CodeRedeemedCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("RedeemCodeReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: CodeRedeemedCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("RedeemCodeReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `SocketFrame` (1 data words, 1 pointers).
  *
  * @internal
@@ -25542,6 +25698,46 @@ export const PatronsUnlinkResultsCodec: StructCodec<PatronsUnlinkResults> = {
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.redeemCode` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsRedeemCodeParamsCodec: StructCodec<PatronsRedeemCodeParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      RedeemCodeParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: RedeemCodeParamsCodec.read(s.getStruct(0, 1, 4), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.redeemCode` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsRedeemCodeResultsCodec: StructCodec<PatronsRedeemCodeResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      RedeemCodeReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: RedeemCodeReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

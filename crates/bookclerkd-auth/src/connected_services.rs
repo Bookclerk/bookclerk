@@ -10,14 +10,20 @@
 //!
 //! The token travels only in request bodies, so no log or history of the
 //! server or a proxy holds it.
+//!
+//! A plugin can also take link codes (`docs/adr/plugin-link-codes.md`): the
+//! patron reads a code here and types it where the plugin serves them. An
+//! Administrator makes the library's code the same way, for what the plugin
+//! serves to everyone.
 
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_library::{
-    LibraryError, PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PluginChangeKind,
+    LibraryError, LibraryStore, LinkCodePlugin, LinkCodeRequest, LinkCodeText, NewLinkCode,
+    PatronLinkBody, PatronLinkRemoval, PatronLinkToken, PluginChangeKind, LINK_CODE_SPACING_MS,
 };
 use bookclerkd_core::plugin_names::PluginNames;
 use serde::{Deserialize, Serialize};
@@ -117,9 +123,41 @@ pub struct PluginChangeView {
     changed_at: String,
 }
 
+/// A plugin that takes link codes now.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LinkCodeOffer {
+    /// Provenance-qualified key of the plugin, sent back to make a code.
+    #[schema(example = "platform:bookclerk/discord-bot")]
+    plugin_key: String,
+    /// The plugin's name.
+    #[schema(example = "Discord bot")]
+    plugin_name: String,
+    /// What a code connects, in the plugin's words.
+    #[schema(example = "Discord")]
+    name: String,
+    /// Where to type the code, in the plugin's words.
+    #[schema(example = "In Discord, type /link and the code.")]
+    hint: String,
+}
+
+impl LinkCodeOffer {
+    /// The offer `text` of `plugin`, whose name is looked up in `names`.
+    fn new(plugin_key: String, text: LinkCodeText, names: &PluginNames) -> Self {
+        Self {
+            plugin_name: names.name_of(&plugin_key),
+            plugin_key,
+            name: text.name,
+            hint: text.hint,
+        }
+    }
+}
+
 /// `GET /api/me/connected-services` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ConnectedServices {
+    /// Plugins the caller can link an outside account for by a code, by
+    /// their keys.
+    offers: Vec<LinkCodeOffer>,
     /// Linked outside accounts, newest first.
     accounts: Vec<ConnectedAccount>,
     /// What plugins changed for the caller in the last 90 days, newest
@@ -127,8 +165,8 @@ pub struct ConnectedServices {
     changes: Vec<PluginChangeView>,
 }
 
-/// Lists the outside accounts linked to the caller, and what plugins lately
-/// changed for them.
+/// Lists the outside accounts linked to the caller, the plugins they can
+/// link one for by a code, and what plugins lately changed for them.
 ///
 /// Access: any signed-in library user, for themselves; not an operator
 /// acting as one.
@@ -160,13 +198,24 @@ pub async fn get_connected_services(
         .plugin_changes_for(user_id, MAX_CHANGES)
         .await
         .map_err(|err| failed(ROUTE, &err))?;
-    // Most patrons have neither; reading every package can wait for one.
-    let names = if links.is_empty() && changes.is_empty() {
+    let offered: Vec<_> = library
+        .link_code_plugins()
+        .await
+        .map_err(|err| failed(ROUTE, &err))?
+        .into_iter()
+        .filter_map(|plugin| Some((plugin.plugin_key, plugin.patron?)))
+        .collect();
+    // Most patrons have none of them; reading every package can wait for one.
+    let names = if links.is_empty() && changes.is_empty() && offered.is_empty() {
         PluginNames::default()
     } else {
         PluginNames::load(&state, &library).await
     };
     Ok(Json(ConnectedServices {
+        offers: offered
+            .into_iter()
+            .map(|(plugin_key, text)| LinkCodeOffer::new(plugin_key, text, &names))
+            .collect(),
         accounts: links
             .into_iter()
             .map(|link| ConnectedAccount {
@@ -375,4 +424,201 @@ pub async fn post_remove_link(
     } else {
         Err(no_such_account())
     }
+}
+
+/// Which plugin a code is for.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Documents the body; the routes read `LinkCodeRequest`.
+pub struct LinkCodeBody {
+    /// The plugin's key, as listed.
+    #[schema(example = "platform:bookclerk/discord-bot")]
+    plugin_key: String,
+}
+
+/// A link code just made.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct LinkCodeView {
+    /// The code. Whoever types it first uses it, so it is shown to the
+    /// person who asked and nowhere else.
+    #[schema(example = "7K3M-9QXT")]
+    code: String,
+    /// When it stops working (RFC 3339): ten minutes after it was made, or
+    /// once it is used or replaced.
+    #[schema(example = "2026-12-23T18:14:05+00:00")]
+    expires_at: String,
+}
+
+/// The answer to a plugin that takes no such code now.
+const NO_CODES: &str = "this plugin takes no codes now";
+
+/// The answer to a code asked for right after another.
+const CODE_TOO_SOON: &str = "a code was made a moment ago; try again in a few seconds";
+
+/// Makes a code for the plugin `body` names.
+///
+/// # Arguments
+///
+/// * `body` - The request.
+/// * `user_id` - The patron the code is for; `None` for the library's.
+/// * `route` - The route, for the log.
+///
+/// # Errors
+///
+/// `404` for a plugin that takes no such code now, `429` right after another
+/// code, `500` when the library could not be read or written.
+async fn make_code(
+    library: &LibraryStore,
+    body: &LinkCodeRequest,
+    user_id: Option<i64>,
+    route: &str,
+) -> Result<Json<LinkCodeView>, ApiError> {
+    let takes = |plugin: &LinkCodePlugin| {
+        plugin.plugin_key == body.plugin_key()
+            && if user_id.is_some() {
+                plugin.patron.is_some()
+            } else {
+                plugin.library.is_some()
+            }
+    };
+    let plugin = library
+        .link_code_plugins()
+        .await
+        .map_err(|err| failed(route, &err))?
+        .into_iter()
+        .find(takes)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, NO_CODES))?;
+    let made = library
+        .new_link_code(&plugin, user_id)
+        .await
+        .map_err(|err| failed(route, &err))?;
+    let Some(NewLinkCode {
+        shown,
+        expires_at_ms,
+    }) = made
+    else {
+        let wait = (LINK_CODE_SPACING_MS / 1000).to_string();
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, wait)],
+            Json(ErrorMessage::new(CODE_TOO_SOON)),
+        )
+            .into());
+    };
+    Ok(Json(LinkCodeView {
+        code: shown.as_str().to_owned(),
+        expires_at: chrono::DateTime::from_timestamp_millis(expires_at_ms)
+            .unwrap_or_default()
+            .to_rfc3339(),
+    }))
+}
+
+/// Makes a code that links an outside account to the caller: they type it
+/// where the plugin serves them. It works once, for ten minutes, and ends
+/// the caller's last one for the same plugin.
+///
+/// Access: any signed-in library user, for themselves; not an operator
+/// acting as one.
+#[utoipa::path(
+    post,
+    path = "/api/me/connected-services/code",
+    security(("portalSession" = []), ("operatorSession" = [])),
+    request_body = LinkCodeBody,
+    responses(
+        (status = 200, description = "The code.", body = LinkCodeView),
+        (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
+        (status = 403, description = "The session is not a library user's own: an operator, or an operator acting as one.", body = ErrorMessage, example = json!({"error": NOT_A_PATRON})),
+        (status = 404, description = "The plugin takes no patron's code now.", body = ErrorMessage, example = json!({"error": NO_CODES})),
+        (status = 429, description = "The last code was made moments ago; `Retry-After` says how many seconds to wait.", body = ErrorMessage, example = json!({"error": CODE_TOO_SOON})),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read or changed"})),
+    ),
+)]
+#[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
+pub async fn post_link_code(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<LinkCodeRequest>,
+) -> Result<Json<LinkCodeView>, ApiError> {
+    let user_id = patron(&state, &headers).await?;
+    let library = state.library_snapshot().await;
+    make_code(
+        &library,
+        &body,
+        Some(user_id),
+        "POST /api/me/connected-services/code",
+    )
+    .await
+}
+
+/// `GET /api/plugins/link-codes` answer.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LibraryLinkCodes {
+    /// Plugins that take the library's code now, by their keys.
+    offers: Vec<LinkCodeOffer>,
+}
+
+/// Lists the plugins that take a code from the library itself, to connect
+/// what they serve to everyone, such as a chat server.
+#[utoipa::path(
+    get,
+    path = "/api/plugins/link-codes",
+    responses(
+        (status = 200, description = "The plugins that take the library's code now.", body = LibraryLinkCodes),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read or changed"})),
+    ),
+)]
+#[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
+pub async fn get_library_link_codes(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<LibraryLinkCodes>, ApiError> {
+    let library = state.library_snapshot().await;
+    let offered: Vec<_> = library
+        .link_code_plugins()
+        .await
+        .map_err(|err| failed("GET /api/plugins/link-codes", &err))?
+        .into_iter()
+        .filter_map(|plugin| Some((plugin.plugin_key, plugin.library?)))
+        .collect();
+    let names = if offered.is_empty() {
+        PluginNames::default()
+    } else {
+        PluginNames::load(&state, &library).await
+    };
+    Ok(Json(LibraryLinkCodes {
+        offers: offered
+            .into_iter()
+            .map(|(plugin_key, text)| LinkCodeOffer::new(plugin_key, text, &names))
+            .collect(),
+    }))
+}
+
+/// Makes the library's code for a plugin. Whoever types it where the plugin
+/// serves them connects that place to the library. It works once, for ten
+/// minutes, and ends the library's last one for the same plugin.
+#[utoipa::path(
+    post,
+    path = "/api/plugins/link-codes",
+    request_body = LinkCodeBody,
+    responses(
+        (status = 200, description = "The code.", body = LinkCodeView),
+        (status = 404, description = "The plugin takes no library's code now.", body = ErrorMessage, example = json!({"error": NO_CODES})),
+        (status = 429, description = "The last code was made moments ago; `Retry-After` says how many seconds to wait.", body = ErrorMessage, example = json!({"error": CODE_TOO_SOON})),
+        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read or changed"})),
+    ),
+)]
+#[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
+pub async fn post_library_link_code(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<LinkCodeRequest>,
+) -> Result<Json<LinkCodeView>, ApiError> {
+    let library = state.library_snapshot().await;
+    let made = make_code(&library, &body, None, "POST /api/plugins/link-codes").await?;
+    tracing::info!(
+        plugin = body.plugin_key(),
+        "a code to connect a plugin to the library was made"
+    );
+    Ok(made)
 }

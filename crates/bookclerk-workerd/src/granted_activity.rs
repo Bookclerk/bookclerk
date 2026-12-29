@@ -14,11 +14,11 @@ use std::rc::Rc;
 
 use bookclerk_plugin_abi::activity::{
     check_activity_edit, check_activity_query, check_external_id, check_patron_link,
-    check_patron_list,
+    check_patron_list, check_redeem_code,
 };
 use bookclerk_plugin_abi::{
     Activity, ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, PatronLinkParams,
-    PatronLinkUrl, PatronListParams, PatronPage, Patrons, PluginError,
+    PatronLinkUrl, PatronListParams, PatronPage, Patrons, PluginError, RedeemCodeParams,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,13 +29,14 @@ use serde::{Deserialize, Serialize};
 pub const MAX_ACTIVITY_ROUTE_BODY_BYTES: u32 = 64 * 1024;
 
 /// Paths the route serves.
-pub const ACTIVITY_ROUTE_PATHS: [&str; 6] = [
+pub const ACTIVITY_ROUTE_PATHS: [&str; 7] = [
     "/activity/list",
     "/activity/change",
     "/patrons/list",
     "/patrons/link",
     "/patrons/linked",
     "/patrons/unlink",
+    "/patrons/redeem",
 ];
 
 /// The host stubs behind `env.ACTIVITY` and `env.PATRONS`; the one the operator approved
@@ -71,6 +72,8 @@ pub enum ActivityCall {
     Linked(String),
     /// `Patrons.unlink`.
     Unlink(String),
+    /// `Patrons.redeemCode`.
+    Redeem(RedeemCodeParams),
 }
 
 /// What the host answered one [`ActivityCall`] with.
@@ -84,7 +87,7 @@ pub enum ActivityReply {
     Patrons(PatronPage),
     /// A one-time link address.
     Link(PatronLinkUrl),
-    /// The linked patron, or none.
+    /// The linked patron, or none; for a link code, whom it linked.
     Linked(Option<String>),
     /// A link was removed.
     Done,
@@ -158,6 +161,11 @@ pub fn parse_activity_call(path: &str, body: &[u8]) -> Result<ActivityCall, Plug
             check_external_id(&route.external_id)?;
             Ok(ActivityCall::Unlink(route.external_id))
         }
+        "/patrons/redeem" => {
+            let params: RedeemCodeParams = decode(path, body)?;
+            check_redeem_code(&params)?;
+            Ok(ActivityCall::Redeem(params))
+        }
         other => Err(PluginError::not_found(format!(
             "unknown activity operation {other:?}"
         ))),
@@ -196,19 +204,23 @@ pub(crate) async fn run_activity_call(
             patrons()?.unlink(id).await?;
             ActivityReply::Done
         }
+        ActivityCall::Redeem(params) => {
+            ActivityReply::Linked(patrons()?.redeem_code(params).await?)
+        }
     })
 }
 
-/// `linked` reply body.
+/// `linked` and `redeem` reply body.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LinkedBody<'a> {
-    /// The patron's id, or `null` when the account is linked to nobody.
+    /// The patron's id, or `null` when the account is linked to nobody and
+    /// for a library's link code.
     patron_id: Option<&'a str>,
 }
 
 /// Encodes a host answer as the route's JSON reply body: the answer's own
-/// ABI shape, `{"patronId": ...}` for `linked`, and `{}` for `unlink`.
+/// ABI shape, `{"patronId": ...}` for `linked` and `redeem`, and `{}` for `unlink`.
 ///
 /// # Errors
 ///
@@ -245,6 +257,10 @@ mod tests {
             ("/patrons/link", r#"{"externalId":"42","label":"riley"}"#),
             ("/patrons/linked", r#"{"externalId":"42"}"#),
             ("/patrons/unlink", r#"{"externalId":"42"}"#),
+            (
+                "/patrons/redeem",
+                r#"{"kind":"patron","code":"abcd-2345","externalId":"42","label":"riley"}"#,
+            ),
         ] {
             assert!(ACTIVITY_ROUTE_PATHS.contains(&path));
             parse_activity_call(path, body.as_bytes()).expect(path);
@@ -264,6 +280,9 @@ mod tests {
             ),
             ("/patrons/link", r#"{"externalId":"42","label":" "}"#),
             ("/patrons/linked", r#"{"externalId":""}"#),
+            ("/patrons/redeem", r#"{"kind":"library"}"#),
+            ("/patrons/redeem", r#"{"kind":"patron","code":"ABCD2345"}"#),
+            ("/patrons/redeem", r#"{"kind":"library","code":"ABCD"}"#),
             ("/patrons/linked", r#"{"externalId":"4","extra":1}"#),
             ("/patrons/delete", "{}"),
         ] {

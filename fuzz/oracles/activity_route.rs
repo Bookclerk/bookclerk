@@ -4,17 +4,18 @@
 //!
 //! The input is one `POST /activity/<op>` or `POST /patrons/<op>` call a
 //! workerd isolate sends on the granted reverse channel: the first byte
-//! picks the path (`0` to `5` index `ACTIVITY_ROUTE_PATHS`; anything else is
+//! picks the path (`0` to `6` index `ACTIVITY_ROUTE_PATHS`; anything else is
 //! a path the route does not serve) and the rest is the JSON body.
 //! [`parse_activity_call`] must:
 //!
 //! - never panic;
 //! - refuse an unknown path with `not_found`, and nothing else with it;
-//! - fail with nothing but `invalid_params` and `invalid_cursor`, and refuse
-//!   a body that is not a JSON object;
+//! - fail with nothing but `invalid_params`, `invalid_cursor` and, for text
+//!   that is no link code, `not_found`, and refuse a body that is not a JSON object;
 //! - accept only calls inside the ABI rules, restated here: one patron named
 //!   one way, one book named one way, ids, text and stars within bounds, and
-//!   a link label that reads as what it is;
+//!   a link label that reads as what it is, and one link code, with an
+//!   account exactly when it is a patron's;
 //! - ask for the consent scope of the kind the body names (a list that names
 //!   none asks for wishes), so a call is never checked against another
 //!   area's approval;
@@ -23,9 +24,10 @@
 
 use bookclerk_plugin_abi::activity::ActivityArea;
 use bookclerk_plugin_abi::{
-    ActivityChange, BookRef, PluginErrorCode, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES,
-    MAX_ACTIVITY_PAGE, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
-    MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES,
+    ActivityChange, BookRef, LinkCodeKind, PluginErrorCode, LINK_CODE_CHARS,
+    MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
+    MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES, MAX_REVIEW_TEXT_BYTES,
+    MAX_REVIEW_TITLE_BYTES,
 };
 use bookclerk_workerd::granted_activity::{
     parse_activity_call, ActivityCall, RouteExternalId, ACTIVITY_ROUTE_PATHS,
@@ -90,6 +92,31 @@ fn cursor_ok(cursor: &Option<String>) -> bool {
 /// The outside id rule, restated.
 fn external_ok(id: &str) -> bool {
     (1..=cap(MAX_PATRON_EXTERNAL_ID_BYTES)).contains(&id.len()) && !id.chars().any(char::is_control)
+}
+
+/// The link label rule, restated.
+fn label_ok(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= cap(MAX_PATRON_LINK_LABEL_BYTES)
+        && !label.chars().any(|c| {
+            c.is_control()
+                || "\u{ad}\u{61c}\u{200b}\u{200e}\u{202a}\u{202e}\u{2066}\u{2069}\u{3164}\u{feff}"
+                    .contains(c)
+        })
+}
+
+/// The link code rule, restated: eight symbols of Crockford's base 32 in
+/// either case, its three look-alike letters included, among spaces and
+/// hyphens.
+fn code_ok(code: &str) -> bool {
+    let symbols: Vec<char> = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    symbols.len() == cap(LINK_CODE_CHARS)
+        && symbols
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() && !"uU".contains(*c))
 }
 
 /// Whether a change keeps its own rules.
@@ -161,6 +188,7 @@ fn route_body(call: &ActivityCall) -> Vec<u8> {
         ActivityCall::Change(edit) => serde_json::to_vec(edit),
         ActivityCall::Patrons(params) => serde_json::to_vec(params),
         ActivityCall::Link(params) => serde_json::to_vec(params),
+        ActivityCall::Redeem(params) => serde_json::to_vec(params),
         ActivityCall::Linked(id) | ActivityCall::Unlink(id) => {
             serde_json::to_vec(&RouteExternalId {
                 external_id: id.clone(),
@@ -192,11 +220,13 @@ pub fn check(data: &[u8]) {
     let call = match parse_activity_call(path, body) {
         Ok(call) => call,
         Err(err) => {
+            let no_such_code = err.code == PluginErrorCode::NotFound && path == "/patrons/redeem";
             assert!(
-                matches!(
-                    err.code,
-                    PluginErrorCode::InvalidParams | PluginErrorCode::InvalidCursor
-                ),
+                no_such_code
+                    || matches!(
+                        err.code,
+                        PluginErrorCode::InvalidParams | PluginErrorCode::InvalidCursor
+                    ),
                 "{path}: unexpected {:?}",
                 err.code
             );
@@ -237,14 +267,7 @@ pub fn check(data: &[u8]) {
         ActivityCall::Link(params) => {
             assert_eq!(path, "/patrons/link");
             assert!(external_ok(&params.external_id), "outside id");
-            assert!(
-                !params.label.trim().is_empty()
-                    && params.label.len() <= cap(MAX_PATRON_LINK_LABEL_BYTES)
-                    && !params.label.chars().any(|c| c.is_control()
-                        || "\u{ad}\u{61c}\u{200b}\u{200e}\u{202a}\u{202e}\u{2066}\u{2069}\u{3164}\u{feff}".contains(c)),
-                "label {:?}",
-                params.label
-            );
+            assert!(label_ok(&params.label), "label {:?}", params.label);
         }
         ActivityCall::Linked(id) => {
             assert_eq!(path, "/patrons/linked");
@@ -253,6 +276,32 @@ pub fn check(data: &[u8]) {
         ActivityCall::Unlink(id) => {
             assert_eq!(path, "/patrons/unlink");
             assert!(external_ok(id), "outside id");
+        }
+        ActivityCall::Redeem(params) => {
+            assert_eq!(path, "/patrons/redeem");
+            assert!(
+                params.code.is_some() != params.code_hash.is_some(),
+                "one code"
+            );
+            assert!(params.code.as_deref().is_none_or(code_ok), "code");
+            assert!(
+                params
+                    .code_hash
+                    .as_deref()
+                    .is_none_or(|hash| hash.len() == 43
+                        && hash
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))),
+                "code hash"
+            );
+            let patron = params.kind == LinkCodeKind::Patron;
+            assert_eq!(params.external_id.is_some(), patron, "outside id");
+            assert_eq!(params.label.is_some(), patron, "label");
+            assert!(
+                params.external_id.as_deref().is_none_or(external_ok),
+                "outside id"
+            );
+            assert!(params.label.as_deref().is_none_or(label_ok), "label");
         }
     }
     match parse_activity_call(path, &route_body(&call)) {
