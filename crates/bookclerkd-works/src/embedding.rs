@@ -495,7 +495,8 @@ const EMBED_FAILURE_HOLD: chrono::Duration = chrono::Duration::hours(1);
 /// ranking within [`EMBED_FAILURE_HOLD`] of a failed embedding turn: it
 /// does not wait on a job that may keep failing. The embedding job ranks
 /// every stored feed again when it ends, also when it fails, and with them
-/// every subject whose first ranking waited ([`rerank_every_feed`]).
+/// every subject whose first ranking waited, as far as the job queue has
+/// room ([`rerank_every_feed`]).
 ///
 /// # Errors
 ///
