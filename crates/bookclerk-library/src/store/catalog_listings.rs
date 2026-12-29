@@ -901,7 +901,7 @@ impl LibraryStore {
                 outcome.push(Outcome::Linked(plan.map(Box::new)));
                 continue;
             };
-            match self.plan_catalog_listing_of_page(listing, page).await? {
+            match self.plan_listing_of_page(listing, None, page).await? {
                 Some(link) => {
                     pending.push(index, link);
                     outcome.push(Outcome::Pending);
@@ -910,7 +910,7 @@ impl LibraryStore {
                     // The listing reads its own rows, which must show the
                     // links planned before it.
                     pending.write(self, page, &mut outcome).await?;
-                    let plan = self.try_link_catalog_listing_of_page(listing, page).await?;
+                    let plan = self.try_link_listing_of_page(listing, None, page).await?;
                     outcome.push(Outcome::Linked(plan.map(Box::new)));
                 }
             }

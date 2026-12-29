@@ -207,7 +207,7 @@ async fn submit_credentials(
 
 /// POSTs `inputs` to the form's (possibly relative) `action`, following
 /// redirects, and returns the final URL + body.
-async fn submit(
+pub(crate) async fn submit(
     http: &Client,
     base: &Url,
     action: &str,

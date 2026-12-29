@@ -95,6 +95,17 @@ This vendored tree is identical to the pinned upstream revision except:
 16. The login page's checkbox attributes come from a small `checked_attr`
     helper that takes the flag's value, so CodeQL no longer reads the page
     as carrying a user name. The page is unchanged.
+17. The embedded config page also comes as data
+    (`BufferedResponse::form`, a `LoginForm`), so the Bookclerk library
+    can write it where password managers fill it. Its email and password go
+    to Amazon's sign-in form with the request metadata of the scripted
+    login (`sign_in_with`): a refusal shows the form again with Amazon's
+    message, a code finishes the sign-in, and any other page (a one-time
+    code, a puzzle, an approval) is handed to the browser on the proxy.
+    `other=1`, or a form without those fields, signs in on Amazon's page as
+    before. `login/reading.rs` holds what this reads from the browser and
+    from Amazon, without I/O and public, for Bookclerk's `audible_sign_in`
+    fuzz target.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

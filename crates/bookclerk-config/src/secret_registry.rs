@@ -900,6 +900,9 @@ fn encoded_forms(value: &str) -> BTreeSet<String> {
         // `encodeURIComponent`.
         ("-_.~!*'()", true),
         ("-_.~!*'()", false),
+        // An HTML form, whose spaces are handled below.
+        ("-_.*", true),
+        ("-_.*", false),
         // `url`'s user name and password.
         ("-_.~!$%&'()*+,", true),
         // `url`'s query.
