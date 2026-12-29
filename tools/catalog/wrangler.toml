@@ -100,6 +100,10 @@ image = "./Dockerfile"
 image_build_context = "."
 instance_type = "standard-2"
 max_instances = 1
+# A deploy with a new image replaces the running instance, and an import's
+# work is on its disk: leave one that has run for less than a week alone. A
+# finished run stops its instance by itself.
+rollout_active_grace_period = 604_800
 
 [[durable_objects.bindings]]
 name = "WIKIDATA_IMPORT"

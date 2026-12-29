@@ -121,6 +121,10 @@ missing, until all of this is set:
 The first deploy creates the key that signs access tokens as the Worker
 secret `TOKEN_SECRET`; nobody holds a copy.
 
+A deploy with a new Container image does not stop an import that has run for
+less than a week (`rollout_active_grace_period` in `wrangler.toml`): its work
+is on the Container's own disk and would be lost.
+
 Every scheduled import is off until the Actions variable
 `CATALOG_SCHEDULED_IMPORTS` names its source, such as `wikidata`. Separate
 several with commas, and run the workflow after changing it. Contributions
