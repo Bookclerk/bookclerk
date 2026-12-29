@@ -126,12 +126,13 @@ async function check(text: string, label: string): Promise<void> {
     // Something is left once controls and white space are gone.
     title.replace(/[\s\p{Cc}]/gu, "") !== "" &&
     feed !== undefined &&
-    !counts(from["dead"]) &&
-    !counts(from["duplicateOf"]);
+    !counts(from["dead"]);
   assert.equal(show !== undefined, listable, `${label}: listed`);
   if (show === undefined) return;
   assert.equal(show.id, from["id"], label);
   assert.equal(show.feed, feed, label);
+  const original = from["duplicateOf"];
+  assert.equal(show.duplicateOf, counts(original) && original !== show.id ? original : undefined);
   assert.equal(show.site, openAddress(from["link"]), label);
   assert.equal(show.image, openAddress(from["imageUrl"]), label);
   const former = openAddress(from["originalUrl"]);

@@ -116,6 +116,27 @@ describe("which podcasts are listed", () => {
     );
   });
 
+  it("leaves a duplicate out only when the show it names is listed", () => {
+    assert.deepEqual(
+      listed([
+        show(1),
+        show(2, { duplicateOf: 1 }),
+        // The export no longer has 99, and 4 passes no check.
+        show(3, { duplicateOf: 99 }),
+        show(4, { popularityScore: 1 }),
+        show(5, { duplicateOf: 4 }),
+        // Through another duplicate.
+        show(6, { duplicateOf: 2 }),
+        // Two that name each other, one that names them, and one that names itself.
+        show(7, { duplicateOf: 8 }),
+        show(8, { duplicateOf: 7 }),
+        show(9, { duplicateOf: 8 }),
+        show(10, { duplicateOf: 10 }),
+      ]),
+      [1, 3, 5, 7, 10],
+    );
+  });
+
   it("keeps the best copy of a title and author, and the one listed before", () => {
     const same = { title: "Daily  NEWS", itunesAuthor: "Radio" };
     const copies = [
@@ -359,6 +380,7 @@ describe("podcasts through the Worker", () => {
         assert.ok(bytes !== undefined, file);
         return bytes;
       },
+      readRange: () => Promise.reject(new Error("no podcast is read from search files")),
       now: () => NOW,
     };
     const response = await handle(

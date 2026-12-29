@@ -4,14 +4,14 @@
 // The export is one SQLite table with a row a feed. What each row says was
 // typed by whoever publishes the feed, so a row is checked column by column
 // before anything is made of it. A show is listed when it passes the basic
-// checks (its feed answers, it has a description and three episodes, it is
-// no known duplicate) with a popularity score at or over a setting, and is
-// the best copy of its title and author. Member feeds never pass: an
+// checks (its feed answers, it has a description and three episodes) with a
+// popularity score at or over a setting, and is the best copy of its title
+// and author and no duplicate of a show that is listed too. Member feeds never pass: an
 // address that carries a key belongs to the person it was given to.
 //
 // A listed show that stops passing keeps its place for GRACE_DAYS, since
 // feeds fail for a while and scores move; one the export has dropped, or
-// calls a duplicate, leaves at once. Sans-IO: rows in, shows out.
+// calls a duplicate of a listed show, leaves at once. Sans-IO: rows in, shows out.
 
 import { capText } from "./records.ts";
 
@@ -68,6 +68,8 @@ export interface ExportShow {
   readonly feed: string;
   /** Address its feed was first known by, when that is another. */
   readonly formerFeed?: string;
+  /** Podcast Index number of the show the export calls it a duplicate of; often one it no longer has. */
+  readonly duplicateOf?: number;
   /** Its title. */
   readonly title: string;
   /** Its author as the feed names them; empty when it names none. */
@@ -199,15 +201,16 @@ const GUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
  *
  * @param row - The row by column name.
  * @returns The show, or undefined for one that is never listed: a row
- *   without a number, a title or a usable feed address, a dead feed, a
- *   duplicate of another row, or a feed that looks like one person's.
+ *   without a number, a title or a usable feed address, a dead feed, or a
+ *   feed that looks like one person's.
  */
 export function parseExportRow(row: Readonly<Record<string, unknown>>): ExportShow | undefined {
   const id = whole(row["id"]);
   const title = line(row["title"]);
   const feed = webAddress(row["url"]);
   if (id === 0 || title === "" || feed === undefined || isPrivateAddress(feed)) return undefined;
-  if (whole(row["dead"]) !== 0 || whole(row["duplicateOf"]) !== 0) return undefined;
+  if (whole(row["dead"]) !== 0) return undefined;
+  const duplicateOf = whole(row["duplicateOf"]);
   const former = shownAddress(row["originalUrl"]);
   const site = shownAddress(row["link"]);
   const image = shownAddress(row["imageUrl"]);
@@ -221,6 +224,7 @@ export function parseExportRow(row: Readonly<Record<string, unknown>>): ExportSh
     id,
     feed: feed.href,
     ...(former === undefined || former === feed.href ? {} : { formerFeed: former }),
+    ...(duplicateOf === 0 || duplicateOf === id ? {} : { duplicateOf }),
     title,
     author: line(row["itunesAuthor"]),
     description: wellFormed(description).trim(),
@@ -285,6 +289,34 @@ function copyKey(show: ExportShow): string | undefined {
 }
 
 /**
+ * Whether a show is a duplicate of one that would be listed. Many name an
+ * original the export no longer has, or one that passes no check; the
+ * duplicate is then the only copy and stays.
+ *
+ * @param show - The show.
+ * @param kept - The shows that would be listed, by number.
+ * @returns True when following the originals from the show leads to another
+ *   kept one. Of shows that name each other the one with the lowest number
+ *   is no duplicate.
+ */
+function isDuplicate(show: ExportShow, kept: ReadonlyMap<number, ListedShow>): boolean {
+  const seen = new Set([show.id]);
+  let original = show.duplicateOf;
+  let lowest = show.id;
+  while (original !== undefined) {
+    if (original === show.id) return lowest !== show.id;
+    const next = kept.get(original)?.show;
+    if (next === undefined) return seen.size > 1;
+    // A ring further along: the show only leads to it.
+    if (seen.has(original)) return true;
+    seen.add(original);
+    lowest = Math.min(lowest, original);
+    original = next.duplicateOf;
+  }
+  return seen.size > 1;
+}
+
+/**
  * Picks the shows to list.
  *
  * @param shows - The export's shows, in any order; at least those that pass
@@ -295,7 +327,7 @@ function copyKey(show: ExportShow): string | undefined {
  * @returns The shows by rising number. Of several copies the one that
  *   passes the checks is listed, then the one listed before, the one with
  *   the highest score, the most episodes, the newest episode and the lowest
- *   number, in that order.
+ *   number, in that order. A duplicate (isDuplicate) is then left out.
  */
 export function selectShows(
   shows: Iterable<ExportShow>,
@@ -336,5 +368,8 @@ export function selectShows(
     const other = best.get(key);
     if (other === undefined || better(candidate, other)) best.set(key, candidate);
   }
-  return [...listed, ...best.values()].sort((a, b) => a.show.id - b.show.id);
+  const kept = new Map([...listed, ...best.values()].map((l) => [l.show.id, l]));
+  return [...kept.values()]
+    .filter(({ show }) => !isDuplicate(show, kept))
+    .sort((a, b) => a.show.id - b.show.id);
 }
