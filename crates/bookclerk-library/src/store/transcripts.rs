@@ -651,6 +651,7 @@ impl LibraryStore {
         .await?;
         let status = if transcript.readable { "ok" } else { "unreadable" };
         let computed_at = now_str();
+        let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
         let int = |value: u64| batch::int(i64::try_from(value).unwrap_or(i64::MAX));
         for (round, files) in transcript.files.chunks(ROW_BATCH).enumerate() {
             let statements = files
@@ -660,8 +661,8 @@ impl LibraryStore {
                         "INSERT INTO edition_file_transcripts \
                          (destination, storage_key, edition_id, written_at, mode, status, model, \
                          revision, transcript_key, offset_ms, duration_ms, covered_ms, words, \
-                         write_id, complete, computed_at) \
-                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ? \
+                         write_id, copy_files, complete, computed_at) \
+                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ? \
                          WHERE EXISTS (SELECT 1 FROM edition_files WHERE destination = ? \
                          AND storage_key = ? AND written_at = ? AND owner_kind = 'edition' \
                          AND owner_id = ?)",
@@ -680,6 +681,7 @@ impl LibraryStore {
                             int(file.covered_ms),
                             int(file.words),
                             batch::text(&write),
+                            batch::int(wanted),
                             batch::text(&computed_at),
                             batch::text(&file.destination),
                             batch::text(&file.storage_key),
@@ -706,7 +708,6 @@ impl LibraryStore {
         // transcript, the one published last. Both hold the edition's
         // transcript lock meanwhile: each would otherwise hold its own
         // rows and wait for the other's.
-        let wanted = i64::try_from(transcript.files.len()).unwrap_or(i64::MAX);
         let reply = self
             .transcript_batch(transcript.edition_id, batch::request(
                 &format!("transcript-{write}-complete"),

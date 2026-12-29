@@ -188,6 +188,27 @@ async fn a_recording_is_listed_only_with_prints_of_what_was_heard() {
 }
 
 #[tokio::test]
+async fn a_recording_that_lost_a_file_is_not_listed_as_what_is_left() {
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let edition = &editions[0];
+        part("A/1.mp3", 1, 7).of(&store, edition).await;
+        part("A/2.mp3", 2, 8).of(&store, edition).await;
+        let write = hear(&store, edition, Mode::Full, &["A/1.mp3", "A/2.mp3"]).await;
+        embed(&store, edition, &write, "r1", 1).await;
+        assert_eq!(listed(&store, 10).await.len(), 1, "{profile:?}");
+
+        edition_files::Entity::delete_by_id(("local".to_owned(), "A/2.mp3".to_owned()))
+            .exec(store.db())
+            .await
+            .unwrap();
+        let left = store.edition_transcript(edition).await.unwrap();
+        assert_eq!(left.len(), 1, "the other file's text stays, {profile:?}");
+        assert!(listed(&store, 10).await.is_empty(), "{profile:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_upload_or_a_copy_from_two_stores_names_no_store() {
     for profile in Profile::ALL {
         let (store, editions) = library(profile, 2).await;

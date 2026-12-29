@@ -43,6 +43,9 @@ pub struct Model {
     pub words: i64,
     /// Names the write that stored the copy's rows.
     pub write_id: String,
+    /// How many files the copy had when it was listened to. Fewer complete
+    /// rows of the write than this are what is left of it once a file went.
+    pub copy_files: i64,
     /// 1 once every row of the write is stored; rows with 0 are an
     /// unfinished write.
     pub complete: i64,

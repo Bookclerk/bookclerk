@@ -4077,6 +4077,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // one copy are written under one `write_id` with `complete` 0 and set
     // to 1 together by the last statement, so an edition counts as
     // transcribed only when every file of the copy has its row.
+    // `copy_files` is how many that was: a row goes with its audio file, and
+    // the rest are then no longer of the whole copy.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_file_transcripts (
         destination TEXT NOT NULL,
@@ -4093,6 +4095,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         covered_ms INTEGER NOT NULL CHECK (covered_ms >= 0),
         words INTEGER NOT NULL CHECK (words >= 0),
         write_id TEXT NOT NULL,
+        copy_files INTEGER NOT NULL CHECK (copy_files >= 1),
         complete INTEGER NOT NULL DEFAULT 0 CHECK (complete IN (0, 1)),
         computed_at TEXT NOT NULL,
         PRIMARY KEY (destination, storage_key),
