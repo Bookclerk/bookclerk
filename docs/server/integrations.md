@@ -647,16 +647,20 @@ The first request for a cover:
    node can make, so the route never fetches a URL the API didn't hand
    out;
 2. downloads the image through the first deployed media downloader;
-3. re-encodes it in the confined media worker (see
-   [Cover images](media.md#cover-images));
-4. stores a JPEG for each size under `cache/covers/` in the files directory,
-   unless the image host sent `Cache-Control: no-store`. Then the cover is
+3. re-encodes it in the confined media worker, as the full image and the
+   size asked for (see [Cover images](media.md#cover-images));
+4. stores both under `cache/covers/` in the files directory, unless the image host sent `Cache-Control: no-store`. Then the cover is
    served but not kept, and the next request downloads it again.
+
+The first request for another size makes that size from the stored full
+image, without a new download, and stores it beside the others. A size no
+page asks for is never made. While the media worker can't run, the full
+image answers instead.
 
 Later requests are served from that cache, with a one-year `immutable`
 cache header and an `ETag`, so a browser that checks anyway gets
 `304 Not Modified`. Search results, Discover and each page of the library list
-warm their first 24 covers in the background, so thumbnails are usually ready before the browser asks.
+download their first 24 covers in the background, so a page usually waits only for its own size to be made.
 Discover starts as soon as a feed is stored, before any page asks for it,
 so a first page load doesn't wait on every cover's download and re-encode
 at once.
@@ -683,7 +687,8 @@ Each cover a request downloads logs a DEBUG line, `cover fetched and
 processed`, with `wait_ms` (waiting for another request's download of the
 same cover), `fetch_ms` (the download), `process_ms` (the media worker,
 including its queue) and `write_ms` (writing it to the cover cache). That way a slow cover response in a diagnostics
-report shows where its time went. A background batch logs `cover prefetch
+report shows where its time went. A size made later from the stored image
+logs `cover size made from the cached image` with its `process_ms`. A background batch logs `cover prefetch
 batch done` with its counts and times.
 
 At most two of these batches download at once, and a cover already in

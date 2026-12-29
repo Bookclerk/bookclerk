@@ -359,6 +359,7 @@ impl MediaPool {
     ///
     /// * `cover` - The downloaded bytes, at most
     ///   [`bookclerk_cover::MAX_INPUT_BYTES`].
+    /// * `sizes` - The sizes to make.
     ///
     /// # Errors
     ///
@@ -366,9 +367,13 @@ impl MediaPool {
     /// 30 s, [`MediaError::NotIsolated`] when no worker was
     /// found or it cannot be confined as required, and [`MediaError::Worker`] when the worker cannot be
     /// started or dies.
-    pub async fn process_cover(&self, cover: Vec<u8>) -> Result<bookclerk_cover::CoverSet> {
+    pub async fn process_cover(
+        &self,
+        cover: Vec<u8>,
+        sizes: bookclerk_cover::CoverSizes,
+    ) -> Result<bookclerk_cover::CoverSet> {
         let span = tracing::info_span!("media.job", job = "cover", bytes = cover.len());
-        tracing::Instrument::instrument(self.covers.process(cover), span).await
+        tracing::Instrument::instrument(self.covers.process(cover, sizes), span).await
     }
 
     /// Reads the metadata embedded in one untrusted media file (`tags.read`):
