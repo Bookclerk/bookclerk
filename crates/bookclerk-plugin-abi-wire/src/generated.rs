@@ -3477,6 +3477,13 @@ pub struct CatalogCapabilities {
     /// shelves like any store's.
     #[serde(default)]
     pub open_titles: bool,
+    /// True when `fetchTitle` answers `FetchOptions.recordsOnly`: the store's
+    /// own records of a title (`catalogRecord`, `annotations`) without its
+    /// audio. The host then takes the audio from a copy it can reach and asks
+    /// the store only for the records. A store that leaves it false is never
+    /// sent `recordsOnly`.
+    #[serde(default)]
+    pub store_records: bool,
 }
 
 /// The scale a store rates titles on.
@@ -4370,6 +4377,16 @@ pub struct FetchOptions {
     /// `catalogRecord` file.
     #[serde(default)]
     pub save_metadata_json: bool,
+    /// When true, hand back only the records `saveMetadataJson` and
+    /// `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
+    /// `PlainFetch.files` then holds at most one `catalogRecord` and one
+    /// `annotations` file, or none when the store has neither, and
+    /// `mediaKind`, the chapters and the cuts are ignored. A reply with any
+    /// other file is refused. Answer with an error when the store did not
+    /// answer, so the host can tell that from a title without records. Sent
+    /// only to a storefront that declares `CatalogCapabilities.storeRecords`.
+    #[serde(default)]
+    pub records_only: bool,
 }
 
 /// Params of `ContentSource.fetchTitle`. The plugin answers with plain
@@ -9458,6 +9475,7 @@ pub fn write_catalog_capabilities(
     write_rating_scale(b.reborrow().init_rating_scale(), &v.rating_scale)?;
     b.set_wanted_titles(v.wanted_titles);
     b.set_open_titles(v.open_titles);
+    b.set_store_records(v.store_records);
     Ok(())
 }
 
@@ -9485,6 +9503,7 @@ pub fn read_catalog_capabilities(
         rating_scale: read_rating_scale(r.get_rating_scale()?)?,
         wanted_titles: r.get_wanted_titles(),
         open_titles: r.get_open_titles(),
+        store_records: r.get_store_records(),
     })
 }
 
@@ -11089,6 +11108,7 @@ pub fn write_fetch_options(
     b.set_retain_aax_file(v.retain_aax_file);
     b.set_download_speed_limit_kbps(v.download_speed_limit_kbps);
     b.set_save_metadata_json(v.save_metadata_json);
+    b.set_records_only(v.records_only);
     Ok(())
 }
 
@@ -11114,6 +11134,7 @@ pub fn read_fetch_options(
         retain_aax_file: r.get_retain_aax_file(),
         download_speed_limit_kbps: r.get_download_speed_limit_kbps(),
         save_metadata_json: r.get_save_metadata_json(),
+        records_only: r.get_records_only(),
     })
 }
 

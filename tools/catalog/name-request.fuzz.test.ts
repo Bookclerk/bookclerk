@@ -30,6 +30,7 @@ const FRAGMENTS = [
   " ",
   '"kind"',
   '"person"',
+  '"podcast"',
   '"match"',
   '"sound"',
   '"limit"',
@@ -73,7 +74,7 @@ function oracle(body: string): Expected | undefined {
     if (!["prefix", "kind", "match", "limit"].includes(k)) return undefined;
   const { prefix, kind, match, limit } = o;
   if (typeof prefix !== "string" || prefix.length > MAX_PREFIX) return undefined;
-  if (kind !== undefined && !["title", "person", "series"].includes(kind as string))
+  if (kind !== undefined && !["title", "person", "series", "podcast"].includes(kind as string))
     return undefined;
   if (match !== undefined && match !== "spelling" && match !== "sound") return undefined;
   if (limit !== undefined && !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1))

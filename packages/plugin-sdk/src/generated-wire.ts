@@ -6318,6 +6318,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     }
     s.setBool(9, v.wantedTitles ?? false);
     s.setBool(10, v.openTitles ?? false);
+    s.setBool(11, v.storeRecords ?? false);
   },
   read(s, caps) {
     return {
@@ -6336,6 +6337,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       ratingScale: RatingScaleCodec.read(s.getStruct(2, 1, 0), caps),
       wantedTitles: s.getBool(9),
       openTitles: s.getBool(10),
+      storeRecords: s.getBool(11),
     };
   },
 };
@@ -7839,6 +7841,7 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
     s.setBool(6, v.retainAaxFile ?? false);
     s.setUint32(1, v.downloadSpeedLimitKbps ?? 0);
     s.setBool(7, v.saveMetadataJson ?? false);
+    s.setBool(8, v.recordsOnly ?? false);
   },
   read(s, caps) {
     void caps;
@@ -7854,6 +7857,7 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
       retainAaxFile: s.getBool(6),
       downloadSpeedLimitKbps: s.getUint32(1),
       saveMetadataJson: s.getBool(7),
+      recordsOnly: s.getBool(8),
     };
     const widevineCdmPathValue = s.getText(0);
     if (!(widevineCdmPathValue === "")) {

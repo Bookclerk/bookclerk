@@ -2299,6 +2299,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
         _rating_scale_codec.write(s.init_struct(2, 1, 0), v["ratingScale"], caps)
     s.set_bool(9, v["wantedTitles"])
     s.set_bool(10, v["openTitles"])
+    s.set_bool(11, v["storeRecords"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2318,6 +2319,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "ratingScale": _rating_scale_codec.read(s.get_struct(2, 1, 0), caps),
         "wantedTitles": s.get_bool(9),
         "openTitles": s.get_bool(10),
+        "storeRecords": s.get_bool(11),
     }
 
 
@@ -3397,6 +3399,7 @@ def _write_fetch_options(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(6, v["retainAaxFile"])
     s.set_u32(1, v["downloadSpeedLimitKbps"])
     s.set_bool(7, v["saveMetadataJson"])
+    s.set_bool(8, v["recordsOnly"])
 
 
 def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
@@ -3412,6 +3415,7 @@ def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
         "retainAaxFile": s.get_bool(6),
         "downloadSpeedLimitKbps": s.get_u32(1),
         "saveMetadataJson": s.get_bool(7),
+        "recordsOnly": s.get_bool(8),
     }
     widevine_cdm_path = s.get_text(0)
     if not (widevine_cdm_path == ""):

@@ -63,6 +63,9 @@ impl PluginWorker for AudibleRoot {
                 contributor_listing: true,
                 // A bare ASIN seed asks only for the similar titles.
                 related_listing: true,
+                // The library record and the annotations each have an
+                // endpoint of their own, so neither needs the audio.
+                store_records: true,
                 // No feeds yet; a store bestseller feed is a later change.
                 feeds: false,
                 // Personal state: the position, finished mark, ratings and
