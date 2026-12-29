@@ -860,6 +860,8 @@ impl CoverService {
         if let Some(bytes) = self.sized(&**backend, &dir, &key, size).await {
             drop(guard);
             self.land(&key, &flight);
+            // The image a size is made from can be stale too.
+            self.served_from_cache(backend, &key, &url, refresh);
             return Ok(bytes);
         }
         let outcome = match self.recent_failure(&key) {
@@ -938,6 +940,21 @@ impl CoverService {
         refresh: Refresh,
     ) -> Option<Vec<u8>> {
         let bytes = read_cached(dir, key, size).await?;
+        self.served_from_cache(backend, key, url, refresh);
+        Some(bytes)
+    }
+
+    /// Notes that the cached entry for `key` was served and, for
+    /// [`Refresh::WhenStale`], revalidates it in the background when it is
+    /// stale. The caller must not hold the entry's flight, which the
+    /// revalidation takes.
+    fn served_from_cache<B: CoverBackend>(
+        self: &Arc<Self>,
+        backend: &Arc<B>,
+        key: &str,
+        url: &str,
+        refresh: Refresh,
+    ) {
         let now = Stamp::now();
         // An entry on disk the index has no record of (a sweep racing a
         // write) is stale: nothing says how long it stays fresh, and a
@@ -949,7 +966,6 @@ impl CoverService {
         if stale && refresh == Refresh::WhenStale {
             self.revalidate(Arc::clone(backend), url.to_owned(), key.to_owned());
         }
-        Some(bytes)
     }
 
     /// Makes `size` of the cached entry for `key` from its full image and
@@ -994,7 +1010,6 @@ impl CoverService {
                 return None;
             }
         };
-        self.note_served(key, Stamp::now());
         tracing::debug!(
             size = size.as_str(),
             process_ms = millis(started.elapsed()),
@@ -3221,6 +3236,25 @@ mod tests {
         let entry = lock(&service.index).get(&key).expect("kept").clone();
         assert!(!entry.is_stale(Stamp::now()));
         assert_eq!(entry.etag.as_deref(), Some("\"v1\""));
+
+        // A size not made yet comes from the stale copy, which is renewed
+        // just the same.
+        lock(&service.index).expire(&key);
+        let resized = Arc::new(Fake::default());
+        service
+            .image_detached(
+                Arc::clone(&resized),
+                url.clone(),
+                CoverSize::Card,
+                Refresh::WhenStale,
+            )
+            .await
+            .expect("another size");
+        settle(&service).await;
+        assert_eq!(resized.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(lock(&resized.conditions)[0].if_none_match(), Some("\"v1\""));
+        let entry = lock(&service.index).get(&key).expect("kept").clone();
+        assert!(!entry.is_stale(Stamp::now()));
 
         // A cover path never revalidates, however stale.
         lock(&service.index).expire(&key);
