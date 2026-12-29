@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
 import {
+  ACTIVE_SCORE,
   EXPORT_COLUMNS,
   MIN_SCORE,
   parseExportRow,
@@ -80,7 +81,7 @@ if (publishedFolder !== undefined) {
 }
 
 /**
- * Reads the shows worth weighing: those with the score, and those listed.
+ * Reads the shows worth weighing: those with a score that may do, and those listed.
  *
  * @param path - The export.
  * @yields Each show that may be listed.
@@ -99,7 +100,10 @@ function* exportShows(path: string): Generator<ExportShow> {
       `SELECT ${EXPORT_COLUMNS.join(", ")} FROM podcasts
        WHERE popularityScore >= ? OR id IN (SELECT value FROM json_each(?))`,
     );
-    for (const row of query.iterate(minScore, JSON.stringify([...held.keys()]))) {
+    for (const row of query.iterate(
+      Math.min(minScore, ACTIVE_SCORE),
+      JSON.stringify([...held.keys()]),
+    )) {
       const show = parseExportRow(row);
       if (show !== undefined) yield show;
     }

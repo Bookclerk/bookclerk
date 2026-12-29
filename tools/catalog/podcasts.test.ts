@@ -106,13 +106,43 @@ describe("which podcasts are listed", () => {
     assert.deepEqual(
       listed([
         show(1),
-        show(2, { popularityScore: 8 }),
+        show(2, { popularityScore: 6 }),
         show(3, { episodeCount: 2 }),
         show(4, { description: " " }),
         show(5, { lastHttpStatus: 404 }),
         show(6, { lastHttpStatus: 304, popularityScore: 29 }),
       ]),
       [1, 6],
+    );
+  });
+
+  it("lists a show with a slightly lower score only while it publishes", () => {
+    const active = (id: number, days: number, over: Record<string, unknown> = {}): ExportShow =>
+      show(id, {
+        popularityScore: 7,
+        episodeCount: 10,
+        newestItemPubdate: (TODAY - days) * 86_400,
+        ...over,
+      });
+    const shows = [
+      active(1, 90),
+      active(2, 91),
+      active(3, 0, { episodeCount: 9 }),
+      active(4, 0, { popularityScore: 6 }),
+      active(5, -30),
+      active(6, 0, { newestItemPubdate: "" }),
+      active(7, 365),
+      active(8, 366),
+    ];
+    assert.deepEqual(listed(shows), [1]);
+    // Once listed it may be silent for a year, and then has its 90 days.
+    assert.deepEqual(
+      listed(shows, [
+        [2, {}],
+        [7, {}],
+        [8, {}],
+      ]),
+      [1, 2, 7, [8, TODAY]],
     );
   });
 

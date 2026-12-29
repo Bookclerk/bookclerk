@@ -1113,8 +1113,16 @@ that changed. `scripts/import-podcasts.ts` runs it on a downloaded export;
 no schedule runs it yet.
 
 **Which shows are listed.** A show needs a feed that answered, a
-description, at least three episodes and Podcast Index's highest
-popularity score, 9 (a setting). About 200,000 shows pass.
+description, at least three episodes and one of these. About 221,000 shows
+pass.
+
+- Podcast Index's popularity score is 9 (a setting), its highest.
+- The score is 7 or 8, there are at least ten episodes, and the newest came
+  out in the last 90 days. That adds about 16,600 shows, such as those of
+  public radio stations. Once listed, such a show may go a year without an
+  episode, so that one with a season a year does not come and go.
+
+These rules apply to the list as a whole:
 
 - Of several feeds with the same title and author, one is listed: one
   that passes the checks, then the one listed before, then the one with
@@ -1179,12 +1187,12 @@ may hold the old manifest, and are then listed for deletion.
 embedded from. A run writes the texts that are new or changed, and the ids
 of shows taken off, so nothing current is embedded again.
 
-The December 2026 export lists 204,296 shows in 193 MB of files. It
+The December 2026 export lists 220,933 shows in 208 MB of files. It
 decided two things:
 
 - With 256 record files, a week in which only `silent` and `abandoned`
   labels move rewrites nearly all of them (120 MB). With 4,096 it
-  rewrites 782 of 4,522 files (25 MB).
+  rewrites 782 of 4,522 files (25 MB, measured on a list of 203,256).
 - The import reads the export with Node's own SQLite and takes about two
   minutes, so it needs no DuckDB and no separate delta files.
 

@@ -4,10 +4,11 @@
 // The export is one SQLite table with a row a feed. What each row says was
 // typed by whoever publishes the feed, so a row is checked column by column
 // before anything is made of it. A show is listed when it passes the basic
-// checks (its feed answers, it has a description and three episodes) with a
-// popularity score at or over a setting, and is the best copy of its title
-// and author and no duplicate of a show that is listed too. Member feeds never pass: an
-// address that carries a key belongs to the person it was given to.
+// checks (its feed answers, it has a description and three episodes), has a
+// popularity score at or over a setting or a slightly lower one and new
+// episodes, and is the best copy of its title and author and no duplicate of
+// a show that is listed too. Member feeds never pass: an address that
+// carries a key belongs to the person it was given to.
 //
 // A listed show that stops passing keeps its place for GRACE_DAYS, since
 // feeds fail for a while and scores move; one the export has dropped, or
@@ -17,6 +18,18 @@ import { capText } from "./records.ts";
 
 /** Lowest popularity score listed unless a run is told another. Podcast Index's top score is 9. */
 export const MIN_SCORE = 9;
+
+/** Lowest popularity score an active show is listed with (isActive). */
+export const ACTIVE_SCORE = 7;
+
+/** Fewest episodes of an active show. */
+export const ACTIVE_EPISODES = 10;
+
+/**
+ * Days since its newest episode within which a show is active: to be listed,
+ * and once it is, so that one with a season a year does not come and go.
+ */
+export const ACTIVE_DAYS = { listing: 90, listed: 365 } as const;
 
 /** Fewest episodes a show is listed with. */
 export const MIN_EPISODES = 3;
@@ -244,18 +257,36 @@ export function parseExportRow(row: Readonly<Record<string, unknown>>): ExportSh
 }
 
 /**
- * Whether a show passes the checks that a listed one may fail for a while.
+ * Whether a show makes up for a score under the lowest one by publishing: it
+ * has ACTIVE_SCORE, ACTIVE_EPISODES and an episode within ACTIVE_DAYS.
  *
  * @param show - The show.
- * @param minScore - Lowest popularity score listed.
- * @returns True when it passes.
+ * @param today - The export's day, days since the Unix epoch.
+ * @param held - Whether it was listed before.
+ * @returns True when it does. A newest episode dated after tomorrow counts
+ *   for nothing.
  */
-export function passes(show: ExportShow, minScore: number): boolean {
+function isActive(show: ExportShow, today: number, held: boolean): boolean {
+  if (show.score < ACTIVE_SCORE || show.episodes < ACTIVE_EPISODES) return false;
+  const days = today - Math.floor((show.newest ?? 0) / 86_400);
+  return days >= -1 && days <= (held ? ACTIVE_DAYS.listed : ACTIVE_DAYS.listing);
+}
+
+/**
+ * Whether a show passes the checks for being listed.
+ *
+ * @param show - The show.
+ * @param today - The export's day, days since the Unix epoch.
+ * @param held - Whether it was listed before.
+ * @param minScore - Lowest popularity score listed whether active or not.
+ * @returns True when it does.
+ */
+function passes(show: ExportShow, today: number, held: boolean, minScore: number): boolean {
   return (
     show.answers &&
     show.description !== "" &&
     show.episodes >= MIN_EPISODES &&
-    show.score >= minScore
+    (show.score >= minScore || isActive(show, today, held))
   );
 }
 
@@ -323,7 +354,7 @@ function isDuplicate(show: ExportShow, kept: ReadonlyMap<number, ListedShow>): b
  *   and those listed before.
  * @param held - The shows listed before, by Podcast Index number.
  * @param today - The export's day, days since the Unix epoch.
- * @param minScore - Lowest popularity score listed.
+ * @param minScore - Lowest popularity score listed whether active or not.
  * @returns The shows by rising number. Of several copies the one that
  *   passes the checks is listed, then the one listed before, the one with
  *   the highest score, the most episodes, the newest episode and the lowest
@@ -353,8 +384,8 @@ export function selectShows(
   };
   for (const show of shows) {
     let candidate: ListedShow = { show };
-    if (!passes(show, minScore)) {
-      const before = held.get(show.id);
+    const before = held.get(show.id);
+    if (!passes(show, today, before !== undefined, minScore)) {
       if (before === undefined) continue;
       const failing = before.failing ?? today;
       if (today - failing >= GRACE_DAYS) continue;
