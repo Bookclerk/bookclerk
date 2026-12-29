@@ -291,8 +291,11 @@ screen in the web app, shared by every provider.
   numbers, and the highest number in use sets how many certificate entries
   are needed.
 - Two addresses can differ only in their number, so a mistyped number can
-  open another library's sign-in page. Passkeys and password managers offer
-  nothing there, because they go by the full host name, and the sign-in page
-  shows the library's own address.
+  open another library's sign-in page. A passkey cannot be used there,
+  because the host ties it to one full host name. A password can: until the
+  domain is on the Public Suffix List, many password managers treat every
+  library as one site and may offer a password saved for another. The
+  sign-in page therefore shows the library's own address, and setup
+  recommends passkeys.
 - Payment runs on the payment provider's own pages. The account site
   accepts only signed notices from it.
