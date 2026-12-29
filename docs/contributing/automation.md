@@ -1097,7 +1097,7 @@ To run it locally:
 
 ## Cloudflare Worker deploys
 
-Four workflows deploy Workers with `wrangler deploy`, sharing the
+Five workflows deploy Workers with `wrangler deploy`, sharing the
 repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 
 | Workflow | Worker | Custom domain |
@@ -1106,6 +1106,7 @@ repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 | `diagnostics-collector-deploy.yml` | `bookclerk-diagnostics` | `diagnostics.<DOMAIN>` |
 | `demo-deploy.yml` | `bookclerk-demo` | `demo.<DOMAIN>` |
 | `link-deploy.yml` | `bookclerk-link` | `link.<DOMAIN>` |
+| `catalog-deploy.yml` | `bookclerk-catalog` | `api.<DOMAIN>` |
 
 `DOMAIN` is the organization variable (default `bookclerk.app` for the
 site). With `DOMAIN` unset, the diagnostics collector and the demo are
@@ -1115,7 +1116,10 @@ served on the account's workers.dev subdomain instead (see
 needs both `DOMAIN` and the `HARDCOVER_CLIENT_ID` organization variable,
 since its redirect URI is registered with Hardcover; without either, its
 deploy posts a notice and deploys nothing (see
-[`tools/link/README.md`](../../tools/link/README.md)).
+[`tools/link/README.md`](../../tools/link/README.md)). The global catalog
+likewise deploys nothing until `DOMAIN` and its own Backblaze secrets,
+`CATALOG_B2_KEY_ID` and `CATALOG_B2_APPLICATION_KEY`, are set (see
+[`tools/catalog/README.md`](../../tools/catalog/README.md#deploy)).
 
 These jobs hold deploy credentials, so they restore no
 [cache](ci.md#who-may-write-the-cache) and never see the automation App's
@@ -1240,6 +1244,11 @@ Worker the workflows deploy:
   `bookclerk-demo` widget, keeps its hostnames current and reads its keys
   (`tools/demo/scripts/worker-secrets.ts`).
 
+`bookclerk-catalog` also needs:
+
+- **Account → Containers → Edit**, since every deploy pushes the import
+  job's image and updates the container application.
+
 ### First deploy of a new Worker
 
 Editor can't create a Worker; creating one takes the **Admin** role on the
@@ -1257,7 +1266,8 @@ See
 
 After that, the two base permissions are enough, plus the per-Worker
 permissions that every deploy uses: D1 for `bookclerk-diagnostics` and
-`bookclerk-demo`, and Containers and Turnstile for the demo.
+`bookclerk-demo`, Containers for the demo and the catalog, and Turnstile
+for the demo.
 
 > [!WARNING]
 > Renaming a Worker in `wrangler.toml` creates a new Worker. That repeats

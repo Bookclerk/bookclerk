@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::generated::{
-    ActivityChange, ActivityEntry, ActivityKind, ActivityOutcome, BookRef, PatronEntry,
-    RatingEntry, RatingSet,
+    ActivityChange, ActivityEntry, ActivityKind, ActivityOutcome, BookRef, LinkCodeKind,
+    PatronEntry, RatingEntry, RatingSet,
 };
 use crate::PluginErrorCode;
 
@@ -86,6 +86,13 @@ impl Patrons for Recording {
             .push(format!("unlink {external_id}"));
         Ok(())
     }
+
+    async fn redeem_code(&self, params: RedeemCodeParams) -> Result<Option<String>> {
+        match params.code.as_deref() {
+            Some("0000-0000") => Err(crate::PluginError::not_found("no such link code")),
+            _ => Ok((params.kind == LinkCodeKind::Patron).then(|| "7".into())),
+        }
+    }
 }
 
 fn rate(patron: &str, overall: f64) -> ActivityEdit {
@@ -157,6 +164,22 @@ async fn guest_calls_reach_the_host_binding() {
     );
     assert_eq!(patrons.linked("other".into()).await.expect("linked"), None);
     patrons.unlink("1".into()).await.expect("unlink");
+    let patrons_code = |code: &str| RedeemCodeParams {
+        code: Some(code.into()),
+        external_id: Some("1".into()),
+        label: Some("robin".into()),
+        ..RedeemCodeParams::default()
+    };
+    let redeemed = patrons.redeem_code(patrons_code("abcd 2345")).await;
+    assert_eq!(redeemed.expect("used").as_deref(), Some("7"));
+    let gone = patrons.redeem_code(patrons_code("0000-0000")).await;
+    assert_eq!(gone.expect_err("no code").code, PluginErrorCode::NotFound);
+    let library = RedeemCodeParams {
+        kind: LinkCodeKind::Library,
+        code: Some("ABCD2345".into()),
+        ..RedeemCodeParams::default()
+    };
+    assert_eq!(patrons.redeem_code(library).await.expect("used"), None);
     assert_eq!(
         *host.calls.borrow(),
         ["list Rating None", "change 7", "link robin", "unlink 1"]
@@ -224,6 +247,15 @@ fn messages_survive_a_round_trip() {
     assert_eq!(
         roundtrip_activity_message(ActivityCodec::Query, &wire).expect("round trip"),
         ActivityWireMessage::Query(query(3))
+    );
+    let redeem = RedeemCodeParams {
+        code_hash: Some("h".repeat(43)),
+        ..RedeemCodeParams::default()
+    };
+    let wire = bytes(&|m| write_redeem_code_params(m.init_root(), &redeem).expect("write"));
+    assert_eq!(
+        roundtrip_activity_message(ActivityCodec::RedeemCode, &wire).expect("round trip"),
+        ActivityWireMessage::RedeemCode(redeem)
     );
     assert!(matches!(
         roundtrip_activity_message(ActivityCodec::Page, b"junk"),

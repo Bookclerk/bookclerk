@@ -10,8 +10,9 @@
 //! a network setting carries `default_port`, and a destination derived from
 //! its default names a host and a nonzero port; only an observability
 //! store takes `data_points`, and a store never takes `tail`; a `[source_ids]`
-//! label has a label's form and is not reserved; and the consent
-//! scopes cover everything the manifest subscribes to and sends
+//! label has a label's form and is not reserved; link codes go to the plugin's
+//! own queue with bounded one-line words (`fuzz/oracles/link_codes.rs`); and
+//! the consent scopes cover everything the manifest subscribes to and sends
 //! (`fuzz/oracles/plugin_scopes.rs`).
 
 #![no_main]
@@ -23,6 +24,8 @@ use bookclerk_plugin_manifest::{
 };
 use libfuzzer_sys::fuzz_target;
 
+#[path = "../oracles/link_codes.rs"]
+mod link_codes;
 #[path = "../oracles/plugin_scopes.rs"]
 mod plugin_scopes;
 
@@ -44,6 +47,7 @@ fuzz_target!(|data: &[u8]| {
         .expect("parse() validated; validate() must agree");
     let _ = manifest.primary_family();
     plugin_scopes::check(&manifest);
+    link_codes::check(&manifest);
     if let Some(table) = &manifest.observability {
         assert!(
             !table.sends(ObservabilitySignalKind::DataPoints) || table.store,

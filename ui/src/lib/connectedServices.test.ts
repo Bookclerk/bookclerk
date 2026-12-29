@@ -3,9 +3,15 @@ import {
   changeLine,
   confirmLink,
   fetchConnectedServices,
+  fetchLibraryLinkCodes,
   fetchPendingLink,
   linkToken,
+  makeLibraryLinkCode,
+  makeLinkCode,
+  newlyLinked,
+  nowKnown,
   removeConnectedAccount,
+  type ConnectedAccount,
   type PluginChange,
 } from "@/lib/connectedServices";
 
@@ -61,9 +67,43 @@ describe("connected services", () => {
     expect(spy.mock.calls[0][1]?.body).toBe('{"plugin_key":"k","external_id":"42"}');
   });
 
-  it("reads both lists", async () => {
-    answer({ accounts: [], changes: [] });
-    await expect(fetchConnectedServices()).resolves.toEqual({ accounts: [], changes: [] });
+  it("reads the lists", async () => {
+    const lists = { offers: [], accounts: [], changes: [] };
+    answer(lists);
+    await expect(fetchConnectedServices()).resolves.toEqual(lists);
+  });
+
+  it("asks for a code for one plugin", async () => {
+    const code = { code: "7K3M-9QXT", expires_at: "2026-12-23T18:14:05Z" };
+    const patrons = answer(code);
+    await expect(makeLinkCode("k")).resolves.toEqual(code);
+    expect(patrons.mock.calls[0][0]).toBe("/api/me/connected-services/code");
+    expect(patrons.mock.calls[0][1]?.body).toBe('{"plugin_key":"k"}');
+    const librarys = answer(code);
+    await expect(makeLibraryLinkCode("k")).resolves.toEqual(code);
+    expect(librarys.mock.calls[0][0]).toBe("/api/plugins/link-codes");
+    answer({ offers: [{ plugin_key: "k" }] });
+    await expect(fetchLibraryLinkCodes()).resolves.toEqual([{ plugin_key: "k" }]);
+  });
+
+  it("finds the account a code linked, also one linked again", () => {
+    const riley: ConnectedAccount = {
+      plugin_key: "k",
+      plugin_name: "Bot",
+      external_id: "42",
+      label: "@riley",
+      linked_at: "2026-12-23T18:04:05Z",
+    };
+    const again = { ...riley, linked_at: "2026-12-24T18:04:05Z" };
+    expect(newlyLinked([], [riley], "k")).toEqual(riley);
+    expect(newlyLinked([riley], [again], "k")).toEqual(again);
+    expect(newlyLinked([riley], [riley], "k")).toBeUndefined();
+    expect(newlyLinked([], [riley], "other")).toBeUndefined();
+    // Two codes are open. The other plugin's row looks first, and this one's
+    // still finds its account.
+    const known = nowKnown([], [riley], "other");
+    expect(newlyLinked(known, [riley], "k")).toEqual(riley);
+    expect(newlyLinked(nowKnown(known, [riley], "k"), [riley], "k")).toBeUndefined();
   });
 
   it("puts a change in words, counting repeats", () => {

@@ -323,6 +323,15 @@ export const MAX_PATRON_EXTERNAL_ID_BYTES = 256 as const;
 export const MAX_PATRON_LINK_LABEL_BYTES = 128 as const;
 
 /**
+ * Characters of a link code (`[link_codes]`), in Crockford's base 32 and
+ * without the hyphen the web app shows in the middle.
+ */
+export const LINK_CODE_CHARS = 8 as const;
+
+/** How long a link code works, in milliseconds (ten minutes). */
+export const LINK_CODE_LIFETIME_MS = 600000 as const;
+
+/**
  * Most `Library` calls one plugin session may make in a minute; later calls
  * answer `rate_limited`.
  */
@@ -1252,6 +1261,16 @@ export const ACTIVITY_OUTCOMES = ["saved", "unchanged", "outdated"] as const;
 
 /** Union of `ACTIVITY_OUTCOMES` wire names. */
 export type ActivityOutcome = (typeof ACTIVITY_OUTCOMES)[number];
+
+/**
+ * Whom a link code is for.
+ *
+ * Ordinal-ordered `LinkCodeKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const LINK_CODE_KINDS = ["patron", "library"] as const;
+
+/** Union of `LINK_CODE_KINDS` wire names. */
+export type LinkCodeKind = (typeof LINK_CODE_KINDS)[number];
 
 /**
  * What kind of grant the operator gave a guided setup (`ProvisionGrant`).

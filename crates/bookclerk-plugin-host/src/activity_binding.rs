@@ -15,15 +15,15 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use bookclerk_library::LibraryStore;
+use bookclerk_library::{LibraryStore, RedeemedLinkCode};
 use bookclerk_plugin_abi::activity::{
     check_activity_page, check_activity_query, check_external_id, check_patron_link,
-    check_patron_list, check_patron_page, ActivityArea,
+    check_patron_list, check_patron_page, check_redeem_code, ActivityArea,
 };
 use bookclerk_plugin_abi::{
     Activity, ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, PatronLinkParams,
-    PatronLinkUrl, PatronListParams, PatronPage, Patrons, PluginError, ACTIVITY_CALLS_PER_MINUTE,
-    PATRON_CALLS_PER_MINUTE,
+    PatronLinkUrl, PatronListParams, PatronPage, Patrons, PluginError, RedeemCodeParams,
+    ACTIVITY_CALLS_PER_MINUTE, PATRON_CALLS_PER_MINUTE,
 };
 
 use crate::call_window::{CallWindow, MeteredBinding};
@@ -34,7 +34,8 @@ type Result<T> = std::result::Result<T, PluginError>;
 /// Consent scope for listing the patrons by name.
 const PATRONS_READ: &str = "patrons:read";
 
-/// Consent scope for linking outside accounts to patrons.
+/// Consent scope for linking outside accounts to patrons, and for using up
+/// link codes.
 const PATRONS_WRITE: &str = "patrons:write";
 
 /// The page of the web app that asks a patron to confirm a link. The token
@@ -272,6 +273,21 @@ impl Patrons for HostActivity {
             .await
             .map_err(|err| unavailable(&err))?;
         Ok(())
+    }
+
+    async fn redeem_code(&self, params: RedeemCodeParams) -> Result<Option<String>> {
+        self.admit_patrons(PATRONS_WRITE)?;
+        let checked = check_redeem_code(&params)?;
+        let redeemed = self
+            .store
+            .redeem_link_code(&self.plugin_key, &checked)
+            .await
+            .map_err(|err| unavailable(&err))?;
+        match redeemed {
+            Some(RedeemedLinkCode::Patron(id)) => Ok(Some(id.to_string())),
+            Some(RedeemedLinkCode::Library) => Ok(None),
+            None => Err(PluginError::not_found("no such link code")),
+        }
     }
 }
 

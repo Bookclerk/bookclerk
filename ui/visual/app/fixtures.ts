@@ -29,6 +29,9 @@ function ago(minutes: number): string {
 /** Minutes in an hour. */
 const HOUR = 60;
 
+/** A link code just made. */
+const LINK_CODE = { code: "7K3M-9QXT", expires_at: ago(-10) };
+
 /** Minutes in a day. */
 const DAY = 1440;
 
@@ -3197,8 +3200,11 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "GET /api/me/connected-services": () => ({
+      json: { offers: [], accounts: [], changes: [] },
+    }),
+    "GET /api/plugins/link-codes": () => ({ json: { offers: [] } }),
     "GET /api/me/notifications/inbox": () => ({ json: { entries: [], unread: 0 } }),
-    "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
     "POST /api/me/connected-services/pending": () => ({
       json: {
         plugin_key: "platform:bookclerk/discord-bot",
@@ -4325,10 +4331,35 @@ export const SCENARIOS = {
       },
     }),
   },
-  /** A patron with a linked chat account, and what its plugin changed. */
+  /**
+   * A patron with a linked chat account, and what its plugin changed; also
+   * plugins that take link codes.
+   */
   "connected-services": {
+    "POST /api/me/connected-services/code": () => ({ json: LINK_CODE }),
+    "GET /api/plugins/link-codes": () => ({
+      json: {
+        offers: [
+          {
+            plugin_key: "s3",
+            plugin_name: "Amazon S3",
+            name: "a chat server",
+            hint: "On the server, type /pair and the code.",
+          },
+        ],
+      },
+    }),
+    "POST /api/plugins/link-codes": () => ({ json: LINK_CODE }),
     "GET /api/me/connected-services": () => ({
       json: {
+        offers: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            name: "Discord",
+            hint: "In Discord, type /link and the code.",
+          },
+        ],
         accounts: [
           {
             plugin_key: "platform:bookclerk/discord-bot",

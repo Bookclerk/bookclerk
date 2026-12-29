@@ -1,7 +1,7 @@
 # Cloudflare Worker for the Bookclerk global catalog
-# (docs/adr/global-catalog.md). Not deployed yet: there is no deploy
-# workflow, and none is added until the catalog's Cloudflare account is
-# settled. When it is, the Worker serves api.bookclerk.app/catalog/*.
+# (docs/adr/global-catalog.md), served at api.bookclerk.app/catalog/*.
+# .github/workflows/catalog-deploy.yml deploys it and appends the route
+# (api.<DOMAIN>, a custom domain).
 name = "bookclerk-catalog"
 main = "worker.ts"
 compatibility_date = "2026-12-01"
@@ -21,6 +21,11 @@ subrequests = 200_000
 # file (lifecycle rule), since manifests are rewritten in place.
 [vars]
 B2_BUCKET = "bookclerk-catalog"
+# The sources whose scheduled import may start by itself, separated by
+# commas (import-switch.ts knows the names). Empty: none does, whatever the
+# crons below say. The deploy sets it from the Actions variable
+# CATALOG_SCHEDULED_IMPORTS.
+SCHEDULED_IMPORTS = ""
 
 # Generation claims (claims.ts): B2 has no conditional writes, so one
 # Durable Object serializes them.
@@ -48,11 +53,13 @@ enabled = true
 invocation_logs = false
 
 # Turns a search's words into a vector (docs/adr/global-catalog.md#search).
-# That Worker is deployed first: a binding needs the Worker it names.
-[[services]]
-binding = "SEARCH_WORDS"
-service = "bookclerk-search-words"
-entrypoint = "SearchWords"
+# A deploy fails when a binding names a Worker that does not exist, and
+# nothing deploys that one yet, so the binding is left out until it is;
+# without it a search compares words only.
+# [[services]]
+# binding = "SEARCH_WORDS"
+# service = "bookclerk-search-words"
+# entrypoint = "SearchWords"
 
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
@@ -74,8 +81,8 @@ simple = { limit = 1200, period = 60 }
 
 # The Open Library import (import-workflow.ts), started by hand with
 # `wrangler workflows trigger bookclerk-catalog-ol-import '{"generation":
-# "ol-YYYY-MM-DD", "url": "<dated editions dump>"}'` once the account is
-# settled. Nothing starts it automatically.
+# "ol-YYYY-MM-DD", "url": "<dated editions dump>"}'`. Nothing starts it
+# automatically.
 [[workflows]]
 name = "bookclerk-catalog-ol-import"
 binding = "OL_IMPORT"
@@ -83,9 +90,9 @@ class_name = "OpenLibraryImport"
 
 # The Wikidata import (wikidata-import.ts): a Container that streams the
 # dump and packs the facts files, run by the WikidataImport object, which
-# copies the files into the bucket itself. The cron starts a run at 04:00
-# UTC on the 2nd of January, May and September. Nothing deploys this
-# Worker yet (see the top of this file).
+# copies the files into the bucket itself. The first cron starts a run at
+# 04:00 UTC on the 2nd of January, May and September, when
+# SCHEDULED_IMPORTS names `wikidata`.
 #
 # The second cron runs the fold of fingerprints (fingerprint-fold.ts) every
 # hour, at 17 past, and the fourth the fold of edition claims (claim-fold.ts)
@@ -102,6 +109,10 @@ image = "./Dockerfile"
 image_build_context = "."
 instance_type = "standard-2"
 max_instances = 1
+# A deploy with a new image replaces the running instance, and an import's
+# work is on its disk: leave one that has run for less than a week alone. A
+# finished run stops its instance by itself.
+rollout_active_grace_period = 604_800
 
 [[durable_objects.bindings]]
 name = "WIKIDATA_IMPORT"

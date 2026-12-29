@@ -17013,7 +17013,8 @@ var ACTIVITY_METHODS = [
   "patrons",
   "linkUrl",
   "linked",
-  "unlink"
+  "unlink",
+  "redeemCode"
 ];
 function activityTransport(post) {
   return {
@@ -17022,7 +17023,8 @@ function activityTransport(post) {
     patrons: (params) => post("/patrons/list", params),
     linkUrl: (params) => post("/patrons/link", params),
     linked: (externalId) => post("/patrons/linked", { externalId }),
-    unlink: (externalId) => post("/patrons/unlink", { externalId })
+    unlink: (externalId) => post("/patrons/unlink", { externalId }),
+    redeemCode: (params) => post("/patrons/redeem", params)
   };
 }
 function activityBinding(call3, scopes) {
@@ -17086,7 +17088,8 @@ function patronsBinding(call3, scopes) {
     linked: async (externalId) => (await call3("linked", externalId)).patronId || void 0,
     unlink: async (externalId) => {
       await call3("unlink", externalId);
-    }
+    },
+    redeemCode: async (params) => (await call3("redeemCode", params)).patronId || void 0
   });
 }
 

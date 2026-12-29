@@ -3209,6 +3209,42 @@ pub struct EventCatalogSubscription {
     /// Plugin keys whose events are accepted; empty accepts any publisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<String>,
+    /// Set on the queue the host announces the plugin's link codes on, with
+    /// what the web app says about them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_codes: Option<LinkCodeCatalog>,
+}
+
+/// Starts [`DomainEventRecord::source`] of a message that announces a link
+/// code; the key of the plugin the code is for follows. No plugin's own key
+/// starts like this, so a plugin's message is never taken for one.
+pub const LINK_CODE_SOURCE: &str = "link-code>";
+
+/// The link codes a subscriber takes, as its manifest's `[link_codes]`
+/// declares them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkCodeCatalog {
+    /// Key of the plugin. Another plugin may consume a queue of the same
+    /// name; a code's announcement goes to this one only.
+    #[serde(default)]
+    pub plugin_key: String,
+    /// Codes that link a patron's account elsewhere to them; `None` when the
+    /// plugin takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patron: Option<LinkCodeText>,
+    /// Codes that connect something for the whole library; `None` when the
+    /// plugin takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LinkCodeText>,
+}
+
+/// What the web app says about one kind of link code.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkCodeText {
+    /// What is linked, such as `Discord`.
+    pub name: String,
+    /// Where to type the code, in one sentence.
+    pub hint: String,
 }
 
 /// Serde skip predicate for zero delays.
@@ -3238,6 +3274,7 @@ impl EventCatalogSubscription {
             message_retention_secs: None,
             identity: false,
             from: Vec::new(),
+            link_codes: None,
         }
     }
 
@@ -3257,6 +3294,7 @@ impl EventCatalogSubscription {
             message_retention_secs: None,
             identity: false,
             from: Vec::new(),
+            link_codes: None,
         }
     }
 
@@ -3650,7 +3688,15 @@ pub fn subscription_matches_event(
     }
     if sub.is_queue() {
         // Plugin-owned queues carry opaque messages: the name is the contract.
-        return true;
+        // The host's own announcement of a link code is for one plugin.
+        return event
+            .source
+            .strip_prefix(LINK_CODE_SOURCE)
+            .is_none_or(|plugin_key| {
+                sub.link_codes
+                    .as_ref()
+                    .is_some_and(|codes| codes.plugin_key == plugin_key)
+            });
     }
     bus_subscription_matches(sub, &event.facts())
 }

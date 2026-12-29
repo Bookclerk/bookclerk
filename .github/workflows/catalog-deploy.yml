@@ -1,0 +1,198 @@
+# Deploy the global catalog Worker (tools/catalog,
+# docs/adr/global-catalog.md) via wrangler-action when tools/catalog changes
+# on main.
+#
+# GitHub repository secrets:
+#   CLOUDFLARE_API_TOKEN   needs the Worker `bookclerk-catalog`, Containers
+#                          edit and Workers Routes edit on the DOMAIN zone,
+#                          and the first deploy needs the Worker to exist, see
+#                          docs/contributing/automation.md#cloudflare-worker-deploys
+#   CLOUDFLARE_ACCOUNT_ID
+#   CATALOG_B2_KEY_ID           → Worker B2_KEY_ID
+#   CATALOG_B2_APPLICATION_KEY  → Worker B2_APPLICATION_KEY: a Backblaze key
+#                          limited to the catalog's bucket (wrangler.toml
+#                          B2_BUCKET), able to list, read, write and delete
+#                          files
+#
+# The deploy creates the Worker secret TOKEN_SECRET, which signs access
+# tokens, when it is missing; no GitHub secret holds it.
+#
+# Organization or repository variables:
+#   DOMAIN                 the Worker is served at api.<DOMAIN>; there is no
+#                          workers.dev fallback.
+#   CATALOG_SCHEDULED_IMPORTS   optional: the sources whose scheduled import
+#                          may start by itself, separated by commas
+#                          (tools/catalog/import-switch.ts). Unset, none does.
+#                          Run this workflow after changing it.
+#
+# Until the secrets and DOMAIN are set the workflow notes what is missing and
+# deploys nothing, so merging a change never brings the catalog up by itself.
+#
+# https://github.com/cloudflare/wrangler-action
+# GITHUB_TOKEN permission keys:
+# https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#permissions-for-the-github_token
+
+name: catalog-deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/catalog/**"
+  workflow_dispatch:
+
+# Least privilege for GITHUB_TOKEN:
+#   contents → checkout
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-deploy
+  cancel-in-progress: false
+
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tools/catalog
+    steps:
+      # Values are checked here, before any step interpolates them, so the
+      # deploy command below only ever sees a hostname and source names.
+      - name: Check the deploy settings
+        id: settings
+        working-directory: .
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          B2_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in CF_TOKEN CF_ACCOUNT B2_ID B2_KEY DOMAIN; do
+            eval "val=\${$name:-}"
+            [ -n "$val" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::No catalog deploy: missing$missing (see the workflow header)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # [[ =~ ]] matches the whole value, so a trailing newline is rejected.
+          hostname_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+          if [[ ! "$DOMAIN" =~ $hostname_re ]]; then
+            echo "::error::DOMAIN is not a lowercase hostname: $DOMAIN"
+            exit 1
+          fi
+          imports_re='^([a-z0-9-]{1,40}(,[a-z0-9-]{1,40}){0,15})?$'
+          if [[ ! "$IMPORTS" =~ $imports_re ]]; then
+            echo "::error::CATALOG_SCHEDULED_IMPORTS is not a list of source names separated by commas"
+            exit 1
+          fi
+          {
+            echo "ready=true"
+            echo "host=api.${DOMAIN}"
+            echo "imports=${IMPORTS}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          node-version-file: .tool-versions
+
+      - name: Install dependencies
+        if: steps.settings.outputs.ready == 'true'
+        run: npm ci
+      # Wrangler bundles the Worker without checking its types, so a deploy
+      # of a commit CI did not test still has to pass tsc.
+      - name: Type-check the Worker
+        if: steps.settings.outputs.ready == 'true'
+        run: npm run typecheck
+
+      - name: Route the Worker
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          HOST: ${{ steps.settings.outputs.host }}
+        run: printf '\n[[routes]]\npattern = "%s"\ncustom_domain = true\n' "$HOST" >> wrangler.toml
+
+      # Builds the import job's image from tools/catalog/Dockerfile and
+      # pushes it to Cloudflare's registry on the way.
+      - name: Deploy Worker
+        id: deploy
+        if: steps.settings.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: tools/catalog
+          # No wranglerVersion: the action then uses the wrangler that `npm
+          # ci` installed from package-lock.json, the one the tests ran.
+          command: deploy${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          secrets: |
+            B2_KEY_ID
+            B2_APPLICATION_KEY
+        env:
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+
+      # Cloudflare's own startup figure for this deploy
+      # (docs/contributing/ci.md#worker-startup-time); warns near the limit.
+      - name: Report the startup time
+        if: steps.settings.outputs.ready == 'true'
+        # The job runs in the Worker's directory; the script and its budgets
+        # are repository-relative. Reporting never fails a deploy.
+        working-directory: .
+        continue-on-error: true
+        env:
+          WRANGLER_OUTPUT: ${{ steps.deploy.outputs.command-output }}
+        run: python3 scripts/worker_startup.py deploy --worker catalog
+
+      # The key that signs access tokens: created here once and kept only as a
+      # Worker secret, so no person holds it. A failed listing fails the step
+      # rather than replacing a key that exists. Replacing it by hand
+      # (`wrangler secret put TOKEN_SECRET`) only ends the tokens in use,
+      # which last an hour. The value goes to wrangler on stdin.
+      - name: Create the token signing key
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          listed="$(npx wrangler secret list --format json)"
+          if jq -e 'any(.[]; .name == "TOKEN_SECRET")' <<< "$listed" > /dev/null; then
+            echo "TOKEN_SECRET is set"
+          else
+            openssl rand -base64 48 | npx wrangler secret put TOKEN_SECRET
+            echo "created TOKEN_SECRET"
+          fi
+
+      - name: Check the catalog answers
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          URL: https://${{ steps.settings.outputs.host }}/catalog/health
+        run: |
+          set -euo pipefail
+          # A new custom domain can take a few minutes to answer; allow
+          # about six.
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if curl -fsS --max-time 10 "$URL"; then
+              exit 0
+            fi
+            [ "$attempt" -lt 8 ] && sleep $((attempt * 10))
+          done
+          echo "::error::$URL did not answer after deploy"
+          exit 1
