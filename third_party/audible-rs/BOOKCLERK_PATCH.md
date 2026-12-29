@@ -103,7 +103,9 @@ This vendored tree is identical to the pinned upstream revision except:
     message, a code finishes the sign-in, and any other page (a one-time
     code, a puzzle, an approval) is handed to the browser on the proxy.
     `other=1`, or a form without those fields, signs in on Amazon's page as
-    before.
+    before. `login/reading.rs` holds what this reads from the browser and
+    from Amazon, without I/O and public, for Bookclerk's `audible_sign_in`
+    fuzz target.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

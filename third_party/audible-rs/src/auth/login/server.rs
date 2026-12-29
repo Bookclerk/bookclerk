@@ -42,9 +42,8 @@ use crate::auth::device::{Device, DeviceKind};
 use bookclerk_plugin_sdk::http::header::{self, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
-use super::challenge::Challenge;
-use super::internal::{BROWSER_USER_AGENT, auth_code, maplanding_redirect_policy, submit};
-use super::page::Page;
+use super::internal::{BROWSER_USER_AGENT, maplanding_redirect_policy, submit};
+use super::reading::{CredentialForm, Credentials, SignedIn, SubmittedLogin};
 use super::{LoginError, Pkce, authorize_url, generate_frc, metadata1, username_login_supported};
 
 /// Grace time after capture so the browser's success page flushes before the
@@ -573,44 +572,20 @@ async fn start_session(
     bytes: Bytes,
     state: &ProxyState,
 ) -> Result<Response<Full<Bytes>>, LoginError> {
-    let mut marketplace = state.defaults.country_code.clone().unwrap_or_default();
-    let mut device = state.defaults.device;
-    let mut name = state.defaults.name.clone();
-    let mut marketplaces = state.defaults.marketplaces.clone();
-    let mut default_marketplaces = state.defaults.default_marketplaces.clone();
-    // Checkboxes are absent when unchecked, so the submitted form is the source
-    // of truth (the CLI default only pre-checks the box).
-    // An embedded page never shows the checkboxes, so their defaults stand.
-    let mut username = state.defaults.embedded && state.defaults.username;
-    let mut plain = state.defaults.embedded && state.defaults.plain;
-    let mut restart = false;
-    let mut other = false;
-    let mut email = None;
-    let mut password = String::new();
-    let trimmed_opt = |value: std::borrow::Cow<'_, str>| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    };
-    for (key, value) in url::form_urlencoded::parse(&bytes) {
-        match key.as_ref() {
-            "marketplace" => marketplace = value.into_owned(),
-            "device" => device = value.parse().unwrap_or(device),
-            "username" => username = true,
-            "plain" => plain = true,
-            "restart" => restart = true,
-            "name" => name = trimmed_opt(value),
-            "marketplaces" => marketplaces = trimmed_opt(value),
-            "default_marketplaces" => default_marketplaces = trimmed_opt(value),
-            "email" => email = Some(value.trim().to_owned()),
-            "password" => password = value.into_owned(),
-            "other" => other = true,
-            _ => {}
-        }
-    }
-    // A form without the credential fields, or its second button, signs in
-    // on Amazon's own page.
-    let email = email.filter(|_| state.defaults.embedded && !other);
-    let typed_email = email.clone().unwrap_or_default();
+    let SubmittedLogin {
+        marketplace,
+        device,
+        username,
+        plain,
+        restart,
+        name,
+        marketplaces,
+        default_marketplaces,
+        credentials,
+    } = SubmittedLogin::read(&bytes, &state.defaults);
+    let typed_email = credentials
+        .as_ref()
+        .map_or("", |credentials| credentials.email.as_str());
     let answer = |status, error: &str, in_progress| {
         config_page(
             state,
@@ -618,7 +593,7 @@ async fn start_session(
             Some(error),
             in_progress,
             Some(&marketplace),
-            &typed_email,
+            typed_email,
         )
     };
 
@@ -678,7 +653,10 @@ async fn start_session(
             in_progress,
         ));
     }
-    if email.is_some() && (typed_email.is_empty() || password.is_empty()) {
+    if credentials
+        .as_ref()
+        .is_some_and(|typed| typed.email.is_empty() || typed.password.is_empty())
+    {
         return Ok(answer(
             StatusCode::OK,
             "Enter your Amazon email or phone number and its password.",
@@ -701,9 +679,9 @@ async fn start_session(
     };
     let (upstream, jar) = build_upstream_client(&amazon_base)?;
 
-    let signed_in = match &email {
+    let signed_in = match &credentials {
         None => None,
-        Some(email) => match sign_in_with(jar, &authorize, email, &password).await? {
+        Some(credentials) => match sign_in_with(jar, &authorize, credentials).await? {
             SignedIn::Refused(message) => {
                 return Ok(answer(StatusCode::OK, &message, in_progress));
             }
@@ -761,44 +739,6 @@ async fn start_session(
     )))
 }
 
-/// Where an email and password led.
-enum SignedIn {
-    /// Signed in: the authorization code.
-    Code(String),
-    /// Amazon wants something only the person can answer (a one-time code, a
-    /// puzzle, an approval), on this page.
-    Page {
-        /// The page's address.
-        url: Url,
-        /// Its HTML as Amazon sent it.
-        html: String,
-    },
-    /// Amazon refused, with its own message.
-    Refused(String),
-}
-
-impl SignedIn {
-    /// Reads the page a submit led to.
-    fn read(url: Url, html: String) -> Self {
-        if let Some(code) = auth_code(&url) {
-            return Self::Code(code);
-        }
-        let refused = {
-            let page = Page::parse(&html);
-            // A challenge page may carry a message too; the browser shows
-            // both on Amazon's page.
-            match Challenge::detect(&page) {
-                Some(_) => None,
-                None => page.error_message(),
-            }
-        };
-        match refused {
-            Some(message) => Self::Refused(message),
-            None => Self::Page { url, html },
-        }
-    }
-}
-
 /// Signs in with an email and password the way [`super::internal`] does, up
 /// to the first page that needs the person.
 ///
@@ -809,8 +749,7 @@ impl SignedIn {
 ///
 /// * `jar` - The session's cookies, which the proxy goes on with.
 /// * `authorize` - The authorize URL of the session's device and PKCE pair.
-/// * `email` - The email or phone number of the Amazon account.
-/// * `password` - Its password.
+/// * `credentials` - The Amazon account's email or phone number and password.
 ///
 /// # Errors
 ///
@@ -819,8 +758,7 @@ impl SignedIn {
 async fn sign_in_with(
     jar: Arc<bookclerk_plugin_sdk::http::CookieJar>,
     authorize: &str,
-    email: &str,
-    password: &str,
+    credentials: &Credentials,
 ) -> Result<SignedIn, LoginError> {
     let http = crate::HttpClient::builder()
         .connect_timeout(crate::api::client::CONNECT_TIMEOUT)
@@ -835,39 +773,11 @@ async fn sign_in_with(
     let mut html = first.text().await?;
     // The email page, then the password page; or one page for both.
     for first in [true, false] {
-        let form = {
-            let page = Page::parse(&html);
-            if Challenge::detect(&page).is_some() {
-                None
-            } else {
-                page.form(None)
-            }
-        };
-        let Some(form) = form.filter(|form| {
-            form.inputs.contains_key("password") || first && form.inputs.contains_key("email")
-        }) else {
+        let Some(form) = CredentialForm::fill(&html, first, credentials, &metadata) else {
             break;
         };
-        // The email page has a password field too, for password managers.
-        let email_only = |name: &str, value: &str| {
-            form.inputs
-                .get(name)
-                .is_some_and(|held| held.eq_ignore_ascii_case(value))
-        };
-        let asks_password = form.inputs.contains_key("password")
-            && !(first
-                && (email_only("appAction", "SIGNIN_PWD_COLLECT")
-                    || email_only("subPageType", "SignInClaimCollect")));
-        let mut inputs = form.inputs;
-        inputs.insert("email".to_owned(), email.to_owned());
-        inputs.insert("metadata1".to_owned(), metadata.clone());
-        if asks_password {
-            inputs.insert("password".to_owned(), password.to_owned());
-        } else {
-            inputs.remove("password");
-        }
-        (url, html) = submit(&http, &url, &form.action, &inputs).await?;
-        if asks_password {
+        (url, html) = submit(&http, &url, &form.action, &form.inputs).await?;
+        if form.asks_password {
             break;
         }
         // The email alone may be refused already.
@@ -1635,8 +1545,10 @@ mod tests {
         sign_in_with(
             jar,
             &format!("{}/ap/signin", server.uri()),
-            email,
-            password(),
+            &Credentials {
+                email: email.to_owned(),
+                password: password().to_owned(),
+            },
         )
         .await
         .unwrap()

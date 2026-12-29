@@ -34,6 +34,13 @@ mod wishlist;
 pub const ID: &str = "audible";
 
 pub use artifacts::fetch_chapter_info;
+/// What the sign-in reads from the browser's form and from Amazon's pages,
+/// public so the `audible_sign_in` fuzz target and its replay test drive
+/// the code the sign-in runs.
+pub use audible_rs::auth::{
+    device::DeviceKind,
+    login::{CredentialForm, Credentials, LoginDefaults, SignedIn, SubmittedLogin},
+};
 /// The Widevine device check, public so the `widevine_device` fuzz target
 /// and its replay test drive the code a fetch runs.
 pub use cdm::{check_wvd, OwnDevice, MAX_WVD_BYTES, OWN_DEVICE_SETTING};
