@@ -20,7 +20,7 @@ cpu_ms = 300_000
 MODEL = "bookclerk-a8m-1"
 MODEL_SHA256 = "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1"
 
-# Not created yet: nothing deploys this Worker.
+# The deploy creates the bucket and fills it (scripts/publish-model.ts).
 [[r2_buckets]]
 binding = "MODELS"
 bucket_name = "bookclerk-models"

@@ -8,7 +8,8 @@ service binding; it has no address. The design is in the
 [global catalog ADR](../../docs/adr/global-catalog.md#search-words-to-a-vector).
 
 > [!NOTE]
-> Nothing deploys this Worker yet, and its bucket does not exist.
+> Nothing calls this Worker yet: the catalog's binding to it is commented out
+> until its first deploy.
 
 ## What is here
 
@@ -19,6 +20,8 @@ service binding; it has no address. The design is in the
 | `search-text.ts`   | Trims a search and cuts it at 1,600 characters                                                  |
 | `model-files.ts`   | Loads the model from the bucket and reads the token rows some words need                        |
 | `engine.ts`        | The Wasm module as a typed object                                                               |
+| `model-source.ts` | Where the published model's files are |
+| `scripts/publish-model.ts` | Puts the pinned model in the bucket |
 | `scripts/build.ts` | Compiles the module from `crates/bookclerk-search-words` and writes the tests' model to `build/` |
 
 ## Calling it
@@ -70,3 +73,15 @@ of its `model.json`. A test holds them to the embedder plugin's default. The
 bucket holds the published pack's `model.json`, `tokenizer.spm.fb`,
 `core.onnx` and `base.rows` under `<MODEL>/<MODEL_SHA256>/`
 ([model packs](../../docs/internals/model-packs.md)).
+
+`npm run publish-model` downloads them from the public registry, checks each
+against its SHA-256 and uploads them, unless the bucket has the model. `-- --dry-run` only
+downloads and checks.
+
+## Deploy
+
+`.github/workflows/search-words-deploy.yml` deploys the Worker when this folder
+or the crates it is built from change on `main`. It puts the model in the
+bucket first, so a new model is a change to `MODEL` and `MODEL_SHA256`. What the
+Cloudflare token needs is in
+[Cloudflare Worker deploys](../../docs/contributing/automation.md#cloudflare-worker-deploys).
