@@ -1,0 +1,7 @@
+s/var
+s/var/home/x
+h/var/home
+f/srv/b
+?/var/home
+?/var/home/x
+?/var/homes

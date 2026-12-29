@@ -751,8 +751,9 @@ A row is one of five kinds:
   keyed by the edition's id, and `section`: the vector of one two-minute
   window of it, keyed by `<edition id>:<write id>:<start in milliseconds>`. The
   `transcribe` job writes both (see
-  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript));
-  no ranking reads them yet.
+  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript)).
+  The Library's search reads the first
+  ([Library search](library-search.md#meaning)); no ranking reads either.
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -887,7 +888,10 @@ A model's work vectors are made by a `discover_embed` job, pinned to the
 node whose plugin serves the model. It is queued when:
 
 - the daemon starts, or a model is installed on the node (the model
-  router reports a change);
+  router reports a change). When every work already has a vector of the
+  model, the job could only find works that changed while the daemon was
+  away, and it reads the whole library to do so. It is then queued ten
+  minutes later, so it does not slow the first pages after a start;
 - a ranking finds that the node's model does not serve yet;
 - a ranking runs and the node has not looked for changed works for an
   hour;
@@ -1547,6 +1551,11 @@ reads and moves the same rows.
 | `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
 | `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
 
+The same table holds `*transcripts`, which moves when the vector of a book's
+transcript is stored or made again. No taste reads those vectors. It tells the
+[Library's search](library-search.md) on every node to read them again,
+whatever the clock of the node that wrote them says.
+
 A builder reads the five before it reads anything else, so whatever it
 then reads is at least that new. The generation records the five it was
 activated at (`input_fence`), and a ranking takes a stored taste as
@@ -1770,8 +1779,16 @@ durable copy:
   the first read takes longer than a request may wait.
 - At most every 5 seconds a question compares the space's row count and
   newest write with what the matrix was built from, and rebuilds it when
-  they differ. The node that ran `discover_embed` looks at once.
+  they differ. The node that ran `discover_embed` looks at once. Where a
+  rebuild is slow, the looks are further apart: 20 times as long as the last
+  rebuild took, up to a minute. While a library is embedded its vectors
+  change all the time, and a small server would otherwise spend its time
+  reading them again.
 - A library of 10,000 works at 384 numbers takes about 15 MB.
+- Beside the matrix lie the vectors of the works' transcripts, 1.5 KB for
+  each work that has one, which only a search reads. When one comes or
+  goes, the matrix of the works' own vectors stays as it is and only the
+  cached rankings go.
 
 **Which space is read.** Both read the space that
 [serves](#which-space-serves). A scan adds works without vectors, which
@@ -2113,7 +2130,11 @@ after one ("Like *title*") is shown as "From the library's shelves".
 
 Profiles are kept in memory with their works' titles, by viewer,
 weighing, profile revision and index (32 entries), until the viewer's
-taste is stored again or the index is rebuilt. The radar keeps the
+taste is stored again or the index is rebuilt. After a rebuild of the index
+only the works whose vectors changed are read again; after a new taste, all of
+them. When several lists of a page ask for the same profile at once, one of
+them reads it. The stored taste is kept as decoded by its generation, so a request reads only which generation
+is active. The radar keeps the
 profile as stored; a search keeps it weighed by the viewer's choices
 (`SemanticProfile::weighing_choices`), so its order follows what they
 asked of each axis as their shelves do. The radar writes nothing to the database.

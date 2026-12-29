@@ -1,4 +1,4 @@
-import type { WorkSort, WorkSummary } from "@/lib/api";
+import type { WorkFormat, WorkSort, WorkSummary } from "@/lib/api";
 import { windowEntryIsYours, type WindowEditionView, type WindowEntryView } from "@/lib/join";
 
 /**
@@ -32,8 +32,8 @@ export interface LibraryMergeOptions {
   sort: WorkSort;
   /** The trimmed search text; empty for none. */
   q: string;
-  /** The formats asked for; none is any format. */
-  media: readonly string[];
+  /** The only format to show; `null` for any. */
+  format: WorkFormat | null;
   /** True while any other filter (status, genre, tag, ...) is applied. */
   narrowed: boolean;
   /** Where the shown books are held. */
@@ -44,8 +44,11 @@ export interface LibraryMergeOptions {
   remoteThrough?: WindowEntryView;
 }
 
-/** The formats other libraries have, by the media kind they stand for. */
-const LINKED_FORMATS: Readonly<Record<string, string>> = { audio: "audio", ebook: "pdf" };
+/** What other libraries call the formats they have. */
+const LINKED_FORMATS: Readonly<Partial<Record<WorkFormat, string>>> = {
+  audiobook: "audio",
+  ebook: "pdf",
+};
 
 /**
  * Whether a standalone linked book can satisfy this Library view.
@@ -55,12 +58,12 @@ const LINKED_FORMATS: Readonly<Record<string, string>> = { audio: "audio", ebook
  * @returns Whether reading an ordered page of linked books could add a standalone row.
  */
 export function showsStandaloneLinkedBooks(
-  options: Pick<LibraryMergeOptions, "place" | "media" | "narrowed">,
+  options: Pick<LibraryMergeOptions, "place" | "format" | "narrowed">,
 ): boolean {
   return (
     options.place !== "this" &&
     !options.narrowed &&
-    (options.media.length === 0 || options.media.some((media) => media in LINKED_FORMATS))
+    (options.format === null || options.format in LINKED_FORMATS)
   );
 }
 
@@ -240,11 +243,9 @@ function remoteShows(
   options: LibraryMergeOptions,
   terms: SearchTerm[],
 ): boolean {
-  if (options.media.length > 0) {
-    const wanted = options.media.map((media) => LINKED_FORMATS[media]);
-    if (!entry.editions.some((e) => e.formats.some((format) => wanted.includes(format)))) {
-      return false;
-    }
+  if (options.format !== null) {
+    const wanted = LINKED_FORMATS[options.format];
+    if (!entry.editions.some((e) => e.formats.some((format) => format === wanted))) return false;
   }
   return entryInPlace(entry, options.place) && matchesSearch(entry, terms);
 }

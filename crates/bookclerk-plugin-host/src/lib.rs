@@ -67,6 +67,7 @@ mod consent;
 mod crates_io;
 mod db_stream;
 mod deployment;
+mod describe_record;
 mod destinations;
 mod discover;
 mod enrollment;

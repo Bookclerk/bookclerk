@@ -23,7 +23,8 @@ const held = {
   title: "Snow",
   cover_path: "/c",
   acquire_status: "acquired",
-  media_kinds: ["audio"],
+  formats: ["audiobook"],
+  held_formats: ["audiobook"],
 } as unknown as WorkSummary;
 const card = {
   title: "Home",
@@ -42,7 +43,7 @@ describe("nextInSeries", () => {
     const next = nextInSeries(page, "a");
     expect(next).toMatchObject({ workId: "b", title: "Snow", coverPath: "/c", card: null });
     expect(next && nextLine(next)).toBe("In the library");
-    const text = { ...held, media_kinds: ["ebook"] } as WorkSummary;
+    const text = { ...held, held_formats: ["ebook"] } as WorkSummary;
     expect(next && nextLine({ ...next, held: text })).toBe("In the library, no audio here yet");
   });
 

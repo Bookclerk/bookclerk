@@ -145,13 +145,15 @@ pub use bookclerk_library_schema::host_events;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind,
+    WorkFormat, WorkKind,
 };
 pub use bookclerk_secrets::KeyError;
 pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
 };
+pub use bookclerk_transcript::words::SpokenWords;
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
     execute_named_atomic, ConsumeCallId, OidcRpState,
@@ -175,7 +177,7 @@ pub use host_schema::{
 };
 pub use in_process_atomic::{InProcessSqlite, InProcessSqliteAtomic};
 pub use master_key::{
-    configure_master_key, configure_master_key_with, discard_minted_master_key,
+    cache_master_key, configure_master_key, configure_master_key_with, discard_minted_master_key,
     encode_master_key_file, export_master_key, import_master_key, inspect_master_key,
     install_master_key, key_store_preference, master_key_envelope, master_key_fingerprint,
     master_key_is_wrapped, master_key_path, move_master_key, prepare_master_key_dir,
@@ -261,13 +263,13 @@ pub use sql_plan::{
     GuestReadRelay, RelayedFrame, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS,
 };
 pub use store::event_outbox::{
-    cleared_node_message, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
+    cleared_node_message, UndispatchedEvent, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
 };
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels,
     reconcile_browse_revision, sort_title, BrowseOwnerAccounts, BrowseRevisionDecision, FacetValue,
-    FacetValuesOf, FacetValuesPage, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet, WorkFilter,
-    WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
+    FacetValuesOf, FacetValuesPage, HeldFormat, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
+    WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
@@ -409,6 +411,7 @@ pub use store::{
         LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
         PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
+    transcript_words::MAX_WORD_SEGMENTS,
     transcripts::{FileTranscript, NewCopyTranscript, NewFileTranscript, MAX_TRANSCRIPT_FILES},
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},

@@ -1512,6 +1512,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-paths"
+version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "bookclerk-player-api"
 version = "0.1.0"
 dependencies = [
@@ -1703,6 +1710,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bookclerk-paths",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-manifest",
  "brotli-decompressor",
@@ -1777,6 +1785,7 @@ dependencies = [
 name = "bookclerk-sandbox"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-paths",
  "landlock",
  "libc",
  "rand 0.10.5",
@@ -1861,6 +1870,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-paths",
  "bookclerk-plugin-sdk",
  "bytes",
  "fs4 1.1.1",

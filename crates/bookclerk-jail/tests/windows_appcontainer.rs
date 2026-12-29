@@ -242,6 +242,71 @@ fn appcontainer_token_and_path_allowlist_hold() {
     );
 }
 
+/// A guest checks that a path stays in its folder by resolving it. The
+/// standard library's own function fails in an AppContainer, which once left
+/// the local destination unable to open its books folder on Windows.
+#[test]
+fn granted_paths_resolve_inside_the_container() {
+    let _serial = begin_appcontainer_test();
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let books = root.path().join("Audiobooks");
+    let author = books.join("Author");
+    std::fs::create_dir_all(&author).expect("books");
+    let book = author.join("book.mp3");
+    std::fs::write(&book, b"audio").expect("book");
+
+    let spec = base_spec("test:windows-ac-canonical", vec![], vec![books.clone()]);
+    let paths = [books, author, book];
+    let args: Vec<String> = paths
+        .iter()
+        .flat_map(|path| ["--canonicalize".to_string(), path.display().to_string()])
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let report = assert_probe_ok(&run_jailed_probe(&spec, &args));
+
+    assert_eq!(report["is_app_container"], true);
+    let resolved = report["canonical"].as_array().expect("canonical");
+    assert_eq!(resolved.len(), paths.len());
+    for (path, answer) in paths.iter().zip(resolved) {
+        let expected = std::fs::canonicalize(path).expect("resolved outside");
+        assert_eq!(
+            answer["resolved"].as_str(),
+            Some(expected.display().to_string().as_str()),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// A write grant on a folder covers renaming and deleting in it, which is how
+/// a file is stored whole or replaced, but not the folder itself.
+#[test]
+fn a_granted_folder_can_be_rearranged_but_not_removed() {
+    let _serial = begin_appcontainer_test();
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let books = root.path().join("Audiobooks");
+    std::fs::create_dir_all(&books).expect("books");
+    std::fs::write(books.join("host.txt"), b"host").expect("host file");
+
+    let spec = base_spec("test:windows-ac-rearrange", vec![], vec![books.clone()]);
+    let path = books.display().to_string();
+    let report = assert_probe_ok(&run_jailed_probe(&spec, &["--rearrange", &path]));
+
+    assert_eq!(report["is_app_container"], true);
+    let steps = report["rearranged"].as_object().expect("steps");
+    for (step, answer) in steps {
+        if step == "remove_root" {
+            assert_ne!(answer, "ok", "the granted folder itself must stay");
+        } else {
+            assert_eq!(answer, "ok", "{step}");
+        }
+    }
+    assert!(books.is_dir());
+    assert_eq!(std::fs::read_dir(&books).expect("list").count(), 0);
+}
+
 #[test]
 fn os_managed_write_grant_is_rejected_before_acl_mutation() {
     let _serial = begin_appcontainer_test();

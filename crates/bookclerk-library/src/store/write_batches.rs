@@ -396,6 +396,23 @@ pub(crate) fn encoded_len(statements: &[TypedDbStatement]) -> Result<usize> {
         .map_err(|err| LibraryError::Other(anyhow::anyhow!(err.to_string())))
 }
 
+/// Whether the database plugin takes `statements` as one request.
+///
+/// # Errors
+///
+/// Returns an error when the statements cannot be encoded.
+pub(crate) fn fits_one_request(
+    store: &crate::LibraryStore,
+    statements: &[TypedDbStatement],
+) -> Result<bool> {
+    let cap = match usize::try_from(store.db_capabilities().max_request_bytes) {
+        // Zero means the plugin sets no limit.
+        Ok(0) | Err(_) => return Ok(true),
+        Ok(cap) => cap,
+    };
+    Ok(encoded_len(statements)?.saturating_add(SINGLE_STATEMENT_HEADROOM) <= cap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
