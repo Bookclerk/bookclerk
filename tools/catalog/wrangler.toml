@@ -26,6 +26,10 @@ B2_BUCKET = "bookclerk-catalog"
 # crons below say. The deploy sets it from the Actions variable
 # CATALOG_SCHEDULED_IMPORTS.
 SCHEDULED_IMPORTS = ""
+# The host the Worker is served at, which podcast feeds' hubs call
+# (podcast-hubs.ts). The deploy sets it to api.<DOMAIN>; empty, no hub is
+# asked.
+CATALOG_HOST = ""
 
 # Generation claims (claims.ts): B2 has no conditional writes, so one
 # Durable Object serializes them.
@@ -102,6 +106,11 @@ class_name = "OpenLibraryImport"
 name = "bookclerk-catalog-podcast-feeds"
 binding = "PODCAST_FEEDS"
 class_name = "PodcastFeeds"
+
+# What the feeds' hubs say between two of those runs (podcast-notices.ts).
+[[durable_objects.bindings]]
+name = "PODCAST_NOTICES"
+class_name = "PodcastNotices"
 
 # The Wikidata import (wikidata-import.ts): a Container that streams the
 # dump and packs the facts files, run by the WikidataImport object, which
@@ -184,3 +193,7 @@ new_sqlite_classes = ["PodcastImport"]
 [[migrations]]
 tag = "v4-episode-search"
 new_sqlite_classes = ["EpisodeSearch"]
+
+[[migrations]]
+tag = "v5-podcast-notices"
+new_sqlite_classes = ["PodcastNotices"]

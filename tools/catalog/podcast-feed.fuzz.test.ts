@@ -11,6 +11,7 @@ import { describe, it } from "vitest";
 
 import { isPrivateAddress } from "./podcast-export.ts";
 import { MAX_NOTES, parseFeed, textLines, type FeedEpisode } from "./podcast-feed.ts";
+import type { FeedLinks } from "./podcast-hubs.ts";
 import { MAX_TAG_TEXT, MAX_TAGS, type EpisodeTags, type ShowTags } from "./podcast-tags.ts";
 import { habitOf, MAX_WAIT, MIN_WAIT, nextWait, ruleGap } from "./podcast-schedule.ts";
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
@@ -260,6 +261,7 @@ function known(rand: () => number): {
   xml: string;
   title: string;
   tags: ShowTags;
+  links: FeedLinks;
   episodes: FeedEpisode[];
 } {
   const title = words(rand);
@@ -311,10 +313,21 @@ function known(rand: () => number): {
   }
   const shuffled = items.sort(() => rand() - 0.5).join("");
   const show = knownTags(rand, 0);
+  const links = {
+    ...(rand() < 0.5 ? { hub: `https://hub.example.com/${count}` } : {}),
+    ...(rand() < 0.5 ? { self: `https://feeds.example.com/${count}?a=1&b=2` } : {}),
+  };
+  const linked = Object.entries({ alternate: "https://example.com/", ...links })
+    .map(
+      ([rel, href]) => `<${rand() < 0.5 ? "a:link" : "link"} rel="${rel}" href="${html(href)}"/>`,
+    )
+    .sort(() => rand() - 0.5)
+    .join("");
   return {
-    xml: `<rss xmlns:q="https://podcastindex.org/namespace/1.0" xmlns:x="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${written(rand, title)}</title>${show.xml.join("")}${shuffled}</channel></rss>`,
+    xml: `<rss xmlns:q="https://podcastindex.org/namespace/1.0" xmlns:x="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:a="http://www.w3.org/2005/Atom"><channel>${linked}<title>${written(rand, title)}</title>${show.xml.join("")}${shuffled}</channel></rss>`,
     title,
     tags: show.tags ?? {},
+    links,
     episodes,
   };
 }
@@ -335,10 +348,11 @@ describe("parseFeed fuzz", () => {
 
   it("reads back what a feed was written from", () => {
     for (let s = 1; s <= 1500; s++) {
-      const { xml, title, tags, episodes } = known(rng(s));
+      const { xml, title, tags, episodes, links } = known(rng(s));
       const feed = parseFeed(xml);
       assert.equal(feed?.title, title, `seed ${s}`);
       assert.deepEqual(feed.tags, tags, `seed ${s}`);
+      assert.deepEqual(feed.links, links, `seed ${s}`);
       assert.deepEqual(feed.episodes, episodes, `seed ${s}`);
     }
   });

@@ -1,13 +1,15 @@
 // Announcements that a podcast's feed has changed
 // (docs/adr/global-catalog.md#feed-checks).
 //
-// Two public sources say so. Podping is a stream of notices that hosting
+// Hubs tell the catalog itself (podcast-hubs.ts), and two public sources
+// tell everyone. Podping is a stream of notices that hosting
 // services write to the Hive blockchain; Podcast Index publishes a file
 // every three minutes with the feeds it found changed. Anyone can write a
 // notice, so one can only make the catalog check a feed it already lists,
 // earlier than planned and no sooner than that feed allows. Sans-IO: reply
 // texts in, feed addresses and numbers out.
 
+import type { HubLease } from "./podcast-notices.ts";
 import { feedSpelling } from "./podcast-records.ts";
 
 /** Most feed addresses read from one reply, and feeds from one change file. */
@@ -192,8 +194,23 @@ export interface Signals {
   readonly since: number;
   /** Announced feeds by spelling. */
   readonly feeds: readonly string[];
-  /** Announced feeds by Podcast Index number. */
+  /** Announced feeds by Podcast Index number, those hubs told of included. */
   readonly numbers: readonly number[];
+  /** The last call of a hub that was taken in (podcast-notices.ts); 0 when none was. */
+  readonly notice: number;
+  /** How long hubs said they call. */
+  readonly leases: readonly HubLease[];
+}
+
+/**
+ * Whether a value says how long a show's hub calls.
+ *
+ * @param value - Untrusted value.
+ * @returns True when it does.
+ */
+function isLease(value: unknown): value is HubLease {
+  const until = field(value, "until");
+  return isCount(field(value, "show")) && (until === 0 || isCount(until));
 }
 
 /**
@@ -206,10 +223,13 @@ export function parseSignals(text: string): Signals | undefined {
   const value = readJson(text);
   const [block, since] = [field(value, "block"), field(value, "since")];
   const [feeds, numbers] = [field(value, "feeds"), field(value, "numbers")];
+  const [notice, leases] = [field(value, "notice"), field(value, "leases")];
   if (block !== 0 && !isCount(block)) return undefined;
   if (since !== 0 && !isCount(since)) return undefined;
   if (!Array.isArray(feeds) || !feeds.every((f): f is string => typeof f === "string"))
     return undefined;
   if (!Array.isArray(numbers) || !numbers.every(isCount)) return undefined;
-  return { block, since, feeds, numbers };
+  if (notice !== 0 && !isCount(notice)) return undefined;
+  if (!Array.isArray(leases) || !leases.every(isLease)) return undefined;
+  return { block, since, feeds, numbers, notice, leases };
 }

@@ -13,7 +13,6 @@ import {
   changesLine,
   checkDue,
   ROUND_LIMITS,
-  USER_AGENT,
   type RoundLimits,
   type RoundTools,
 } from "./feed-check.ts";
@@ -26,6 +25,18 @@ import {
 } from "./feed-state.ts";
 import { parsePodcastManifest, PODCAST_MANIFEST_KEY } from "./podcast-files.ts";
 import { feedSpelling } from "./podcast-records.ts";
+import { USER_AGENT } from "./open-address.ts";
+import {
+  askHub,
+  asked,
+  confirmed,
+  isAskDue,
+  isSilent,
+  leftAlone,
+  type HubAnswer,
+  type Push,
+} from "./podcast-hubs.ts";
+import type { HubNotices } from "./podcast-notices.ts";
 import { publishEpisodes } from "./show-episodes.ts";
 import {
   blocksRequest,
@@ -278,26 +289,37 @@ async function changeFiles(
  * @param before - The last run's announcements, if they are kept.
  * @param now - Current time, seconds since the Unix epoch.
  * @param fetcher - Sends requests.
+ * @param notices - The hubs' calls after the one with a number
+ *   (PodcastNotices.take); absent where no hub can call.
  * @returns The announcements, and what went wrong.
  */
 export async function gatherSignals(
   before: Signals | undefined,
   now: number,
   fetcher: typeof fetch,
+  notices?: (after: number) => Promise<HubNotices>,
 ): Promise<{ signals: Signals; problems: string[] }> {
-  const [hive, files] = await Promise.allSettled([
+  const last = before?.notice ?? 0;
+  const [hive, files, hubs] = await Promise.allSettled([
     podpings(before?.block ?? 0, fetcher),
     changeFiles(before?.since ?? 0, now, fetcher),
+    notices?.(last) ?? { last, changed: [], leases: [] },
   ]);
-  const problems = [hive, files].flatMap((result) =>
+  const problems = [hive, files, hubs].flatMap((result) =>
     result.status === "rejected" ? [String(result.reason)] : [],
   );
+  const numbers = new Set([
+    ...(files.status === "fulfilled" ? files.value.numbers : []),
+    ...(hubs.status === "fulfilled" ? hubs.value.changed : []),
+  ]);
   return {
     signals: {
       block: hive.status === "fulfilled" ? hive.value.block : (before?.block ?? 0),
       since: files.status === "fulfilled" ? files.value.since : (before?.since ?? 0),
       feeds: hive.status === "fulfilled" ? [...hive.value.feeds] : [],
-      numbers: files.status === "fulfilled" ? [...files.value.numbers] : [],
+      numbers: [...numbers],
+      notice: hubs.status === "fulfilled" ? hubs.value.last : last,
+      leases: hubs.status === "fulfilled" ? hubs.value.leases : [],
     },
     problems,
   };
@@ -325,6 +347,8 @@ export interface PartRound {
   readonly failed: number;
   /** Shows with changes. */
   readonly changed: number;
+  /** Hubs asked to call. */
+  readonly asked: number;
   /** Whether due feeds are left. */
   readonly more: boolean;
 }
@@ -360,7 +384,7 @@ export async function checkPart(
     getText(bucket, signalsKey(hour)),
   ]);
   if (held === undefined || manifestText === undefined)
-    return { seeded: false, checked: 0, failed: 0, changed: 0, more: false };
+    return { seeded: false, checked: 0, failed: 0, changed: 0, asked: 0, more: false };
   const states = parseFeedState(held);
   if (states === undefined) throw new Error(`${feedStateKey(part)} is malformed`);
   const manifest = parsePodcastManifest(JSON.parse(manifestText));
@@ -369,7 +393,13 @@ export async function checkPart(
   if (listed === undefined) throw new Error(`the feed list of part ${part} is unreadable`);
   const signals = signalsText === undefined ? undefined : parseSignals(signalsText);
 
-  const { feeds, unlisted } = syncFeeds(states, listed, Math.floor(tools.clock() / 1000));
+  const now = Math.floor(tools.clock() / 1000);
+  const { feeds, unlisted } = syncFeeds(states, listed, now);
+  for (const { show, until } of signals?.leases ?? []) {
+    const state = feeds.get(show);
+    if (state?.push !== undefined)
+      feeds.set(show, { ...state, push: confirmed(state.push, until, now) });
+  }
   const result = await checkDue(feeds, announcedShows(feeds, signals), tools, limits);
   const gone = unlisted.map((show) => ({
     show,
@@ -389,9 +419,63 @@ export async function checkPart(
     );
     await bucket.put(keys.shows, encoder.encode(numberLines(changes.map(({ show }) => show))));
   }
+  const hubs = await askHubs(feeds, tools);
   await bucket.put(feedStateKey(part), encoder.encode(feedStateText(feeds.values())));
   const { checked, failed, more } = result;
-  return { seeded: true, checked, failed, changed: changes.length, more };
+  return { seeded: true, checked, failed, changed: changes.length, asked: hubs, more };
+}
+
+/** Most hubs asked in one round; the rest wait for the next. */
+const MAX_ASKED = 100;
+
+/** Hubs asked at a time. */
+const ASKED_AT_ONCE = 4;
+
+/** Milliseconds after which a round asks no further hub. */
+const ASK_TIME_MS = 60_000;
+
+/**
+ * Asks the hubs whose time has come to call when their feeds change. One
+ * that did not answer is not asked for its other feeds in this round.
+ *
+ * @param feeds - What is remembered of a part's feeds; updated for each asked.
+ * @param tools - Requests, the clock and the address to call.
+ * @returns How many were asked.
+ */
+export async function askHubs(feeds: Map<number, FeedState>, tools: RoundTools): Promise<number> {
+  const { callback, clock, fetcher } = tools;
+  if (callback === undefined) return 0;
+  const started = clock();
+  const now = Math.floor(started / 1000);
+  const due: { show: number; push: Push }[] = [];
+  for (const [show, state] of feeds) {
+    const { push } = state;
+    if (push === undefined || !isAskDue(push, now)) continue;
+    if (isSilent(push)) feeds.set(show, { ...state, push: leftAlone(push, now) });
+    else due.push({ show, push });
+  }
+  due.sort((a, b) => a.push.next - b.push.next || a.show - b.show);
+  const busy = new Set<string>();
+  let count = 0;
+  const queue = due.slice(0, MAX_ASKED).values();
+  const after: Record<HubAnswer, (push: Push) => Push> = {
+    accepted: (push) => asked(push, now),
+    refused: (push) => leftAlone(push, now),
+    busy: (push) => asked(push, now),
+  };
+  const work = async (): Promise<void> => {
+    for (const { show, push } of queue) {
+      if (clock() - started >= ASK_TIME_MS) return;
+      const state = feeds.get(show);
+      if (state === undefined || busy.has(push.hub)) continue;
+      count++;
+      const answer = await askHub(push, await callback(show, push.topic), fetcher);
+      if (answer === "busy") busy.add(push.hub);
+      feeds.set(show, { ...state, push: after[answer](push) });
+    }
+  };
+  await Promise.all(Array.from({ length: ASKED_AT_ONCE }, work));
+  return count;
 }
 
 /**

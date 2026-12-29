@@ -32,7 +32,10 @@ import {
   type PartRun,
 } from "./feed-parts.ts";
 import { FEED_PARTS } from "./feed-state.ts";
+import { importSecret } from "./access.ts";
 import type { ImportEnv } from "./import-workflow.ts";
+import { noticePath } from "./podcast-hubs.ts";
+import type { HubNotices, PodcastNotices } from "./podcast-notices.ts";
 import { parseSignals, type Signals } from "./podcast-signals.ts";
 
 /** Milliseconds in an hour. */
@@ -80,6 +83,12 @@ export interface FeedEnv extends ImportEnv {
   readonly TEXT_VECTORS?: TextVectorsService;
   /** Itself, to start the parts. */
   readonly PODCAST_FEEDS: Workflow<FeedRun>;
+  /** What hubs said since the last run. */
+  readonly PODCAST_NOTICES?: DurableObjectNamespace<PodcastNotices>;
+  /** The host the Worker is served at, which hubs call; without it no hub is asked. */
+  readonly CATALOG_HOST?: string;
+  /** The key that signs the addresses hubs call. */
+  readonly TOKEN_SECRET: string;
 }
 
 /** Retries and timeout of a step. */
@@ -96,6 +105,8 @@ export interface RunTools extends RoundTools {
   readonly lease: (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
   /** Embeds texts, where the model is bound. */
   readonly vectors?: TextVectorsService | undefined;
+  /** The hubs' calls after the one with a number, where hubs can call. */
+  readonly notices?: ((after: number) => Promise<HubNotices>) | undefined;
   /** Starts instances; one whose id was used before is left out. */
   readonly start: (instances: readonly { id: string; params: FeedRun }[]) => Promise<void>;
 }
@@ -123,7 +134,7 @@ export async function runHour(
       const text = await getText(bucket, signalsKey(h));
       if (text !== undefined) before = parseSignals(text);
     }
-    const found = await gatherSignals(before, Math.floor(clock() / 1000), fetcher);
+    const found = await gatherSignals(before, Math.floor(clock() / 1000), fetcher, tools.notices);
     await bucket.put(signalsKey(hour), new TextEncoder().encode(JSON.stringify(found.signals)));
     return {
       announced: found.signals.feeds.length + found.signals.numbers.length,
@@ -243,7 +254,16 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
     if (run === undefined) throw new Error("the feed run's parameters are malformed");
     const { hour, part } = run;
     const claims = this.env.CLAIMS.getByName("claims");
+    const { CATALOG_HOST: host = "", PODCAST_NOTICES: hubs } = this.env;
+    const callable = host !== "" && hubs !== undefined;
     const tools: RunTools = {
+      notices: callable ? (after) => hubs.getByName("notices").take(after) : undefined,
+      callback: callable
+        ? async (show, topic) => {
+            const key = await importSecret(this.env.TOKEN_SECRET);
+            return `https://${host}${await noticePath(key, show, topic)}`;
+          }
+        : undefined,
       bucket: b2Bucket(bucketConfig(this.env)),
       fetcher: (input, init) => fetch(input, init),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

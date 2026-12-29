@@ -56,6 +56,29 @@ function whole(v: unknown): boolean {
 }
 
 /**
+ * The independent check of what is remembered of a hub.
+ *
+ * @param value - The value.
+ * @returns True when it is well formed.
+ */
+function isPush(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const o = value as Record<string, unknown>;
+  const { hub, topic } = o;
+  if (![hub, topic].every((a) => typeof a === "string" && a.length <= 2048 && URL.canParse(a)))
+    return false;
+  const { protocol, hostname, username, password } = new URL(hub as string);
+  const host = hostname.replace(/\.$/, "");
+  const open =
+    host.includes(".") && /[^\d.]/.test(host) && host[0] !== "[" && username + password === "";
+  const inward =
+    /\.(?:local|localhost|internal|intranet|lan|home|corp|private|test|invalid|example|onion|arpa)\.?$/;
+  if (protocol !== "https:" || !open || inward.test(hostname)) return false;
+  if ("until" in o && !whole(o["until"])) return false;
+  return ["next", "tries", "missed"].every((name) => whole(o[name]));
+}
+
+/**
  * The independent check of one state line.
  *
  * @param text - The line.
@@ -73,7 +96,8 @@ function lineShow(text: string): number {
   if (!["show", "next", "earliest", "failures"].every((name) => whole(o[name]))) return 0;
   for (const name of ["etag", "modified", "body", "tags"])
     if (name in o && !(typeof o[name] === "string" && o[name].length <= 256)) return 0;
-  if ("announced" in o && !whole(o["announced"])) return 0;
+  for (const name of ["announced", "found"]) if (name in o && !whole(o[name])) return 0;
+  if ("push" in o && !isPush(o["push"])) return 0;
   if ("habit" in o) {
     const habit = o["habit"] as Record<string, unknown> | null;
     if (typeof habit !== "object" || habit === null) return 0;
@@ -141,7 +165,7 @@ function episode(n: number, text = `notes ${n}`): FeedEpisode {
  * @returns The feed.
  */
 function feedOf(episodes: readonly FeedEpisode[]): Feed {
-  return { title: "Show", ended: false, tags: {}, episodes };
+  return { title: "Show", ended: false, links: {}, tags: {}, episodes };
 }
 
 /**

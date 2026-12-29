@@ -11,18 +11,18 @@ import {
   checkDue,
   decodeFeed,
   fetchFeed,
-  isOpenAddress,
   MAX_FEED_BYTES,
   retryAfter,
   ROUND_LIMITS,
-  USER_AGENT,
   type RoundTools,
 } from "./feed-check.ts";
+import { isOpenAddress, USER_AGENT } from "./open-address.ts";
 import {
   changedAfter,
   CHANGED_INDEX_KEY,
   CHANGED_KEPT,
   changedKey,
+  askHubs,
   changesKeys,
   nextRound,
   checkPart,
@@ -55,6 +55,8 @@ import {
   PODCAST_MANIFEST_KEY,
   podcastManifestBytes,
 } from "./podcast-files.ts";
+import type { Push } from "./podcast-hubs.ts";
+import type { HubNotices } from "./podcast-notices.ts";
 import { NEWEST_CHANGES, type Signals } from "./podcast-signals.ts";
 import { waitingChanges, type TextVectorsService } from "./episode-embed.ts";
 import { readShowEpisodes } from "./show-episodes.ts";
@@ -413,6 +415,139 @@ async function catalog(shows: number[]): Promise<Map<string, Uint8Array>> {
 const textOf = (objects: ReadonlyMap<string, Uint8Array>, key: string): string =>
   new TextDecoder().decode(objects.get(key));
 
+describe("a feed's hub", () => {
+  const push: Push = {
+    hub: "https://hub.example.com/",
+    topic: "https://feeds.example.com/1.xml",
+    next: NOW,
+    tries: 0,
+    missed: 0,
+  };
+  const until = NOW + 864_000;
+  const callback = async (show: number, topic: string): Promise<string> => `to:${show}:${topic}`;
+
+  it("is taken from the feed, and counts as silent when it tells of nothing", async () => {
+    let episodes = [1];
+    const world = tools(
+      () => new Response(rss(episodes), { headers: { link: `<${push.hub}>; rel=hub` } }),
+    );
+    const feeds = byShow(fresh(1));
+    const again = async (announced: number[] = [], at: number = NOW): Promise<FeedState> => {
+      episodes = [(episodes[0] ?? 0) + 1, ...episodes];
+      feeds.set(1, { ...(feeds.get(1) as FeedState), next: NOW, earliest: NOW });
+      await checkDue(feeds, new Set(announced), { ...world, clock: () => at * 1000 });
+      return feeds.get(1) as FeedState;
+    };
+    // The first read proves nothing, nor does a hub that has not confirmed.
+    assert.deepEqual((await again()).push, push);
+    const unleased = await again();
+    assert.deepEqual([unleased.push?.missed, unleased.found], [0, NOW]);
+    feeds.set(1, { ...unleased, push: { ...push, until } });
+    assert.equal((await again()).push?.missed, 1);
+    assert.equal((await again()).push?.missed, 2);
+    const told = await again([1]);
+    assert.deepEqual([told.push?.missed, told.announced, told.found], [0, NOW, undefined]);
+    // Announcements that fail to come are no longer relied on.
+    const missed = await again([], NOW + 60);
+    assert.deepEqual([missed.announced, missed.found], [undefined, NOW + 60]);
+  });
+
+  it("is believed when its call comes soon after a check", async () => {
+    const world = tools(() => new Response(rss([1])));
+    const held = (found: number): FeedState =>
+      fresh(1, { found, next: NOW + 99_999, earliest: NOW + 60, push: { ...push, missed: 2 } });
+    const feeds = byShow(held(NOW - 3600));
+    await checkDue(feeds, new Set([1]), world);
+    const { announced, found, next, push: hub } = feeds.get(1) as FeedState;
+    assert.deepEqual([announced, found, hub?.missed], [NOW - 3600, undefined, 0]);
+    assert.equal(next, NOW + 60);
+    const late = byShow(held(NOW - 86_400));
+    await checkDue(late, new Set([1]), world);
+    assert.deepEqual([late.get(1)?.announced, late.get(1)?.push?.missed], [undefined, 2]);
+    assert.deepEqual(world.asked, []);
+  });
+
+  it("is asked when its time has come, and left alone when it is of no use", async () => {
+    const at = (host: string, over: Partial<Push> = {}): Partial<FeedState> => ({
+      push: { ...push, hub: `https://${host}.example.com/`, ...over },
+    });
+    const feeds = byShow(
+      fresh(1, at("good")),
+      fresh(2, at("no")),
+      fresh(3, at("silent", { missed: 3, until })),
+      fresh(4, at("good", { next: NOW + 1 })),
+      fresh(5),
+    );
+    const world = tools((url) => new Response(null, { status: url.includes("no.") ? 404 : 202 }));
+    assert.equal(await askHubs(new Map(feeds), world), 0, "nothing can be called");
+    assert.equal(await askHubs(feeds, { ...world, callback }), 2);
+    assert.deepEqual(world.asked.sort(), ["https://good.example.com/", "https://no.example.com/"]);
+    const pushes = [1, 2, 3, 4].map((show) => feeds.get(show)?.push);
+    assert.deepEqual(
+      pushes.map((p) => p?.tries),
+      [1, 0, 0, 0],
+    );
+    assert.deepEqual(
+      pushes.map((p) => ((p?.next ?? 0) - NOW) / 86_400 >= 180),
+      [false, true, true, false],
+    );
+    assert.equal(pushes[2]?.until, undefined);
+    assert.equal(feeds.get(5)?.push, undefined);
+  });
+
+  it("is not asked again in a round when it is busy, nor are more than fit", async () => {
+    const many = (host: (show: number) => string): Map<number, FeedState> =>
+      byShow(
+        ...Array.from({ length: 150 }, (_, i) =>
+          fresh(i + 1, { push: { ...push, hub: `https://${host(i)}.example.com/` } }),
+        ),
+      );
+    const down = tools(() => new Response(null, { status: 503 }));
+    const one = many(() => "hub");
+    assert.ok((await askHubs(one, { ...down, callback })) <= 4);
+    assert.equal(one.get(150)?.push?.tries, 0);
+    const up = tools(() => new Response(null, { status: 202 }));
+    assert.equal(
+      await askHubs(
+        many((i) => `h${i}`),
+        { ...up, callback },
+      ),
+      100,
+    );
+    let ms = NOW * 1000;
+    const slow = { ...up, callback, clock: () => (ms += 20_000) };
+    assert.ok(
+      (await askHubs(
+        many((i) => `h${i}`),
+        slow,
+      )) < 10,
+    );
+  });
+
+  it("tells a part how long it calls", async () => {
+    const objects = await catalog([1]);
+    const state = fresh(1, { next: NOW + 1e6, push: { ...push, tries: 1, next: NOW + 1e5 } });
+    objects.set(feedStateKey(1), new TextEncoder().encode(feedStateText([state])));
+    const signals: Signals = {
+      block: 1,
+      since: 1,
+      feeds: [],
+      numbers: [],
+      notice: 4,
+      leases: [
+        { show: 1, until },
+        { show: 65, until },
+      ],
+    };
+    objects.set(signalsKey(HOUR), new TextEncoder().encode(JSON.stringify(signals)));
+    const world = tools(() => new Response(null, { status: 202 }));
+    await checkPart(memoryBucket(objects), { hour: HOUR, part: 1 }, 0, { ...world, callback });
+    const after = parseFeedState(textOf(objects, feedStateKey(1)));
+    assert.deepEqual(after?.get(1)?.push, { ...push, next: NOW + 691_200, until });
+    assert.deepEqual(world.asked, []);
+  });
+});
+
 describe("a part's round", () => {
   it("goes on after the last one that left a file", () => {
     const keys = [changesKeys(HOUR, 5, 2), changesKeys(HOUR, 5, 10), changesKeys(HOUR, 6, 30)];
@@ -445,12 +580,21 @@ describe("a part's round", () => {
       since: 1,
       feeds: ["feeds.example.com/65.xml"],
       numbers: [12345],
+      notice: 0,
+      leases: [],
     };
     objects.set(signalsKey(HOUR), new TextEncoder().encode(JSON.stringify(signals)));
     const world = tools(() => new Response(rss([2, 1])));
     const run = { hour: HOUR, part: 1 };
     const done = await checkPart(memoryBucket(objects), run, 0, world);
-    assert.deepEqual(done, { seeded: true, checked: 2, failed: 0, changed: 3, more: false });
+    assert.deepEqual(done, {
+      seeded: true,
+      checked: 2,
+      failed: 0,
+      changed: 3,
+      asked: 0,
+      more: false,
+    });
     const keys = changesKeys(HOUR, 1, 0);
     assert.deepEqual(parseNumbers(textOf(objects, keys.shows)), [1, 65, 129]);
     // Each show's episodes are published before the round is remembered.
@@ -551,7 +695,14 @@ describe("announcements", () => {
 
   it("reads on from the last run", async () => {
     const world = network(sources);
-    const before = { block: 112_936_664 - 120, since: 1_798_513_181, feeds: [], numbers: [] };
+    const before = {
+      block: 112_936_664 - 120,
+      since: 1_798_513_181,
+      feeds: [],
+      numbers: [],
+      notice: 0,
+      leases: [],
+    };
     // Every change file here links to the same one, so the walk ends when it comes again.
     const { signals, problems } = await gatherSignals(before, NOW, world.fetcher);
     assert.deepEqual(problems, []);
@@ -565,13 +716,36 @@ describe("announcements", () => {
     assert.equal(world.asked.filter((url) => url.includes("tracking")).length, 3);
   });
 
+  it("takes in what hubs said since the last run", async () => {
+    const lease = { show: 9, until: NOW + 5 };
+    const { fetcher } = network(() => new Response("{}", { status: 500 }));
+    const asked: number[] = [];
+    const notices = async (after: number): Promise<HubNotices> => {
+      asked.push(after);
+      return { last: 12, changed: [3, 7], leases: [lease] };
+    };
+    const { signals } = await gatherSignals(undefined, NOW, fetcher, notices);
+    assert.deepEqual(asked, [0]);
+    assert.deepEqual([signals.numbers, signals.notice, signals.leases], [[3, 7], 12, [lease]]);
+    await gatherSignals(signals, NOW, fetcher, notices);
+    assert.deepEqual(asked, [0, 12]);
+  });
+
   it("goes on without a source that fails, and from the same place next time", async () => {
-    const before = { block: 7, since: 9, feeds: ["old"], numbers: [1] };
+    const before = {
+      block: 7,
+      since: 9,
+      feeds: ["old"],
+      numbers: [1],
+      notice: 5,
+      leases: [{ show: 1, until: 2 }],
+    };
+    const down = (): Promise<never> => Promise.reject(new Error("no object"));
     for (const status of [500, 200]) {
       const { fetcher } = network(() => new Response("{}", { status }));
-      const { signals, problems } = await gatherSignals(before, NOW, fetcher);
-      assert.deepEqual(signals, { block: 7, since: 9, feeds: [], numbers: [] });
-      assert.equal(problems.length, 2);
+      const { signals, problems } = await gatherSignals(before, NOW, fetcher, down);
+      assert.deepEqual(signals, { ...before, feeds: [], numbers: [], leases: [] });
+      assert.equal(problems.length, 3);
     }
   });
 });

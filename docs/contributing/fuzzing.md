@@ -3542,7 +3542,8 @@ The tests and corpora live in `tools/catalog/` (see the
   anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
   - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
   - Oracle: feeds that a separate writer makes from known episodes and
-    Podcasting 2.0 tags, in random order and with random escaping, read back
+    Podcasting 2.0 tags, with links to a hub and to themselves, in random
+    order and with random escaping, read back
     as those. For
     any document every element that opens closes, episodes are unique,
     dated ones come newest first, texts are well formed and within their
@@ -3572,6 +3573,18 @@ The tests and corpora live in `tools/catalog/` (see the
     every start of a file gives either nothing or that answer; the file
     before it is always on Podcast Index's own host; an accepted request
     holds one number and nothing else.
+- **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
+  `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
+  feed's answer, which anyone can write, and the calls to
+  `/catalog/v1/podcasts/notices/`, which anyone can make.
+  - Test and corpus: `podcast-hubs.fuzz.test.ts`, `corpus/hub_link/`,
+    `corpus/hub_call/`; `feed-state.fuzz.test.ts` for what is remembered of
+    a hub.
+  - Oracle: a reader that goes through a header one character at a time finds
+    the same links in every well-formed one; the first value of each name,
+    decoded by hand, decides which calls are accepted, and a challenge that
+    is sent back holds no character that could be markup; no changed address
+    is taken for one the catalog made.
 - **Podcast feed state and feed lists** (`parseFeedState` and
   `parseFeedList` in `feed-state.ts`). They read back what the last check
   left and the addresses `scripts/import-podcasts.ts` published.

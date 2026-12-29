@@ -32,6 +32,7 @@ function feed(days: (number | undefined)[], over: Partial<Feed> = {}): Feed {
   return {
     title: "Show",
     ended: false,
+    links: {},
     tags: {},
     episodes: days.map((ago, i) => ({
       guid: String(i),
@@ -107,8 +108,10 @@ describe("the next check", () => {
     assert.equal(nextWait(weekly(-100), NOW), DAY);
   });
 
-  it("comes at most daily while announcements work", () => {
-    assert.equal(nextWait(weekly(7), NOW, NOW - DAY), DAY);
+  it("comes every one to three days while announcements work", () => {
+    assert.equal(nextWait(weekly(7), NOW, NOW - DAY), 3 * DAY);
+    assert.equal(nextWait({ ...weekly(1), gap: DAY }, NOW, NOW - DAY), DAY);
+    assert.equal(nextWait(weekly(47), NOW, NOW - DAY), 10 * DAY);
     assert.equal(nextWait(weekly(7), NOW, NOW - 100 * DAY), 2 * HOUR);
   });
 

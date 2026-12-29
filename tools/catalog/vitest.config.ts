@@ -3,8 +3,8 @@
 // - `workers` runs the Worker's tests inside the Workers runtime through the
 //   Workers Vitest integration, with the Worker's compatibility date.
 // - `node` runs the tests that need the host: the inflate fuzz test checks
-//   every stream against node:zlib, and the Wikidata pack and podcast job
-//   tests run scripts.
+//   every stream against node:zlib, the hub notices run on node:sqlite, and
+//   the Wikidata pack and podcast job tests run scripts.
 
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
@@ -40,6 +40,7 @@ const NODE_TESTS = [
   "episode-search.test.ts",
   "inflate.fuzz.test.ts",
   "podcast-job.test.ts",
+  "podcast-notices.test.ts",
   "wikidata-pack.test.ts",
 ];
 

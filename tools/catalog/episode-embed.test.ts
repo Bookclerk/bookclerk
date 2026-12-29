@@ -16,7 +16,9 @@ import {
   episodeText,
   FILES_AN_HOUR,
   monthOf,
+  namedIn,
   PIECE_EPISODES,
+  rowLine,
   waitingChanges,
   SHOW_TEXT,
   showKey,
@@ -24,6 +26,7 @@ import {
   type TextVectorsService,
 } from "./episode-embed.ts";
 import { changesKeys } from "./feed-parts.ts";
+import type { EpisodeTags } from "./podcast-tags.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 
 /** An hour of 29 December 2026. */
@@ -124,6 +127,31 @@ describe("an episode in search", () => {
 
   it("belongs to the month its change was found in", () => {
     assert.equal(monthOf(HOUR), "2026-12");
+  });
+});
+
+describe("what an episode's tags name", () => {
+  const tags = {
+    people: [{ name: "Ada Guest", role: "guest" }, { name: "Bo Host" }, { name: "Ada Guest" }],
+    places: [{ name: "Oslo" }],
+    seasonName: "The North",
+    soundbites: [
+      { start: 1, seconds: 2, title: "On whales" },
+      { start: 9, seconds: 2 },
+    ],
+  } as unknown as EpisodeTags;
+
+  it("is found by its words and is no part of the vector", () => {
+    assert.equal(namedIn({ tags }), "Ada Guest\nBo Host\nOslo\nThe North\nOn whales");
+    assert.equal(namedIn({}), "");
+    const [work] = changesWork(change(1, 1)).episodes;
+    assert.ok(work !== undefined);
+    const plain = JSON.parse(rowLine(work, "AA")) as { notes: string };
+    assert.equal(plain.notes, "About 0.");
+    const named = { ...work, episode: { ...work.episode, tags } };
+    const row = JSON.parse(rowLine(named, "AA")) as { notes: string };
+    assert.equal(row.notes, `${namedIn({ tags })}\nAbout 0.`);
+    assert.equal(episodeText(named.episode, "S"), episodeText(work.episode, "S"));
   });
 });
 
@@ -233,7 +261,7 @@ describe("changes waiting to be embedded", () => {
 describe("shows the weekly list left", () => {
   const folder = "podcasts/show-changes/2026-12-26";
   const text = (show: number, more = ""): string =>
-    `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, text: `Show ${show}\u001fAbout.${more}` })}\n`;
+    `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, author: "Ann Host", text: `Show ${show}\u001fAbout.${more}` })}\n`;
 
   it("are kept as rows of their own set, a piece at a time, and their file goes", async () => {
     const texts = Array.from({ length: PIECE_EPISODES + 1 }, (_, i) => text(i + 1));
@@ -270,7 +298,7 @@ describe("shows the weekly list left", () => {
       key: showKey(show),
       title: `Show ${show}`,
       show: "",
-      notes: `Show ${show}\nAbout.`,
+      notes: `Ann Host\nShow ${show}\nAbout.`,
     });
     // Done again after its file went, nothing is left to do.
     assert.deepEqual(await embed(1, 0), { embedded: 0, more: false });

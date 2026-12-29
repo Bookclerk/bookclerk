@@ -10,6 +10,7 @@
 
 import type { Feed, FeedEpisode } from "./podcast-feed.ts";
 import { comparedTags, type ShowTags } from "./podcast-tags.ts";
+import { parsePush, type Push } from "./podcast-hubs.ts";
 import type { Habit } from "./podcast-schedule.ts";
 
 /** Parts the shows are cut into; about 3,450 shows each. */
@@ -87,8 +88,12 @@ export interface FeedState {
   readonly body?: string;
   /** Hash of what the feed's tags said of the show (tagsHash); absent when they said nothing. */
   readonly tags?: string;
-  /** When an announcement last led to a new episode. */
+  /** When an announcement last led to a new episode; absent once one came without. */
   readonly announced?: number;
+  /** When a check found a new episode that nothing had announced; an announcement may still follow. */
+  readonly found?: number;
+  /** Its feed's hub (podcast-hubs.ts); absent when it names none. */
+  readonly push?: Push;
   /** How the show publishes; absent until its feed is read. */
   readonly habit?: Habit;
   /** Its newest episodes; absent until its feed is read. */
@@ -333,13 +338,17 @@ function parseFeedLine(text: string): FeedState | undefined {
   }
   if (typeof value !== "object" || value === null) return undefined;
   const from = value as Record<string, unknown>;
-  const { show, feed, next, earliest, failures, etag, modified, body, tags, announced } = from;
+  const { show, feed, next, earliest, failures, etag, modified, body, tags } = from;
+  const { announced, found } = from;
   if (!isWhole(show) || show === 0 || typeof feed !== "string" || !URL.canParse(feed))
     return undefined;
   if (!isWhole(next) || !isWhole(earliest) || !isWhole(failures)) return undefined;
   if (!isShortText(etag) || !isShortText(modified) || !isShortText(body)) return undefined;
   if (!isShortText(tags)) return undefined;
   if (announced !== undefined && !isWhole(announced)) return undefined;
+  if (found !== undefined && !isWhole(found)) return undefined;
+  const push = from["push"] === undefined ? undefined : parsePush(from["push"]);
+  if (from["push"] !== undefined && push === undefined) return undefined;
   const habit = from["habit"] === undefined ? undefined : parseHabit(from["habit"]);
   if (from["habit"] !== undefined && habit === undefined) return undefined;
   const { all, episodes } = from;
@@ -361,6 +370,8 @@ function parseFeedLine(text: string): FeedState | undefined {
     ...(body === undefined ? {} : { body }),
     ...(tags === undefined ? {} : { tags }),
     ...(announced === undefined ? {} : { announced }),
+    ...(found === undefined ? {} : { found }),
+    ...(push === undefined ? {} : { push }),
     ...(habit === undefined ? {} : { habit }),
     ...(known === undefined ? {} : { known }),
   };

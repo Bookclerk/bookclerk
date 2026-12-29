@@ -105,6 +105,8 @@ import {
 } from "./apple-claim.ts";
 import { changedAfter, parseChangedRequest } from "./feed-parts.ts";
 import { startFeedRun, type FeedRun } from "./feed-runs.ts";
+import { NOTICE_PATH, parseHubCall, readNotice, topicHash } from "./podcast-hubs.ts";
+import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
@@ -287,6 +289,8 @@ export interface Env extends BucketEnv {
   readonly INTAKE?: D1Database;
   /** The podcast feed checks, bound where they are deployed. */
   readonly PODCAST_FEEDS?: Workflow<FeedRun>;
+  /** What the feeds' hubs say between two runs, bound where the checks are deployed. */
+  readonly PODCAST_NOTICES?: DurableObjectNamespace<PodcastNotices>;
   /** The claims object, which also keeps the fold's lease; bound where imports or the fold run. */
   readonly CLAIMS?: DurableObjectNamespace<CatalogClaims>;
 }
@@ -1644,6 +1648,44 @@ function deployedDeps(env: Env): Deps {
 }
 
 /**
+ * Answers a hub (podcast-hubs.ts): a question whether it was asked to call,
+ * or a call that a feed changed. Only an address made here is answered, and
+ * the feed a call carries is not read: the next run reads it from its host.
+ *
+ * @param request - The request.
+ * @param url - Its address.
+ * @param env - Bindings.
+ * @returns The response. While the feed checks are off a call is answered
+ *   410, upon which a hub may stop.
+ */
+async function hubNotice(request: Request, url: URL, env: Env): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST")
+    return reply("method not allowed\n", 405, { allow: "GET, POST" });
+  const address = await readNotice(await signingKey(env), url.pathname);
+  await request.body?.cancel();
+  if (address === undefined) return reply("not found\n", 404);
+  if (env.PODCAST_NOTICES === undefined || !importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds"))
+    return reply("gone\n", 410);
+  // A hub may be anyone's, so one that calls without end is not listened to.
+  const { success } = await env.LIMIT_BASIC.limit({ key: `podcast-notice:${address.show}` });
+  if (!success) return reply("too many requests\n", 429, { "retry-after": "60" });
+  const notices = env.PODCAST_NOTICES.getByName("notices");
+  if (request.method === "POST") {
+    await notices.add(address.show);
+    return reply("accepted\n", 202);
+  }
+  const call = parseHubCall(url.searchParams);
+  if (call === undefined || (await topicHash(call.topic)) !== address.topic)
+    return reply("not found\n", 404);
+  if (call.kind === "denied") {
+    await notices.add(address.show, 0);
+    return reply("ok\n", 200);
+  }
+  await notices.add(address.show, Math.floor(Date.now() / 1000) + call.lease);
+  return reply(call.challenge, 200, { "content-type": "application/octet-stream" });
+}
+
+/**
  * Handles one request.
  *
  * @param request - The request.
@@ -1659,6 +1701,7 @@ export async function handle(request: Request, env: Env, deps?: Deps): Promise<R
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
     return post(request, env, deps ?? deployedDeps(env));
   }
+  if (url.pathname.startsWith(NOTICE_PATH)) return hubNotice(request, url, env);
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });
   switch (url.pathname) {
@@ -1838,6 +1881,7 @@ export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { PodcastImport } from "./podcast-import.ts";
+export { PodcastNotices } from "./podcast-notices.ts";
 export { WikidataImport } from "./wikidata-import.ts";
 // Answers what the import's Container asks of catalog-outbound.ts's host.
 export { ContainerProxy } from "@cloudflare/containers";

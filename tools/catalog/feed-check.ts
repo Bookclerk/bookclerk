@@ -15,13 +15,12 @@ import {
   type FeedState,
   type ListedEpisode,
 } from "./feed-state.ts";
+import { isOpenAddress, USER_AGENT } from "./open-address.ts";
 import { parseFeed, type FeedEpisode } from "./podcast-feed.ts";
 import { contentName } from "./podcast-files.ts";
+import { headerLinks, pushOf, type FeedLinks } from "./podcast-hubs.ts";
 import type { ShowTags } from "./podcast-tags.ts";
 import { failedWait, habitOf, nextWait } from "./podcast-schedule.ts";
-
-/** How the checks name themselves to the sites they read. */
-export const USER_AGENT = "Bookclerk-catalog/1.0 (+https://github.com/Bookclerk/bookclerk)";
 
 /** Most bytes read of a feed; a longer one is read up to here. */
 export const MAX_FEED_BYTES = 8 * 1024 * 1024;
@@ -34,27 +33,6 @@ const TIMEOUT_MS = 20_000;
 
 /** Longest wait a site can ask for, in seconds. */
 const MAX_ASKED = 7 * 86_400;
-
-/** Endings of names that lead into a private network, or nowhere. */
-const LOCAL_NAME =
-  /\.(?:local|localhost|internal|intranet|lan|home|corp|private|test|invalid|example|onion|arpa)$/;
-
-/**
- * Whether an address names a host on the open internet: http or https, no
- * user or password, and a dotted name that is neither an IP address nor of
- * a kind only a private network has.
- *
- * @param url - The address.
- * @returns True when it may be asked.
- */
-export function isOpenAddress(url: URL): boolean {
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  if (url.username !== "" || url.password !== "") return false;
-  const host = url.hostname.replace(/\.$/, "");
-  // URL.parse writes every spelling of an IPv4 address as four numbers.
-  if (host.startsWith("[") || /^[\d.]+$/.test(host)) return false;
-  return host.includes(".") && !LOCAL_NAME.test(`.${host}`);
-}
 
 /**
  * Seconds a `Retry-After` header asks to wait.
@@ -103,6 +81,8 @@ export type FeedAnswer =
       readonly cut: boolean;
       /** Its `Content-Type`. */
       readonly type: string | null;
+      /** The hub its `Link` header names, and the feed's own address. */
+      readonly links: FeedLinks;
       /** Its `ETag`, when short enough to keep. */
       readonly etag?: string;
       /** Its `Last-Modified`, when short enough to keep. */
@@ -197,6 +177,7 @@ export async function fetchFeed(
           bytes,
           cut,
           type: response.headers.get("content-type"),
+          links: headerLinks(response.headers.get("link"), url.href),
           ...(etag === undefined ? {} : { etag }),
           ...(modified === undefined ? {} : { modified }),
         };
@@ -291,7 +272,7 @@ export async function applyAnswer(
   };
   if (answer.kind === "same") return checked(state, 0);
 
-  const { bytes, cut, type, etag, modified } = answer;
+  const { bytes, cut, type, etag, modified, links } = answer;
   const body = await contentName(bytes);
   const { etag: _etag, modified: _modified, tags: said, ...kept } = state;
   const read: FeedState = {
@@ -308,14 +289,26 @@ export async function applyAnswer(
   const { added, changed, removed, replaced, known } = await compareFeed(state.known, feed, cut);
   const episodes = [...added, ...changed];
   const tags = await tagsHash(feed.tags);
-  const proved = announced && added.length > 0 && state.known !== undefined;
+  const { announced: before, found, push: hub, ...rest } = read;
+  let push = pushOf(hub, state.feed, links, feed.links, now);
+  let proof: Pick<FeedState, "announced" | "found"> = {
+    ...(before === undefined ? {} : { announced: before }),
+    ...(found === undefined ? {} : { found }),
+  };
+  if (added.length > 0 && state.known !== undefined) {
+    proof = announced ? { announced: now } : { found: now };
+    // A hub that calls should have told of it.
+    if (push !== undefined && (announced || (push.until ?? 0) > now))
+      push = { ...push, missed: announced ? 0 : push.missed + 1 };
+  }
   return checked(
     {
-      ...read,
+      ...rest,
+      ...proof,
+      ...(push === undefined ? {} : { push }),
       known,
       habit: habitOf(feed),
       ...(tags === undefined ? {} : { tags }),
-      ...(proved ? { announced: now } : {}),
     },
     bytes.length,
     episodes.length === 0 && removed.length === 0 && !replaced && tags === said
@@ -414,6 +407,33 @@ export const ROUND_LIMITS: RoundLimits = {
   timeMs: 8 * 60_000,
 };
 
+/** Seconds after a check found an episode in which its announcement still counts. */
+const LATE_ANNOUNCEMENT = 6 * 3600;
+
+/**
+ * Takes in an announcement. One that comes soon after a check had found
+ * the episode by itself proves as much as one that came before.
+ *
+ * @param state - What is remembered of the feed.
+ * @param now - Current time, seconds since the Unix epoch.
+ * @returns What to remember. A feed that was checked too recently to be
+ *   checked now is due once it allows.
+ */
+function heard(state: FeedState, now: number): FeedState {
+  const { found, ...rest } = state;
+  const late = found !== undefined && now - found < LATE_ANNOUNCEMENT;
+  return {
+    ...(late
+      ? {
+          ...rest,
+          announced: found,
+          ...(rest.push === undefined ? {} : { push: { ...rest.push, missed: 0 } }),
+        }
+      : state),
+    next: state.earliest > now ? Math.min(state.next, state.earliest) : state.next,
+  };
+}
+
 /** What a round needs from outside. */
 export interface RoundTools {
   /** Sends one request without following redirects. */
@@ -422,6 +442,11 @@ export interface RoundTools {
   readonly sleep: (ms: number) => Promise<void>;
   /** Current time in milliseconds since the Unix epoch. */
   readonly clock: () => number;
+  /**
+   * The address a feed's hub is to call. Absent where nothing can be
+   * called, as on a workstation: no hub is asked then.
+   */
+  readonly callback?: ((show: number, topic: string) => Promise<string>) | undefined;
 }
 
 /** What a round came to. */
@@ -455,11 +480,9 @@ export async function checkDue(
   const started = tools.clock();
   const now = Math.floor(started / 1000);
   const wanted = (state: FeedState): boolean => announced.has(state.show) && state.earliest <= now;
-  // A feed announced too soon after its last check is checked once it allows.
   for (const show of announced) {
     const state = feeds.get(show);
-    if (state !== undefined && state.earliest > now && state.next > state.earliest)
-      feeds.set(show, { ...state, next: state.earliest });
+    if (state !== undefined) feeds.set(show, heard(state, now));
   }
   const due = [...feeds.values()]
     .filter((state) => state.next <= now || wanted(state))

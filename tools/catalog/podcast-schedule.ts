@@ -36,6 +36,9 @@ const LEARNED_FROM = 10;
 /** How long an announcement that led to a new episode counts as proof that they work. */
 const PROVEN_FOR = 90 * DAY;
 
+/** Longest wait between checks of an active show whose announcements work, should one get lost. */
+const MAX_PROVEN = 3 * DAY;
+
 /** Days in each unit a recurrence rule repeats by. */
 const RULE_DAYS: ReadonlyMap<string, number> = new Map([
   ["DAILY", 1],
@@ -133,7 +136,8 @@ export function habitOf(feed: Feed): Habit {
  *
  * @param habit - The show's habit.
  * @param now - Current time, seconds since the Unix epoch.
- * @param announced - When an announcement last led to a new episode, if one did.
+ * @param announced - When an announcement last led to a new episode, if the
+ *   newest one was announced.
  * @returns Seconds from MIN_WAIT to MAX_WAIT.
  */
 export function nextWait(habit: Habit, now: number, announced?: number): number {
@@ -148,7 +152,8 @@ export function nextWait(habit: Habit, now: number, announced?: number): number 
   else if (now < expected - lead) wait = clamp(expected - lead - now, near, MAX_ACTIVE);
   else if (now <= expected + lead) wait = near;
   else wait = clamp((now - expected) / 4, near, MAX_WAIT);
-  if (announced !== undefined && now - announced < PROVEN_FOR) wait = Math.max(wait, DAY);
+  if (announced !== undefined && now - announced < PROVEN_FOR)
+    wait = Math.max(wait, clamp(gap, DAY, MAX_PROVEN));
   return Math.round(Math.max(least, wait));
 }
 

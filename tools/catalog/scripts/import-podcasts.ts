@@ -160,13 +160,17 @@ for (let at = 0; at < listed.length; at += BATCH) {
     batch.map(async ({ show, failing }) => {
       const claimed = show.guid !== undefined && shared.has(show.guid);
       const entry = await showEntries(show, today, claimed);
-      const text = await contentName(new TextEncoder().encode(entry.text ?? ""));
-      return { id: show.id, title: show.title, failing, entry, text };
+      const { id, title, author } = show;
+      const said = [entry.text ?? "", author].join("\n");
+      const text = await contentName(new TextEncoder().encode(said));
+      return { id, title, author, failing, entry, text };
     }),
   );
-  for (const { id, title, failing, entry, text } of made) {
+  for (const { id, title, author, failing, entry, text } of made) {
     if (entry.text !== undefined && held.get(id)?.text !== text)
-      changed.push(JSON.stringify({ id: entry.key, show: id, title, text: entry.text }) + "\n");
+      changed.push(
+        JSON.stringify({ id: entry.key, show: id, title, author, text: entry.text }) + "\n",
+      );
     state.set(id, { text, ...(failing === undefined ? {} : { failing }) });
     // The text is not needed again, and all of them together are large.
     entries.push({ ...entry, text: undefined });

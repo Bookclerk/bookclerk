@@ -1237,7 +1237,7 @@ replaced last. Files it no longer names stay for an hour, since a Worker
 may hold the old manifest, and are then listed for deletion.
 
 **Embedding.** The state file keeps a hash of the text each show is
-embedded from. A run writes the texts that are new or changed, and the ids
+embedded from and of its author's name. A run writes the texts that are new or changed, and the ids
 of shows taken off, so nothing current is embedded again.
 
 The December 2026 export lists 220,933 shows in 208 MB of files. It
@@ -1325,14 +1325,16 @@ A Workflow checks the listed shows' feeds for new, changed and removed
 episodes (`feed-runs.ts`). It is off until `SCHEDULED_IMPORTS` names
 `podcast-feeds` ([Turning scheduled imports on](#turning-scheduled-imports-on)).
 
-**When a feed is checked.** The first of these that applies decides:
+**When a feed is checked.** A run starts every hour and reads only the feeds
+whose time has come. The first of these that applies decides when that is:
 
-1. An announcement that the feed changed. Two sources are read every hour:
-   Podping, a stream of notices that hosting services write to the Hive
-   blockchain, and the files Podcast Index publishes every three minutes
-   with the feeds it found changed, of which only the start is read.
-   Anyone can write a notice, so one can only cause a check of a listed
-   show, no sooner than its feed allows.
+1. An announcement that the feed changed. There are three sources: the
+   feed's own [hub](#hubs), which calls the catalog; Podping, a stream of
+   notices that hosting services write to the Hive blockchain; and the files
+   Podcast Index publishes every three minutes with the feeds it found
+   changed, of which only the start is read. Anyone can write a notice, so
+   one can only cause a check of a listed show, no sooner than its feed
+   allows.
 2. The schedule the feed states (`podcast:updateFrequency`). A show that
    says it has ended is checked once a month.
 3. The usual gap between its last ten episodes. A check comes shortly
@@ -1340,8 +1342,12 @@ episodes (`feed-runs.ts`). It is off until `SCHEDULED_IMPORTS` names
    less and less often, down to once a month. A show that is not due is
    checked once a day.
 
-A show whose announcements have led to new episodes in the last 90 days is
-otherwise checked once a day at most. A feed's own `ttl` (up to a week)
+While announcements work for a show, its schedule is only there in case one
+gets lost: it is then checked every one to three days, by how often it
+publishes. They work when its newest episode came with one, or got one within
+six hours of a check that had found it, and that is less than 90 days ago. The
+first episode that comes without one puts the show back on its full
+schedule. A feed's own `ttl` (up to a week)
 and a site's `Retry-After` are always kept to, and a check that fails is
 tried again after an hour, then two, four and so on.
 
@@ -1405,6 +1411,35 @@ document. The waits planned for the 70 come to about 72 checks a show in a
 month, or 16 million for the whole list, a first estimate from a small
 sample. An hour's announcements took four seconds to read.
 
+#### Hubs
+
+About half of the feeds name a hub in the way of
+[WebSub](https://www.w3.org/TR/websub/) (once PubSubHubbub), in a `Link`
+header or an `atom:link` (`podcast-hubs.ts`). The run asks a hub to call the
+catalog when the feed changes:
+
+- A hub calls `/catalog/v1/podcasts/notices/<show>/<topic>/<signature>` on
+  the host in `CATALOG_HOST`, which the deploy workflow sets. Without that
+  host no hub is asked. The signature is an HMAC under `TOKEN_SECRET`, so
+  only an address the catalog made is answered, and nothing is stored to know
+  it by. The content a hub sends is never read: a call only says that the
+  feed changed, as the other two sources do. That is why a hub gets no
+  `hub.secret` to sign with.
+- Calls wait in a Durable Object (`podcast-notices.ts`), at most two rows a
+  show, until the next run takes them. A show is let through as often as any
+  other caller ([Access](#access-one-batching-worker)), and while
+  `podcast-feeds` is off the address answers 410.
+- A lease is asked for ten days and renewed when a fifth of it is left. A hub
+  that does not confirm is asked again after a day, then two, four, up to 32.
+  One that refuses, or that kept quiet about three new episodes in a row, is
+  left alone for 180 days: many feeds name a hub that their host never tells
+  of anything.
+- A round asks at most 100 hubs, four at a time, each over https and on the
+  open internet only. A hub that has no time is not asked again in that
+  round. The first leases of a full list therefore take a few hours.
+- Replacing `TOKEN_SECRET` ends the calls until each lease is renewed, ten
+  days at most. The schedule covers that time.
+
 #### Podcasting 2.0 tags
 
 A feed can say in [tags of the podcast namespace](https://podcasting2.org/docs/podcast-namespace)
@@ -1462,9 +1497,6 @@ million. A change costs one read and one write of about 70 KB, neither of which
 the bucket charges for ([price list](https://www.backblaze.com/cloud-storage/transaction-pricing),
 December 2026).
 
-Not built yet: WebSub, the third way a feed can announce a change, which needs an address that
-every feed's hub can call.
-
 #### Episode vectors
 
 The hourly run ends by embedding what its checks found (`episode-embed.ts`).
@@ -1476,6 +1508,10 @@ Wasm in a Worker of its own, and never by the parts themselves.
   character, an episode says first what it is about, and links and sponsors
   follow. Up to 4,000 characters of the notes can still be found by their
   words.
+- The people, the places, the season and the highlights its
+  [tags](#podcasting-20-tags) name come before the notes among those words, so
+  that a guest is found also when the notes leave them out. A show is found by
+  its author's name in the same way. Neither changes the vector.
 - What was embedded is kept as files of rows under
   `podcasts/found/<month>/`: each episode's words and vector, and the ids of
   episodes that went or changed. Only then is the file of changes deleted, so

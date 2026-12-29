@@ -28,6 +28,7 @@ import {
   type FeedTags,
   type ShowTags,
 } from "./podcast-tags.ts";
+import { withLink, type FeedLinks } from "./podcast-hubs.ts";
 import { readXml, unescapeXml, type XmlHandler } from "./xml.ts";
 
 /** Most episodes read from one feed, as feeds list them. */
@@ -61,6 +62,7 @@ const NAMESPACES: ReadonlyMap<string, string> = new Map([
   ["http://purl.org/rss/1.0/modules/content", "content"],
   ["http://purl.org/rss/1.0/modules/syndication", "sy"],
   ["http://purl.org/dc/elements/1.1", "dc"],
+  ["http://www.w3.org/2005/atom", "atom"],
 ]);
 
 /** What an episode is to its show. */
@@ -104,6 +106,8 @@ export interface Feed {
   readonly ttl?: number;
   /** The recurrence rule it says it publishes by (RFC 5545), as written. */
   readonly rule?: string;
+  /** The hub it names, and its own address (podcast-hubs.ts). */
+  readonly links: FeedLinks;
   /** What its Podcasting 2.0 tags say of the show; empty when it has none. */
   readonly tags: ShowTags;
   /** Its episodes, newest first, each id once. */
@@ -231,6 +235,8 @@ class FeedReader implements XmlHandler {
   complete = false;
   /** The recurrence rule it states. */
   rule: string | undefined;
+  /** The hub it names, and its own address. */
+  links: FeedLinks = {};
   /** The episodes in the document's order. */
   readonly episodes: DraftEpisode[] = [];
   /** The channel's podcast elements by name. */
@@ -283,6 +289,10 @@ class FeedReader implements XmlHandler {
         this.#tag(parent, { attributes, text: "" });
     } else if (parent !== "item" && parent !== "channel") {
       return;
+    } else if (parent === "channel" && attributes.has("rel") && /^(?:atom:)?link$/.test(name)) {
+      // Without a prefix it is Atom's too: RSS has no such attribute.
+      const { href } = URL.parse(attributes.get("href")?.trim() ?? "") ?? {};
+      this.links = withLink(this.links, attributes.get("rel") ?? "", href);
     } else if (name === "enclosure") {
       if (this.#item !== undefined) this.#media ??= mediaPlace(attributes);
     } else if (TAG_ELEMENTS.has(name)) {
@@ -424,6 +434,7 @@ export function parseFeed(xml: string): Feed | undefined {
     ended: reader.complete || says(channel.get("itunes:complete")),
     ...(ttl === undefined ? {} : { ttl }),
     ...(rule === undefined ? {} : { rule }),
+    links: reader.links,
     tags: showTags(reader.tags),
     episodes: drafts.map(({ lines, ...episode }, i) => ({
       ...episode,

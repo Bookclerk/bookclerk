@@ -142,6 +142,24 @@ export function episodeText(
     .join("\n");
 }
 
+/**
+ * What an episode can be found by besides its title and notes: the people
+ * in it, the places it names, its season's name and its highlights' titles.
+ * Only its words count; the vector is of what it is about.
+ *
+ * @param episode - The episode.
+ * @returns A line for each name; empty when its tags name nothing.
+ */
+export function namedIn({ tags }: Pick<PublishedEpisode, "tags">): string {
+  const names = [
+    ...(tags?.people ?? []).map(({ name }) => name),
+    ...(tags?.places ?? []).map(({ name }) => name),
+    tags?.seasonName ?? "",
+    ...(tags?.soundbites ?? []).map(({ title }) => title ?? ""),
+  ];
+  return [...new Set(names)].filter((name) => name !== "").join("\n");
+}
+
 /** An episode ready to be put in a search set. */
 export interface EmbeddedEpisode {
   /** Its key (episodeKey). */
@@ -152,7 +170,7 @@ export interface EmbeddedEpisode {
   readonly show: string;
   /** When it was published, seconds since the Unix epoch. */
   readonly at?: number;
-  /** The start of its notes, for their words. */
+  /** What its tags name (namedIn) and the start of its notes, for their words. */
   readonly notes: string;
   /** Its vector as int8 in base64 (quantize). */
   readonly vector: string;
@@ -209,7 +227,7 @@ export function rowLine(
     title: episode.title,
     show,
     ...(episode.at === undefined ? {} : { at: episode.at }),
-    notes: start(episode.notes, WORD_NOTES),
+    notes: start([namedIn(episode), episode.notes].join("\n").trim(), WORD_NOTES),
     vector,
   };
   return JSON.stringify(row);
@@ -349,23 +367,26 @@ export interface ShowText {
   readonly show: number;
   /** Its title. */
   readonly title: string;
+  /** Its author, as the feed names them. */
+  readonly author?: string;
   /** What it is embedded from. */
   readonly text: string;
 }
 
 /**
- * A show as a line of a file of rows.
+ * A show as a line of a file of rows. Its author's words count in a search
+ * and are no part of the vector.
  *
  * @param show - The show.
  * @param vector - Its vector as int8 in base64.
  * @returns A line of JSON (EmbeddedEpisode); its show's title is empty.
  */
-export function showRow({ show, title, text }: ShowText, vector: string): string {
+export function showRow({ show, title, author = "", text }: ShowText, vector: string): string {
   const row: EmbeddedEpisode = {
     key: showKey(show),
     title,
     show: "",
-    notes: text.replace(/\p{Cc}+/gu, "\n"),
+    notes: `${author}\n${text}`.replace(/\p{Cc}+/gu, "\n").trim(),
     vector,
   };
   return JSON.stringify(row);

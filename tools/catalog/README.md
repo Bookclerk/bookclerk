@@ -77,6 +77,9 @@ plugin. The design is in the
 | `podcast-tags.ts` | What a feed's Podcasting 2.0 tags say of a show and of its episodes |
 | `feed-values.ts` | Texts, numbers, dates and web addresses as feeds write them |
 | `podcast-schedule.ts` | When a podcast's feed is checked again |
+| `podcast-hubs.ts` | WebSub: the hub a feed names, asking it to call, and the calls it makes |
+| `podcast-notices.ts` | The Durable Object that keeps hubs' calls until the hourly run |
+| `open-address.ts` | Which addresses may be asked: hosts on the open internet only |
 | `podcast-signals.ts` | Sans-IO parsers of Podping notices and Podcast Index's change files |
 | `feed-state.ts` | What is remembered of each feed between checks, and which episodes are new, changed or removed |
 | `feed-check.ts` | Asks for feeds within limits and works out what changed, one round at a time |
@@ -266,7 +269,7 @@ at a time and four parts at once; `--at-once` sets another number. A run
 that stops goes on when it is started again. It writes:
 
 - `podcasts/feeds/`: what the hourly checks need to know of each feed. Copy
-  it to the bucket last: a part is checked every hour from then on, once
+  it to the bucket last: a part's due feeds are checked from then on, once
   `CATALOG_SCHEDULED_IMPORTS` names `podcast-feeds`. Seeding only some of
   the 64 parts makes a trial.
 - `podcasts/episodes/`: a file of episodes for each show.
