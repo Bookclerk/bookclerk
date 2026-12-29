@@ -1,8 +1,8 @@
 # Bookclerk documentation
 
-Bookclerk gathers the audiobooks you bought from several stores into one
-library that you control: it syncs what you own, downloads your copies, saves
-them where you choose, and connects to library servers such as Audiobookshelf.
+Bookclerk is your personal book clerk: it helps you find your next audiobook,
+keeps every one you own in a single library that you control, and works with
+the bookstores and players you already like.
 
 The docs are grouped by what you want to do. Start with the first group; the
 others go deeper.

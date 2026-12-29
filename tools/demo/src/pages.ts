@@ -111,7 +111,7 @@ export const LEGAL =
  * which the pages name as their link preview image.
  */
 export const SOCIAL_IMAGE_ALT =
-  "Bookclerk: every purchase, properly placed. A library catalog card for an audiobook.";
+  "Bookclerk: your personal book clerk. A library catalog card for an audiobook.";
 
 /**
  * Escapes text for HTML element content and quoted attributes.

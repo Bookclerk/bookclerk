@@ -8,11 +8,11 @@
 </h1>
 
 <p align="center">
-  <strong>Every purchase, properly placed.</strong>
+  <strong>Your personal book clerk.</strong>
   <br/>
-  One library for the audiobooks you bought from every store,
+  Find your next audiobook, keep every one you own in a single library,
   <br/>
-  with copies you control, shelved where your player already looks.
+  and use the bookstores and players you already like.
 </p>
 
 <div align="center">
@@ -35,28 +35,48 @@
 > and may break your library. See
 > [what pre-release means](https://bookclerk.app/download#pre-release).
 
-Bookclerk is a headless-first **multi-storefront audiobook library manager**.
-It syncs owned titles from multiple stores into one library, acquires and
-decrypts media with a native pipeline, writes to local disk and/or object
-storage, and hooks into library servers through pluggable integrations.
+Bookclerk is an independent, open-source app for finding, collecting and
+listening to audiobooks. It brings together your library, your favorite
+bookstores and the players you use, and it runs on your own computer or
+server.
 
-It began as a Rust rewrite of [Libation](https://github.com/rmcrackan/Libation)
-for Audible. It is now a broader toolkit: several content sources, multiple
-output destinations, a daemon control plane, third-party plugins, and a Connect
-portal for services like [Audiobookshelf](https://www.audiobookshelf.org/).
+Stores, players and storage each want to decide how you read. Bookclerk is
+built so that you do: buy from any store, keep your books where you like, and
+get suggestions you can see the reasons for and correct.
 
-## What you get
+## What you can do today
 
-| Area | Capabilities |
-| --- | --- |
-| **Sources** | Audible, Libro.fm, Chirp, GraphicAudio, LibriVox (enable/disable per store) |
-| **Library** | Unified SQLite catalog (UUID keys; ASIN/ISBN as attributes), Tantivy search, tags/ratings |
-| **Acquire** | Native Adrm + Widevine/CENC decrypt, optional MP3, covers/PDFs/cues/chapters |
-| **Destinations** | Local filesystem and/or S3/MinIO (write to every enabled destination) |
-| **Integrations** | Audiobookshelf scan notify, claim tickets, SPA Accounts |
-| **Plugins** | External source/integration plugins over Workers RPC (`api_version = 3`), each in a host-imposed jail |
-| **Ops** | `bookclerk` CLI + `bookclerkd` daemon, Docker, systemd |
-| **GUI** | Shared React web UI served by `bookclerkd` (native/tray deferred) |
+- **Discover.** Suggestions built from what you finish, rate and wish for, each
+  row with its reason. Turn an interest up or down, follow a series, author or
+  narrator, and search every store at once.
+- **Collect.** Compare prices across stores, keep one wishlist for all of them,
+  and see what you already own before you buy. Stores: Libro.fm, Chirp,
+  GraphicAudio, Audible and LibriVox.
+- **Organize.** One library for every store's books and the files you upload,
+  with series, authors, narrators, tags, ratings, chapters and covers. Every
+  purchase, properly placed.
+- **Connect.** Listen in the browser, in phone apps made for Audiobookshelf, or
+  through your own [Audiobookshelf](https://www.audiobookshelf.org/) server.
+  Save to folders, a NAS, or S3-compatible storage.
+- **Control.** Self-hosted, with no Bookclerk account. Plugins add stores,
+  storage and services in TypeScript, Python or Rust, each in its own sandbox
+  with only the access it declares.
+
+### Planned, not built yet
+
+Bookclerk is for audiobooks today. These are where it is heading, with no
+dates:
+
+- eBooks, comics and graphic novels beside the audiobooks
+- Podcasts
+- Alerts when a book on your wishlist goes on sale
+- Ruling a genre or a kind of content out of your suggestions for good
+
+## Under the hood
+
+A daemon (`bookclerkd`) serves the web app and the HTTP API, a CLI
+(`bookclerk`) does the same work from a terminal, and stores, destinations,
+databases and integrations are plugins.
 
 The library GUI and `/api/*` control plane live in Rust (`bookclerkd`) with
 operator-token auth. See [docs/server/sign-in.md](docs/server/sign-in.md).
@@ -199,7 +219,9 @@ in-process tray→browser companion are in active development. An early desktop
 window (Tauri, no listener) can be built from source (see
 [docs/contributing/ui/README.md](docs/contributing/ui/README.md#the-desktop-window)). Libation Classic/Chardonnay CLI parity for the
 Audible acquire surface is tracked in
-[docs/contributing/research/libation-parity.md](docs/contributing/research/libation-parity.md).
+[docs/contributing/research/libation-parity.md](docs/contributing/research/libation-parity.md):
+Bookclerk began as a Rust rewrite of
+[Libation](https://github.com/rmcrackan/Libation).
 
 ## License
 

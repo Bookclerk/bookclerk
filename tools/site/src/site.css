@@ -788,6 +788,11 @@ body:not(.docs-page) :is(main[id], main [id]) {
   font: 500 14px/20px var(--font-mono);
   color: var(--brick-text);
 }
+.badge.planned {
+  border: 1px solid color-mix(in srgb, var(--teal) 45%, transparent);
+  color: var(--teal-text);
+  vertical-align: middle;
+}
 .step h3 {
   font-size: 22px;
   line-height: 30px;

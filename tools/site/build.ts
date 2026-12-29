@@ -243,7 +243,7 @@ const CONTACT_EMAIL = "contact@bookclerk.app";
 
 /** One-sentence summary of Bookclerk, shared by the home page, JSON-LD and llms.txt. */
 const SUMMARY =
-  "Bookclerk gathers the audiobooks you have bought from Audible, Libro.fm, Chirp and GraphicAudio into one library on your own computer, and keeps copies you control.";
+  "Bookclerk is an independent, open-source app that helps you find your next audiobook and keeps every one you own in a single library, whichever store it came from.";
 
 /**
  * Pages rendered from src/<file> to dist/<file>.
@@ -260,7 +260,7 @@ export const PAGES: readonly Page[] = [
   {
     file: "index.html",
     path: "/",
-    title: "Bookclerk: every purchase, properly placed",
+    title: "Bookclerk: your personal book clerk for audiobooks",
     description: SUMMARY,
     indexable: true,
     markdown: "/index.md",
@@ -270,7 +270,7 @@ export const PAGES: readonly Page[] = [
     path: "/download",
     title: "Download Bookclerk",
     description:
-      "Get Bookclerk, the self-hosted audiobook library manager for your Audible, Libro.fm, Chirp and GraphicAudio purchases.",
+      "Get Bookclerk, the free, self-hosted app for finding your next audiobook and keeping every one you own in a single library.",
     indexable: true,
     markdown: "/download.md",
   },

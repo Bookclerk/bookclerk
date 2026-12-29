@@ -501,7 +501,7 @@ test("pages carry search and preview metadata", () => {
     // The page body only: the JSON-LD itself sits in <head>.
     const text = plainText(home.slice(home.indexOf("<main"), home.indexOf("</main>")));
     const questions = ldNode(ld, "FAQPage").mainEntity ?? [];
-    assert.equal(questions.length, 6);
+    assert.equal(questions.length, 7);
     for (const q of questions) {
       assert.ok(text.includes(q.name), q.name);
       assert.ok(text.includes(q.acceptedAnswer.text), q.acceptedAnswer.text);
@@ -563,8 +563,8 @@ test("crawler and agent files list the site", () => {
     assert.match(llms, /^## Optional$/m);
     assert.ok(llms.includes("unstable development version"));
     assert.ok(llms.includes("https://bookclerk.app/security.md"));
-    assert.ok(llms.includes("- **One library for every store.** Search, tag and rate"));
-    assert.ok(llms.includes("- **Which stores are supported?** Audible, Libro.fm"));
+    assert.ok(llms.includes("- **One wishlist for every store.** Wish for a book once"));
+    assert.ok(llms.includes("- **Which stores are supported?** Libro.fm, Chirp"));
     // No headings between the summary and the first link section.
     assert.doesNotMatch(llms.slice(0, llms.indexOf("\n## ")), /\n#/);
     assert.match(
