@@ -476,9 +476,7 @@ async fn provision(auth: &Authenticator, endpoint: &Url, name: &ServiceName) -> 
     tracing::info!(service = %name, "provisioning a Widevine L3 CDM");
     let bytes = provider::fetch_wvd(endpoint.as_str(), &api_url, &signed)
         .await
-        .map_err(|err| {
-            AudibleError::Widevine(err.to_string().replace(endpoint.as_str(), name.as_str()))
-        })?;
+        .map_err(|err| AudibleError::Widevine(format!("{name}: {err}")))?;
     check_wvd(&bytes)?;
     tracing::info!(bytes = bytes.len(), "Widevine L3 CDM provisioned");
     Ok(Wvd(bytes.into()))

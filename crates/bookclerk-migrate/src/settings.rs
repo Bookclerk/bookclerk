@@ -40,7 +40,7 @@ pub struct ClassicPluginSettings {
     /// (`high` or `normal`).
     pub audible_bitrate: Option<String>,
     /// The Libation switches the Audible plugin has a setting for, each as
-    /// that plugin's setting key and value ([`AUDIBLE_SWITCHES`]). A switch
+    /// that plugin's setting key and value (`AUDIBLE_SWITCHES`). A switch
     /// the settings file leaves out is absent.
     pub audible_switches: BTreeMap<&'static str, bool>,
 }

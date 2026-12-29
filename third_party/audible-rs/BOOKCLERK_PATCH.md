@@ -92,7 +92,8 @@ This vendored tree is identical to the pinned upstream revision except:
 15. `widevine::provider::fetch_wvd` stops reading an answer over
     `MAX_WVD_BYTES` (32 KiB) and leaves the body of an error answer out of
     its error, since the body may echo the signed request it was sent. It
-    follows no redirect, so that request reaches only the service it names.
+    follows no redirect, so that request reaches only the service it names,
+    and its errors leave out the service's URL, which may hold a key.
 16. The login page's checkbox attributes come from a small `checked_attr`
     helper that takes the flag's value, so CodeQL no longer reads the page
     as carrying a user name. The page is unchanged.

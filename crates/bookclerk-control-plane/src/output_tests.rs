@@ -240,7 +240,7 @@ async fn assert_two_connections_share_output(store_a: &LibraryStore, store_b: &L
     let audits = audit_count(store_b, OUTPUT_NAMESPACE).await.unwrap();
     let changes = change_count(store_b, OUTPUT_NAMESPACE).await.unwrap();
     let mut from_b = session_b.output.body.clone();
-    from_b.set("output.create_cue", "true").unwrap();
+    from_b.set("output.save_metadata_json", "true").unwrap();
     let lost = replace_output(store_b, &operator(), stale, &from_b, "output-b")
         .await
         .unwrap();
@@ -260,7 +260,7 @@ async fn assert_two_connections_share_output(store_a: &LibraryStore, store_b: &L
     );
     let after = load_output(store_a).await.unwrap();
     assert_eq!(after, *doc_a);
-    assert!(!after.body.create_cue);
+    assert!(!after.body.save_metadata_json);
     assert_eq!(
         after.body.multi_destination,
         MultiDestinationMode::RefetchAll

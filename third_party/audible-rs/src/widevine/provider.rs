@@ -17,9 +17,11 @@ pub const MAX_WVD_BYTES: usize = 32 * 1024;
 /// Errors of the remote CDM provisioning call.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    /// The HTTP call to the provider endpoint failed.
-    #[error("CDM provider request failed: {0}")]
-    Http(#[from] crate::HttpError),
+    /// The HTTP call to the provider endpoint failed. The cause is left out:
+    /// its text names the endpoint, whose URL may carry a key (Bookclerk
+    /// patch).
+    #[error("CDM provider could not be reached, or its answer broke off")]
+    Http,
     /// The provider answered with an error status. Its body is left out: it
     /// may echo the signed request (Bookclerk patch).
     #[error("CDM provider returned {status}")]
@@ -27,6 +29,12 @@ pub enum ProviderError {
     /// The provider's answer ran past [`MAX_WVD_BYTES`] (Bookclerk patch).
     #[error("CDM provider answered more than {MAX_WVD_BYTES} bytes")]
     TooLarge,
+}
+
+impl From<crate::HttpError> for ProviderError {
+    fn from(_: crate::HttpError) -> Self {
+        Self::Http
+    }
 }
 
 /// Fetches a `.wvd` from a remote provider: POSTs the signed account-proof
