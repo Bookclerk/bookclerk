@@ -5,9 +5,13 @@ use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
     FingerprintedCopy, IdentifierScheme, PluginErrorCode, MAX_FINGERPRINT_FILES,
 };
-use sea_orm::{ActiveModelTrait as _, ActiveValue::Set, EntityTrait as _};
+use sea_orm::{
+    ActiveModelTrait as _, ActiveValue::Set, ColumnTrait as _, EntityTrait as _, QueryFilter as _,
+};
 
-use crate::entities::{edition_file_fingerprints, edition_files, edition_identifiers};
+use crate::entities::{
+    edition_file_fingerprints, edition_files, edition_identifiers, store_listings,
+};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedFile};
 
@@ -493,5 +497,61 @@ async fn a_print_is_read_by_its_name_a_run_at_a_time() {
         assert_eq!(run(0, 2).await, Some(vec![1, 2]));
         assert_eq!(run(2, 1).await, None);
         assert_eq!(run(1, 3).await, None);
+    }
+}
+
+#[tokio::test]
+async fn an_identifier_two_listings_give_is_named_once() {
+    let isbn = "9780306406157";
+    for profile in Profile::ALL {
+        let (store, _) = library(profile, 0).await;
+        store
+            .upsert_account("shop", "acct", "", None, true, "shop")
+            .await
+            .unwrap();
+        // One store sells the edition under two of its numbers.
+        let mut editions = Vec::new();
+        for product in ["77", "78"] {
+            let mut book = NewBook::minimal(product, "acct", "", "Sold twice");
+            book.plugin_key = "shop".into();
+            book.source = "shop".into();
+            book.asin = None;
+            book.isbn = Some(isbn.into());
+            let book = store.upsert_book(&book).await.unwrap();
+            editions.push(
+                store
+                    .edition_of_holding(&book.holding_id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        // The library learns that both are the first one's edition.
+        let moved = store_listings::Entity::find()
+            .filter(store_listings::Column::EditionId.eq(editions[1].as_str()))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut moved: store_listings::ActiveModel = moved.into();
+        moved.edition_id = Set(editions[0].clone());
+        moved.update(store.db()).await.unwrap();
+        Recorded {
+            store: Some("shop"),
+            copy: Some(("m4b", "original")),
+            ..Recorded::whole("S/S.m4b", 7)
+        }
+        .of(&store, &editions[0])
+        .await;
+        let copies = listed(&store, 10).await;
+        let [copy] = copies.as_slice() else {
+            panic!("one copy under {profile:?}: {copies:?}");
+        };
+        let isbns = copy
+            .store_identifiers
+            .iter()
+            .filter(|id| id.value == isbn)
+            .count();
+        assert_eq!(isbns, 1, "under {profile:?}: {copy:?}");
     }
 }
