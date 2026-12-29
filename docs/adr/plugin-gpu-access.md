@@ -120,14 +120,14 @@ node, older NVIDIA drivers, macOS and Windows were not measured.
   or accept, so the socket reaches nothing, but the seccomp filter has one
   more shape to keep right and to test.
 - CUDA needs `libdevice.10.bc`, which belongs to NVIDIA's CUDA toolkit and
-  not to the driver. NVIDIA's licence lets an application carry the file,
-  but only under terms consistent with its own, and it forbids use that
-  would put the file under an open source licence, so no package of this
-  project holds it. The toolkit is a recommended, not a required,
-  companion: the plugin looks for the file where the distribution's or
-  NVIDIA's own toolkit package puts it, the host adds that one folder to
-  what the guest may read when it lies outside `/usr`, and an NVIDIA node
-  without it uses Vulkan.
+  not to the driver. NVIDIA's licence names it among the files an
+  application may carry, so the GPU build of a plugin carries it,
+  unmodified, in its own folder where only the plugin reads it, with
+  NVIDIA's terms beside it in the package's notices. Those terms ask that
+  the application's own terms be consistent with them, which is the owner's
+  reading for this project and stays on the list for legal review. Packages
+  still suggest NVIDIA's toolkit, and they never require it: a node whose
+  CUDA trial fails uses Vulkan.
 - A plugin built with both GPU runtimes is about 140 MB against about 10 MB
   today, so GPU support is a build of its own for the platforms that have
   a grant, not part of every package.
