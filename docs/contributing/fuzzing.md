@@ -3268,6 +3268,15 @@ The tests and corpora live in `tools/catalog/` (see the
     facts within their bounds, and its stored text reads back the same. A
     bad claim is refused in its place, and bodies built only from valid
     values are accepted whole.
+- **Catalog manifest** (`parseManifest` in `storage.ts`). It reads
+  `manifest.json`, which the Open Library import writes and the import and
+  every lookup read back from the bucket. Its list of replaced generations
+  decides which files are deleted.
+  - Test and corpus: `catalog-manifest.fuzz.test.ts`,
+    `corpus/catalog_manifest/`.
+  - Oracle: an independent reading. Every file is in its generation's
+    folder, first keys do not fall, the changes are not relative to
+    themselves, and no replaced generation is a live one.
 - **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
   reads `contributed/manifest.json`, which the claim fold writes and the
   fold and every lookup read back from the bucket.
