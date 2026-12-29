@@ -7,7 +7,14 @@
 
 import type { EmbeddedEpisode } from "./episode-embed.ts";
 import { rowNames } from "./episode-search.ts";
-import { isSetName, MAX_GONE, writeGone, type EpisodeSet, type SetFile } from "./episode-sets.ts";
+import {
+  emptySearch,
+  isSetName,
+  MAX_GONE,
+  writeGone,
+  type EpisodeSet,
+  type SetFile,
+} from "./episode-sets.ts";
 import { COMMON_SHARE, WordIndex, writeSearchSet } from "./search-build.ts";
 import { MAX_SEARCH_WORKS, ROW_TEXT, ROW_TITLE, type SearchManifest } from "./search-files.ts";
 
@@ -50,15 +57,15 @@ interface Plan {
   readonly last: ReadonlyMap<string, number>;
   /** Every key that is gone from older sets. */
   readonly gone: ReadonlySet<string>;
-  /** What made the vectors. */
-  readonly made: { readonly model: string; readonly revision: string };
+  /** What made the vectors; undefined when no file has any. */
+  readonly made: { readonly model: string; readonly revision: string } | undefined;
 }
 
 /**
  * Finds each episode's last row.
  *
  * @param files - The files in order (foundOrder), each read whole.
- * @returns The plan, or undefined when no episode is left.
+ * @returns The plan, or undefined when the files say nothing.
  * @throws Error when two models made the vectors.
  */
 async function planRows(files: AsyncIterable<string>): Promise<Plan | undefined> {
@@ -92,7 +99,7 @@ async function planRows(files: AsyncIterable<string>): Promise<Plan | undefined>
     });
     number++;
   }
-  return made === undefined || last.size === 0 ? undefined : { last, gone, made };
+  return last.size === 0 && gone.size === 0 ? undefined : { last, gone, made };
 }
 
 /**
@@ -104,7 +111,8 @@ async function planRows(files: AsyncIterable<string>): Promise<Plan | undefined>
  *   called twice.
  * @param write - Takes each file's next bytes; one file's pieces follow
  *   each other.
- * @returns The set, or undefined when the files hold no episode.
+ * @returns The set, or undefined when the files say nothing. One whose
+ *   episodes all went is empty (emptySearch) and still names what is gone.
  * @throws Error when it would be larger than a set may be.
  */
 export async function buildEpisodeSet(
@@ -123,6 +131,11 @@ export async function buildEpisodeSet(
   // these take nothing from another.
   const gone = writeGone(/^\d/.test(name) ? plan.gone : []);
   if (gone.length / 8 > MAX_GONE) throw new Error("more keys are gone than a set may name");
+  if (last.size === 0) {
+    write("gone", gone);
+    return { name, search: emptySearch(generation), gone: gone.length / 8 };
+  }
+  if (made === undefined) throw new Error("no file says which model made the vectors");
 
   const words = new WordIndex();
   const works: { key: string; title: string; authors: string[] }[] = [];

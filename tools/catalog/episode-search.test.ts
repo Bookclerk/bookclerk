@@ -227,6 +227,28 @@ describe("a search over episodes", () => {
     );
   });
 
+  it("leaves out what a newer set without episodes says is gone", async () => {
+    await publish("seed-00", [
+      found([...FILLER, row(1, 1, { title: "Whales" }), row(2, 1, { title: "Whales too" })]),
+    ]);
+    await publish("2026-11", [found([row(3, 1, { title: "Whales" })])]);
+    // The month's one episode went, and one of the seed's.
+    await publish("2026-11", [
+      found([row(3, 1, { title: "Whales" })]),
+      found([], [episodeKey(1, idOf(1)), episodeKey(3, idOf(1))]),
+    ]);
+    await publish("2026-12", [found([row(4, 1, { title: "Whales" })])]);
+    for (const near of [undefined, { 9: 1 }])
+      assert.deepEqual(
+        new Set(
+          (await find("whales", near)).episodes
+            .filter(({ show }) => show < 900)
+            .map(({ show }) => show),
+        ),
+        new Set([2, 4]),
+      );
+  });
+
   it("answers no episode twice", async () => {
     await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
     await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);
@@ -329,9 +351,34 @@ describe("building a set", () => {
 
   it("makes nothing of no episodes, and names nothing gone in the seed", async () => {
     assert.equal(await build([]), undefined);
-    assert.equal(await build([found([], [episodeKey(1, "")])]), undefined);
-    assert.equal(await build([found([row(1, 1)]), found([], [episodeKey(1, "")])]), undefined);
     assert.equal((await build([found([row(1, 1)], [episodeKey(1, "")])], "seed-03"))?.gone, 0);
+  });
+
+  it("still names what is gone when no episode is left", async () => {
+    for (const texts of [
+      [found([], [episodeKey(1, "")])],
+      [found([row(1, 1)]), found([], [episodeKey(1, "")])],
+    ]) {
+      const set = await build(texts);
+      assert.deepEqual([set?.search.works, set?.gone], [0, 1]);
+      assert.deepEqual(
+        setPieces(set as EpisodeSet).map(({ size }) => size),
+        [8],
+      );
+    }
+    const shows = await build([found([row(1, 1)]), found([], [episodeKey(1, idOf(1))])], SHOWS_SET);
+    assert.deepEqual([shows?.search.works, shows?.gone], [0, 0]);
+    const nothing = searchPodcasts(
+      "whales",
+      5,
+      Promise.resolve(undefined),
+      shows as EpisodeSet,
+      memoryRanges(objects),
+      new SetCache(),
+    );
+    assert.deepEqual(await nothing, { podcasts: [], meaning: false });
+    const unnamed = found([row(1, 1)], [], {} as typeof MADE);
+    await assert.rejects(build([unnamed]), /which model/);
   });
 
   it("refuses vectors of two models or sizes, and a name that is none", async () => {
@@ -500,6 +547,19 @@ describe("the daily build", () => {
     assert.ok(!objects.has(MADE_KEY));
     // Done again it changes nothing.
     assert.equal((await run("again")).phase, "published");
+  });
+
+  it("puts an emptied month in place of the live one", async () => {
+    await publish("seed-00", [found([...FILLER, row(2, 1, { title: "Whales" })])]);
+    await publish("2026-12", [found([row(1, 1, { title: "Whales" })])], "2026-12-28");
+    const at = (name: string): string => `podcasts/found/2026-12/${name}.jsonl.gz`;
+    objects.set(at("496001-00-0-0"), gzipSync(found([row(1, 1, { title: "Whales" })])));
+    const gone = [episodeKey(1, idOf(1)), episodeKey(2, idOf(1))];
+    objects.set(at("496002-00-0-0"), gzipSync(found([], gone)));
+    assert.equal((await run("emptied")).phase, "published");
+    const live = (await publishedSets(bucket))?.sets.at(-1);
+    assert.deepEqual([live?.name, live?.search.works, live?.gone], ["2026-12", 0, 2]);
+    assert.deepEqual((await find("whales")).episodes, []);
   });
 
   it("fails without episodes or without the catalog, and leaves what is live", async () => {

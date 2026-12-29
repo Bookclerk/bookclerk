@@ -8,7 +8,9 @@
 // are several: the seed's, then one a month, the running month's built again
 // every day. Each file is kept in pieces small enough for a Worker to copy.
 // A set also has `gone`: hashes of the keys that rows of older sets may not
-// answer any more, since the episode was removed or has a newer row.
+// answer any more, since the episode was removed or has a newer row. A set
+// may be left with no episode: it then has no search files, and what it takes
+// from older sets still counts.
 //
 // The manifest is this pipeline's own file but is checked like the others,
 // and so are the counts of a set a Container built.
@@ -65,6 +67,46 @@ export interface EpisodeSets {
   readonly sets: readonly EpisodeSet[];
   /** Sets replaced last time, whose files a search under way may still read. */
   readonly retired: readonly EpisodeSet[];
+}
+
+/** What an empty set says of its vectors, since no model made any. */
+const NO_MODEL = "none";
+
+/**
+ * The counts of a set without episodes, which has no search files.
+ *
+ * @param generation - The build's generation.
+ * @returns The counts, all 0.
+ */
+export function emptySearch(generation: string): SearchManifest {
+  return {
+    generation,
+    model: NO_MODEL,
+    revision: NO_MODEL,
+    dims: 0,
+    works: 0,
+    clusters: 0,
+    sample: 0,
+    sizes: { works: 0, centers: 0, terms: 0, postings: 0 },
+  };
+}
+
+/**
+ * Validates the counts of an empty set.
+ *
+ * @param value - Untrusted value.
+ * @returns The counts, or undefined unless they are those of emptySearch.
+ */
+function parseEmptySearch(value: unknown): SearchManifest | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { version, sizes, ...own } = value as Record<string, unknown>;
+  const { generation } = own;
+  if (version !== 1 || typeof generation !== "string") return undefined;
+  if (typeof sizes !== "object" || sizes === null || Array.isArray(sizes)) return undefined;
+  const { sizes: noSizes, ...empty } = emptySearch(generation);
+  const same = (got: object, wanted: object): boolean =>
+    Object.entries(wanted).every(([key, at]) => (got as Record<string, unknown>)[key] === at);
+  return same(own, empty) && same(sizes, noSizes) ? emptySearch(generation) : undefined;
 }
 
 /**
@@ -165,7 +207,7 @@ export function parseEpisodeSet(value: unknown): EpisodeSet | undefined {
   if (typeof name !== "string" || !isSetName(name)) return undefined;
   if (typeof gone !== "number" || !Number.isInteger(gone) || gone < 0 || gone > MAX_GONE)
     return undefined;
-  const counts = parseSearchManifest(search);
+  const counts = parseSearchManifest(search) ?? parseEmptySearch(search);
   return counts === undefined || !GENERATION_PATTERN.test(counts.generation)
     ? undefined
     : { name, gone, search: counts };

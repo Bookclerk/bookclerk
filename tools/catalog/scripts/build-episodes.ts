@@ -11,7 +11,8 @@
 // Worker object that asked for them copies (episode-import.ts). For the seed,
 // --publish instead writes the sets into podcasts/search/manifest.json
 // there: copy the files to the bucket first and the manifest last, since it
-// puts them live. A set without rows is left out.
+// puts them live. A set without rows is left out; one whose rows all went is
+// published empty.
 
 import {
   closeSync,

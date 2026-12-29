@@ -169,15 +169,17 @@ export async function searchEpisodes(
 ): Promise<FoundEpisodes> {
   const wanted = wantedOf(limit);
   const kept = cache.get(sets, readRange);
+  // An empty set has nothing to weigh, only keys it takes from older ones.
+  const held = sets.flatMap((set, place) => (set.search.works > 0 ? [{ set, place }] : []));
   const [{ candidates, meaning }, gone] = await Promise.all([
     weighSets(
       text,
       wanted * SPARE,
       vector,
-      sets.map((set, i) => ({
+      held.map(({ set, place }) => ({
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
-        centers: () => (kept[i] as Kept).centers,
+        centers: () => (kept[place] as Kept).centers,
       })),
       EPISODE_READS,
     ),
@@ -187,7 +189,8 @@ export async function searchEpisodes(
   for (const { set, rows, at, score } of candidates) {
     if (episodes.size === wanted) break;
     const key = rows.key(at);
-    if (episodes.has(key) || gone.slice(set + 1).some((newer) => newer.has(key))) continue;
+    const newerThan = (held[set] as (typeof held)[number]).place + 1;
+    if (episodes.has(key) || gone.slice(newerThan).some((newer) => newer.has(key))) continue;
     const row = rows.work(at);
     if (row === undefined) continue;
     const [date = NO_DATE, podcast = ""] = row.authors;
@@ -222,6 +225,7 @@ export async function searchPodcasts(
   readRange: RangeReader,
   cache: SetCache,
 ): Promise<FoundPodcasts> {
+  if (set.search.works === 0) return { podcasts: [], meaning: false };
   const wanted = wantedOf(limit);
   const [kept] = cache.get([set], readRange) as [Kept];
   const { candidates, meaning } = await weighSets(

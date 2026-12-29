@@ -19,6 +19,7 @@ import {
   writeGone,
 } from "./episode-sets.ts";
 import { parseSearchManifest } from "./search-files.ts";
+import { GENERATION_PATTERN } from "./vector-files.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /**
@@ -49,6 +50,27 @@ function isMonth(text: string, strict: boolean): boolean {
 }
 
 /**
+ * Whether a value is the counts of a set without episodes, by sorting its
+ * fields into text.
+ *
+ * @param value - The value.
+ * @returns True when it is.
+ */
+function isEmptySearch(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const { generation, sizes, ...own } = value as Record<string, unknown>;
+  if (typeof generation !== "string" || !GENERATION_PATTERN.test(generation)) return false;
+  if (typeof sizes !== "object" || sizes === null) return false;
+  const text = (of: object, keys: string[]): string =>
+    keys.map((key) => JSON.stringify((of as Record<string, unknown>)[key])).join();
+  return (
+    text(own, ["version", "model", "revision"]) === '1,"none","none"' &&
+    text(own, ["dims", "works", "clusters", "sample"]) === "0,0,0,0" &&
+    text(sizes, ["works", "centers", "terms", "postings"]) === "0,0,0,0"
+  );
+}
+
+/**
  * Whether a value is a set, read field by field. The counts of its search
  * files have a fuzz test of their own (search-manifest.fuzz.test.ts).
  *
@@ -61,7 +83,8 @@ function isSet(value: unknown): boolean {
   if (typeof name !== "string" || typeof gone !== "number") return false;
   const seeded = name.startsWith("seed-") && digits(name.slice(5), 2);
   if (name !== "shows" && !seeded && !isMonth(name, true)) return false;
-  return gone >= 0 && gone <= 1e6 && gone % 1 === 0 && parseSearchManifest(search) !== undefined;
+  if (!(gone >= 0 && gone <= 1e6 && gone % 1 === 0)) return false;
+  return parseSearchManifest(search) !== undefined || isEmptySearch(search);
 }
 
 /**
