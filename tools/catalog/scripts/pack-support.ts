@@ -31,6 +31,8 @@ export function identifierText(id: Identifier): IdentifierText {
 
 /**
  * Finds what identifiers name in a catalog generation's identifier index.
+ * An edition the changes hold again has its rows in the base's index and in
+ * theirs; its id is kept once, and counts once toward `max`.
  *
  * @param catalog - The catalog generation.
  * @param wanted - The identifiers.
@@ -45,17 +47,17 @@ export async function idsByIdentifier(
 ): Promise<Map<IdentifierText, Uint8Array[]>> {
   const byKey = new Map<string, Identifier>();
   for (const id of wanted) byKey.set(recordKey(await indexKey(id)), id);
-  const found = new Map<IdentifierText, Uint8Array[]>();
+  const found = new Map<IdentifierText, Map<string, Uint8Array>>();
   for await (const { key, scheme, cid } of catalog.rows("index")) {
     if (!(key instanceof Uint8Array) || !(cid instanceof Uint8Array) || cid.length !== 16) continue;
     const id = byKey.get(recordKey(key));
     if (id === undefined || scheme !== rowCode(id)) continue;
     const text = identifierText(id);
-    const list = found.get(text);
-    if (list === undefined) found.set(text, [cid]);
-    else if (list.length < max) list.push(cid);
+    const ids = found.get(text);
+    if (ids === undefined) found.set(text, new Map([[recordKey(cid), cid]]));
+    else if (ids.size < max) ids.set(recordKey(cid), cid);
   }
-  return found;
+  return new Map([...found].map(([text, ids]) => [text, [...ids.values()]]));
 }
 
 /** What a pack reads of an edition's record. */
