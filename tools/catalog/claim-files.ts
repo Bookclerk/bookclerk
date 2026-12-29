@@ -157,11 +157,12 @@ export function claimManifestBytes(manifest: ClaimManifest): Uint8Array {
 }
 
 /**
- * Answers a batch of prefixes from the base index and the contributed one.
+ * Answers a batch of prefixes from the base index and other sources' own.
  *
  * @param prefixes - Validated prefixes, the first 20 bits of index keys.
  * @param manifest - The live base manifest.
- * @param contributed - The contributed index files; none before any is published.
+ * @param layers - Other sources' index files (libraries' contributions, the
+ *   podcasts), each set one file a shard with the shard's name as `first`.
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
  * @returns The rows under each prefix, the base index's first.
@@ -169,18 +170,20 @@ export function claimManifestBytes(manifest: ClaimManifest): Uint8Array {
 export async function lookupIdentifiers(
   prefixes: readonly number[],
   manifest: Manifest,
-  contributed: readonly NameFile[],
+  layers: readonly (readonly NameFile[])[],
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
   const results = await lookupPrefixes(prefixes, manifest, readBlock, footers);
-  const byShard = new Map(contributed.map((file) => [file.first, file]));
-  for (const [prefix, rows] of results) {
-    const listed = byShard.get(formatPrefix(prefix).slice(0, 2));
-    if (listed === undefined) continue;
-    const file = blockFile(listed.path, listed.size, readBlock);
-    const footer = await footers.get(listed.path, file);
-    results.set(prefix, [...rows, ...(await lookupPrefix(file, footer, prefix))]);
+  for (const files of layers) {
+    const byShard = new Map(files.map((file) => [file.first, file]));
+    for (const [prefix, rows] of results) {
+      const listed = byShard.get(formatPrefix(prefix).slice(0, 2));
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const footer = await footers.get(listed.path, file);
+      results.set(prefix, [...rows, ...(await lookupPrefix(file, footer, prefix))]);
+    }
   }
   return results;
 }

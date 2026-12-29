@@ -21,6 +21,7 @@ import {
 import type { NameRequest } from "./name-request.ts";
 import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
+import { NAME_KINDS } from "./names.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
 import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
@@ -247,6 +248,24 @@ export async function lookupPrefixes(
 }
 
 /**
+ * The manifest whose titles answer an autocomplete request.
+ *
+ * @param request - The validated request.
+ * @param manifest - The live manifest.
+ * @param podcasts - The live podcast manifest, if any.
+ * @returns The podcasts' for a request for podcasts, no files when none are
+ *   published; else the live manifest.
+ */
+export function namesManifest(
+  request: NameRequest,
+  manifest: Manifest,
+  podcasts: Pick<Manifest, "names"> | undefined,
+): Pick<Manifest, "names"> {
+  if (request.kind !== NAME_KINDS.podcast) return manifest;
+  return podcasts ?? { names: { names: [], sounds: [] } };
+}
+
+/**
  * Answers an autocomplete request from the live generation: for each key
  * the request reads as, reads the files the key can be in, in order,
  * within one budget of MAX_NAME_GROUPS row groups for the whole request,
@@ -254,7 +273,8 @@ export async function lookupPrefixes(
  * part of a set.
  *
  * @param request - The validated request.
- * @param manifest - The live manifest.
+ * @param manifest - The live manifest, or the podcasts' when the request is
+ *   for them (namesManifest).
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
  * @returns Matching entries in key order without duplicates, at most
@@ -262,7 +282,7 @@ export async function lookupPrefixes(
  */
 export async function lookupNames(
   request: NameRequest,
-  manifest: Manifest,
+  manifest: Pick<Manifest, "names">,
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<NameEntry[]> {

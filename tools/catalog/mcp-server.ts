@@ -12,6 +12,7 @@ import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
+import type { PodcastManifest } from "./podcast-files.ts";
 import { lookupIdentifiers } from "./claim-files.ts";
 import type { NameFile } from "./name-files.ts";
 import { HASH_MICROS } from "./prints.ts";
@@ -19,6 +20,7 @@ import { keyPrefix } from "./parquet-index.ts";
 import type { RecordAnswer } from "./records.ts";
 import {
   lookupNames,
+  namesManifest,
   lookupRecords,
   type BlockReader,
   type FooterCache,
@@ -41,6 +43,8 @@ export interface McpContext {
   readonly layers?: readonly (readonly NameFile[])[];
   /** The contributed identifier index files; none when omitted. */
   readonly contributed?: readonly NameFile[];
+  /** The live podcast manifest; none when omitted. */
+  readonly podcasts?: PodcastManifest | undefined;
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -166,7 +170,7 @@ async function runTool(
       const rows = await lookupIdentifiers(
         [keyPrefix(key)],
         manifest,
-        ctx.contributed ?? [],
+        [ctx.contributed ?? [], ctx.podcasts?.index ?? []],
         ctx.readBlock,
         ctx.footers,
       );
@@ -184,7 +188,12 @@ async function runTool(
       return { identifier: call.identifier, ...read };
     }
     case "search_names": {
-      const found = await lookupNames(call.request, manifest, ctx.readBlock, ctx.footers);
+      const found = await lookupNames(
+        call.request,
+        namesManifest(call.request, manifest, ctx.podcasts),
+        ctx.readBlock,
+        ctx.footers,
+      );
       return {
         names: found.map((e) => {
           const kind = KIND_NAMES.get(e.kind) ?? "title";

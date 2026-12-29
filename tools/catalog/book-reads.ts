@@ -306,7 +306,7 @@ async function worksOf(identifier: Identifier, files: BookFiles): Promise<Catalo
   const rows = await lookupIdentifiers(
     [keyPrefix(key)],
     files.manifest,
-    files.contributed ?? [],
+    [files.contributed ?? []],
     files.readBlock,
     files.footers,
   );

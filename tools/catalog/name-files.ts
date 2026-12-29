@@ -12,7 +12,7 @@ import { parquetReadObjects, type AsyncBuffer, type FileMetaData } from "hyparqu
 import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { compareBytes } from "./identifiers.ts";
-import { NAME_KINDS } from "./names.ts";
+import { isKindCode } from "./names.ts";
 import { isRecordKind } from "./records.ts";
 import { BOUNDED } from "./snappy.ts";
 import { nameRunChunks, type NameEntry } from "./name-runs.ts";
@@ -341,13 +341,7 @@ export async function readNamePrefix(
       const { key, name, kind, cid } = row;
       if (typeof key !== "string" || !key.startsWith(prefix)) continue;
       if (typeof name !== "string" || !(cid instanceof Uint8Array) || cid.length !== 16) continue;
-      if (
-        kind !== NAME_KINDS.title &&
-        kind !== NAME_KINDS.person &&
-        kind !== NAME_KINDS.series &&
-        !(typeof kind === "number" && isRecordKind(kind))
-      )
-        continue;
+      if (typeof kind !== "number" || !(isKindCode(kind) || isRecordKind(kind))) continue;
       const entry: NameEntry = { key, name, kind, cid };
       if (keep(entry)) out.push(entry);
       if (out.length >= limit) {

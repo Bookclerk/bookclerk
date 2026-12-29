@@ -60,7 +60,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "lookup_identifier",
     title: "Look up an identifier",
     description:
-      "Finds the catalog editions an identifier belongs to (scheme isbn, oclc, lccn, olid or asin, or the label of the source whose id it is, such as librivox, gutenberg, goodreads or librarything) and returns their records. Some sources number works as well as editions: level work looks a source's id up among works. LibraryThing's numbers always name works unless level says edition. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
+      "Finds the catalog editions an identifier belongs to (scheme isbn, oclc, lccn, olid or asin, or the label of the source whose id it is, such as librivox, gutenberg, goodreads or librarything) and returns their records. Some sources number works as well as editions: level work looks a source's id up among works. A podcast is a work: look it up at level work by podcast-index, podcast-guid, apple-podcasts or podcast-feed (its feed's address without https:// or a slash at the end). LibraryThing's numbers always name works unless level says edition. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
     inputSchema: {
       type: "object",
       properties: {
@@ -77,12 +77,12 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "search_names",
     title: "Search titles, people and series",
     description:
-      'Returns titles (as work ids), people and series (as work ids) whose name starts with the given text, by spelling or, with match "sound", by how it sounds.',
+      'Returns titles (as work ids), people and series (as work ids) whose name starts with the given text, by spelling or, with match "sound", by how it sounds. Podcasts (as work ids) are returned only for kind "podcast".',
     inputSchema: {
       type: "object",
       properties: {
         text: { type: "string", maxLength: MAX_PREFIX },
-        kind: { type: "string", enum: ["title", "person", "series"] },
+        kind: { type: "string", enum: ["title", "person", "series", "podcast"] },
         match: { type: "string", enum: ["spelling", "sound"] },
         limit: { type: "integer", minimum: 1, maximum: MAX_NAME_RESULTS },
       },
