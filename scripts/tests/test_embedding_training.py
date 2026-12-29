@@ -11,12 +11,16 @@ answer is held against an oracle that reads the reply on its own.
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "embedding-training"
@@ -25,6 +29,7 @@ sys.path.insert(0, str(TOOL))
 
 from embedding_training import (  # noqa: E402
     bar,
+    card,
     catalog,
     export,
     files,
@@ -419,20 +424,89 @@ class BarTests(unittest.TestCase):
             self.failing(model)
 
 
+class CardTests(unittest.TestCase):
+    """Which graphics card is looked at, on a computer with two."""
+
+    #: Memory in use by card, in the order nvidia-smi lists them.
+    USED = {"GPU-aaa": 100, "GPU-bbb": 8000}
+
+    def check(
+        self,
+        device: str,
+        limit: int,
+        order: tuple[str, ...] = ("aaa", "bbb"),
+        programs: dict[str, str] | None = None,
+    ) -> int:
+        """Runs the check and says how often nvidia-smi was asked.
+
+        ``order`` is CUDA's numbering; ``programs`` is what runs on each card.
+        """
+        asked = 0
+
+        def smi(command: list[str], **_: Any) -> types.SimpleNamespace:
+            """Answers like nvidia-smi: for every card unless one is named."""
+            nonlocal asked
+            asked += 1
+            self.assertEqual(command[0], "nvidia-smi")
+            cards = [command[command.index("-i") + 1]] if "-i" in command else list(self.USED)
+            if "--query-gpu=memory.used" in command:
+                lines = [str(self.USED[card]) for card in cards]
+            else:
+                lines = [(programs or {}).get(card, "") for card in cards]
+            return types.SimpleNamespace(stdout="".join(f"{line}\n" for line in lines if line))
+
+        cuda = types.SimpleNamespace(
+            get_device_properties=lambda number: types.SimpleNamespace(uuid=order[number])
+        )
+        torch = types.SimpleNamespace(cuda=cuda)
+        with (
+            mock.patch.dict(sys.modules, {"torch": torch}),
+            mock.patch.object(subprocess, "run", smi),
+        ):
+            card.check_card(device, limit)
+        return asked
+
+    def test_only_the_named_card_counts(self) -> None:
+        for device in ("cuda", "cuda:0"):
+            self.assertEqual(self.check(device, 500), 2)
+        with self.assertRaisesRegex(settings.Busy, "8000 MiB of the memory of cuda:1"):
+            self.check("cuda:1", 500)
+
+    def test_the_number_is_the_one_cuda_gives(self) -> None:
+        swapped = ("bbb", "aaa")
+        self.check("cuda:1", 500, swapped)
+        with self.assertRaises(settings.Busy):
+            self.check("cuda:0", 500, swapped)
+        with self.assertRaises(settings.Busy):
+            self.check("cuda", 500, ("bbb",))  # CUDA_VISIBLE_DEVICES=1
+
+    def test_only_this_programs_memory_on_that_card_is_taken_off(self) -> None:
+        mine = f"{os.getpid()}, 7900"
+        self.check("cuda:1", 500, programs={"GPU-bbb": f"1, 100\n{mine}"})
+        with self.assertRaises(settings.Busy):
+            self.check("cuda:1", 500, programs={"GPU-aaa": mine})
+        with self.assertRaises(settings.Busy):
+            self.check("cuda:1", 500, programs={"GPU-bbb": f"{os.getpid()}, [N/A]"})
+
+    def test_no_card_is_asked_about_without_need(self) -> None:
+        self.assertEqual(self.check("cuda:1", 0), 0)
+        self.assertEqual(self.check("cpu", 500), 0)
+
+    def test_a_device_is_a_kind_and_a_number(self) -> None:
+        self.assertEqual(card.split_device("cpu"), ("cpu", 0))
+        self.assertEqual(card.split_device("cuda"), ("cuda", 0))
+        self.assertEqual(card.split_device("cuda:1"), ("cuda", 1))
+        for name in ("cuda:", "cuda:x", "cuda:-1"):
+            with self.assertRaises(settings.SettingsError):
+                card.split_device(name)
+
+
 class TranscriptTests(unittest.TestCase):
     """Which windows of an audiobook are heard, and which texts are kept."""
 
     def parts(self, *lengths: float) -> list[transcribe.Part]:
         starts = [sum(lengths[:i]) for i in range(len(lengths))]
         return [transcribe.Part(Path("x"), s, d) for s, d in zip(starts, lengths, strict=True)]
-
-    def test_the_speech_model_runs_on_the_card_that_is_named(self) -> None:
-        self.assertEqual(transcribe.split_device("cpu"), ("cpu", 0))
-        self.assertEqual(transcribe.split_device("cuda"), ("cuda", 0))
-        self.assertEqual(transcribe.split_device("cuda:1"), ("cuda", 1))
-        for name in ("cuda:", "cuda:x", "cuda:-1"):
-            with self.assertRaises(settings.SettingsError):
-                transcribe.split_device(name)
 
     def test_windows_stay_inside_one_file_and_out_of_the_credits(self) -> None:
         parts = self.parts(1800, 9000, 7200)

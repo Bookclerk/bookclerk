@@ -16,7 +16,8 @@ europarl = "downloads/europarl.tgz"
 own_books = ""
 
 [device]
-# Where PyTorch runs: "cuda", "cuda:1" or "cpu".
+# Where PyTorch runs: "cuda", "cuda:1" or "cpu". Cards are numbered as CUDA
+# counts them, after CUDA_VISIBLE_DEVICES; nvidia-smi can number them otherwise.
 train = "cuda"
 # Threads for work on the processor.
 threads = 4

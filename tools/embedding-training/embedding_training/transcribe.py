@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .card import split_device
 from .files import read_lines
 from .settings import Environment, SettingsError
 from .texts import runs, words
@@ -265,26 +266,6 @@ def decode(window: Window) -> np.ndarray:
         [*command, "-f", "f32le", "pipe:1"], capture_output=True, check=True, timeout=600
     )
     return np.frombuffer(reply.stdout, np.float32)
-
-
-def split_device(name: str) -> tuple[str, int]:
-    """Splits a device's name as PyTorch writes it.
-
-    The speech library takes the kind and the number apart.
-
-    Args:
-        name: ``cpu``, ``cuda`` or, for one card of several, ``cuda:1``.
-
-    Returns:
-        The kind and the number; 0 when the name has none.
-
-    Raises:
-        SettingsError: What follows the colon is not a number.
-    """
-    kind, colon, number = name.partition(":")
-    if colon and not (number.isascii() and number.isdigit()):
-        raise SettingsError(f"device.train: {name!r} is not a device")
-    return kind, int(number or 0)
 
 
 def transcribe(environment: Environment) -> str:

@@ -204,8 +204,8 @@ venv/bin/python -m embedding_training train first
 be stopped and goes on where it was. `train` took about four and a half
 hours on a 12 GB card, and saves only at the end.
 
-With `device.busy_mib` set, both stop with exit code 75 when another
-program needs the card.
+With `device.busy_mib` set, both stop with exit code 75 when other programs
+hold more than that much memory of the card `device.train` names.
 
 ### Use your own audiobooks
 

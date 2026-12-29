@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .card import check_card
 from .export import Groups
 from .files import read_lines, write_json
 from .scoring import shared, spread, unit
@@ -229,11 +230,11 @@ def tune(environment: Environment, recipe: Recipe, start: str, name: str) -> str
     """
     import torch
 
-    from .models import LENGTHS, check_card, contrast, drift, freeze_tokens, load
+    from .models import LENGTHS, contrast, drift, freeze_tokens, load
     from .train import save
 
     settings = recipe.tune
-    check_card(environment.device.busy_mib)
+    check_card(environment.device.train, environment.device.busy_mib)
     books = owned_books(environment)
     allowed = np.where(~held_out(environment, books))[0]
     texts, passages = zip(*map(texts_of, books), strict=True)

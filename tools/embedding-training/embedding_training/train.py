@@ -18,9 +18,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .card import check_card
 from .evaluate import quick
 from .files import read_lines
-from .models import LENGTHS, Embedder, check_card, contrast, drift, freeze_tokens, load
+from .models import LENGTHS, Embedder, contrast, drift, freeze_tokens, load
 from .settings import Environment, Recipe
 from .teachers import vectors_path
 from .testsets import owned_authors
@@ -241,7 +242,7 @@ def train(environment: Environment, recipe: Recipe, name: str) -> str:
         Where the weights are.
     """
     settings, weights, limit = recipe.train, recipe.train.weights, environment.device.busy_mib
-    check_card(limit)
+    check_card(environment.device.train, limit)
     torch.manual_seed(recipe.seed)
     chance = np.random.RandomState(recipe.seed)
     student = load(environment, recipe.base)
@@ -302,7 +303,7 @@ def train(environment: Environment, recipe: Recipe, name: str) -> str:
                     f"step {step} of {steps}, loss {loss.item():.4f}, {rate:.0f} books/s",
                     flush=True,
                 )
-                check_card(limit)
+                check_card(environment.device.train, limit)
         scores = quick(environment, student.embed) | {"validation loss": validation()}
         print(f"after pass {epoch + 1}: {json.dumps(scores)}", flush=True)
     return save(environment, student, name)

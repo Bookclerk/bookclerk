@@ -6,8 +6,6 @@ inside the functions that need it.
 
 from __future__ import annotations
 
-import os
-import subprocess
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -17,7 +15,7 @@ import torch.nn.functional as F
 from sentence_transformers import SentenceTransformer
 
 from .scoring import unit
-from .settings import Busy, Environment, Hub
+from .settings import Environment, Hub
 
 #: Vector lengths the model is trained at. The first numbers of a vector are
 #: a shorter vector of their own.
@@ -25,32 +23,6 @@ LENGTHS = (384, 128)
 
 #: Most tokens of a text when vectors are made for use or for a test.
 MAX_TOKENS = 512
-
-
-def check_card(limit: int) -> None:
-    """Refuses to go on while other programs hold much graphics memory.
-
-    Args:
-        limit: Memory they may hold, in MiB; 0 checks nothing.
-
-    Raises:
-        Busy: They hold more.
-    """
-    if not limit:
-        return
-
-    def ask(query: str) -> str:
-        """Asks the driver's own tool one question."""
-        command = ["nvidia-smi", query, "--format=csv,noheader,nounits"]
-        return subprocess.run(command, capture_output=True, text=True, check=True).stdout
-
-    used = int(ask("--query-gpu=memory.used").split()[0])
-    for line in ask("--query-compute-apps=pid,used_memory").splitlines():
-        process, memory = (part.strip() for part in line.split(","))
-        if process == str(os.getpid()) and memory.isdigit():
-            used -= int(memory)
-    if used > limit:
-        raise Busy(f"other programs hold {used} MiB of graphics memory")
 
 
 def batches(texts: Sequence[str], characters: int) -> Iterator[np.ndarray]:
