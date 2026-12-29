@@ -7,6 +7,8 @@ Bookclerk on your own computer first, see
 
 ## Pages on this shelf
 
+- [Install, update and remove](install.md): packages for each system,
+  updating, going back and uninstalling.
 - [Running Bookclerk](operations.md): the daemon, systemd, Docker and
   logs.
 - [Configuration](configuration.md): `config.toml`, environment variables

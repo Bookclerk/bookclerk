@@ -91,7 +91,7 @@ impl FetchScratch {
         std::fs::create_dir_all(&dir)?;
         // Canonical, so a path a download helper resolved (through a linked
         // temp folder) is still recognised as inside the folder.
-        let dir = dir.canonicalize()?;
+        let dir = bookclerk_paths::canonicalize(&dir)?;
         // Touch the folder so a long fetch is not swept by a parallel one.
         let _ = set_dir_modified(&dir, SystemTime::now());
         let resume = params
@@ -144,7 +144,7 @@ impl FetchScratch {
         if !valid_fetch_key(key) {
             return Err(SdkError::message(format!("invalid fetch file key {key:?}")));
         }
-        let path = path.canonicalize()?;
+        let path = bookclerk_paths::canonicalize(path)?;
         if !path.starts_with(&self.dir) {
             return Err(SdkError::message(format!(
                 "fetch file {} is outside the title's scratch folder",

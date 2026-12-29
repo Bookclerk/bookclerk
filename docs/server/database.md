@@ -1626,6 +1626,12 @@ library holds as works, expressions and editions:
 - `edition_transcript_requests`: the editions someone asked a full
   transcript of, one row per edition, which the `transcribe` job reads
   to decide how much of a copy to hear.
+- `edition_transcript_words`: the words of an edition's transcript for the
+  search index, one row per segment of at most 24 KiB (`seq` from 0): each
+  word once, in byte order, with how often it is said. `write_id` names the
+  transcript they are of. Segment 0 is written last, so words without one
+  are an unfinished write, and words whose `write_id` no complete
+  transcript has are not read and removed within the hour.
 - A transcript's vectors are rows of `embeddings` with `target_kind`
   `transcript` (the book, `target_id` the edition's id) and `section`
   (one two-minute window, `target_id` `<edition id>:<write_id>:<start_ms>`), in the

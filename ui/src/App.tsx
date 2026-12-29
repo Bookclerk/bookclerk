@@ -27,7 +27,13 @@ import {
   welcomeDismissed,
 } from "@/lib/join";
 import { viewerOf } from "@/lib/viewer";
-import { bookFromPath, pathForBook, type BookRoute, type BookSeed } from "@/lib/bookRoute";
+import {
+  bookFromPath,
+  pathForBook,
+  searchWithFormat,
+  type BookRoute,
+  type BookSeed,
+} from "@/lib/bookRoute";
 import { BookNavContext } from "@/lib/bookNav";
 import { discoverSearchFromMeta } from "@/lib/catalogTitle";
 import { writeLibraryAddress } from "@/lib/libraryAddress";
@@ -546,7 +552,8 @@ export default function App() {
     const from = view === "discover" ? "" : `?from=${view}`;
     const over = book ? book.over : `${window.location.pathname}${window.location.search}`;
     const entry: BookEntry = { bookSeed: seed ?? null, seenBy: viewer, over };
-    window.history.pushState(entry, "", `${pathForBook(route)}${from}`);
+    const search = searchWithFormat(from, seed?.format);
+    window.history.pushState(entry, "", `${pathForBook(route)}${search}`);
     setBook({ route, seed: seed ?? null, seenBy: viewer, over });
   }
 
@@ -568,6 +575,7 @@ export default function App() {
     // Genres are not in the search index: filter by the genre. The filter's
     // values are concept ids; a raw label still filters.
     const search = writeLibraryAddress("", {
+      format: null,
       browse: "titles",
       q: kind === "genres" ? "" : metaSearchQuery(kind, value),
       filters: kind === "genres" ? { genre: [conceptId ?? value] } : {},

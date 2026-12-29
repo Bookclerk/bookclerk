@@ -14,6 +14,7 @@ import { parquetWriteBuffer } from "hyparquet-writer";
 import { compareBytes } from "./identifiers.ts";
 import { NAME_KINDS } from "./names.ts";
 import { isRecordKind } from "./records.ts";
+import { BOUNDED } from "./snappy.ts";
 import { nameRunChunks, type NameEntry } from "./name-runs.ts";
 
 /** Rows per row group of a name file. */
@@ -332,6 +333,7 @@ export async function readNamePrefix(
       metadata,
       // Keys and names are annotated as strings; the id stays bytes.
       utf8: false,
+      compressors: BOUNDED,
       rowStart: start,
       rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
     });

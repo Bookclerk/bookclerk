@@ -23,10 +23,13 @@
 //! folder. A folder handed over whole, such as the local destination's
 //! output root ([`ProtectedPaths::check_tree`]), is also refused when it
 //! holds a protected folder, so `/`, a drive's root, the home folder or the
-//! files directory itself cannot be one.
+//! files directory itself cannot be one. It may lie in the files directory
+//! wherever that is: a server keeps its own under `/var/lib`, and its books
+//! there until told otherwise.
 
 use std::path::{Component, Path, PathBuf};
 
+use bookclerk_config::{FolderRefusal, FolderRules};
 use bookclerk_plugin_manifest::{
     protected_in, HostPath, HostPathRoot, PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS,
     PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
@@ -125,13 +128,9 @@ pub enum PathRefusal {
 /// The folders no plugin may reach on this host, resolved once.
 #[derive(Debug, Clone)]
 pub struct ProtectedPaths {
-    /// Protected system folders, in comparison form (see [`comparable`]).
-    system: Vec<PathBuf>,
-    /// Folders inside a protected system folder that stay reachable.
-    holes: Vec<PathBuf>,
-    /// Folders protected wherever they are, holes or not: other programs'
-    /// keys and Bookclerk's own state.
-    always: Vec<PathBuf>,
+    /// The protected folders and their exceptions, in comparison form (see
+    /// [`comparable`]).
+    rules: FolderRules,
     /// Bookclerk's scratch, out of reach of a host file read only (see
     /// [`scratch_folders`]).
     scratch: Vec<PathBuf>,
@@ -203,9 +202,12 @@ impl ProtectedPaths {
         // under `/private/var/folders`.
         holes.push(std::env::temp_dir());
         Self {
-            system: resolved_list(&system),
-            holes: resolved_list(&holes),
-            always: resolved_list(&always),
+            rules: FolderRules::new(
+                resolved_list(&system),
+                resolved_list(&holes),
+                resolved_list(&always),
+                vec![real_folder(&files_dir)],
+            ),
             scratch: resolved_list(&[files_dir.join("cache")]),
         }
     }
@@ -232,7 +234,7 @@ impl ProtectedPaths {
     /// * `files` - The files, resolved through symlinks where they exist.
     #[must_use]
     pub fn with_state_files(mut self, files: &[PathBuf]) -> Self {
-        self.always.extend(resolved_list(&absolute_list(files)));
+        self.rules.protect(resolved_list(&absolute_list(files)));
         self
     }
 
@@ -298,14 +300,8 @@ impl ProtectedPaths {
             return Err(PathRefusal::Relative(path.to_path_buf()));
         }
         let real = resolve_existing(path);
-        let key = comparable(&real);
-        if let Some(protected) = self.protected_holding(&key) {
-            return Err(PathRefusal::Inside {
-                path: real,
-                protected: protected.clone(),
-            });
-        }
-        Ok(real)
+        let refusal = self.rules.refuse_read(&comparable(&real));
+        verdict(real, refusal)
     }
 
     /// Checks a folder the host is about to hand a plugin whole, such as an
@@ -321,44 +317,31 @@ impl ProtectedPaths {
     ///
     /// # Errors
     ///
-    /// As [`Self::check_read`], and [`PathRefusal::Holds`] when a protected
-    /// folder is inside it.
+    /// As [`Self::check_read`], except that a folder in the files directory
+    /// is not refused for the system folder that one is under, and
+    /// [`PathRefusal::Holds`] when a protected folder is inside it.
     pub fn check_tree(&self, path: &Path) -> Result<PathBuf, PathRefusal> {
-        let real = self.check_read(path)?;
-        let key = comparable(&real);
-        let held = self
-            .always
-            .iter()
-            .find(|p| p.starts_with(&key))
-            .or_else(|| {
-                self.system
-                    .iter()
-                    .find(|p| p.starts_with(&key) && !self.in_hole(p))
-            });
-        if let Some(protected) = held {
-            return Err(PathRefusal::Holds {
-                path: real,
-                protected: protected.clone(),
-            });
+        if !path.is_absolute() {
+            return Err(PathRefusal::Relative(path.to_path_buf()));
         }
-        Ok(real)
+        let real = resolve_existing(path);
+        let refusal = self.rules.refuse_tree(&comparable(&real));
+        verdict(real, refusal)
     }
+}
 
-    /// The protected folder `key` is inside: one of the always-protected
-    /// folders, or a system folder unless a hole lets it through.
-    fn protected_holding(&self, key: &Path) -> Option<&PathBuf> {
-        if let Some(found) = self.always.iter().find(|p| key.starts_with(p)) {
-            return Some(found);
-        }
-        if self.in_hole(key) {
-            return None;
-        }
-        self.system.iter().find(|p| key.starts_with(p))
-    }
-
-    /// Whether `key` is inside one of the holes.
-    fn in_hole(&self, key: &Path) -> bool {
-        self.holes.iter().any(|hole| key.starts_with(hole))
+/// The resolved path, or why the rules refuse it.
+fn verdict(path: PathBuf, refusal: Option<FolderRefusal<'_>>) -> Result<PathBuf, PathRefusal> {
+    match refusal {
+        None => Ok(path),
+        Some(FolderRefusal::Inside(protected)) => Err(PathRefusal::Inside {
+            path,
+            protected: protected.to_path_buf(),
+        }),
+        Some(FolderRefusal::Holds(protected)) => Err(PathRefusal::Holds {
+            path,
+            protected: protected.to_path_buf(),
+        }),
     }
 }
 
@@ -420,6 +403,13 @@ fn resolved_list(paths: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// `path` in comparison form with its symlinks followed, and only that: what
+/// an exception is made for. As written, `..` after a link would name a
+/// folder other than the one it leads to.
+fn real_folder(path: &Path) -> PathBuf {
+    comparable(&resolve_existing(path))
+}
+
 /// `base` joined with the `/`-separated parts of `relative`.
 fn join_parts(base: &Path, relative: &str) -> PathBuf {
     relative
@@ -427,24 +417,35 @@ fn join_parts(base: &Path, relative: &str) -> PathBuf {
         .fold(base.to_path_buf(), |dir, part| dir.join(part))
 }
 
-/// `path` with every symlink followed for the longest part that exists,
-/// and the rest appended as written (`.` dropped, `..` refused by callers'
-/// parsers and here only lexically applied).
+/// `path` with every symlink followed, one part at a time as the system
+/// follows them, and the parts that do not exist kept as written.
+///
+/// `..` leaves the folder the parts before it lead to. After a part that does
+/// not exist it only drops that part, so a link behind it is still followed.
+/// Windows drops `..` before it looks at any link, and so does this there.
 fn resolve_existing(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(real) = dunce::canonicalize(&existing) {
-            return rest.iter().rev().fold(real, |dir, part| dir.join(part));
-        }
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name.to_os_string());
-                existing = parent.to_path_buf();
+    let path = if cfg!(windows) {
+        lexical(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
             }
-            _ => return lexical(path),
+            Component::Normal(name) => {
+                out.push(name);
+                if let Ok(real) = dunce::canonicalize(&out) {
+                    out = real;
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
         }
     }
+    out
 }
 
 /// `path` with `.` dropped and `..` applied, without touching the disk.
@@ -534,9 +535,14 @@ mod tests {
             let path = HostPath::parse(path).expect("path");
             // Where this host has those folders, not under the test's home.
             let real = resolve_host_path(&path, None).expect("user folder");
-            // Not `check_read`: root's home is a system folder of its own.
-            let key = comparable(&real);
-            let found = p.always.iter().any(|entry| key.starts_with(entry));
+            let real = comparable(&real);
+            // Every path above is a file one folder below the user folder. A
+            // system folder that holds the user folder itself doesn't count.
+            let base = real.ancestors().nth(2).expect("user folder");
+            let found = matches!(
+                p.rules.refuse_read(&real),
+                Some(FolderRefusal::Inside(folder)) if !base.starts_with(folder)
+            );
             assert_eq!(found, held, "{}", real.display());
         }
     }
@@ -602,6 +608,71 @@ mod tests {
                 ),
                 "{linked}"
             );
+        }
+    }
+
+    /// The server package keeps its library in `/var/lib/bookclerk`.
+    #[test]
+    fn books_may_be_kept_in_a_files_directory_under_a_system_folder() {
+        let p = ProtectedPaths::for_host(Path::new("/var/lib/bookclerk"), None);
+        for tree in ["/var/lib/bookclerk/Audiobooks", "/var/lib/bookclerk/a/b"] {
+            // macOS reaches `/var` through a link.
+            let real = resolve_existing(Path::new(tree));
+            assert_eq!(p.check_tree(Path::new(tree)), Ok(real));
+            // A host value is still never read from under a system folder.
+            assert!(p.check_read(Path::new(tree)).is_err(), "{tree}");
+        }
+        for tree in [
+            "/var/lib/bookclerk",
+            "/var/lib/bookclerk/plugins",
+            "/var/lib/bookclerk/plugin-state/x",
+            "/var/lib/bookclerk/uploads",
+            "/var/lib",
+            "/var/lib/bookclerk-other",
+            "/var/lib/docker",
+        ] {
+            assert!(p.check_tree(Path::new(tree)).is_err(), "{tree}");
+        }
+        // A system folder doesn't become Bookclerk's own by being named.
+        for (files, tree) in [("/var", "/var/lib/docker"), ("/", "/etc/ssh")] {
+            let p = ProtectedPaths::for_host(Path::new(files), None);
+            assert!(p.check_tree(Path::new(tree)).is_err(), "{files}: {tree}");
+        }
+    }
+
+    /// A link in the files directory is judged by where it leads.
+    #[test]
+    fn a_link_out_of_the_files_directory_is_not_bookclerks_own() {
+        let files = tempfile::tempdir().expect("files");
+        let link = files.path().join("Audiobooks");
+        std::os::unix::fs::symlink("/etc", &link).expect("link");
+        let state = files.path().join("books");
+        std::fs::create_dir(files.path().join("plugins")).expect("plugins");
+        std::os::unix::fs::symlink(files.path().join("plugins"), &state).expect("link");
+        let p = ProtectedPaths::for_host(files.path(), None);
+        // A part that does not exist must not hide the link behind it.
+        let hidden = files.path().join("missing/../Audiobooks");
+        assert!(p.check_read(&hidden).is_err());
+        for tree in [link.join("ssh"), link, state, hidden] {
+            assert!(p.check_tree(&tree).is_err(), "{}", tree.display());
+        }
+    }
+
+    /// `..` after a link leads out of where the link points, not back to
+    /// the folder the link is in.
+    #[test]
+    fn a_files_directory_is_exempt_only_where_it_really_is() {
+        let dir = tempfile::tempdir().expect("dir");
+        let real = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(real.join("srv/child")).expect("srv");
+        std::fs::create_dir(real.join("other")).expect("other");
+        std::os::unix::fs::symlink(real.join("srv/child"), real.join("other/link")).expect("link");
+        let files_dir = real.join("other/link/..");
+        let p = ProtectedPaths::for_host(&files_dir, None);
+        assert_eq!(real_folder(&files_dir), comparable(&real.join("srv")));
+        // Its own folders stay protected under both names.
+        for tree in ["srv/plugins", "other/link/../plugins"] {
+            assert!(p.check_tree(&real.join(tree)).is_err(), "{tree}");
         }
     }
 

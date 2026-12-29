@@ -471,7 +471,9 @@ System32 / WinSxS / Program Files / ProgramData\Microsoft, resolved via
 `GetWindowsDirectoryW` / `GetSystemDirectoryW` / Known Folders). Ambient OS
 runtime access (loading system DLLs / `cmd.exe`) comes from existing OS ACLs
 such as ALL APPLICATION PACKAGES. Explicit policy paths are temporarily ACLed
-for the Package SID. Cross-process DACL read/modify/write is serialized with the
+for the Package SID. A write grant on a folder includes deleting and renaming
+what is in it, as on Linux and macOS, but not removing the folder itself.
+Cross-process DACL read/modify/write is serialized with the
 named mutex `Local\bookclerk-dacl-tx` (plus an in-process lock; 120s fail-closed
 wait). Ancestor traverse ACEs (`FILE_TRAVERSE`, no inheritance) are written
 with `SetKernelObjectSecurity` so Windows does not propagate inheritable ACEs

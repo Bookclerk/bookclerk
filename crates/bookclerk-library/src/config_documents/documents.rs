@@ -1133,7 +1133,7 @@ pub async fn apply_document_replacement(
             ),
         ));
     }
-    if !secrets.is_empty() && !fits_one_request(store, &statements)? {
+    if !secrets.is_empty() && !crate::store::write_batches::fits_one_request(store, &statements)? {
         drop_staged_parts(store, key, parts_id.as_deref()).await;
         return Err(invalid(
             "the secret values are too large to save together; save fewer of them at a time",
@@ -1500,21 +1500,6 @@ fn write_secret_if_replaced(
             text(slot),
         ],
     )
-}
-
-/// Whether the database plugin takes `statements` as one request.
-///
-/// # Errors
-///
-/// Returns an error when the statements cannot be encoded.
-fn fits_one_request(store: &LibraryStore, statements: &[TypedDbStatement]) -> Result<bool> {
-    use crate::store::write_batches::{encoded_len, SINGLE_STATEMENT_HEADROOM};
-    let cap = match usize::try_from(store.db_capabilities().max_request_bytes) {
-        // Zero means the plugin sets no limit.
-        Ok(0) | Err(_) => return Ok(true),
-        Ok(cap) => cap,
-    };
-    Ok(encoded_len(statements)?.saturating_add(SINGLE_STATEMENT_HEADROOM) <= cap)
 }
 
 /// Error for a write the actor is not allowed to perform.

@@ -21,10 +21,16 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, OnConflict, Query};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 
+use bookclerk_plugin_abi::TypedDbStatement;
+
 use super::library_model::find_chunked;
+use super::taste_inputs::{taste_input_bump, TasteInputKey};
+use super::transcripts::standing_writes;
+use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
 use crate::entities::{embeddings, works};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// `embeddings.target_kind` of a work's vector; the target id is `works.id`.
 pub const VECTOR_KIND_WORK: &str = "work";
@@ -130,6 +136,13 @@ impl LibraryStore {
     /// Stores vectors of one kind in one space, replacing the vector a
     /// target already has there.
     ///
+    /// The rows go out in as few atomic batches as the database plugin's
+    /// limits allow, each with the change to the taste inputs that work
+    /// vectors make ([`TasteInputKey::Catalog`]): a taste built from the
+    /// earlier vectors reads as stale as soon as the new ones are stored.
+    /// Those of transcripts move a counter of their own the same way
+    /// ([`Self::transcript_vector_coverage`]).
+    ///
     /// # Arguments
     ///
     /// * `target_kind` - [`VECTOR_KIND_WORK`], [`VECTOR_KIND_NARRATIVE`],
@@ -137,12 +150,13 @@ impl LibraryStore {
     ///   [`VECTOR_KIND_SECTION`].
     /// * `space` - The space the vectors belong to.
     /// * `dims` - Numbers in each vector.
-    /// * `vectors` - The vectors, one statement each.
+    /// * `vectors` - The vectors.
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when a write fails; the vectors before
-    /// it are stored.
+    /// Returns [`LibraryError`] when a write fails or a vector is larger
+    /// than one request may carry; the vectors in the batches before it are
+    /// stored.
     pub async fn put_vectors(
         &self,
         target_kind: &str,
@@ -150,6 +164,18 @@ impl LibraryStore {
         dims: i64,
         vectors: &[NewVector<'_>],
     ) -> Result<()> {
+        let caps = self.db_capabilities();
+        let mut batches = WriteBatches::new(caps, "vector").folding_repeats(caps);
+        let counted = match target_kind {
+            VECTOR_KIND_WORK => Some(TasteInputKey::Catalog),
+            // A reader misses no vector that took the place of another,
+            // whatever the writer's clock says.
+            VECTOR_KIND_TRANSCRIPT => Some(TasteInputKey::Transcripts),
+            _ => None,
+        };
+        for bump in counted.into_iter().flat_map(taste_input_bump) {
+            batches = batches.with_trailer(bump)?;
+        }
         for new in vectors {
             let now = now_str();
             let row = embeddings::ActiveModel {
@@ -165,32 +191,41 @@ impl LibraryStore {
                 created_at: Set(now.clone()),
                 updated_at: Set(now),
             };
-            embeddings::Entity::insert(row)
-                .on_conflict(
-                    OnConflict::columns([
-                        embeddings::Column::TargetKind,
-                        embeddings::Column::TargetId,
-                        embeddings::Column::Model,
-                        embeddings::Column::Revision,
-                    ])
-                    .update_columns([
-                        embeddings::Column::Packs,
-                        embeddings::Column::Dims,
-                        embeddings::Column::Vector,
-                        embeddings::Column::TextHash,
-                        embeddings::Column::UpdatedAt,
-                    ])
-                    .to_owned(),
-                )
-                .exec_without_returning(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+            let insert = embeddings::Entity::insert(row).on_conflict(
+                OnConflict::columns([
+                    embeddings::Column::TargetKind,
+                    embeddings::Column::TargetId,
+                    embeddings::Column::Model,
+                    embeddings::Column::Revision,
+                ])
+                .update_columns([
+                    embeddings::Column::Packs,
+                    embeddings::Column::Dims,
+                    embeddings::Column::Vector,
+                    embeddings::Column::TextHash,
+                    embeddings::Column::UpdatedAt,
+                ])
+                .to_owned(),
+            );
+            if let Some(full) = batches.push(crate::store_support::sea_exec(&insert)?)? {
+                self.put_vector_batch(full).await?;
+            }
         }
-        if target_kind == VECTOR_KIND_WORK && !vectors.is_empty() {
-            // A taste built from the earlier vectors reads as stale.
-            self.bump_taste_inputs(super::taste_inputs::TasteInputKey::Catalog)
-                .await?;
+        if let Some(last) = batches.finish() {
+            self.put_vector_batch(last).await?;
         }
+        Ok(())
+    }
+
+    /// Sends one batch of [`Self::put_vectors`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; nothing in the batch is stored then.
+    async fn put_vector_batch(&self, statements: Vec<TypedDbStatement>) -> Result<()> {
+        let operation_id = format!("vectors-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
         Ok(())
     }
 
@@ -333,6 +368,94 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.target_id, row.vector))
             .collect())
+    }
+
+    /// What is said in each top-level work's recordings, as the vectors of
+    /// its editions' standing transcripts in one space.
+    ///
+    /// # Returns
+    ///
+    /// `(work id, little-endian f32 bytes)` for each transcript with a
+    /// vector there, in edition id order: a work with several transcribed
+    /// editions, or a show with several episodes, is named for each.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn transcript_vectors_in(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let rows = super::keyset::read_keyset(
+            self,
+            embeddings::Entity::find()
+                .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+                .filter(in_space(space))
+                .filter(embeddings::Column::TextHash.in_subquery(standing_writes())),
+            &[embeddings::Column::TargetId],
+        )
+        .await?;
+        let work_of = self
+            .works_of_editions(rows.iter().map(|row| row.target_id.clone()).collect())
+            .await?;
+        let mut work_ids: Vec<String> = work_of.values().cloned().collect();
+        work_ids.sort();
+        work_ids.dedup();
+        // An episode's words are its show's.
+        let show_of: HashMap<String, String> = find_chunked(self, &work_ids, |part| {
+            works::Entity::find()
+                .filter(works::Column::Id.is_in(part.iter().cloned()))
+                .filter(works::Column::ParentWorkId.is_not_null())
+        })
+        .await?
+        .into_iter()
+        .filter_map(|work| Some((work.id, work.parent_work_id?)))
+        .collect();
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let work = work_of.get(&row.target_id)?;
+                let work = show_of.get(work).unwrap_or(work);
+                Some((work.clone(), row.vector))
+            })
+            .collect())
+    }
+
+    /// How many vectors of standing transcripts one space holds, and how
+    /// many times a transcript's vector was stored in any space: when either
+    /// changed, a reader of [`Self::transcript_vectors_in`] reads again. The
+    /// second is a counter, not a time, so nodes whose clocks differ do not
+    /// hide a vector from each other.
+    ///
+    /// Read it before the vectors, so a write between the two is seen the
+    /// next time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn transcript_vector_coverage(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<(u64, i64)> {
+        /// The count, decoded by column name.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Coverage {
+            /// Vectors of standing transcripts in the space.
+            n: i64,
+        }
+        let stored = self.taste_input_revision(TasteInputKey::Transcripts).await?;
+        let coverage = embeddings::Entity::find()
+            .select_only()
+            .column_as(embeddings::Column::Id.count(), "n")
+            .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+            .filter(in_space(space))
+            .filter(embeddings::Column::TextHash.in_subquery(standing_writes()))
+            .into_model::<Coverage>()
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let held = coverage.map_or(0, |coverage| u64::try_from(coverage.n).unwrap_or(0));
+        Ok((held, stored))
     }
 
     /// The spaces that hold work vectors, with how many each holds.
@@ -533,5 +656,68 @@ impl LibraryStore {
                 .map_err(LibraryError::Orm)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::DiscoverSubject;
+    use crate::test_support::{sqlite, Profile};
+
+    /// Many vectors go out in few batches, a second write replaces them,
+    /// and only work vectors make tastes stale.
+    #[tokio::test]
+    async fn vectors_are_stored_and_replaced_under_every_profile() {
+        for profile in Profile::ALL {
+            let name = profile.name();
+            let store = sqlite::memory(profile).await.into_store();
+            let space = VectorSpace {
+                model: "@test/model".into(),
+                revision: "r1".into(),
+                packs: "en".into(),
+            };
+            let subject = DiscoverSubject::User(1);
+            let catalog = || async { store.taste_input_fence(&subject).await.unwrap().catalog };
+            let ids: Vec<String> = (0..60).map(|n| format!("w{n:03}")).collect();
+            for (round, kind) in [VECTOR_KIND_TEXT, VECTOR_KIND_WORK, VECTOR_KIND_WORK]
+                .into_iter()
+                .enumerate()
+            {
+                let vectors: Vec<Vec<u8>> = (0..ids.len())
+                    .map(|n| [u8::try_from(n).unwrap(), u8::try_from(round).unwrap()].repeat(64))
+                    .collect();
+                let hash = format!("h{round}");
+                let rows: Vec<NewVector<'_>> = ids
+                    .iter()
+                    .zip(&vectors)
+                    .map(|(id, vector)| NewVector {
+                        target_id: id,
+                        vector,
+                        text_hash: &hash,
+                    })
+                    .collect();
+                let before = catalog().await;
+                store.put_vectors(kind, &space, 32, &rows).await.unwrap();
+                assert_eq!(
+                    catalog().await > before,
+                    kind == VECTOR_KIND_WORK,
+                    "{name} round {round}"
+                );
+                let stored = store.vectors(kind, &space, &ids).await.unwrap();
+                assert_eq!(stored.len(), ids.len(), "{name} round {round}");
+                for (id, vector) in ids.iter().zip(&vectors) {
+                    assert_eq!(&stored[id], vector, "{name} {id}");
+                }
+                let hashes = store.vector_text_hashes(kind, &space, &ids).await.unwrap();
+                assert!(hashes.values().all(|stored| *stored == hash), "{name}");
+            }
+            let before = catalog().await;
+            store
+                .put_vectors(VECTOR_KIND_WORK, &space, 32, &[])
+                .await
+                .unwrap();
+            assert_eq!(catalog().await, before, "{name}: nothing written");
+        }
     }
 }

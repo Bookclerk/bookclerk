@@ -16,7 +16,7 @@ mod plugin_migration_apply;
 mod scan_pass;
 mod scratch_remove;
 mod sign_in_refresh;
-mod source;
+pub(crate) mod source;
 pub(crate) mod statement_trace;
 mod store_download;
 

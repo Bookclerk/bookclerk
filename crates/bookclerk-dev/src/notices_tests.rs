@@ -45,6 +45,7 @@ fn item(name: &str, version: &str, text: &str) -> Item {
         version: version.to_owned(),
         license: "MIT".to_owned(),
         url: format!("https://example.com/{name}"),
+        purl: None,
         copyright: String::new(),
         texts: vec![text.to_owned()],
     }
@@ -289,6 +290,10 @@ fn a_package_without_its_license_files_is_refused() {
         "{err}"
     );
     fs::write(dir.path().join(NOTICES_FILE), render(&[], "1", None)).unwrap();
+    let err = require_license_files(dir.path()).unwrap_err();
+    assert!(err.to_string().contains(SBOM_FILE), "{err}");
+    let sbom = sbom::render("bookclerk", &[], "1").unwrap();
+    fs::write(dir.path().join(SBOM_FILE), sbom).unwrap();
     require_license_files(dir.path()).unwrap();
 }
 
@@ -618,6 +623,9 @@ fn a_workerd_plugin_gets_the_licenses_of_the_npm_packages_it_bundles() {
     write().unwrap();
     assert!(notices().contains("@x/part 2.1.0\n"), "{}", notices());
     assert!(notices().contains("part-terms"), "{}", notices());
+    let sbom = fs::read_to_string(staged.join(SBOM_FILE)).unwrap();
+    assert!(sbom.contains("pkg:npm/%40x/part@2.1.0"), "{sbom}");
+    assert!(sbom.contains(r#""name": "thing""#), "{sbom}");
     assert!(!notices().contains("Engine"), "{}", notices());
 
     // A hand-kept component can come with a workerd plugin.

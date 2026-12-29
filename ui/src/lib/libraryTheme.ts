@@ -10,6 +10,7 @@
  * @module
  */
 import { useEffect, useSyncExternalStore } from "react";
+import { useLoadOn } from "@/lib/hooks";
 import { request } from "@/lib/join";
 import { useLiveRefresh } from "@/lib/live";
 import { colorBrowserChrome } from "@/lib/theme";
@@ -276,11 +277,14 @@ export function pollLibraryTheme(): () => void {
 }
 
 /**
- * Applies a changed look to the open page, before and after sign-in.
+ * Reads the look when the page opens and again at sign-in or sign-out, then
+ * applies each change to the open page. The read at sign-in is needed: the
+ * live socket says nothing about a change made while the sign-in page showed.
  *
  * @param signedIn - Whether someone is signed in; the live socket needs it.
  */
 export function useLiveLibraryTheme(signedIn: boolean): void {
+  useLoadOn(signedIn, refreshLibraryTheme);
   useLiveRefresh(["theme"], refreshLibraryTheme, { pollMs: POLL_MS, enabled: signedIn });
   useEffect(() => (signedIn ? undefined : pollLibraryTheme()), [signedIn]);
 }

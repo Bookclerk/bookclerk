@@ -193,7 +193,9 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     //! `GetDriveTypeW` on the volume that holds the path; a UNC path is a
-    //! network share.
+    //! network share. In an AppContainer, where the local destination runs,
+    //! Windows does not name the volume, so there the open folder says which
+    //! device holds it.
 
     use super::FsKind;
     use std::os::windows::ffi::OsStrExt;
@@ -207,11 +209,74 @@ mod imp {
     /// `DRIVE_UNKNOWN` from `winbase.h`.
     const DRIVE_UNKNOWN: u32 = 0;
 
-    /// Classifies `path` from its UNC prefix or its volume's drive type;
-    /// [`FsKind::Unknown`] when Windows cannot say.
+    /// Classifies `path` from its UNC prefix, its volume's drive type or the
+    /// device it is on; [`FsKind::Unknown`] when Windows cannot say.
+    pub(super) fn classify(path: &Path) -> FsKind {
+        match volume_kind(path) {
+            FsKind::Unknown => device_kind(path),
+            known => known,
+        }
+    }
+
+    /// Classifies `path` from the device behind it, which needs no more than
+    /// opening it for its attributes.
+    // The one FFI call this function needs; the SAFETY notes cover each block.
+    #[allow(unsafe_code)]
+    pub(super) fn device_kind(path: &Path) -> FsKind {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FileFsDeviceInformation, NtQueryVolumeInformationFile,
+        };
+        use windows_sys::Wdk::System::SystemServices::{
+            FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+        // Backup semantics is what lets a folder be opened at all.
+        let Ok(opened) = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        else {
+            return FsKind::Unknown;
+        };
+        let Ok(size) = u32::try_from(std::mem::size_of::<FILE_FS_DEVICE_INFORMATION>()) else {
+            return FsKind::Unknown;
+        };
+        // SAFETY: both are plain-data structs for which all zeroes is valid;
+        // the call only writes into them.
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let mut device: FILE_FS_DEVICE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for the lifetime of `opened`, and both
+        // pointers are to writable structs, `device` of `size` bytes.
+        let code = unsafe {
+            NtQueryVolumeInformationFile(
+                opened.as_raw_handle(),
+                &mut status,
+                std::ptr::from_mut(&mut device).cast(),
+                size,
+                FileFsDeviceInformation,
+            )
+        };
+        if code != 0 {
+            FsKind::Unknown
+        } else if device.Characteristics & FILE_REMOTE_DEVICE != 0 {
+            FsKind::Remote
+        } else {
+            FsKind::Local
+        }
+    }
+
+    /// Classifies `path` from its UNC prefix or its volume's drive type.
     // The two FFI calls this module needs; the SAFETY notes cover each block.
     #[allow(unsafe_code)]
-    pub(super) fn classify(path: &Path) -> FsKind {
+    fn volume_kind(path: &Path) -> FsKind {
         if let Some(Component::Prefix(prefix)) = path.components().next() {
             if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) {
                 return FsKind::Remote;
@@ -350,6 +415,18 @@ mod tests {
         for kind in [FsKind::Remote, FsKind::Userspace, FsKind::Unknown] {
             assert!(!kind.is_local());
         }
+    }
+
+    /// The answer a confined destination gets, for a folder and for a file.
+    #[cfg(windows)]
+    #[test]
+    fn the_device_behind_a_temp_dir_is_the_kind_its_volume_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, b"a").unwrap();
+        assert_eq!(imp::device_kind(dir.path()), classify(dir.path()));
+        assert_eq!(imp::device_kind(&file), classify(dir.path()));
+        assert_eq!(imp::device_kind(&dir.path().join("b")), FsKind::Unknown);
     }
 
     #[cfg(unix)]

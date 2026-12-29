@@ -1242,9 +1242,10 @@ The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
 `users`, `discover`, `playback`, `notifications`, `accounts` and `theme`. Status,
 Library, Discover, Accounts, the patron and branch pages in Settings and the
-notification bell re-read their data when told.
+notification bell re-read their data when told. When a page opens, only
+what changed since it asked who is signed in is read a second time.
 
-- The socket carries topic names only.
+- The socket carries topic names and how far each has come, never data.
 - It needs an exact `Origin` match and a signed-in session, and is
   scoped to the caller's role.
 - While it is down, screens poll on their old timers, and the client
