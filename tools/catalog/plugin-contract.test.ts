@@ -38,7 +38,7 @@ import { LINK_NAME, RECORD_KINDS, recordAnswers, recordKey } from "./records.ts"
 import { SESSION_SECONDS, SESSION_WORK_BITS, sessionKeyId, sessionText } from "./session.ts";
 import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
 import { mutate, rng, seeds } from "./test-support/fuzz.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { translationEntries } from "./translations.ts";
 import { FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import {
@@ -269,6 +269,7 @@ async function publish(): Promise<Published> {
     books,
     deps: {
       bucket: memoryBucket(objects),
+      readRange: memoryRanges(),
       readBlock: (path, index) => {
         const bytes = objects.get(path);
         assert.ok(bytes !== undefined, `missing ${path}`);

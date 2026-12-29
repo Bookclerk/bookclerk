@@ -37,3 +37,7 @@ use uuid::Uuid;
 /// The parent module's tests, moved out of the library crate.
 #[path = "library_model_tests.rs"]
 pub mod store_tests;
+
+/// Tests of whose word a listing is (the `vouched` columns).
+#[path = "reporters_tests.rs"]
+pub mod reporters_tests;

@@ -72,6 +72,7 @@ fn listing_identities() -> sea_orm::Select<store_listings::Entity> {
             | store_listings::Column::Marketplace
             | store_listings::Column::ProductId
             | store_listings::Column::EditionId
+            | store_listings::Column::Vouched
             | store_listings::Column::ObservedAt
             | store_listings::Column::CreatedAt
             | store_listings::Column::UpdatedAt => select.column(column),

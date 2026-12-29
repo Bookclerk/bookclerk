@@ -194,6 +194,13 @@ the published tokenizer's ids for a text that starts with a space.
 Neither is linked into a host process: both run only inside the plugin's
 jail, which has no network grant.
 
+The parts that read no files are in **`bookclerk-text-model`**: a text to
+token ids, rows through the graph, and the scaling to length 1. The
+[search-words Worker](../../tools/search-words/README.md) runs the same crate
+as Wasm, so a search over the global catalog gets the vector a library would
+compute. On ten test searches in four languages its vectors matched the
+plugin's to six decimal places of cosine similarity.
+
 ## How packs are built
 
 `scripts/model_packs.py` builds a pack from a published model. Everything

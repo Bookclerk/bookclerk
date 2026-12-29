@@ -145,6 +145,8 @@ fn edition_listing(
         .collect();
     CatalogListing {
         draft: resolve::ListingDraft {
+            // Another library's word.
+            reported_by: resolve::Reporter::Outside,
             plugin_key: linked_source(&card.origin),
             marketplace,
             product_id: format!("{}:{}", edition.store, edition.product_id),

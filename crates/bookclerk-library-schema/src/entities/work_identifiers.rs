@@ -14,6 +14,9 @@ pub struct Model {
     pub value: String,
     /// The work it names.
     pub work_id: String,
+    /// `1` when the library's own word gave it, `0` when only outside word
+    /// (a patron, their branch, another library) did.
+    pub vouched: i64,
     /// RFC 3339 timestamp when the row was inserted.
     pub created_at: String,
 }

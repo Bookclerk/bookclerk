@@ -1517,8 +1517,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   kind, and an episode's work shares its show. Resolving any listing
   again changes nothing, except that an episode recorded before its show
   gains the show once, and a work stored without a matcher key gains one
-  once no other work holds it. The oracle is
-  `bookclerk_resolve::fuzzing::run_case`, replayed from `bookclerk-resolve`.
+  once no other work holds it. The same input is replayed with some
+  listings as outside word (a patron's branch, a wish): those change no work,
+  identifier, credit or series the library vouches for, and two of the
+  library's own listings share a vouched work only when what the library
+  said itself ties them. The oracles are
+  `bookclerk_resolve::fuzzing::run_case` and `run_reporters_case`, replayed
+  from `bookclerk-resolve`; `bookclerk-library` replays random inputs against
+  its SQL and compares the stored rows with the in-memory ones.
 - **`book_title`**: two titles and positions of one series. Whether they
   name one book does not depend on their order; a box set (its phrases are
   restated in the oracle) is never one book with anything; a title is never
@@ -3438,6 +3444,29 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **Search bodies** (`parseSearchRequest` and `checkSearch` in
+  `search-request.ts`). They read what someone typed into a search, from the
+  REST route, the `search_books` tool and the `CatalogBooks` entrypoint.
+  - Test and corpus: `search-request.fuzz.test.ts`, `corpus/search_request/`.
+  - Oracle: an independent validator (only `text` and `limit`, a text of at
+    most 1,600 characters with a word in it, a whole limit from 1 to 50)
+    accepts exactly the same bodies, as a REST body and as a tool's
+    arguments, and yields the same search.
+- **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
+  `search/manifest.json`, which an operator publishes from a build that ran
+  outside Cloudflare.
+  - Test and corpus: `search-manifest.fuzz.test.ts`,
+    `corpus/search_manifest/`.
+  - Oracle: an independent validator of the names, the counts' bounds and the
+    file sizes that follow from them accepts exactly the same documents.
+- **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
+  in `search-files.ts`). They read the bytes of that build's files.
+  - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`
+    (posting lists in hex).
+  - Oracle: a posting-list decoder written by value rather than by bits
+    yields the same weights. A search over files with damaged or missing
+    bytes ends, and answers at most the books asked for, each with a work id,
+    a title and a score from 0 to 1.
 - **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
   in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
   MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
@@ -3860,6 +3889,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+
+### Search-words Worker
+
+`tools/search-words/` adds no parser of its own. The words people type go to
+`Tokenizer::encode`, and the model's files to `PackManifest::parse`,
+`RowIndex::parse` and `Tokenizer::from_bytes`, all covered by the
+[`model_pack` and `sentencepiece_model`](#rust-boundaries) targets. Each file
+is checked against a pinned SHA-256 before it is used.
 
 ### Website Worker
 

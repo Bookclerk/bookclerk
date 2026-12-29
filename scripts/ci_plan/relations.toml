@@ -733,6 +733,20 @@ package = "bookclerk-plugin-ai-embedder"
 paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
 
 [[test_input]]
+package = "bookclerk-text-model"
+# The tiny tokenizer its tests load.
+paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
+
+[[test_input]]
+package = "bookclerk-search-words"
+# Its tests run the embedder's tiny model (shared through `#[path]`).
+paths = [
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-sentencepiece/tests/fixtures/**",
+]
+
+[[test_input]]
 package = "bookclerk-plugin-e2e"
 # The staged suite installs the embedder's and the transcriber's tiny
 # models (shared through `#[path]`).
@@ -1090,6 +1104,21 @@ paths = [
     "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
 ]
 checks = ["catalog_test"]
+
+[[check_input]]
+# The search-words Worker's Wasm module is built from these crates, its tests
+# run the embedder's tiny model, and one test holds the model it pins to the
+# embedder's list (tools/search-words/worker.test.ts).
+paths = [
+    "crates/bookclerk-search-words/**",
+    "crates/bookclerk-text-model/**",
+    "crates/bookclerk-model-pack/**",
+    "crates/bookclerk-sentencepiece/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/models.json",
+]
+checks = ["search_words_test"]
 
 [[check_input]]
 # The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's

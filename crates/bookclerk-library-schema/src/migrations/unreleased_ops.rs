@@ -268,6 +268,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // sell editions and the holdings that own listings. The CHECK lists are
     // the stored spellings of `bookclerk_resolve::kinds`
     // (`library_model_checks_match_the_resolver_enums`).
+    //
+    // `vouched` on a work, an identifier or a store listing is 0 while only
+    // outside word says it (a patron, their own branch, another library)
+    // and 1 once the library's own word does. Outside word never changes a
+    // vouched row, and a book only counts as owned past a reading limit
+    // through a vouched listing of a vouched work.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS works (
         id TEXT PRIMARY KEY,
@@ -280,6 +286,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         categories TEXT,
         cover_url TEXT,
         text_version TEXT,
+        vouched INTEGER NOT NULL DEFAULT 1 CHECK (vouched IN (0, 1)),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )",
@@ -315,6 +322,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition', 'catalog_edition', 'catalog_work', 'source_edition', 'source_work')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        vouched INTEGER NOT NULL DEFAULT 1 CHECK (vouched IN (0, 1)),
         created_at TEXT NOT NULL,
         PRIMARY KEY (scheme, value)
     )",
@@ -366,6 +374,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
         strong_key TEXT UNIQUE,
+        vouched INTEGER NOT NULL DEFAULT 1 CHECK (vouched IN (0, 1)),
         created_at TEXT NOT NULL,
         PRIMARY KEY (edition_id, scheme, value, marketplace)
     )",
@@ -504,6 +513,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         rating_count INTEGER,
         is_abridged INTEGER,
         is_explicit INTEGER,
+        vouched INTEGER NOT NULL DEFAULT 1 CHECK (vouched IN (0, 1)),
         observed_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -2310,6 +2320,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // reading names. `play_order` is where an audio file plays among the
     // files its writer wrote on the destination, from 1; null when unknown,
     // and readers then order the copy by name.
+    // `supplied_by_node` is the branch that sent the copy whose primary
+    // audio the row is (or the stored copy it was made from), and
+    // `supplied_by_user` the user who owned the branch then; both null for
+    // a copy downloaded here. Neither references its table, so what an
+    // Owner looks up later outlives the branch and the account.
     // What the same probe found about each audio stream of
     // the file is in `edition_file_streams`.
     MigrationOp::Schema(
@@ -2334,6 +2349,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
         play_order INTEGER,
+        supplied_by_node TEXT,
+        supplied_by_user INTEGER CHECK (supplied_by_user IS NULL OR supplied_by_node IS NOT NULL),
         PRIMARY KEY (destination, storage_key)
     )",
     ),

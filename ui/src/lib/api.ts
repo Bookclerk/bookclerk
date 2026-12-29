@@ -5458,6 +5458,64 @@ export async function getWorkTags(id: string): Promise<WorkTags> {
   return parseJson(res);
 }
 
+/** The branch a stored copy came from. */
+export interface CopySupplier {
+  /** The branch. */
+  node_id: string;
+  /** The branch's name; `null` when it has none, or is gone. */
+  branch_name: string | null;
+  /** The person who owned the branch when it sent the copy. */
+  user_id: number | null;
+  /** That person's name; `null` when they have none or no account now. */
+  person_name: string | null;
+}
+
+/** One copy of an edition at one destination. */
+export interface StoredCopy {
+  /** The edition it is a copy of. */
+  edition_id: string;
+  /** The destination that holds it. */
+  destination: string;
+  /** Its format (`m4b`, `mp3`, …); `null` for audio the library can't name. */
+  format: string | null;
+  /** Its quality (`original`, `64k`, …); `null` exactly when `format` is. */
+  quality: string | null;
+  /** The language of a copy made once per language. */
+  language: string | null;
+  /** Where its main audio file is on the destination. */
+  storage_key: string | null;
+  /** The store the audio was downloaded from, when known. */
+  source_store: string | null;
+  /** Average audio bitrate in kilobits per second, once measured. */
+  bitrate_kbps: number | null;
+  /** When the main audio file was last written (RFC 3339). */
+  written_at: string | null;
+  /** The branch it came from; `null` when this library downloaded it. */
+  supplied_by: CopySupplier | null;
+}
+
+/** A work's copies as `GET /api/library/works/{id}/copies` reports them. */
+export interface WorkCopies {
+  /** The work. */
+  work_id: string;
+  /** Every stored copy, by edition, destination and format. */
+  copies: StoredCopy[];
+}
+
+/**
+ * Reads a work's stored copies and who supplied each (operator, Owner or
+ * Administrator).
+ *
+ * @param id - A work.
+ * @returns The copies.
+ */
+export async function getWorkCopies(id: string): Promise<WorkCopies> {
+  const res = await fetch(`/api/library/works/${encodeURIComponent(id)}/copies`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
 /**
  * Replaces the tags set in Bookclerk on a work; sidecar tags stay.
  *

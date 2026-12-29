@@ -12,6 +12,7 @@
 // Test code: unwrap/expect are fine here.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::missing_panics_doc)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -313,17 +314,22 @@ async fn postgres_notify_a_commit_on_one_guest_wakes_another() {
             assert!(wait(node_a.as_ref(), &on_a, 500).await.channels.is_empty());
 
             // Commits from any other process are heard too, folded into one
-            // answer per channel.
+            // entry per channel in each answer. The three arrive one by one,
+            // so a wait may answer between the two for `jobs`.
             library.notify_from_elsewhere("jobs").await;
             library.notify_from_elsewhere("jobs").await;
             library.notify_from_elsewhere("events").await;
-            let mut heard = Vec::new();
+            let both = BTreeSet::from([channel("events"), channel("jobs")]);
+            let mut heard = BTreeSet::new();
             let deadline = Instant::now() + Duration::from_secs(10);
-            while heard.len() < 2 && Instant::now() < deadline {
-                heard.extend(wait(node_a.as_ref(), &on_a, 500).await.channels);
+            while heard != both && Instant::now() < deadline {
+                let answer = wait(node_a.as_ref(), &on_a, 500).await.channels;
+                let named = answer.len();
+                let distinct = BTreeSet::from_iter(answer);
+                assert_eq!(distinct.len(), named, "an answer names a channel once");
+                heard.extend(distinct);
             }
-            heard.sort();
-            assert_eq!(heard, vec![channel("events"), channel("jobs")]);
+            assert_eq!(heard, both);
 
             node_a.unsubscribe(&on_a).await.expect("unsubscribe");
             assert_eq!(

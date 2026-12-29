@@ -1,0 +1,66 @@
+// The words a search compares (docs/adr/global-catalog.md#search).
+//
+// The build of the search files (search-build.ts) and a search (search.ts)
+// must cut a text into the same words, so both use this module: case and
+// accents folded, everything but letters and digits treated as a gap, and
+// each word cut to its English stem. Stems of other languages are cut by
+// the same rules, which is harmless because both sides do it. Sans-IO.
+
+import { stemmer } from "stemmer";
+
+/** Longest word kept, in characters; a longer run of letters is no word. */
+const MAX_WORD = 40;
+
+/** Letters that decomposition leaves whole, spelled out. */
+const FOLDS: Readonly<Record<string, string>> = {
+  ß: "ss",
+  æ: "ae",
+  œ: "oe",
+  ø: "o",
+  đ: "d",
+  ð: "d",
+  ł: "l",
+  þ: "th",
+  ı: "i",
+};
+
+/**
+ * The stems of a text's words, in order, repeats kept.
+ *
+ * @param text - Any text.
+ * @returns The stems.
+ */
+export function searchTerms(text: string): string[] {
+  const folded = text
+    .normalize("NFKD")
+    .toLowerCase()
+    // An apostrophe joins: "don't" and "dont" are one word.
+    .replace(/[\p{M}'’]/gu, "")
+    .replace(/[ßæœøđðłþı]/g, (c) => FOLDS[c] ?? c);
+  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).flatMap((word) =>
+    word.length > MAX_WORD ? [] : [stemmer(word)],
+  );
+}
+
+/** A stem's hash: two 32-bit halves. */
+export type TermHash = readonly [number, number];
+
+/**
+ * The hash a stem is stored and looked up by. It spreads stems over pages
+ * and tells them apart; 64 bits keep a few million stems from meeting.
+ *
+ * @param term - The stem.
+ * @returns Its hash.
+ */
+export function termHash(term: string): TermHash {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < term.length; i++) {
+    const c = term.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return [a >>> 0, b >>> 0];
+}

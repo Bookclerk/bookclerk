@@ -44,8 +44,9 @@ pub enum EngineError {
 pub struct Graph {
     /// The graph, its weights already arranged for this processor.
     model: Model,
-    /// The threads a run uses: one. A text is tens of milliseconds, and the
-    /// plugin shares its machine with playback and downloads.
+    /// The threads a run uses: one. A text is tens of milliseconds, a
+    /// library shares its machine with playback and downloads, and Wasm has
+    /// no more than one.
     threads: Arc<ThreadPool>,
     /// The token-position input.
     ids_input: NodeId,

@@ -330,6 +330,7 @@ async fn a_catalog_author_id_joins_the_people_of_two_works() {
                     &work,
                     "openlibrary",
                     &[corey.clone(), stranger.clone()],
+                    crate::Reporter::Library,
                 )
                 .await
                 .unwrap();
@@ -367,6 +368,7 @@ async fn a_catalog_author_id_joins_the_people_of_two_works() {
                 &leviathan,
                 "openlibrary",
                 &[("Jefferson Mays".to_string(), "OL5A".to_string())],
+                crate::Reporter::Library,
             )
             .await
             .unwrap();
@@ -403,6 +405,7 @@ async fn several_catalog_ids_of_one_name_keep_one_contributor() {
                     &work,
                     "openlibrary",
                     &[(name.to_string(), id.to_string())],
+                    crate::Reporter::Library,
                 )
                 .await
                 .unwrap();
@@ -415,7 +418,12 @@ async fn several_catalog_ids_of_one_name_keep_one_contributor() {
         // Asking again changes nothing.
         for _ in 0..2 {
             store
-                .attach_catalog_contributor_ids(&work, "openlibrary", &ids)
+                .attach_catalog_contributor_ids(
+                    &work,
+                    "openlibrary",
+                    &ids,
+                    crate::Reporter::Library,
+                )
                 .await
                 .unwrap();
             let held = contributor_identifiers::Entity::find()
@@ -455,6 +463,7 @@ async fn catalog_ids_of_an_uncredited_name_join_nobody() {
                     &work,
                     "openlibrary",
                     &[(name.to_string(), id.to_string())],
+                    crate::Reporter::Library,
                 )
                 .await
                 .unwrap();
@@ -463,7 +472,7 @@ async fn catalog_ids_of_an_uncredited_name_join_nobody() {
         let ids =
             ["OL7A", "OL8A", "OL9A"].map(|id| ("James S. A. Corey".to_string(), id.to_string()));
         store
-            .attach_catalog_contributor_ids(&work, "openlibrary", &ids)
+            .attach_catalog_contributor_ids(&work, "openlibrary", &ids, crate::Reporter::Library)
             .await
             .unwrap();
         for name in ["Ty Franck", "Daniel Abraham"] {
@@ -506,6 +515,7 @@ async fn a_catalog_id_claimed_meanwhile_still_joins_the_people() {
                 &work,
                 "openlibrary",
                 &[("James S. A. Corey".to_string(), "OL7A".to_string())],
+                crate::Reporter::Library,
             )
             .await
             .unwrap();
@@ -514,5 +524,50 @@ async fn a_catalog_id_claimed_meanwhile_still_joins_the_people() {
             [rival],
             "{profile:?}"
         );
+    }
+}
+
+/// A patron's branch may name any store id beside any name. Its word merges
+/// no two people and no two series, and attaches no id.
+#[tokio::test]
+async fn outside_word_merges_and_identifies_no_one() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let own = book("audible", "A1", LEVIATHAN.0, LEVIATHAN.1, "1");
+        record(&store, &own).await;
+        let mut other = with_ids(
+            book("audible", "A2", "Another Book", NEMESIS.1, "1"),
+            "SER2",
+            "AU2",
+        );
+        other.credits[0].0 = "Somebody Else".into();
+        other.series[0].0 = "Another Series".into();
+        other.store_ids[0].name = "Another Series".into();
+        other.store_ids[1].name = "Somebody Else".into();
+        record(&store, &other).await;
+        let identities = async || {
+            (
+                contributors::Entity::find().all(store.db()).await.unwrap(),
+                contributor_identifiers::Entity::find()
+                    .all(store.db())
+                    .await
+                    .unwrap(),
+                series::Entity::find().all(store.db()).await.unwrap(),
+                series_identifiers::Entity::find()
+                    .all(store.db())
+                    .await
+                    .unwrap(),
+                credits::Entity::find().all(store.db()).await.unwrap(),
+                entity_merges::Entity::find().all(store.db()).await.unwrap(),
+            )
+        };
+        let before = identities().await;
+        assert_eq!(before.1.len(), 1, "{profile:?}");
+        for (series, author) in [("SER2", "AU2"), ("SER9", "AU9")] {
+            let mut claim = with_ids(own.clone(), series, author);
+            claim.reported_by = resolve::Reporter::Outside;
+            record(&store, &claim).await;
+            assert_eq!(identities().await, before, "{profile:?}");
+        }
     }
 }

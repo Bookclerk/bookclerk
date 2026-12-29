@@ -2847,6 +2847,39 @@ mod results_and_uploads {
             owner_out.path().join(&key).is_file(),
             "the library wrote {key} itself"
         );
+        // The copy is recorded and shown as the branch's and its owner's.
+        bookclerk_control_plane::import_node_runtime_if_absent(
+            &world.owner,
+            &bookclerk_control_plane::ConfigActor::Operator { id: "test".into() },
+            &world.link.remote_node_id,
+            &bookclerk_control_plane::NodeRuntimeSettingsV1 {
+                label: "Den PC".into(),
+                ..bookclerk_control_plane::NodeRuntimeSettingsV1::default()
+            },
+            "name-the-branch",
+        )
+        .await
+        .unwrap();
+        let work = world
+            .owner
+            .work_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let app = crate::api::router(Arc::clone(&world.state), None);
+        let (status, copies) = super::super::super::library_works::tests::get_json(
+            &app,
+            None,
+            &format!("/api/library/works/{work}/copies"),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{copies}");
+        let shown = &copies["copies"][0];
+        assert_eq!(shown["storage_key"], key.as_str(), "{copies}");
+        let supplied = &shown["supplied_by"];
+        assert_eq!(supplied["node_id"], world.link.remote_node_id.as_str());
+        assert_eq!(supplied["branch_name"], "Den PC", "{copies}");
+        assert_eq!(supplied["person_name"], "Riley", "{copies}");
         // The take, not an upload fallback, wrote it.
         let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
         assert!(

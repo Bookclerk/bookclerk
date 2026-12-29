@@ -3296,6 +3296,11 @@ stores sell has a listing of each. `sourcePackage` is the published package
 the store's plugin comes from, and is absent for a plugin installed from a
 folder or a registry of your own. No account or patron is named.
 
+A book that only a patron or their own branch reported for an account is left
+out until a scan by the library itself finds it, and an identifier only they
+gave is left out here and in `fingerprints.list`: a plugin may pass these on
+as the library's word.
+
 `identifiers` are only those the store itself gives. The library keeps one
 set of identifiers for an edition, whoever found them, so one that may come
 from another store or from a lookup by title is left out:

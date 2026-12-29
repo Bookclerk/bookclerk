@@ -127,7 +127,7 @@ Each enum is a Rust enum matched exhaustively, a capnp enum on the wire, and a
 | `listing_offers` | What a listing costs one audience (`non_member` or `member`): price, label, currency, `observed_at`, and what a sale and credits add ([store prices](store-prices.md)) | `(listing_id, audience)` |
 | `listing_price_history` | One stretch of time a listing's price stayed the same: price, currency, regular price, credit price, `first_seen_at` and `last_seen_at` ([store prices](store-prices.md)) | `(listing_id, audience, first_seen_at)` |
 | `holdings` | Ownership of a listing by an account (`plugin_key`, `account_id`), by a branch (`node_id`, `node:<node_id>` provenance), or by a patron who uploaded the book (`user_id`, `patron:<user_id>`; see [Uploads and ingest batches](uploads-and-ingest.md)), as typed holder columns with cascading foreign keys, with entitlement (`purchase`, `plus`, `loan`, `free`, or `own` for an upload), access (`available`, or `ended` while the store keeps the title in the holder's library but no longer lets them download it: acquire never downloads it from the store, but may still fill a destination from a copy the library already stores; a store scan reports it, a branch's or a patron's holding is always `available`, and any other write, such as an imported copy, keeps the stored access and entitlement) and `purchased_at` | Surrogate id; unique `(listing_id, holder)` |
-| `edition_files` | A file of an edition at a destination, with `role` (`audio`, `part`, `chapter`, `pdf`, `cover`, `sidecar`, `transcript`, `epub`), digest, quality, the library copy it belongs to (`copy_format`, `copy_quality`), the language a copy made once per language wrote it in (`copy_language`), how much of the store's timeline its copy leaves out (`lead_in_cut_ms`, `tail_cut_ms`), where an audio file plays among the files written with it (`play_order`) and writer | `(destination, storage_key)` |
+| `edition_files` | A file of an edition at a destination, with `role` (`audio`, `part`, `chapter`, `pdf`, `cover`, `sidecar`, `transcript`, `epub`), digest, quality, the library copy it belongs to (`copy_format`, `copy_quality`), the language a copy made once per language wrote it in (`copy_language`), how much of the store's timeline its copy leaves out (`lead_in_cut_ms`, `tail_cut_ms`), where an audio file plays among the files written with it (`play_order`), the branch and person whose copy its bytes came from (`supplied_by_node`, `supplied_by_user`; empty for the library's own download) and writer | `(destination, storage_key)` |
 | `edition_file_streams` | One audio stream of a stored audio file: container id, language, name, role, default flag, alternate group, codec, format, bitrate and running time, stamped with the probe that found it, and the expression a reading stream reads (`expression_id`), so one edition's file can carry several expressions ([audio streams](audio-streams.md)) | `(destination, storage_key, stream_index)` |
 | `edition_evidence_checks` | What a book's delivered or uploaded files said against what the edition expected: the verdict (`consistent`, `inconclusive`, `mismatch`), the mismatch reasons and when an Administrator marked it reviewed ([audio streams](audio-streams.md), decision 5) | `(edition_id, source_kind, source_id)` |
 | `cover_fingerprints` | One processed cover image's 64-bit perceptual hash, its four 16-bit bands (each indexed) and its decoded size ([cover fingerprints](cover-fingerprints.md)) | `image_sha256` |
@@ -226,7 +226,59 @@ expression and a work:
    causes such a join. The works stay apart when they share no author, when an Administrator split either of them off, when either is a
    podcast, or when one person has a shelf, rating, review or open wish on
    both, so nothing anyone wrote is dropped.
+   They also stay apart when the library vouches for only one of them
+   ([whose word counts](#whose-word-counts)), and the vouched work then
+   takes the identifier.
 4. `resolution_overrides` win over every automatic step.
+
+#### Whose word counts
+
+Added 2026-12-26
+([#2171](https://github.com/Bookclerk/bookclerk/issues/2171)). The library
+shares one row per work, so whoever names a title could change it for
+everyone. Every listing therefore has a reporter:
+
+- **The library**: its own nodes' scans, a branch trusted with every
+  patron's work, plugins it asks, and an Administrator's uploads.
+- **Outside**: a Member's own branch, a Member's upload, another library, and
+  a wish or typed query.
+
+`works`, `store_listings`, `edition_identifiers` and `work_identifiers` have
+a `vouched` column, 1 when the library's word made the row.
+
+- Outside word can reach any row but changes no vouched one. On a vouched
+  work it adds only its listing, an edition when none matches, and the
+  holding. What it creates is stored with `vouched = 0`.
+- The library's listing keeps a link outside word made only when it names
+  the same work itself. Otherwise it is placed again from its own
+  identifiers, and takes back any store id or work id that outside word had
+  put on another title. An open wish that named the title by that id moves
+  with it, so buying the wished book still meets the wish.
+- The library's first listing of an edition only outside word described
+  replaces what the edition says (title, subtitle, dates, length and credits);
+  later listings only fill what it lacks. An expression follows the same rule.
+- The covers and store genres shown for a vouched work come only from its
+  vouched listings.
+- An unvouched work is confirmed by one library listing with the same title
+  and authors that carries every identifier outside word gave. Its text,
+  credits and series then replace the stored ones, once (an edition only the
+  library's own listings describe keeps its credits): a scan that comes
+  second replaces nothing and is planned again. This is what stops a
+  listing prepared in advance from tying two books together.
+- Outside word loses its store ids for people and series, which would
+  otherwise merge two contributors. An episode the library scans joins only
+  a show it vouches for.
+- An Administrator's pin vouches for the listing it moves.
+
+A book first reported from outside with another store's identifiers stays
+unvouched until a library listing accounts for them. It works as any other
+book, but it doesn't open past a
+[reading limit](patron-scopes.md) by being owned.
+
+Rejected: checking each claim with the store when it arrives (a branch may
+be the only holder of the account), and keeping outside listings on works
+of their own (the library could no longer tell that two people have one
+book).
 
 Resolution runs on guest-supplied identifiers and credits, so it is an
 untrusted-input boundary. It ships with a `cargo-fuzz` target, a seed corpus
