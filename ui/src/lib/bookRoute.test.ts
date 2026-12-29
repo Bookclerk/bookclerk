@@ -6,6 +6,7 @@ import {
   pathForBook,
   sameBook,
   searchWithFormat,
+  seedOfPage,
 } from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 
@@ -32,6 +33,23 @@ function title(more: Partial<CatalogTitle> = {}): CatalogTitle {
     ...more,
   };
 }
+
+describe("seedOfPage", () => {
+  it("keeps what the page was opened with, in the format it shows now", () => {
+    const seed = { title: title(), commerce: true, format: "ebook" } as const;
+    expect(seedOfPage(seed, title({ title: "Read" }), "audiobook")).toEqual({
+      ...seed,
+      format: "audiobook",
+    });
+    expect(seedOfPage(seed, null, null)).toEqual(seed);
+  });
+
+  it("falls back to the title the page read itself", () => {
+    const read = title({ title: "Read" });
+    expect(seedOfPage(null, read, "audiobook")).toEqual({ title: read, format: "audiobook" });
+    expect(seedOfPage(null, null, "audiobook")).toBeUndefined();
+  });
+});
 
 describe("bookFromPath", () => {
   it("reads both kinds of book address, whatever the ids hold", () => {

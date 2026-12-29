@@ -22,7 +22,6 @@ use crate::decode::{open_audio_file, OutChannels};
 use crate::mp3::write_output_within_budget;
 use crate::opus_dec::OPUS_RATE_HZ;
 use crate::resample::Resampler;
-use bookclerk_media::sample::OPUS_VENDOR;
 use bookclerk_media::MediaOutcome;
 use bookclerk_media::{MediaError, OpusEncodeOptions, Result, MAX_OPUS_KBPS, MIN_OPUS_KBPS};
 
@@ -38,6 +37,9 @@ const PACKETS_PER_PAGE: usize = 50;
 
 /// Serial number of the single logical stream.
 const STREAM_SERIAL: u32 = 0x4243_4C4B;
+
+/// Vendor string of the `OpusTags` header.
+const OPUS_VENDOR: &[u8] = b"bookclerk";
 
 /// Page header flag: the first page of the stream.
 const BEGINNING_OF_STREAM: u8 = 0x02;

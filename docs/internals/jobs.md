@@ -533,7 +533,7 @@ acquired one, then audio. A held work always names one, even before any
 cover is known, because store text and a title's enrichment are written
 after the link whose event refreshed the row. The route reads the cover
 when it serves the page: the edition's own (the first store cover a
-listing of it reported), else the first store cover among its listings, else its work's (or, for an episode, its show's), so
+listing of it reported), else the first store cover among its listings (on a title the library vouches for, only the listings it vouches for), else its work's (or, for an episode, its show's), so
 a cover stored later shows without another refresh. A store cover that
 may make another edition the better choice (store text, or a catalog
 answer such as a Discover expansion naming a held edition) refreshes the

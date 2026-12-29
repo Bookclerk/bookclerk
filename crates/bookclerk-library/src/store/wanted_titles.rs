@@ -190,6 +190,9 @@ fn listing_for(title: &WantedTitle) -> Result<resolve::Listing> {
         }
     }
     let draft = resolve::ListingDraft {
+        // A patron's own list elsewhere, so a work it makes waits for the
+        // library's own word.
+        reported_by: resolve::Reporter::Outside,
         plugin_key: WANTED_PLUGIN.to_string(),
         product_id: title.store_ref.clone(),
         work_kind: Some(resolve::WorkKind::Book),

@@ -58,6 +58,7 @@ async fn a_reached_work_gains_the_listings_work_id() {
 /// A Dune audiobook draft sold by `plugin` as `product`.
 fn dune(plugin: &str, product: &str) -> resolve::ListingDraft {
     resolve::ListingDraft {
+        reported_by: bookclerk_resolve::Reporter::Library,
         plugin_key: plugin.into(),
         marketplace: Some("us".into()),
         product_id: product.into(),
@@ -1415,6 +1416,7 @@ async fn a_weak_join_answers_retry_when_another_writer_gave_the_edition_another_
         resolve::IdentifierKey::new(resolve::IdentifierScheme::Asin, "B000000002", None, "us")
             .unwrap();
     edition_identifiers::ActiveModel {
+        vouched: Set(1),
         edition_id: Set(edition.clone()),
         scheme: Set(other.scheme.as_str().into()),
         value: Set(other.value.clone()),
@@ -1490,6 +1492,7 @@ async fn a_weak_join_answers_retry_when_another_edition_claimed_its_asin() {
         .unwrap()
         .clone();
     edition_identifiers::ActiveModel {
+        vouched: Set(1),
         edition_id: Set(elsewhere.listing.edition_id.clone()),
         scheme: Set(asin.scheme.as_str().into()),
         value: Set(asin.value.clone()),
@@ -2342,7 +2345,7 @@ async fn a_page_writes_what_listing_by_listing_writes_under_every_profile() {
         for (listing, holding, fill) in &items {
             let plan = by_listing.record_listing(listing, holding).await.unwrap();
             by_listing
-                .fill_work_from_book(&plan.listing.edition_id, fill)
+                .fill_work_from_book(&plan.listing.edition_id, fill, resolve::Reporter::Library)
                 .await
                 .unwrap();
         }

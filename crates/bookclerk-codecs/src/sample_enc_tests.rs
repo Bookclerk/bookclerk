@@ -66,74 +66,30 @@ fn mp3_frames(bytes: &[u8], frame_bytes: usize) -> (u64, std::collections::BTree
     (frames, lengths)
 }
 
-/// The ADTS frames in `bytes`: how many, and every length their headers
-/// state.
-fn adts_frames(bytes: &[u8]) -> (u64, std::collections::BTreeSet<usize>) {
-    let mut at = 0;
-    let mut frames = 0;
-    let mut lengths = std::collections::BTreeSet::new();
-    while let Some(header) = bytes.get(at..at + 7) {
-        assert_eq!(header[0], 0xff, "an ADTS sync at {at}");
-        assert_eq!(header[1] & 0xf6, 0xf0, "ADTS, layer 0");
-        let length = (usize::from(header[3] & 0b11) << 11)
-            | (usize::from(header[4]) << 3)
-            | usize::from(header[5] >> 5);
-        assert!(length > 7);
-        lengths.insert(length);
-        frames += 1;
-        at += length;
-    }
-    assert_eq!(at, bytes.len(), "the stream ends on a frame boundary");
-    (frames, lengths)
-}
-
-/// One Ogg page: its flags, granule position and packets.
-struct Page {
-    /// Header type flags.
-    flags: u8,
-    /// Granule position.
-    granule: u64,
-    /// Packet lengths.
-    packets: Vec<usize>,
-}
-
-/// The pages of an Ogg stream, each checksum checked.
-fn ogg_pages(bytes: &[u8]) -> Vec<Page> {
-    let mut at = 0;
-    let mut pages = Vec::new();
-    let mut sequence = 0;
-    while at < bytes.len() {
-        assert_eq!(&bytes[at..at + 4], b"OggS", "a page at {at}");
-        let segments = usize::from(bytes[at + 26]);
-        let lacing = &bytes[at + 27..at + 27 + segments];
-        let body: usize = lacing.iter().map(|value| usize::from(*value)).sum();
-        let end = at + 27 + segments + body;
-        let mut page = bytes[at..end].to_vec();
-        let stated = u32::from_le_bytes(page[22..26].try_into().unwrap());
-        page[22..26].copy_from_slice(&[0; 4]);
-        assert_eq!(ogg_crc(&page), stated, "page {sequence} checksum");
-        assert_eq!(
-            u32::from_le_bytes(page[18..22].try_into().unwrap()),
-            sequence
-        );
-        let mut packets = Vec::new();
-        let mut packet = 0;
-        for value in lacing {
-            packet += usize::from(*value);
-            if *value < 255 {
-                packets.push(packet);
-                packet = 0;
-            }
-        }
-        pages.push(Page {
-            flags: page[5],
-            granule: u64::from_le_bytes(page[6..14].try_into().unwrap()),
-            packets,
-        });
-        sequence += 1;
-        at = end;
-    }
-    pages
+/// Checks that `bytes` are an MP4 of the stated size whose index lists the
+/// layout's frames, one after another to the end of the file.
+fn check_mp4(bytes: &[u8], layout: &SampleLayout, what: &str) {
+    assert_eq!(
+        u64::try_from(bytes.len()).unwrap(),
+        layout.total_bytes(),
+        "{what}"
+    );
+    assert!(bytes.starts_with(&layout.mp4_head()), "{what}");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.m4a");
+    std::fs::write(&path, bytes).unwrap();
+    let samples = bookclerk_mp4::parse_mp4(&path).unwrap().audio.samples;
+    assert_eq!(
+        u64::try_from(samples.len()).unwrap(),
+        layout.units,
+        "{what}"
+    );
+    let last = samples.last().unwrap();
+    assert_eq!(
+        last.offset + u64::from(last.size),
+        layout.total_bytes(),
+        "{what}"
+    );
 }
 
 /// Decodes `bytes` with the decode front and returns its rate, channels and
@@ -195,72 +151,41 @@ fn an_mp3_sample_has_the_size_its_layout_states() {
 }
 
 #[test]
-fn an_aac_sample_has_the_size_its_layout_states() {
-    for (rate, channels) in shapes(SampleCodec::Aac) {
-        for bps in [Some(8_000), None, Some(400_000)] {
-            let encoding =
-                SampleEncoding::stated(SampleCodec::Aac, rate, channels.into(), bps).unwrap();
-            for seconds in [0_u64, 1, 7] {
-                let samples = seconds * u64::from(rate);
-                let layout = SampleLayout::for_samples(encoding, samples).unwrap();
-                let frames = usize::try_from(samples).unwrap();
-                let plain = encode(encoding, rate, frames, None);
-                let (written, lengths) = adts_frames(&plain);
-                assert_eq!(
-                    lengths.into_iter().collect::<Vec<_>>(),
-                    vec![usize::try_from(layout.unit_bytes).unwrap()],
-                    "{rate} Hz {channels} ch at {} bit/s: one frame length",
-                    encoding.bitrate_bps
-                );
-                assert_eq!(written, layout.units, "{rate} Hz {channels} ch");
-                let exact = encode(encoding, rate, frames, Some(layout));
-                assert_eq!(u64::try_from(exact.len()).unwrap(), layout.total_bytes());
-                assert_eq!(adts_frames(&exact).0, layout.units);
+fn opus_and_aac_samples_have_the_size_their_layout_states() {
+    for codec in [SampleCodec::Opus, SampleCodec::Aac] {
+        for (rate, channels) in shapes(codec) {
+            for bps in [Some(1_000), None, Some(400_000)] {
+                let encoding = SampleEncoding::stated(codec, rate, channels.into(), bps).unwrap();
+                for seconds in [0_u64, 1, 7] {
+                    let samples = seconds * u64::from(rate);
+                    let layout = SampleLayout::for_samples(encoding, samples).unwrap();
+                    let frames = usize::try_from(samples).unwrap();
+                    let what = format!("{codec:?} {rate} Hz {channels} ch {bps:?} {seconds} s");
+                    check_mp4(
+                        &encode(encoding, rate, frames, Some(layout)),
+                        &layout,
+                        &what,
+                    );
+                }
             }
         }
     }
 }
 
+/// The index goes out with the first audio, not after the last.
 #[test]
-fn an_opus_sample_has_the_size_its_layout_states() {
-    for (rate, channels) in shapes(SampleCodec::Opus) {
-        for bps in [Some(1_000), None, Some(400_000)] {
-            let encoding =
-                SampleEncoding::stated(SampleCodec::Opus, rate, channels.into(), bps).unwrap();
-            for seconds in [0_u64, 1, 7] {
-                let samples = seconds * u64::from(rate);
-                let layout = SampleLayout::for_samples(encoding, samples).unwrap();
-                let frames = usize::try_from(samples).unwrap();
-                let exact = encode(encoding, rate, frames, Some(layout));
-                assert_eq!(
-                    u64::try_from(exact.len()).unwrap(),
-                    layout.total_bytes(),
-                    "{rate} Hz {channels} ch {seconds} s"
-                );
-                let pages = ogg_pages(&exact);
-                assert_eq!(pages[0].flags, BEGINNING_OF_STREAM);
-                let last = pages.last().unwrap();
-                assert_eq!(last.flags, END_OF_STREAM);
-                let scale = 48_000 / u64::from(rate);
-                assert_eq!(
-                    last.granule,
-                    (opus_lookahead(rate) + samples) * scale,
-                    "the last page ends at the last sample"
-                );
-                let packets: Vec<usize> = pages[2..]
-                    .iter()
-                    .flat_map(|page| page.packets.clone())
-                    .collect();
-                assert_eq!(u64::try_from(packets.len()).unwrap(), layout.units);
-                assert!(packets
-                    .iter()
-                    .all(|len| u64::try_from(*len).unwrap() == layout.unit_bytes));
-                // Granules never go back.
-                assert!(pages
-                    .windows(2)
-                    .all(|pair| pair[0].granule <= pair[1].granule));
-            }
-        }
+fn an_mp4_sample_opens_with_its_index() {
+    for codec in [SampleCodec::Opus, SampleCodec::Aac] {
+        let encoding = SampleEncoding::for_source(codec, 48_000, 2, None);
+        let layout = SampleLayout::for_samples(encoding, 300 * 48_000).unwrap();
+        let mut encoder = SampleEncoder::new(encoding, 48_000, Some(layout)).unwrap();
+        let first = encoder.push(&tone(48_000, 2)).unwrap();
+        let head = layout.mp4_head();
+        assert!(first.starts_with(&head), "{codec:?}");
+        // Most of the second fed follows it at once.
+        let audio = u64::try_from(first.len() - head.len()).unwrap();
+        assert!(audio / layout.unit_bytes > 40, "{codec:?}: {audio} bytes");
+        assert!(SampleEncoder::new(encoding, 48_000, None).is_err());
     }
 }
 

@@ -45,7 +45,8 @@ use std::collections::BTreeSet;
 use super::job_routing::job_source_plugin_key;
 use super::remote_work::{fenced_job, remote_job_fence};
 use super::trust::{
-    accounts_named_as, accounts_owned_by, node_may_claim_job, node_trust, Claimant, NodeTrust,
+    accounts_named_as, accounts_owned_by, node_may_claim_job, node_reporter, node_trust, Claimant,
+    NodeTrust,
 };
 use crate::error::Result;
 use crate::models::JobKind;
@@ -206,7 +207,7 @@ pub async fn accept_scan_rows(
     // A Member's branch may rewrite the listing behind a holding the library
     // confirmed, so those holdings stop counting before the first row is
     // written: a batch that ends early leaves none of them confirmed.
-    if scan_reporter(store, node_id).await? == crate::ScanReporter::MemberBranch {
+    if node_reporter(store, node_id).await? == crate::Reporter::Outside {
         let mut named: std::collections::BTreeMap<&str, Vec<String>> =
             std::collections::BTreeMap::new();
         for title in &books {
@@ -222,7 +223,7 @@ pub async fn accept_scan_rows(
                     account_id,
                     &pass_id,
                     &product_ids,
-                    crate::ScanReporter::MemberBranch,
+                    crate::Reporter::Outside,
                 )
                 .await?;
         }
@@ -242,9 +243,11 @@ pub async fn accept_scan_rows(
             Some(_) => {}
         }
         let source = sources.get(&book.account_id).cloned().unwrap_or_default();
+        // Read again for each row, as the authority above is.
+        let reporter = node_reporter(store, node_id).await?;
         store
             .scope(plugin_key, source.as_str())
-            .upsert_scanned_title(&title)
+            .upsert_reported_title(&title, reporter)
             .await?;
         listed
             .entry(title.book.account_id.clone())
@@ -271,7 +274,7 @@ pub async fn accept_scan_rows(
                 .push(sighting.product_id);
         }
     }
-    let reporter = scan_reporter(store, node_id).await?;
+    let reporter = node_reporter(store, node_id).await?;
     // Every listed product counts as still held by this pass, so a complete
     // full pass's end leaves it in place.
     for (account_id, product_ids) in listed {
@@ -280,22 +283,6 @@ pub async fn accept_scan_rows(
             .await?;
     }
     Ok(ScanAccept::Accepted { upserted })
-}
-
-/// Whose word the node's scan rows are. A branch trusted only with its
-/// owner's work reports that patron's own word for what they own, which never
-/// opens a book their reading limit hides.
-///
-/// # Errors
-///
-/// Returns an error when a read fails.
-async fn scan_reporter(store: &LibraryStore, node_id: &str) -> Result<crate::ScanReporter> {
-    Ok(match node_trust(store, node_id, Claimant::Remote).await? {
-        NodeTrust::All => crate::ScanReporter::Library,
-        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
-            crate::ScanReporter::MemberBranch
-        }
-    })
 }
 
 /// Checks that the node may report on `account_id` of the scan job at

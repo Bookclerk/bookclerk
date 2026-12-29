@@ -3144,7 +3144,7 @@ impl PassLedger<'_> {
                 &self.account_id,
                 &self.pass_id,
                 &listed,
-                bookclerk_library::ScanReporter::Library,
+                bookclerk_library::Reporter::Library,
             )
             .await
             .map_err(pass_error)?;

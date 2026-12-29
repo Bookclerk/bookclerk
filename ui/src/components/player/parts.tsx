@@ -3,11 +3,13 @@
  */
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { UserAvatar } from "@/components/UserAvatar";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import type { PatronInBook } from "@/lib/playback";
 import { patronName } from "@/lib/patronPlaces";
 import type { PlayerState } from "@/lib/player";
+import { sampleByline, type SampleTarget } from "@/lib/samplePlayer";
 import { playerFocus } from "@/components/player/playerClasses";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +39,36 @@ export function PlayerIconButton({
     >
       {children}
     </button>
+  );
+}
+
+/**
+ * Who wrote a sampled book and who reads it, and that this is a sample.
+ *
+ * @param props - The title the sample previews; `wrap` gives long names
+ *   the lines they need instead of cutting them short.
+ */
+export function SampleByline({
+  target,
+  wrap = false,
+}: {
+  target: Pick<SampleTarget, "authors" | "narrators">;
+  wrap?: boolean;
+}) {
+  const by = sampleByline(target);
+  const badge = <Badge className="shrink-0 bg-player-text/18 text-player-text">Sample</Badge>;
+  if (wrap) {
+    return (
+      <span>
+        {by} {badge}
+      </span>
+    );
+  }
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      {by ? <span className="min-w-0 truncate">{by}</span> : null}
+      {badge}
+    </span>
   );
 }
 

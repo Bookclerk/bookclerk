@@ -83,7 +83,7 @@ impl Shelf {
                     "acct",
                     "scan",
                     &[asin.to_owned()],
-                    crate::ScanReporter::Library,
+                    crate::Reporter::Library,
                 )
                 .await
                 .unwrap();

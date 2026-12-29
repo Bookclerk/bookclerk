@@ -97,6 +97,13 @@ running time, at most 32; see [audio streams](audio-streams.md)): they
 are the sender's word too, checked with the frame and used only to
 choose between copies, and the receiver probes what it stores.
 
+None of this proves that the audio is the book it is offered as. The
+library therefore records which branch, and whose, each stored copy came
+from, carries that to every copy made from it, and shows it to Owners and
+Administrators. An offered copy fills a gap only: a title the library
+already acquired is refused, so a branch cannot replace audio the library
+downloaded.
+
 ## Consequences
 
 - The library-to-branch path takes editions held in parts and the store's

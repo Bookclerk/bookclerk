@@ -2426,17 +2426,18 @@ mod tests {
                     .people_of_works(&works, bookclerk_library::PersonRole::Narrator)
                     .await
                     .expect("narrators");
-                if narrators.len() == 1 {
-                    return narrators[0].work_ids.len();
+                // The credits are read before the people, so a row merged
+                // away in between is missing with its books for one read.
+                if narrators.len() == 1 && narrators[0].work_ids.len() == works.len() {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
         let joined = joining_as_it_goes(&library, Duration::from_millis(20), scan);
-        let books = tokio::time::timeout(Duration::from_secs(60), joined)
+        tokio::time::timeout(Duration::from_secs(60), joined)
             .await
-            .expect("joined while the scan runs");
-        assert_eq!(books, 3, "one narrator of all three books");
+            .expect("one narrator of all three books while the scan runs");
     }
 
     /// Only room that other work holds is worth waiting for: a copy that

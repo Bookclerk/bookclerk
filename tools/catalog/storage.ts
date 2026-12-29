@@ -23,6 +23,7 @@ import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
+import type { RangeReader } from "./search.ts";
 import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
@@ -171,6 +172,30 @@ export function bucketBlocks(bucket: CatalogBucket, cache: Cache): BlockReader {
     const offset = index * BLOCK;
     const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
     if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
+    await cache.put(
+      url,
+      new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
+    );
+    return bytes;
+  };
+}
+
+/**
+ * A range reader backed by the catalog bucket and Cloudflare's cache, for
+ * files whose readers ask for the same ranges again and again (search.ts).
+ * A range is one read and one cached answer, however long it is.
+ *
+ * @param bucket - The catalog bucket.
+ * @param cache - The cache to keep ranges in (`caches.default`).
+ * @returns The reader.
+ */
+export function bucketRanges(bucket: CatalogBucket, cache: Cache): RangeReader {
+  return async (path, offset, length) => {
+    const url = `https://catalog-ranges.invalid/${path}?offset=${offset}&length=${length}`;
+    const hit = await cache.match(url);
+    if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+    const bytes = await bucket.get(path, { offset, length });
+    if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
     await cache.put(
       url,
       new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),

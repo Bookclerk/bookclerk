@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { detailIdentityKey } from "@/lib/bookDetail";
+import { bookRouteFor } from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import { findPressedSample, findSample, storeSampleFallback } from "@/lib/sample";
 import { useKeyChanged } from "@/lib/hooks";
@@ -97,6 +98,9 @@ function useSampleButton(title: CatalogTitle): SampleButton {
           key,
           title: title.title,
           authors: title.authors?.trim() || null,
+          narrators: title.narrators?.trim() || null,
+          book: bookRouteFor(title),
+          seed: { title, commerce: true },
           coverPath: title.cover_path,
           sample,
           fallback: () => storeSampleFallback(query),

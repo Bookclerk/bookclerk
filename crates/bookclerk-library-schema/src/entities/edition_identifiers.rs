@@ -22,6 +22,9 @@ pub struct Model {
     pub strength: String,
     /// Unique key of a strong identifier; `None` for a weak one.
     pub strong_key: Option<String>,
+    /// `1` when the library's own word gave it, `0` when only outside word
+    /// (a patron, their branch, another library) did.
+    pub vouched: i64,
     /// RFC 3339 timestamp when the row was inserted.
     pub created_at: String,
 }
