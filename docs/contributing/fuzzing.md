@@ -2681,6 +2681,43 @@ kind: each is refused unless its size and SHA-256 match the pin in
 `scripts/model-packs/models.json` before anything parses it. That holds
 for a copy restored from the workflow's cache as for a download.
 
+### Embedding model training (Python)
+
+A maintainer runs `tools/embedding-training` by hand; no workflow does.
+
+- **Chat reply reader** (`read_reply` in
+  `tools/embedding-training/embedding_training/phrases.py`). A chat server
+  that the maintainer names writes search phrases, which the model is then
+  trained on.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/chat/`.
+  - Oracle: the text at `choices`, first entry, `message`, `content`,
+    reached one step at a time by exact JSON types; anything else is
+    refused.
+- **Wikipedia reply reader** (`introductions` in
+  `tools/embedding-training/embedding_training/wikipedia.py`). The API's
+  answers give a test its introductions. They are measured on and never
+  trained on.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/wikipedia/`.
+  - Oracle: a reader that gathers every `extract` in the reply; each
+    introduction must be the start of one of them, under a title that was
+    asked. Replies built from known renames and texts must give those texts
+    back.
+- **Sentence and debate readers** (`sentence` and `paragraphs` in
+  `tools/embedding-training/embedding_training/general.py`). Downloaded
+  archives of Tatoeba and Europarl give general text that the model is kept
+  steady on. The archives themselves are read by Python's `tarfile`, and
+  nothing is unpacked to disk.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/tatoeba/` and `europarl/`.
+  - Oracle: a line cut at its tabs one at a time, and a scan of the
+    markup one character at a time. Both must give exactly the same texts.
+
+The model files and catalog records the scripts read are not a boundary of
+this kind: models are pinned to a commit and none of their code is run, and
+the records come from Bookclerk's own importer.
+
 ### Workerd pin bump (Python)
 
 - **Pyodide bundle reader** (`scripts/pyodide_bundle.py`).

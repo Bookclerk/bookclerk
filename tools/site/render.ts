@@ -193,6 +193,7 @@ export const NAV: NavSpec[] = [
       "internals/library-search",
       "internals/embedding-benchmarks",
       "internals/taste-evaluation",
+      "internals/embedding-training",
       "internals/model-packs",
       "internals/speech-model-packs",
       "internals/jobs",

@@ -966,6 +966,20 @@ class FullSuiteTests(unittest.TestCase):
                 # Prettier formats the JSON files; nothing else reads them.
                 self.assertEqual(sorted(p.checks), ["lint"] if path.endswith(".json") else [])
 
+    def test_embedding_training_scripts_select_nothing(self) -> None:
+        # Only a maintainer runs them; the plan job's
+        # test_embedding_training.py covers them on every pull request.
+        for path in (
+            "tools/embedding-training/recipe.toml",
+            "tools/embedding-training/requirements.txt",
+            "tools/embedding-training/embedding_training/train.py",
+            "tools/embedding-training/test-sets/genre-test.jsonl",
+        ):
+            with self.subTest(path=path):
+                p = plan(path)
+                self.assertFalse(p.full_suite, p.reasons)
+                self.assertEqual(sorted(p.checks), [])
+
     def test_model_pack_pins_select_the_tests_that_hold_the_plugin_to_them(self) -> None:
         # The embedder package's model list must pin what the builder
         # publishes: bookclerk-plugin-catalog's replay test compares them,
