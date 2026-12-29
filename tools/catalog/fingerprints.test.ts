@@ -7,6 +7,7 @@ import { env as bindings } from "cloudflare:workers";
 import { beforeEach, describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
+import { CONTEXT } from "./test-support/context.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { CatalogClaims } from "./claims.ts";
 import {
@@ -1340,6 +1341,6 @@ describe("the scheduled fold", () => {
 
   it("does nothing on its crons while the bindings are missing", async () => {
     for (const cron of [FOLD_CRON, MERGE_CRON, CLAIM_CRON])
-      await worker.scheduled({ cron } as ScheduledController, env());
+      await worker.scheduled({ cron } as ScheduledController, env(), CONTEXT);
   });
 });

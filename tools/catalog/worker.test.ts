@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken, type Tier } from "./access.ts";
+import { CONTEXT } from "./test-support/context.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { nameFiles, RECORD_LAYOUT } from "./name-files.ts";
+import { nameFiles, RECORD_LAYOUT, type NameFile } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
@@ -334,14 +335,21 @@ describe("worker", () => {
       body: "{}",
     });
     // The token check comes before any bucket read.
-    assert.equal((await worker.fetch(post.clone(), env())).status, 401);
-    await assert.rejects(worker.fetch(post, { ...env(), B2_BUCKET: "bad_bucket" }), /B2_BUCKET/);
+    assert.equal((await worker.fetch(post.clone(), env(), CONTEXT)).status, 401);
+    await assert.rejects(
+      worker.fetch(post, { ...env(), B2_BUCKET: "bad_bucket" }, CONTEXT),
+      /B2_BUCKET/,
+    );
     const health = new Request("https://api.bookclerk.app/catalog/health");
-    assert.equal((await worker.fetch(health, { ...env(), B2_BUCKET: "" })).status, 200);
+    assert.equal((await worker.fetch(health, { ...env(), B2_BUCKET: "" }, CONTEXT)).status, 200);
   });
 
   it("keeps crawlers out", async () => {
-    const response = await worker.fetch(new Request("https://api.bookclerk.app/robots.txt"), env());
+    const response = await worker.fetch(
+      new Request("https://api.bookclerk.app/robots.txt"),
+      env(),
+      CONTEXT,
+    );
     assert.equal(await response.text(), "User-agent: *\nDisallow: /\n");
   });
 
@@ -765,6 +773,92 @@ describe("worker", () => {
     assert.equal(bad([]), undefined);
     assert.equal(parseVectorManifest({ version: 2, generation: "v1", models: {} }), undefined);
     assert.equal(parseVectorManifest(null), undefined);
+  });
+
+  it("reads a batch in a few waits, however many prefixes and sources it has", async () => {
+    // Eight prefixes in each of three sources, every source one file.
+    const local = new Map<string, Uint8Array>();
+    const prefixes = Array.from({ length: 8 }, (_, i) => 0x10000 * (i + 1));
+    const source = (name: string): NameFile[] => {
+      const entries = prefixes.flatMap((prefix) =>
+        Array.from({ length: RECORD_LAYOUT.rowGroup }, (_, i): NameEntry => {
+          const cid = new Uint8Array(16);
+          new DataView(cid.buffer).setUint32(0, prefix * 4096 + i);
+          return {
+            key: recordKey(cid),
+            name: `{"name":"${name}"}`,
+            kind: RECORD_KINDS.person,
+            cid,
+          };
+        }),
+      );
+      return [...nameFiles(buildNameRun(entries), 60_000, undefined, RECORD_LAYOUT)].map(
+        ({ first, bytes }, i) => {
+          const path = nameFilePath(name, "records", 0, i);
+          local.set(path, bytes);
+          return { path, first, size: bytes.length };
+        },
+      );
+    };
+    const manifest = {
+      generation: "g-a",
+      indexSizes: [],
+      names: { names: [], sounds: [] },
+      records: source("g-a"),
+    };
+    // Every read under way ends at the same time: one wait.
+    let waits = 0;
+    let gate: Promise<void> | undefined;
+    const read = async (path: string, index: number): Promise<Uint8Array> => {
+      gate ??= new Promise((resolve) =>
+        setTimeout(() => {
+          waits++;
+          gate = undefined;
+          resolve();
+        }, 5),
+      );
+      await gate;
+      return (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+    };
+    const layers = [source("g-b"), source("g-c")];
+    const footers = new FooterCache();
+    const got = await lookupRecords(prefixes, manifest, read, footers, layers);
+    assert.deepEqual([...got.keys()], prefixes);
+    for (const found of got.values()) assert.equal(found.records.length, RECORD_LAYOUT.rowGroup);
+    // The footers, then the rows. One after another it was 27 waits.
+    assert.ok(waits <= 4, `${waits} waits`);
+  });
+
+  it("keeps the footers used last, within the capacity", async () => {
+    const bytes = writeIndexFile(
+      [1, 2, 3, 4].map((n) => ({
+        key: new Uint8Array(16).fill(n),
+        scheme: 1,
+        cid: new Uint8Array(16),
+      })),
+      1,
+    );
+    let reads = 0;
+    const file = {
+      byteLength: bytes.byteLength,
+      slice: (start: number, end?: number) => {
+        reads++;
+        return bytes.slice(start, end);
+      },
+    };
+    // Four row groups of three columns: two footers fit.
+    const footers = new FooterCache(24);
+    const readsFor = async (path: string): Promise<number> => {
+      const before = reads;
+      await footers.get(path, file);
+      return reads - before;
+    };
+    assert.ok((await readsFor("a")) > 0);
+    assert.ok((await readsFor("b")) > 0);
+    assert.equal(await readsFor("a"), 0);
+    assert.ok((await readsFor("c")) > 0);
+    assert.equal(await readsFor("a"), 0, "used after b");
+    assert.ok((await readsFor("b")) > 0, "went first");
   });
 
   it("gives each prefix its own read budget and flags a cut-short read", async () => {

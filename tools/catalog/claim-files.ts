@@ -13,6 +13,7 @@ import { formatPrefix } from "./lookup-request.ts";
 import { lookupPrefix, type IndexRow } from "./parquet-index.ts";
 import {
   blockFile,
+  eachPrefix,
   lookupPrefixes,
   type BlockReader,
   type FooterCache,
@@ -174,16 +175,20 @@ export async function lookupIdentifiers(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
-  const results = await lookupPrefixes(prefixes, manifest, readBlock, footers);
-  for (const files of layers) {
+  const read = (files: readonly NameFile[]): Promise<Map<number, IndexRow[]>> => {
     const byShard = new Map(files.map((file) => [file.first, file]));
-    for (const [prefix, rows] of results) {
+    return eachPrefix(prefixes, async (prefix) => {
       const listed = byShard.get(formatPrefix(prefix).slice(0, 2));
-      if (listed === undefined) continue;
+      if (listed === undefined) return [];
       const file = blockFile(listed.path, listed.size, readBlock);
-      const footer = await footers.get(listed.path, file);
-      results.set(prefix, [...rows, ...(await lookupPrefix(file, footer, prefix))]);
-    }
-  }
+      return lookupPrefix(file, await footers.get(listed.path, file), prefix);
+    });
+  };
+  const [results, ...others] = await Promise.all([
+    lookupPrefixes(prefixes, manifest, readBlock, footers),
+    ...layers.map(read),
+  ]);
+  for (const [prefix, rows] of results)
+    results.set(prefix, [...rows, ...others.flatMap((found) => found.get(prefix) ?? [])]);
   return results;
 }

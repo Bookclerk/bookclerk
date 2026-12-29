@@ -119,6 +119,17 @@ would cost about $100 a month at 300 million uncached block reads, and
 nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
+Because of that latency, a request never reads one piece after another
+when it can help it. Manifests, prefixes, sources and the blocks of a
+range are read side by side, eight prefixes at a time, since an
+invocation waits for at most six connections; a block two of them need
+is read once. The first live requests, which read one piece at a time,
+took 5 to 9 seconds for a handful of records. The Worker also runs next
+to the bucket (`[placement]` in `wrangler.toml`), not next to the caller:
+a request crosses the distance once instead of on every read, and the
+block cache, kept per data centre, is then shared by all callers.
+Parsed footers stay in an isolate's memory up to about 32 MB.
+
 B2 does not accept conditional writes, so the one
 write that must succeed only once, an import's claim on a generation
 name, goes through a Durable Object (`CatalogClaims`) that serializes

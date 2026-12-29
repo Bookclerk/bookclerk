@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { FACTS_MANIFEST_KEY, isFactObjectKey } from "./wikidata-facts.ts";
+import { CONTEXT } from "./test-support/context.ts";
 import { TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 import { WikidataImport } from "./wikidata-import.ts";
 import worker, {
@@ -195,9 +196,13 @@ describe("Wikidata scheduled start", () => {
     };
     const run = { scheduledTime: 0 } as ScheduledController;
     for (const setting of [undefined, ""])
-      await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env);
+      await worker.scheduled(
+        run,
+        { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env,
+        CONTEXT,
+      );
     await assert.rejects(
-      worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "wiki" } as unknown as Env),
+      worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "wiki" } as unknown as Env, CONTEXT),
       /names no import/,
     );
   });
@@ -218,11 +223,11 @@ describe("Wikidata scheduled start", () => {
       },
     } as unknown as Env;
     const time = Date.UTC(2027, 0, 2, 4);
-    await worker.scheduled({ scheduledTime: time } as ScheduledController, env);
+    await worker.scheduled({ scheduledTime: time } as ScheduledController, env, CONTEXT);
     assert.deepEqual(begun, [[url, "wd-2027-01-02"]]);
     assert.equal(wikidataGeneration(time), "wd-2027-01-02");
     // Without the binding (local runs) the cron does nothing.
-    await worker.scheduled({ scheduledTime: time } as ScheduledController, {} as Env);
+    await worker.scheduled({ scheduledTime: time } as ScheduledController, {} as Env, CONTEXT);
   });
 
   it("builds the bucket client once, from the bucket settings", () => {

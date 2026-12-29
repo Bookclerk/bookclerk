@@ -7,6 +7,12 @@ main = "worker.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
 
+# Run near the bucket, which is in Backblaze's US East region in Virginia:
+# one request makes many reads of it, and the block cache, kept per data
+# center, is then the same one for everyone.
+[placement]
+region = "aws:us-east-1"
+
 # A Workflow instance shares one subrequest budget across its steps; the
 # import makes about 80,000 (docs/adr/global-catalog.md#open-library-import).
 # A lookup makes a few dozen at most.
