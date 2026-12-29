@@ -87,7 +87,7 @@ Libro.fm, Chirp and GraphicAudio, and LibriVox for free public domain books. You
 
 ### Is it only for audiobooks?
 
-For now, yes. eBooks, comics and podcasts are planned, but you cannot use Bookclerk for them yet.
+Mostly, for now. Podcast episodes you have at a store can already appear in your library. Following podcasts, eBooks and comics are planned, and not ready yet.
 
 ### Do I need a server?
 

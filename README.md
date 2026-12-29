@@ -61,7 +61,7 @@ get suggestions you can see the reasons for and correct.
   Save to folders, a NAS, or S3-compatible storage.
 - **Control.** Self-hosted, with no Bookclerk account. Plugins add stores,
   storage and services in TypeScript, Python or Rust, each in its own sandbox
-  with only the access it declares.
+  by default, with only the access it declares.
 
 ### Planned, not built yet
 
@@ -69,7 +69,7 @@ Bookclerk is for audiobooks today. These are where it is heading, with no
 dates:
 
 - eBooks, comics and graphic novels beside the audiobooks
-- Podcasts
+- Following podcasts
 - Alerts when a book on your wishlist goes on sale
 - Ruling a genre or a kind of content out of your suggestions for good
 
@@ -85,8 +85,8 @@ ourselves to.
 Every store, storage service and integration is a plugin, ours included. Write
 one in TypeScript, Python or Rust, test it against the same checks as the
 first-party plugins, and license it as you like: the SDKs are MIT OR
-Apache-2.0. Each plugin runs in its own sandbox with only the access it
-declares, so readers can try yours safely.
+Apache-2.0. By default each plugin runs in its own sandbox with only
+the access it declares, and one that cannot be confined is not loaded.
 
 Start with [Writing plugins](docs/plugins/README.md) and the
 [example plugins](examples), or see

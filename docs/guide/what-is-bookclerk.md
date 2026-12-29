@@ -40,7 +40,7 @@ it in a web browser, there or anywhere on your home network.
 Bookclerk is for audiobooks today. These are planned and not built yet:
 
 - eBooks, comics and graphic novels
-- podcasts
+- following podcasts
 - alerts when a book on your wishlist goes on sale
 - ruling a genre or a kind of content out of your suggestions for good
 
