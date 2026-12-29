@@ -130,6 +130,9 @@ CATALOG_PREFIX = "tools/catalog/"
 LINK_PREFIX = "tools/link/"
 # The Discord bot Worker (docs/adr/discord-bot.md).
 DISCORD_PREFIX = "tools/discord/"
+# The scripts that train the embedding model. A maintainer runs them by hand;
+# the plan job's test_embedding_training.py covers what needs no packages.
+EMBEDDING_TRAINING_PREFIX = "tools/embedding-training/"
 # Run by every Worker check to profile its Worker's startup.
 WORKER_STARTUP_FILES = frozenset({"scripts/worker_startup.py", "scripts/worker_startup.toml"})
 # Files outside tools/demo/ that its tests read: the route table must give
@@ -1400,6 +1403,8 @@ def build_plan(
             # The site's tests check the links in the docs it publishes.
             surf.docs.append(path)
         if path.startswith(DOCS_PREFIX) or path in DOC_FILES or path.startswith(PLAN_JOB_TEST_PREFIX) or path in PLAN_JOB_SCRIPT_FILES:
+            classified = True
+        if path.startswith(EMBEDDING_TRAINING_PREFIX):
             classified = True
         if path.startswith(FUZZ_SELF_SELECTING_PREFIXES):
             classified = True

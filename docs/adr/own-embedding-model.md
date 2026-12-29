@@ -40,8 +40,8 @@ library that had chosen it gets the default installed and embeds again.
 models give (Qwen3-Embedding-4B and Harrier 0.6b, run on one desktop
 graphics card) for the texts Bookclerk embeds:
 
-- about a million catalog works as the catalog writes them (title, genre
-  line, description);
+- about a million catalog works as the catalog writes them (title
+  and description);
 - pairs that should sit together: two descriptions of one work, and a
   work's title in two languages;
 - search phrases written by a language model for 40,000 books, each paired
@@ -118,8 +118,9 @@ Scored through the plugin's own code from the published 8-bit pack, on
   the two forms of a work's vector have a mean cosine similarity of
   0.9991, and 96% of the ten nearest works are the same.
 - **Retraining is a maintainer's job, not a workflow.** One run takes about
-  five hours on one desktop graphics card. The training scripts and their
-  runbook are not in the repository yet.
+  five hours on one desktop graphics card, once the larger models' vectors
+  are saved. [Training the embedding model](../internals/embedding-training.md)
+  has the method and the scripts.
 - **The check against "the published model"** in the pack builder now
   compares the 8-bit pack with the project's own 32-bit graph. Bekko's
   pack is no longer built.

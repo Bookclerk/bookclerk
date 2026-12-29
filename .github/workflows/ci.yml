@@ -293,6 +293,7 @@ jobs:
           "$PY" scripts/tests/test_cflite_artifacts.py
           "$PY" scripts/tests/test_sealed_report.py
           "$PY" scripts/tests/test_model_packs.py
+          "$PY" scripts/tests/test_embedding_training.py
           "$PY" scripts/tests/test_dev_env.py
           "$PY" scripts/tests/test_tool_versions.py
           "$PY" scripts/tests/test_visual_baselines.py

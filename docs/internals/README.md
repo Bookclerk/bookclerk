@@ -14,6 +14,9 @@ confined. It assumes you can read Rust.
   models match taste across languages, and what they cost to run.
 - [Taste evaluation](taste-evaluation.md): how the taste profile's
   scoring is measured on real vectors, and what the measurements say.
+- [Training the embedding model](embedding-training.md): how the model
+  behind Discover and search by meaning was trained, and how to train the
+  next one.
 - [Embedding model packs](model-packs.md): how a model is stored on
   disk, how the `embedder` plugin runs it, and how it was checked.
 - [Speech model packs](speech-model-packs.md): how a speech-to-text
