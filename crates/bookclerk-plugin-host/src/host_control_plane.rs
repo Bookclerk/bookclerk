@@ -158,7 +158,7 @@ pub async fn open_host_control_plane_with_store(
         enrolled,
     } = enroll_node(&config, &store).await?;
     let (present, default_instances) =
-        present_deployments(&store, &session.node.node_id, &enrolled).await?;
+        present_deployments(&store, &session.node.node_id, &enrolled, &enrolled).await?;
     Ok(HostControlPlane {
         config,
         database_registry,
@@ -214,14 +214,38 @@ pub async fn enroll_node(config: &Config, store: &LibraryStore) -> Result<NodeEn
 }
 
 /// Joins present deployment rows with instances and discovered installs.
+///
+/// A plugin enrolled moments ago brings its default instance along; only the
+/// other rows are read from the library, one statement each.
+///
+/// # Arguments
+///
+/// * `store` - open library store.
+/// * `node_id` - the node whose deployments are joined.
+/// * `enrolled` - the plugins installed here.
+/// * `current` - the plugins whose enrolled instance is as the library holds
+///   it now; empty when the enrollment may be out of date.
+///
+/// # Errors
+///
+/// Returns an error when a row cannot be read.
 async fn present_deployments(
     store: &LibraryStore,
     node_id: &str,
     enrolled: &[EnrolledPlugin],
+    current: &[EnrolledPlugin],
 ) -> Result<(Vec<PresentDeployment>, HashMap<String, String>)> {
     let by_key: HashMap<&str, &DiscoveredPlugin> = enrolled
         .iter()
         .map(|one| (one.plugin.plugin_key().canonical(), &one.plugin))
+        .collect();
+    let enrolled_instances: HashMap<&str, &PluginInstance> = current
+        .iter()
+        .map(|one| (one.instance.id.as_str(), &one.instance))
+        .collect();
+    let enrolled_defaults: HashMap<&str, &PluginInstance> = current
+        .iter()
+        .map(|one| (one.instance.plugin_key.as_str(), &one.instance))
         .collect();
     let rows = list_present_deployments_for_node(store, node_id)
         .await
@@ -229,17 +253,25 @@ async fn present_deployments(
     let mut present = Vec::with_capacity(rows.len());
     let mut default_instances = HashMap::new();
     for deployment in rows {
-        let Some(instance) = load_plugin_instance(store, &deployment.plugin_instance_id)
-            .await
-            .map_err(library_err)?
-        else {
-            continue;
-        };
-        if !default_instances.contains_key(&instance.plugin_key) {
-            if let Some(default) = default_instance_for_key(store, &instance.plugin_key)
+        let known = enrolled_instances.get(deployment.plugin_instance_id.as_str());
+        let instance = match known {
+            Some(instance) => (*instance).clone(),
+            None => match load_plugin_instance(store, &deployment.plugin_instance_id)
                 .await
                 .map_err(library_err)?
             {
+                Some(instance) => instance,
+                None => continue,
+            },
+        };
+        if !default_instances.contains_key(&instance.plugin_key) {
+            let default = match enrolled_defaults.get(instance.plugin_key.as_str()) {
+                Some(default) => Some((*default).clone()),
+                None => default_instance_for_key(store, &instance.plugin_key)
+                    .await
+                    .map_err(library_err)?,
+            };
+            if let Some(default) = default {
                 default_instances.insert(instance.plugin_key.clone(), default.id.to_string());
             }
         }
@@ -584,7 +616,9 @@ pub async fn refresh_present(
     node_id: &str,
     enrolled: &[EnrolledPlugin],
 ) -> Result<(Vec<PresentDeployment>, HashMap<String, String>)> {
-    present_deployments(store, node_id, enrolled).await
+    // The enrollment may be older than the rows, so it only says which
+    // installs are here.
+    present_deployments(store, node_id, enrolled, &[]).await
 }
 
 /// Maps a library error onto the host error type.

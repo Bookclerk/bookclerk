@@ -32,8 +32,18 @@ from ..tools import (
 )
 from .ensure import package_root
 
-SDK_JS_MODULE_NAMES = ("@bookclerk/plugin-sdk/workerd", "@bookclerk/plugin-sdk")
-"""Module names used when embedding the TypeScript workerd SDK."""
+SDK_JS_MODULES = (
+    ("@bookclerk/plugin-sdk/workerd", "sdk-workerd.js"),
+    ("@bookclerk/plugin-sdk", "sdk-alias.js"),
+)
+"""Isolate names of the TypeScript workerd SDK, each with the file embedded under it.
+
+The SDK is embedded once and its second name re-exports it, so an isolate parses one copy
+(mirrors ``sdk_js_modules`` in ``crates/bookclerk-workerd/src/config.rs``).
+"""
+
+SDK_JS_ALIAS = f'export * from "{SDK_JS_MODULES[0][0]}";\n'
+"""Source of the module that re-exports the SDK under its second name."""
 SDK_PY_WORKERD_MODULE = "bookclerk_plugin_sdk/workerd.py"
 """Isolate module path for the Python workerd ``BookclerkEntrypoint`` base."""
 SDK_PY_INIT_MODULE = "bookclerk_plugin_sdk/__init__.py"
@@ -529,19 +539,20 @@ def materialize_config(
         write_file_under(bookclerk_dir, name, text)
 
     write_generated("sdk-workerd.js", sdk_js.read_text(encoding="utf-8"))
+    write_generated("sdk-alias.js", SDK_JS_ALIAS)
     adapter_modules = [
         '(name = "adapter.js", esModule = embed ".bookclerk/adapter.js")',
         *(
-            f'(name = "{escape_capnp(mod_name)}", esModule = embed ".bookclerk/sdk-workerd.js")'
-            for mod_name in SDK_JS_MODULE_NAMES
+            f'(name = "{escape_capnp(mod_name)}", esModule = embed ".bookclerk/{file_name}")'
+            for mod_name, file_name in SDK_JS_MODULES
         ),
     ]
     if needs_js:
-        for mod_name in SDK_JS_MODULE_NAMES:
+        for mod_name, file_name in SDK_JS_MODULES:
             if mod_name in seen_names:
                 continue
             module_embeds.append(
-                f'(name = "{escape_capnp(mod_name)}", esModule = embed ".bookclerk/sdk-workerd.js")'
+                f'(name = "{escape_capnp(mod_name)}", esModule = embed ".bookclerk/{file_name}")'
             )
             seen_names.add(mod_name)
 

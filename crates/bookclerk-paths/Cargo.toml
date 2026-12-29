@@ -1,0 +1,24 @@
+[package]
+name = "bookclerk-paths"
+description = "Path resolution that also works inside a Windows AppContainer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Plugins link this crate through bookclerk-plugin-sdk, so it is permissive
+# like that crate; see docs/contributing/licensing.md.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

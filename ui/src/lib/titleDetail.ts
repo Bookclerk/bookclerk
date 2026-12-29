@@ -1,6 +1,7 @@
 import type {
   AcquireStatus,
   WorkDetail,
+  WorkFormat,
   EditionIdentifier,
   WorkState,
   BranchAvailability,
@@ -21,6 +22,8 @@ import { pluginKeyShortName } from "@/lib/pluginNames";
  */
 export type TitleDetail = {
   title: string;
+  /** The format everything about an edition here is of, when it is known. */
+  format?: WorkFormat | null;
   subtitle?: string | null;
   authors?: string | null;
   narrators?: string | null;
@@ -216,18 +219,18 @@ export function storeEditionsOf(
 /**
  * Builds a {@link TitleDetail} from a library work's detail.
  *
- * The work's own fields come first; edition fields (subtitle, runtime,
- * cover, store ids) come from its first edition that has them, audio
- * editions first.
+ * The work's own fields come first; edition fields (subtitle, readers,
+ * runtime, cover, store ids) come from its first edition that has them,
+ * audio editions first. Give it the work in one format (`workIn`) for a page
+ * about that format.
  *
  * @param work - The work from `/api/library/works/{id}`.
  * @param status - The work's acquire state from its list row.
  * @returns Detail model with commerce disabled.
  */
 export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): TitleDetail {
-  const editions = [...work.editions].sort(
-    (a, b) => Number(b.media_kind === "audio") - Number(a.media_kind === "audio"),
-  );
+  const isSound = (e: (typeof work.editions)[number]) => e.media_kind === "audio";
+  const editions = [...work.editions].sort((a, b) => Number(isSound(b)) - Number(isSound(a)));
   const first = <T>(pick: (e: (typeof editions)[number]) => T | null | undefined) => {
     for (const e of editions) {
       const v = pick(e);
@@ -246,6 +249,8 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     title: work.title,
     subtitle: first((e) => e.subtitle),
     authors: work.authors.length > 0 ? work.authors.join(", ") : null,
+    narrators: first((e) => e.narrators?.join(", ")),
+    publisher: first((e) => e.publisher),
     series: work.series,
     series_index: work.series_position,
     asin: identifier("asin"),
@@ -262,7 +267,11 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     published_at: first((e) => e.published_at),
     language: first((e) => e.language),
     languages: [...new Set(editions.flatMap((e) => (e.languages ?? []).map((l) => l.language)))],
-    is_abridged: abridgement === null ? null : abridgement === "abridged",
+    // A text is taken to be whole; only sound is sold both ways.
+    is_abridged:
+      abridgement === null || (abridgement === "unabridged" && !editions.some(isSound))
+        ? null
+        : abridgement === "abridged",
     tags: work.state?.tags ?? null,
     rating_overall: work.state?.rating_overall ?? null,
     rating_performance: work.state?.rating_performance ?? null,

@@ -4,11 +4,12 @@
 //! (`bookclerk-search`), one document per top-level work. This module reads
 //! the text a work's document is built from: its title, its editions'
 //! titles and subtitles, authors, narrators, series, every identifier
-//! its listings and editions carry, and its description. The index decides
-//! how to tokenize it.
+//! its listings and editions carry, its description and the words said in
+//! its recordings. The index decides how to tokenize it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use bookclerk_transcript::words::SpokenWords;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::find_chunked_paged;
@@ -45,6 +46,10 @@ pub struct WorkSearchDoc {
     /// What the book is about, as plain text without markup; `None` when no
     /// source described it.
     pub description: Option<String>,
+    /// The words said in its recordings and how often, from the stored
+    /// transcripts of its editions (every episode's, for a show); empty
+    /// when none was listened to.
+    pub spoken: SpokenWords,
 }
 
 impl LibraryStore {
@@ -130,6 +135,7 @@ impl LibraryStore {
                 .or_default()
                 .push(identifier.value.as_str());
         }
+        let mut words = self.transcript_words(&edition_ids).await?;
         let held: HashSet<String> = held
             .iter()
             .filter_map(|model| model.inputs.work.as_ref().map(|w| w.id.clone()))
@@ -137,7 +143,9 @@ impl LibraryStore {
         let mut out = Vec::with_capacity(tops.len());
         for top in tops {
             let doc = match models.remove(&top) {
-                Some(model) if held.contains(&top) => search_doc(model, &identifiers_of),
+                Some(model) if held.contains(&top) => {
+                    search_doc(model, &identifiers_of, &mut words)
+                }
                 _ => None,
             };
             out.push((top, doc));
@@ -147,10 +155,11 @@ impl LibraryStore {
 }
 
 /// Builds a held work's search document from its model and its editions'
-/// identifier values.
+/// identifier values, taking its editions' spoken words out of `words`.
 fn search_doc(
     model: WorkModel,
     identifiers_of: &HashMap<&str, Vec<&str>>,
+    words: &mut HashMap<String, SpokenWords>,
 ) -> Option<WorkSearchDoc> {
     let WorkModel { inputs, names } = model;
     let work = inputs.work.as_ref()?;
@@ -180,6 +189,12 @@ fn search_doc(
         }
     }
     ids.retain(|id| !id.is_empty());
+    let mut spoken = SpokenWords::default();
+    for edition in &inputs.editions {
+        if let Some(said) = words.remove(&edition.id) {
+            spoken.merge(said);
+        }
+    }
 
     Some(WorkSearchDoc {
         work_id: work.id.clone(),
@@ -200,6 +215,7 @@ fn search_doc(
                 }
             })
             .filter(|text| !text.is_empty()),
+        spoken,
     })
 }
 

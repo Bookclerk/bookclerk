@@ -36,10 +36,12 @@
 //! stale for the next reader.
 
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
+use sea_orm::EntityTrait;
 
 use super::discover::DiscoverSubject;
 use super::LibraryStore;
-use crate::error::Result;
+use crate::entities::discover_input_revisions;
+use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
 use crate::store_support::LiveTopic;
 
@@ -62,6 +64,11 @@ pub enum TasteInputKey<'a> {
     /// What a taste reads of the held works: a held work's stored title
     /// (`taste_work_rows`) was added, removed or changed.
     Held,
+    /// The vectors of what is said in books: one was stored or made again.
+    /// No taste is built from them, so no fence holds this one; the search
+    /// by meaning goes by it to read them again
+    /// ([`LibraryStore::transcript_vector_coverage`]).
+    Transcripts,
 }
 
 impl TasteInputKey<'_> {
@@ -74,6 +81,7 @@ impl TasteInputKey<'_> {
             Self::Evidence => "*evidence",
             Self::Catalog => "*catalog",
             Self::Held => "*held",
+            Self::Transcripts => "*transcripts",
         }
     }
 }
@@ -303,6 +311,19 @@ impl LibraryStore {
             library,
             catalog: at(4),
         })
+    }
+
+    /// `key`'s counter as it is now; 0 when it has counted nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(super) async fn taste_input_revision(&self, key: TasteInputKey<'_>) -> Result<i64> {
+        let row = discover_input_revisions::Entity::find_by_id(key.as_str())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(row.map_or(0, |row| row.revision))
     }
 
     /// Moves `key`'s counter forward by one in a batch of its own, for a

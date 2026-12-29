@@ -5,6 +5,7 @@ import { NameList } from "@/components/BookFacts";
 import type { NameLinks } from "@/components/useNameLinks";
 import { BookShelfPanel } from "@/components/BookShelfPanel";
 import { BranchRequestButtons } from "@/components/BranchRequestButtons";
+import { FormatIcon } from "@/components/FormatTabs";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
 import { PlayNextButton } from "@/components/PlayNextButton";
 import { SampleButton } from "@/components/SampleButton";
@@ -13,10 +14,11 @@ import { WisherAvatars } from "@/components/WisherAvatars";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { OwnState } from "@/components/useOwnState";
-import type { AcquireStatus, WorkDetail } from "@/lib/api";
+import type { AcquireStatus, WorkDetail, WorkFormat } from "@/lib/api";
 import { canAcquireMore, detailIdentityKey, displayReasons } from "@/lib/bookDetail";
 import { countsLine, type CombinedRating } from "@/lib/bookRatings";
 import { splitMetaList } from "@/lib/catalogTitle";
+import { formatName, isAudioFormat } from "@/lib/formats";
 import { formatDuration } from "@/lib/libraryFilters";
 import { SHELVES } from "@/lib/ownShelf";
 import { inAppClick } from "@/lib/links";
@@ -24,6 +26,8 @@ import type { PlaybackManifest } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
 import type { SampleOffer } from "@/lib/samplePlayer";
 import type { TitleDetail } from "@/lib/titleDetail";
+import { cn } from "@/lib/utils";
+import type { BookFormat } from "@/lib/versions";
 import { playWork, usePlayerState, webPlayer } from "@/lib/webPlayer";
 
 /** How each acquire state looks and reads. */
@@ -106,12 +110,68 @@ function PlayButton({
   );
 }
 
+/** Goes to a section of the page; the address keeps naming the book alone. */
+function goTo(id: string) {
+  return inAppClick(() => {
+    const section = document.getElementById(id);
+    section?.scrollIntoView({ block: "start" });
+    section?.focus({ preventScroll: true });
+  });
+}
+
+/** Picks which of the book's formats the page is about. */
+function FormatSwitch({
+  formats,
+  format,
+  onFormat,
+}: Pick<BookHeroProps, "formats" | "format" | "onFormat">) {
+  return (
+    <div role="group" aria-label="Format" className="flex flex-wrap gap-2">
+      {formats.map((f) => (
+        <button
+          key={f.format}
+          type="button"
+          aria-pressed={f.format === format}
+          onClick={() => onFormat(f.format)}
+          className={cn(
+            "flex min-h-12 items-center gap-2.5 rounded-lg border px-3 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal",
+            f.format === format
+              ? "border-teal bg-card-strong ring-1 ring-teal"
+              : "border-ink/20 bg-card/70 hover:border-ink/40",
+          )}
+        >
+          <FormatIcon format={f.format} className="h-5 w-5" />
+          <span className="leading-tight">
+            <span className="block font-semibold">{formatName(f.format)}</span>
+            <span className="block text-sm text-ink/75">
+              {[
+                f.minutes ? formatDuration(f.minutes) : null,
+                f.held ? "In the library" : "Not in the library",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Props of {@link BookHero}. */
 export interface BookHeroProps extends NameLinks {
   /** The book. */
   detail: TitleDetail;
-  /** The library's record, when it holds the book. */
+  /** The library's record in the format shown, when it holds the book. */
   work: WorkDetail | null;
+  /** The formats the book comes in; one, or none known, has no switch. */
+  formats: readonly BookFormat[];
+  /** The format shown. */
+  format: WorkFormat | null;
+  /** Shows another format. */
+  onFormat: (format: WorkFormat) => void;
+  /** How many versions there are in the format shown. */
+  versions: number;
   /** The score of everyone together. */
   rating: CombinedRating;
   /** Whether the stores have answered, so no score means there is none. */
@@ -205,8 +265,24 @@ export function BookHero(props: BookHeroProps) {
                 ) : null}
               </p>
             ) : null}
+            {props.formats.length > 1 ? (
+              <FormatSwitch
+                formats={props.formats}
+                format={props.format}
+                onFormat={props.onFormat}
+              />
+            ) : null}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ink/80">
               {facts.length > 0 ? <span>{facts.join(" · ")}</span> : null}
+              {props.versions > 1 ? (
+                <a
+                  href="#versions"
+                  onClick={goTo("versions")}
+                  className="rounded-sm font-semibold text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
+                >
+                  See all {props.versions} versions
+                </a>
+              ) : null}
               {status ? <Badge className={status[1]}>{status[0]}</Badge> : null}
               {detail.no_longer_included ? (
                 <Badge className="bg-ink/8 text-ink/80">No longer included</Badge>
@@ -220,12 +296,7 @@ export function BookHero(props: BookHeroProps) {
             {rating.overall !== null ? (
               <a
                 href="#ratings"
-                onClick={inAppClick(() => {
-                  // The address keeps naming the book alone.
-                  const ratings = document.getElementById("ratings");
-                  ratings?.scrollIntoView({ block: "start" });
-                  ratings?.focus({ preventScroll: true });
-                })}
+                onClick={goTo("ratings")}
                 className="flex w-fit max-w-full items-center gap-x-2.5 rounded-md hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
               >
                 <StarRating value={rating.overall} starClassName="h-5 w-5" />
@@ -323,19 +394,21 @@ export function BookHero(props: BookHeroProps) {
                 </>
               ) : null}
               {/* Last, since it only shows once a sample was found. */}
-              <SampleButton
-                sampleKey={detailIdentityKey(detail)}
-                editionId={detail.library_edition_id}
-                query={{
-                  title: detail.title,
-                  authors: detail.authors,
-                  asin: detail.asin,
-                  isbn: detail.isbn,
-                  store_editions: detail.store_editions ?? [],
-                }}
-                coverPath={detail.cover_path}
-                offer={props.sampleOffer}
-              />
+              {props.format === null || isAudioFormat(props.format) ? (
+                <SampleButton
+                  sampleKey={detailIdentityKey(detail)}
+                  editionId={detail.library_edition_id}
+                  query={{
+                    title: detail.title,
+                    authors: detail.authors,
+                    asin: detail.asin,
+                    isbn: detail.isbn,
+                    store_editions: detail.store_editions ?? [],
+                  }}
+                  coverPath={detail.cover_path}
+                  offer={props.sampleOffer}
+                />
+              ) : null}
             </div>
             {manifest ? <Progress manifest={manifest} /> : null}
             {own && shelfOpen ? <BookShelfPanel id={shelfId} own={own} /> : null}

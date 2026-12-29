@@ -122,6 +122,107 @@ pub struct ExternalIntegration {
     lookup: Option<Arc<super::lookup_account::LookupAccount>>,
 }
 
+/// What an integration's manifest, `describe` answer and grant say about
+/// it: the values the host reads without calling the guest.
+pub(crate) struct IntegrationFacts {
+    /// Operator-facing name.
+    pub(crate) display_name: String,
+    /// Portal brand, when the guest has one.
+    pub(crate) brand: Option<Brand>,
+    /// Granted `[[events.consumers]]` rows.
+    pub(crate) event_subscriptions: Vec<EventSubscription>,
+    /// `[[queues.consumers]]` rows.
+    pub(crate) queue_subscriptions: Vec<QueueSubscription>,
+    /// Granted `[triggers] crons`.
+    pub(crate) cron_schedules: Vec<bookclerk_plugin_manifest::CronSchedule>,
+    /// The `[observability]` table cut to the granted signals, for an
+    /// observability destination.
+    pub(crate) observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
+    /// Keys of the notifier's address fields that are not secrets.
+    pub(crate) plain_address_fields: Vec<String>,
+}
+
+impl IntegrationFacts {
+    /// Reads the facts of one integration.
+    ///
+    /// # Arguments
+    ///
+    /// * `manifest` - the installed manifest.
+    /// * `describe` - what the guest answered, now or before the host last
+    ///   stopped.
+    /// * `grant` - the approved grant.
+    pub(crate) fn derive(
+        manifest: &bookclerk_plugin_manifest::PluginManifest,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+        grant: &crate::PluginGrant,
+    ) -> Self {
+        let display_name = describe
+            .display_name
+            .clone()
+            .or_else(|| manifest.name.clone())
+            .unwrap_or_else(|| manifest.id.clone());
+        let brand = brand_from_abi(describe.brand.as_ref());
+        let event_subscriptions = crate::granted_event_subscriptions(manifest, grant)
+            .into_iter()
+            .map(|row| EventSubscription {
+                event_type: row.event_type,
+                schema_versions: row.schema_versions,
+                supports_suspend: row.supports_suspend,
+                resource_class: row.resource_class,
+                filter: row.filter,
+                message_retention_secs: row.message_retention_secs,
+                identity: row.identity,
+                from: row.from,
+            })
+            .collect();
+        let queue_subscriptions = manifest
+            .queues
+            .consumers
+            .iter()
+            .map(|c| QueueSubscription {
+                queue: c.queue.clone(),
+                max_retries: c.max_retries,
+                dead_letter_queue: c.dead_letter_queue.clone(),
+                retry_delay_secs: c.retry_delay,
+                message_retention_secs: c.message_retention_period,
+            })
+            .collect();
+        // Only schedules the operator granted tick; the session refuses the
+        // rest anyway, so claiming them would only queue failing fires.
+        let cron_schedules = manifest
+            .triggers
+            .crons
+            .iter()
+            .filter(|cron| grant.allows_cron(cron.as_str()))
+            .cloned()
+            .collect();
+        let observability = manifest.observability.clone().and_then(|mut table| {
+            table
+                .signals
+                .retain(|signal| grant.allows_observability(*signal));
+            (!table.signals.is_empty()
+                && describe.has_entrypoint(crate::Entrypoint::ObservabilityDestination))
+            .then_some(table)
+        });
+        let plain_address_fields = manifest
+            .notifier
+            .iter()
+            .flat_map(|notifier| &notifier.address_fields)
+            .filter(|field| !field.secret)
+            .map(|field| field.key.clone())
+            .collect();
+        Self {
+            display_name,
+            brand,
+            event_subscriptions,
+            queue_subscriptions,
+            cron_schedules,
+            observability,
+            plain_address_fields,
+        }
+    }
+}
+
 impl ExternalIntegration {
     /// Makes every metadata call carry `lookup`'s credential, charged to its
     /// daily budget.
@@ -242,58 +343,19 @@ impl ExternalIntegration {
         opened_secrets: bookclerk_plugin_sdk::ExtensibleConfig,
         allow_credential_login: bool,
     ) -> Self {
-        let describe = session.describe_snapshot();
-        let display_name = describe
-            .display_name
-            .clone()
-            .or_else(|| plugin.manifest.name.clone())
-            .unwrap_or_else(|| plugin.manifest.id.clone());
-        let brand = brand_from_abi(describe.brand.as_ref());
-        let event_subscriptions =
-            crate::granted_event_subscriptions(&plugin.manifest, session.grant())
-                .into_iter()
-                .map(|row| EventSubscription {
-                    event_type: row.event_type,
-                    schema_versions: row.schema_versions,
-                    supports_suspend: row.supports_suspend,
-                    resource_class: row.resource_class,
-                    filter: row.filter,
-                    message_retention_secs: row.message_retention_secs,
-                    identity: row.identity,
-                    from: row.from,
-                })
-                .collect();
-        let queue_subscriptions = plugin
-            .manifest
-            .queues
-            .consumers
-            .iter()
-            .map(|c| QueueSubscription {
-                queue: c.queue.clone(),
-                max_retries: c.max_retries,
-                dead_letter_queue: c.dead_letter_queue.clone(),
-                retry_delay_secs: c.retry_delay,
-                message_retention_secs: c.message_retention_period,
-            })
-            .collect();
-        // Only schedules the operator granted tick; the session refuses the
-        // rest anyway, so claiming them would only queue failing fires.
-        let cron_schedules = plugin
-            .manifest
-            .triggers
-            .crons
-            .iter()
-            .filter(|cron| session.grant().allows_cron(cron.as_str()))
-            .cloned()
-            .collect();
-        let observability = plugin.manifest.observability.clone().and_then(|mut table| {
-            table
-                .signals
-                .retain(|signal| session.grant().allows_observability(*signal));
-            (!table.signals.is_empty()
-                && session.has_entrypoint(crate::Entrypoint::ObservabilityDestination))
-            .then_some(table)
-        });
+        let IntegrationFacts {
+            display_name,
+            brand,
+            event_subscriptions,
+            queue_subscriptions,
+            cron_schedules,
+            observability,
+            plain_address_fields,
+        } = IntegrationFacts::derive(
+            &plugin.manifest,
+            session.describe_snapshot(),
+            session.grant(),
+        );
         Self {
             session,
             opened_config,
@@ -308,14 +370,7 @@ impl ExternalIntegration {
             user_poll: crate::user_poll::PollGeneration::default(),
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
-            plain_address_fields: plugin
-                .manifest
-                .notifier
-                .iter()
-                .flat_map(|notifier| &notifier.address_fields)
-                .filter(|field| !field.secret)
-                .map(|field| field.key.clone())
-                .collect(),
+            plain_address_fields,
             observability,
             lookup: None,
         }
