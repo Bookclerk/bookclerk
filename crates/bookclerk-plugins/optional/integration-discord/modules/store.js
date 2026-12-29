@@ -11,8 +11,9 @@ export const MAX_FRESH = 1000;
 const DRAFT = -1;
 /** The tables. */
 const TABLES = [
-    // One row at most, `slot` = "bot".
-    "CREATE TABLE IF NOT EXISTS discord_sign_in (slot TEXT NOT NULL PRIMARY KEY, library TEXT NOT NULL, secret TEXT NOT NULL)",
+    // One row at most, `slot` = "bot". The secret is only ever written as part
+    // of the header, a form every log of the host blanks.
+    "CREATE TABLE IF NOT EXISTS discord_sign_in (slot TEXT NOT NULL PRIMARY KEY, library TEXT NOT NULL, header TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS discord_servers (guild TEXT NOT NULL PRIMARY KEY)",
     // Editions acquired since the last post.
     "CREATE TABLE IF NOT EXISTS discord_fresh (edition TEXT NOT NULL PRIMARY KEY, at_ms INTEGER NOT NULL)",
@@ -36,6 +37,15 @@ const MIGRATION = {
  */
 export function migrationsFor(binding) {
     return binding === STATE_BINDING ? [MIGRATION] : [];
+}
+/**
+ * The `Authorization` header a library signs in with.
+ *
+ * @param signIn - Its sign-in.
+ * @returns The header's value. Never logged.
+ */
+export function headerOf(signIn) {
+    return `Bearer ${signIn.library}.${signIn.secret}`;
 }
 /**
  * A TEXT value.
@@ -100,9 +110,11 @@ export class Store {
      * @returns The sign-in, or `undefined` before the first registration.
      */
     async signIn() {
-        const [row] = await this.#read(this.#sql("SELECT library, secret FROM discord_sign_in WHERE slot = ?", text("bot")), "library", "secret");
-        const [library, secret] = row ?? [];
-        return library === undefined || secret === undefined ? undefined : { library, secret };
+        const [row] = await this.#read(this.#sql("SELECT library, header FROM discord_sign_in WHERE slot = ?", text("bot")), "library", "header");
+        const [library, header] = row ?? [];
+        if (library === undefined || header === undefined)
+            return undefined;
+        return { library, secret: header.slice(headerOf({ library, secret: "" }).length) };
     }
     /**
      * Keeps a new sign-in, unless another computer that runs this plugin was
@@ -112,7 +124,7 @@ export class Store {
      * @returns The sign-in that counts.
      */
     async keepSignIn(signIn) {
-        await this.#sql("INSERT OR IGNORE INTO discord_sign_in (slot, library, secret) VALUES (?, ?, ?)", text("bot"), text(signIn.library), text(signIn.secret)).run();
+        await this.#sql("INSERT OR IGNORE INTO discord_sign_in (slot, library, header) VALUES (?, ?, ?)", text("bot"), text(signIn.library), text(headerOf(signIn))).run();
         return (await this.signIn()) ?? signIn;
     }
     /**

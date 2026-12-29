@@ -5,7 +5,7 @@
 
 import type { HostWebSocket, SocketsBinding } from "@bookclerk/plugin-sdk/workerd";
 import { PING, PONG, PROTOCOL, write } from "./frames.ts";
-import type { SignIn, Store } from "./store.ts";
+import { headerOf, type SignIn, type Store } from "./store.ts";
 
 /** Host of the hosted bot. */
 export const BOT_HOST = "discord.bookclerk.app";
@@ -120,7 +120,7 @@ function isUnknown(error: unknown): boolean {
 async function open(line: Line, signIn: SignIn): Promise<HostWebSocket> {
   const socket = await line.sockets.connect(`wss://${BOT_HOST}/v1/connect`, {
     protocols: [PROTOCOL],
-    headers: { Authorization: `Bearer ${signIn.library}.${signIn.secret}` },
+    headers: { Authorization: headerOf(signIn) },
   });
   try {
     await socket.setHeartbeat({ intervalMs: HEARTBEAT_MS, message: PING, acks: [PONG] });

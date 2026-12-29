@@ -90,6 +90,10 @@ each("registers once, connects, and keeps its secret to itself", async (w) => {
   assert.equal((await guest.health(w.ctx)).ok, true);
   const signIn = await w.store.signIn();
   assert.ok(signIn);
+  // Written down only in the form every log blanks.
+  const [row] = (await w.ctx.db.prepare("SELECT header FROM discord_sign_in").all()).results ?? [];
+  const value = `Bearer ${signIn.library}.${signIn.secret}`;
+  assert.deepEqual(row?.["header"], { kind: "text", value });
   const hash = await sha256(signIn.secret);
   assert.deepEqual(w.registrations, [{ name: "Maple Street", secretHash: hash }]);
   assert.ok(BOT.parseRegistration(JSON.stringify(w.registrations[0])).ok);

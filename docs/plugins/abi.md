@@ -929,7 +929,8 @@ are UTF-8 JSON, so any SDK reads what another stored. See the
   `Connection`, `Sec-WebSocket-*` and other hop-by-hop headers); control
   bytes in a header value; frames over 256 KiB
   (`maxSocketFrameBytes`); and close codes a peer may not send. Header
-  values may be credentials, so errors never repeat them.
+  values may be credentials, so errors never repeat them, and the host
+  registers the credential of an `Authorization` header for log redaction.
 - **Consent.** Declaring `[sockets]` adds the `sockets` binding token to
   the grant, and the target of every socket is checked against the
   network grant as any other connection is.

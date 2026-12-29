@@ -100,7 +100,9 @@ learn it, and posting it in a server must be the patron's own choice.
     no sealed storage that a plugin can write to, and a secret the operator
     pastes would undo decision 3. The database file is as private as the
     library itself. Who reads it could answer as this library on Discord,
-    and nothing else. A library the Worker no longer knows registers again.
+    and nothing else. It is only written as part of its `Authorization`
+    header, a form that log redaction blanks, and the host registers the
+    credential with redaction each time a plugin opens a socket with one. A library the Worker no longer knows registers again.
 15. **It works without a server.** The commands can also be installed to a
     person's own Discord account and used in a direct message. Connecting a
     server stays a server command.

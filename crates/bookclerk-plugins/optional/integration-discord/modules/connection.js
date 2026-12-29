@@ -3,6 +3,7 @@
  * opening the one WebSocket the host then holds while the plugin sleeps.
  */
 import { PING, PONG, PROTOCOL, write } from "./frames.js";
+import { headerOf } from "./store.js";
 /** Host of the hosted bot. */
 export const BOT_HOST = "discord.bookclerk.app";
 /** Bytes of the library's secret. */
@@ -94,7 +95,7 @@ function isUnknown(error) {
 async function open(line, signIn) {
     const socket = await line.sockets.connect(`wss://${BOT_HOST}/v1/connect`, {
         protocols: [PROTOCOL],
-        headers: { Authorization: `Bearer ${signIn.library}.${signIn.secret}` },
+        headers: { Authorization: headerOf(signIn) },
     });
     try {
         await socket.setHeartbeat({ intervalMs: HEARTBEAT_MS, message: PING, acks: [PONG] });
