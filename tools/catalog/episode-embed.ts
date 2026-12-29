@@ -344,7 +344,8 @@ export async function embedPiece(
 }
 
 /** What the weekly list left of shows that are new or changed (podcast-job.ts). */
-const SHOW_CHANGES = /^podcasts\/show-changes\/\d{4}-\d{2}-\d{2}\/(?:texts\.jsonl|removed\.txt)$/;
+const SHOW_CHANGES =
+  /^podcasts\/show-changes\/\d{4}-\d{2}-\d{2}\/(?:texts-\d{3}\.jsonl|removed\.txt)$/;
 
 /** Most characters of a show's text that are embedded: a batch of them must fit one call. */
 export const SHOW_TEXT = 6000;

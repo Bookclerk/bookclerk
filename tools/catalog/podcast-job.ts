@@ -41,11 +41,52 @@ const AT_ONCE = 8;
 /** Days a new export must be ahead of the live one: a week, and a day early is near enough. */
 const DUE_DAYS = 6;
 
-/** What the job leaves for embedding: the script's file, and the object's name for it. */
-const CHANGES = [
-  ["changes/texts.jsonl", "texts.jsonl"],
-  ["changes/removed.txt", "removed.txt"],
-] as const;
+/** The shows taken off the list, as the script leaves them. */
+export const REMOVED_FILE = "changes/removed.txt";
+
+/** How many files of texts the script left (textsFile), as a number. */
+export const TEXTS_COUNT_FILE = "changes/texts-count.txt";
+
+/** Characters after which the texts to embed go on in another file. */
+const TEXTS_LENGTH = 4 * 1024 * 1024;
+
+/**
+ * A file of texts to embed, as the script leaves it. There are several,
+ * since a change to how texts are made changes all 200,000 of them at once.
+ *
+ * @param number - Its number, from 0 to 999.
+ * @returns Its path under the output folder.
+ */
+export function textsFile(number: number): string {
+  return `changes/texts-${String(number).padStart(3, "0")}.jsonl`;
+}
+
+/** What textsFile answers. */
+const TEXTS_FILE = /^changes\/texts-\d{3}\.jsonl$/;
+
+/**
+ * Cuts the texts to embed into files small enough to copy and to read whole.
+ *
+ * @param lines - A line for each show, with its end.
+ * @param most - Characters of a file; a longer line has one to itself.
+ * @returns Each file's text, in order; none without lines.
+ */
+export function textsFiles(lines: Iterable<string>, most = TEXTS_LENGTH): string[] {
+  const files: string[] = [];
+  let own: string[] = [];
+  let length = 0;
+  for (const line of lines) {
+    if (own.length > 0 && length + line.length > most) {
+      files.push(own.join(""));
+      own = [];
+      length = 0;
+    }
+    own.push(line);
+    length += line.length;
+  }
+  if (own.length > 0) files.push(own.join(""));
+  return files;
+}
 
 /** A day as text. */
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -120,7 +161,11 @@ export function parsePodcastStart(text: string): PodcastStart | undefined {
  */
 export function isPodcastOutput(key: string): boolean {
   return (
-    key === PODCAST_MANIFEST_KEY || CHANGES.some(([from]) => from === key) || isPodcastFile(key)
+    key === PODCAST_MANIFEST_KEY ||
+    key === REMOVED_FILE ||
+    key === TEXTS_COUNT_FILE ||
+    TEXTS_FILE.test(key) ||
+    isPodcastFile(key)
   );
 }
 
@@ -205,10 +250,18 @@ export async function podcastTick(state: PodcastState, deps: PodcastDeps): Promi
   if (next < files.length) return { ...state, next };
 
   // The state that is about to go live says these texts are known, so they are kept first.
-  for (const [from, name] of CHANGES) {
+  const counted = await get(`/out/${TEXTS_COUNT_FILE}`);
+  const count = counted.ok ? await readBounded(counted, 8) : undefined;
+  const texts = new TextDecoder().decode(count);
+  if (!/^\d{1,3}$/.test(texts)) return fail("the job did not say how many files of texts it left");
+  for (const from of [
+    REMOVED_FILE,
+    ...Array.from({ length: Number(texts) }, (_, i) => textsFile(i)),
+  ]) {
     const response = await get(`/out/${from}`);
     const bytes = response.ok ? await readBounded(response, MAX_FILE_BYTES) : undefined;
     if (bytes === undefined) return fail(`the job did not serve ${from}, or it is too large`);
+    const name = from.slice("changes/".length);
     if (bytes.length > 0) await bucket.put(`podcasts/show-changes/${generation}/${name}`, bytes);
   }
   // Only what the live manifest already gave up may go, so no reader misses a file.

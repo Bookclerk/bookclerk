@@ -240,8 +240,9 @@ takes about two minutes and writes:
 
 - `podcasts/`: the changed files and the new manifest. Upload the files
   first and `podcasts/manifest.json` last.
-- `changes/texts.jsonl`: `{"id", "show", "title", "text"}` for each show to embed, one a
-  line. Embed them before the manifest is published, since the next run
+- `changes/texts-000.jsonl` and on: `{"id", "show", "title", "text"}` for each show to
+  embed, one a line, in files of about 4 MB. `changes/texts-count.txt` says how
+  many there are. Embed them before the manifest is published, since the next run
   takes them as done.
 - `changes/removed.txt`: `<id> <number>` for each show taken off the list.
 - `changes/expired.txt`: files to delete from the bucket once the manifest

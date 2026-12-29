@@ -1326,7 +1326,8 @@ the job reads a file made elsewhere:
   files the live one does not name.
 - A file is copied only when its content has the hash its name states.
 - It deletes only files that the live manifest had already given up.
-- New and changed texts go to `podcasts/show-changes/<day>/` before the
+- New and changed texts go to `podcasts/show-changes/<day>/`, in files of
+  about 4 MB of which an hourly run embeds at most ten, before the
   manifest is replaced, because the new state says they are known.
 - It never makes the first list, and stops when a newer list was published
   by hand meanwhile.

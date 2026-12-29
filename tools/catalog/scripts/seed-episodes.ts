@@ -8,7 +8,7 @@
 //
 // <parts> is a range of the 64 parts, such as 0-5: one set holds about six.
 // It may also be `shows`, for the shows scripts/import-podcasts.ts left in
-// changes/texts.jsonl; their set is `shows` too.
+// changes/texts-000.jsonl and on; their set is `shows` too.
 // `texts` writes {"id", "text"} for each episode, the texts the Worker would
 // embed. The job answers {"id", "vector"} for each, in the same order, as
 // for pack-vectors.ts. `rows` joins them and writes
@@ -43,6 +43,7 @@ import {
 } from "../episode-embed.ts";
 import { isSetName, SHOWS_SET } from "../episode-sets.ts";
 import { cut } from "../feed-values.ts";
+import { TEXTS_COUNT_FILE, textsFile } from "../podcast-job.ts";
 import { quantize } from "../vector-files.ts";
 import { parseVectorLine } from "../vector-pack.ts";
 
@@ -94,7 +95,12 @@ interface Batch {
  */
 async function* batches(root: string): AsyncGenerator<Batch> {
   if (ofShows) {
-    const lines = (await readFile(join(root, "changes/texts.jsonl"), "utf8")).trim().split("\n");
+    const lines: string[] = [];
+    const count = Number(await readFile(join(root, TEXTS_COUNT_FILE), "utf8"));
+    for (let number = 0; number < count; number++) {
+      const text = await readFile(join(root, textsFile(number)), "utf8");
+      for (const line of text.trim().split("\n")) lines.push(line);
+    }
     const items = lines.map((line) => {
       const show = JSON.parse(line) as ShowText;
       const text = cut(show.text, SHOW_TEXT);

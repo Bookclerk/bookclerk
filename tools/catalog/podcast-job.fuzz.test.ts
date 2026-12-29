@@ -204,11 +204,18 @@ describe("podcast import inputs fuzz", () => {
       `podcasts/state-${hash}.txt`,
       `podcasts/f-05-${hash}.txt`,
       `podcasts/r-0a1-${hash}.parquet`,
-      "changes/texts.jsonl",
+      "changes/texts-000.jsonl",
+      "changes/texts-count.txt",
       "changes/removed.txt",
     ])
       assert.ok(isPodcastOutput(key), key);
-    for (const key of ["", "changes/expired.txt", "../export.db", `podcasts/../f-05-${hash}.txt`])
+    for (const key of [
+      "",
+      "changes/expired.txt",
+      "changes/texts-0000.jsonl",
+      "../export.db",
+      `podcasts/../f-05-${hash}.txt`,
+    ])
       assert.ok(!isPodcastOutput(key), key);
   });
 });

@@ -830,7 +830,8 @@ describe("the seed's tools", () => {
       title: "Whale Hour",
       text: "Whale Hour\u001fThe sea.",
     };
-    writeFileSync(join(folder, "changes/texts.jsonl"), `${JSON.stringify(show)}\n`);
+    writeFileSync(join(folder, "changes/texts-000.jsonl"), `${JSON.stringify(show)}\n`);
+    writeFileSync(join(folder, "changes/texts-count.txt"), "1");
     const texts = join(folder, "shows.jsonl");
     await runScript(512, "seed-episodes.ts", ["texts", folder, "shows", texts]);
     const { id, text } = JSON.parse(readFileSync(texts, "utf8")) as { id: string; text: string };

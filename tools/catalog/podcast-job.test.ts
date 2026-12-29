@@ -18,6 +18,7 @@ import { livePaths, PODCAST_MANIFEST_KEY, podcastManifestBytes } from "./podcast
 import {
   exportIsDue,
   isPodcastOutput,
+  textsFiles,
   parsePodcastStart,
   podcastTick,
   publishedPodcasts,
@@ -229,7 +230,7 @@ describe("weekly Podcast Index run", () => {
       // What the live list gave up stays an hour; what an earlier one gave up goes.
       assert.ok(!objects.has(given));
       for (const { path } of after.retired) assert.ok(objects.has(path), path);
-      const texts = objects.get(`podcasts/show-changes/${DAYS[1]}/texts.jsonl`);
+      const texts = objects.get(`podcasts/show-changes/${DAYS[1]}/texts-000.jsonl`);
       assert.equal(new TextDecoder().decode(texts).trim().split("\n").length, 2);
       assert.ok(
         !objects.has(`podcasts/show-changes/${DAYS[1]}/removed.txt`),
@@ -279,6 +280,15 @@ describe("weekly Podcast Index run", () => {
     assert.ok(exportIsDue("2027-01-01", "2026-12-26"));
     assert.ok(!exportIsDue("2026-12-31", "2026-12-26"));
     assert.ok(!exportIsDue("2026-12-19", "2026-12-26"));
+  });
+});
+
+describe("the texts to embed", () => {
+  it("are cut into files between lines", () => {
+    assert.deepEqual(textsFiles([]), []);
+    const lines = ["a\n", "bb\n", "cccccccc\n", "d\n", "e\n"];
+    assert.deepEqual(textsFiles(lines, 5), ["a\nbb\n", "cccccccc\n", "d\ne\n"]);
+    assert.deepEqual(textsFiles(lines), [lines.join("")]);
   });
 });
 
@@ -332,7 +342,15 @@ describe("a Podcast Index job that misbehaves", () => {
     const live = await publishedPodcasts(bucket);
     assert.ok(live !== undefined);
     const manifest = new Uint8Array(podcastManifestBytes({ ...live, export: "2027-01-02" }));
-    assert.match(await problem({ [PODCAST_MANIFEST_KEY]: manifest }), /changes\/texts/);
+    const left = (count?: string): Record<string, BodyInit> => ({
+      [PODCAST_MANIFEST_KEY]: manifest,
+      ...(count === undefined ? {} : { "changes/texts-count.txt": count }),
+      "changes/texts-000.jsonl": "{}\n",
+      "changes/removed.txt": "",
+    });
+    for (const count of [undefined, "", "-1", "1e2", "1000", "9".repeat(9)])
+      assert.match(await problem(left(count)), /how many/, count);
+    assert.match(await problem(left("2")), /did not serve changes\/texts-001/);
   });
 
   it("never makes the first list, and reports a malformed one", async () => {

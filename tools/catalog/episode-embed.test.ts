@@ -267,13 +267,13 @@ describe("shows the weekly list left", () => {
     const texts = Array.from({ length: PIECE_EPISODES + 1 }, (_, i) => text(i + 1));
     texts[0] = text(1, "x".repeat(10_000));
     const objects = new Map([
-      [`${folder}/texts.jsonl`, new TextEncoder().encode(texts.join(""))],
+      [`${folder}/texts-000.jsonl`, new TextEncoder().encode(texts.join(""))],
       [`${folder}/removed.txt`, new TextEncoder().encode(`${"0".repeat(32)} 900\n`)],
       ["podcasts/show-changes/x.txt", new Uint8Array(1)],
     ]);
     const bucket = memoryBucket(objects);
     const files = await waitingShows(bucket);
-    assert.deepEqual(files, [`${folder}/removed.txt`, `${folder}/texts.jsonl`]);
+    assert.deepEqual(files, [`${folder}/removed.txt`, `${folder}/texts-000.jsonl`]);
     const { service, batches } = fakeModel();
     const embed = (file: number, piece: number): Promise<{ embedded: number; more: boolean }> =>
       embedShows(bucket, files[file] ?? "", file, piece, HOUR, service);

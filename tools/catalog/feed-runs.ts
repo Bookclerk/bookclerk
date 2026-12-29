@@ -156,7 +156,7 @@ export async function runHour(
   return { ...signals, changed, embedded: await embedChanges(hour, step, tools) };
 }
 
-/** Files of changed shows one hour embeds; a week leaves two. */
+/** Files of changed shows one hour embeds; a usual week leaves two or three. */
 const SHOW_FILES = 10;
 
 /**

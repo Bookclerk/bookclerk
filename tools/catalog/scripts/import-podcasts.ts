@@ -11,8 +11,9 @@
 // file is new.
 //
 // Under <out folder> it writes the changed files and the new manifest at
-// their object keys, changes/texts.jsonl ({"id", "show", "title",
-// "text"} for each show whose text is new or changed), changes/removed.txt
+// their object keys, changes/texts-000.jsonl and on ({"id", "show", "title",
+// "text"} for each show whose text is new or changed) with their number in
+// changes/texts-count.txt, changes/removed.txt
 // (`<id> <number>` of each show taken off) and changes/expired.txt (object keys to delete). Copy the files to
 // the bucket first and the manifest last. A run stops without writing the
 // manifest when the list changed by more than a tenth, unless told
@@ -50,6 +51,7 @@ import {
   type ShowState,
 } from "../podcast-files.ts";
 import { FEED_PARTS, feedListText, partOf } from "../feed-state.ts";
+import { REMOVED_FILE, TEXTS_COUNT_FILE, textsFile, textsFiles } from "../podcast-job.ts";
 import {
   podcastWorkId,
   sharedGuids,
@@ -210,8 +212,10 @@ const { manifest, expired } = nextManifest(
 const manifestBytes = podcastManifestBytes(manifest);
 if (parsePodcastManifest(JSON.parse(new TextDecoder().decode(manifestBytes))) === undefined)
   throw new Error("the manifest written would not be read back");
-put("changes/texts.jsonl", changed.join(""));
-put("changes/removed.txt", removed.join(""));
+const texts = textsFiles(changed);
+for (const [number, text] of texts.entries()) put(textsFile(number), text);
+put(TEXTS_COUNT_FILE, String(texts.length));
+put(REMOVED_FILE, removed.join(""));
 put("changes/expired.txt", expired.map((path) => `${path}\n`).join(""));
 put(PODCAST_MANIFEST_KEY, manifestBytes);
 console.log(
