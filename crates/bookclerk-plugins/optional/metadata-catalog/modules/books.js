@@ -327,7 +327,9 @@ export function recordOf(book, ask) {
             identifiers.push({ scheme: "catalogWork", value: work.original });
     }
     const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
-    const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
+    const series = work !== undefined && work.series.length > 0 && edition?.seriesStated !== true
+        ? work.series
+        : edition?.series;
     const known = book.authors.flatMap((a) => a.name === undefined
         ? []
         : [
@@ -336,10 +338,15 @@ export function recordOf(book, ask) {
                 ...(ask === undefined ? {} : { storeContributorId: a.id }),
             },
         ]);
-    // An edition only stores describe has names, and no people of the catalog's.
-    const authors = known.length > 0
+    // The names libraries state lead. A name that is one of the catalog's
+    // people keeps that person's id.
+    const stated = (edition?.authorNames ?? []).slice(0, MAX_AUTHORS);
+    const authors = stated.length === 0
         ? known
-        : (edition?.authorNames ?? []).slice(0, MAX_AUTHORS).map((name) => credit(name, "author"));
+        : stated.map((name) => ({
+            ...known.find((person) => sameName(person.name, name)),
+            ...credit(name, "author"),
+        }));
     const record = {
         title,
         abridgement: edition?.abridged === undefined ? "unknown" : edition.abridged ? "abridged" : "unabridged",
@@ -371,6 +378,20 @@ export function recordOf(book, ask) {
     if (language !== undefined)
         record.language = language;
     return record;
+}
+/**
+ * Whether two spellings are one name: `J.R.R. Tolkien` and `J. R. R. Tolkien`.
+ *
+ * @param a - One name.
+ * @param b - The other.
+ * @returns True when their letters and digits are the same.
+ */
+function sameName(a, b) {
+    const plain = (name) => name
+        .normalize("NFKD")
+        .replace(/[^\p{L}\p{N}]/gu, "")
+        .toLowerCase();
+    return plain(a) === plain(b) && plain(a) !== "";
 }
 /**
  * Whether an English text answers a call.

@@ -608,8 +608,8 @@ function resolvedValue(value) {
 /**
  * Reads one record.
  *
- * The service folds its sources into `resolved` (Wikidata leads for genres,
- * series, first publication and format), so those values are taken as they
+ * The service folds its sources into `resolved` (what libraries contribute
+ * about an edition leads, then Wikidata), so those values are taken as they
  * are; what one source alone says is read only where `resolved` is silent.
  * Fields and record types the plugin does not know are passed over, since
  * the catalog adds some over time.
@@ -640,9 +640,11 @@ export function parseRecord(value) {
     });
     const media = resolvedValue(resolved.media) ?? data.media;
     // Wikidata names a work or person whose own record has no name.
-    const name = label(letter === "P" ? data.name : data.title) ??
+    const name = (letter === "E" ? label(resolvedValue(resolved.title)) : undefined) ??
+        label(letter === "P" ? data.name : data.title) ??
         (letter === "E" ? undefined : label(wikidata.label));
-    const subtitle = label(data.subtitle);
+    const stated = (value) => letter === "E" ? list([resolvedValue(value)], label) : [];
+    const subtitle = stated(resolved.subtitle)[0] ?? label(data.subtitle);
     const names = (value) => letter === "E" ? list(value, (name) => label(resolvedValue(name))) : [];
     const seconds = letter === "E" ? resolvedValue(resolved.seconds) : undefined;
     const minutes = typeof seconds === "number" && seconds <= MAX_SECONDS ? Math.round(seconds / 60) : 0;
@@ -659,7 +661,7 @@ export function parseRecord(value) {
         letter,
         ...(name === undefined ? {} : { name }),
         ...(subtitle === undefined ? {} : { subtitle }),
-        publishers: list(data.publishers, label),
+        publishers: [...new Set([...stated(resolved.publisher), ...list(data.publishers, label)])],
         ...(published === undefined ? {} : { published }),
         ...(media === "print" || media === "ebook" || media === "audio" ? { media } : {}),
         ...(work === undefined ? {} : { work }),
@@ -672,8 +674,11 @@ export function parseRecord(value) {
         series: series.length > 0
             ? series
             : list(data.inSeries, (s) => seriesOf(object(s)?.name, object(s)?.position)),
+        seriesStated: letter === "E" &&
+            list(resolved.series, (s) => (object(s)?.source === "contributed" ? true : undefined))
+                .length > 0,
         genres: genres.length > 0 ? genres : list(data.subjects, label),
-        languages: list(data.languages, (l) => typeof l === "string" && /^[a-z]{2,3}$/.test(l) ? l : undefined),
+        languages: [...new Set([...stated(resolved.language), ...list(data.languages, label)])].filter((l) => /^[a-z]{2,3}$/.test(l)),
         covers: list(data.covers, (c) => typeof c === "number" && Number.isSafeInteger(c) && c > 0 ? c : undefined),
         identifiers: list(data.identifiers, identifier),
         audio: letter === "W" ? list(r.audio, audioEdition) : [],
