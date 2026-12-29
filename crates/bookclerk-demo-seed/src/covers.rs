@@ -63,9 +63,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// for a container to fetch.
 pub const WARM_BUDGET: Duration = Duration::from_secs(300);
 
-/// Size requested for each cover. Processing any size writes them
-/// all, so one request warms the entry.
-const WARM_SIZE: &str = "128";
+/// Sizes requested for each cover, one after another: a shelf's cards on an
+/// ordinary and on a high-density screen. The first downloads the cover;
+/// a size not listed is made when a visitor's page first asks for it.
+const WARM_SIZES: [&str; 3] = ["240", "360", "540"];
 
 /// The cover URLs a new session's first pages can show, best first, without
 /// duplicates and at most [`MAX_BAKED_COVERS`].
@@ -324,7 +325,7 @@ pub fn warm(
     let paths: Vec<String> = urls
         .iter()
         .filter_map(|url| token::sign(key, url))
-        .map(|token| format!("{base}/api/covers/{token}/{WARM_SIZE}"))
+        .map(|token| format!("{base}/api/covers/{token}"))
         .collect();
     let unsigned = urls.len() - paths.len();
     let queue = Arc::new(Mutex::new(paths.into_iter()));
@@ -352,12 +353,15 @@ pub fn warm(
                 let Some(path) = next else {
                     return;
                 };
-                let mut request = agent.get(&path);
-                if let Some(auth) = &auth {
-                    request = request.header("Authorization", auth);
-                }
-                let ok = request.call().is_ok_and(|mut response| {
-                    response.status() == 200 && response.body_mut().read_to_vec().is_ok()
+                // Stops at the first failure: the others would only repeat it.
+                let ok = WARM_SIZES.iter().all(|size| {
+                    let mut request = agent.get(format!("{path}/{size}"));
+                    if let Some(auth) = &auth {
+                        request = request.header("Authorization", auth);
+                    }
+                    request.call().is_ok_and(|mut response| {
+                        response.status() == 200 && response.body_mut().read_to_vec().is_ok()
+                    })
                 });
                 if ok {
                     cached.fetch_add(1, Ordering::Relaxed);
@@ -428,13 +432,15 @@ mod tests {
         let good = "https://img.example/good.jpg".to_string();
         let bad = "https://img.example/bad.jpg".to_string();
         let good_token = token::sign(&key, &good).expect("sign");
-        Mock::given(method("GET"))
-            .and(path(format!("/api/covers/{good_token}/128")))
-            .and(header("Authorization", "Bearer op"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0xFFu8, 0xD8]))
-            .expect(1)
-            .mount(&server)
-            .await;
+        for size in WARM_SIZES {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/covers/{good_token}/{size}")))
+                .and(header("Authorization", "Bearer op"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0xFFu8, 0xD8]))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(502))
             .mount(&server)

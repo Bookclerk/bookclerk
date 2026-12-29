@@ -1,0 +1,59 @@
+# Discord integration
+
+A `remoteLibrary` plugin (id `discord`) that connects a library to the
+Bookclerk bot on Discord. The hosted half, which talks to Discord, is the
+Worker in [`tools/discord`](../../../../tools/discord/README.md). The design
+is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
+[Integrations](../../../../docs/server/integrations.md#discord).
+
+| File | What it does |
+| --- | --- |
+| `src/index.ts` | The entrypoints: hands each trigger its bindings |
+| `src/guest.ts` | What each trigger does |
+| `src/connection.ts` | Registers the library once, and keeps one WebSocket open |
+| `src/frames.ts` | The protocol with the Worker, and the sans-IO parser for its messages |
+| `src/answers.ts` | Answers questions from Discord through the host's bindings |
+| `src/posts.ts` | Gathers new books into one post per server |
+| `src/store.ts` | The `DISCORD_STATE` database |
+| `src/settings.ts` | The settings |
+
+## How it works
+
+- The host holds the socket and sends its heartbeat, so the plugin sleeps
+  between messages. When the socket closes, the plugin opens another at once,
+  and tries again every 15 minutes after that.
+- The library registers itself on the first connection. It makes its own
+  secret, sends only the hash, and keeps the secret in `DISCORD_STATE`. When
+  the Worker no longer knows the library, it registers again, and its links
+  and servers have to be connected again.
+- Each question names a Discord id. The plugin asks the host which patron
+  that is, every time, and looks books up as that patron.
+- An acquired book is noted, and every 15 minutes the noted books become one
+  post per connected server. A post is sent until the Worker confirms it, for
+  at most a day. The posts that wait longest for a try go first.
+- A new link or server that the Worker did not hear of in time is taken back,
+  so both sides agree.
+- A cover's address is sent only when it is on one of the image servers the
+  Worker shows covers from.
+- Nothing someone typed is logged.
+
+## Develop
+
+`src/` is the source and `modules/` is what ships; `npm run build`
+regenerates `modules/`, and CI fails when the committed copy differs.
+
+```sh
+cd packages/plugin-sdk && npm ci && npm run build
+cd ../../crates/bookclerk-plugins/optional/integration-discord
+npm ci
+npx bookclerk-plugin types .   # after editing plugin.toml
+npm run typecheck
+npm run build
+cargo build -p bookclerk-db-testkit
+BOOKCLERK_DB_TESTKIT=../../../../target/debug/bookclerk-db-testkit npm test
+```
+
+The tests read everything the plugin sends with the Worker's own parsers.
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another fuzzing run.
+
+See [Dynamic plugins](../../../../docs/plugins/README.md#first-party-plugins).

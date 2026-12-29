@@ -1531,7 +1531,10 @@ These run outside `CI Gate`:
   upstream model files in the Actions cache, keyed by their pins, so an
   unchanged model is not downloaded again, and reuses the pack `main` built
   while the build recipe is unchanged, so only a change to the recipe
-  compiles the tokenizer converter and builds the pack again.
+  compiles the tokenizer converter and builds the pack again. A model
+  whose upstream files are over 1 GiB (Whisper) is kept out of both
+  caches and is fetched and built in every run, so it cannot push the
+  Rust build caches out of the repository's cache allowance.
 
 ### CodeQL
 

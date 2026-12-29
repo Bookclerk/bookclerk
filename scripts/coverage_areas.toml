@@ -98,7 +98,7 @@ test_results = "search-words/junit.xml"
 root = "tools/search-words"
 paths = ["tools/search-words/"]
 suffixes = [".ts"]
-floor = 98
+floor = 99
 
 [areas.collector]
 report = "collector/lcov.info"

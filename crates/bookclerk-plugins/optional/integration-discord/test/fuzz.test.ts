@@ -1,0 +1,236 @@
+/**
+ * Seed replay and seeded mutation fuzzing of what the plugin reads from the
+ * hosted bot: its messages (`fuzz/frame/`) and its reply to a registration
+ * (`fuzz/registered/`). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+ *
+ * Each reader is held against its rules written a second way, as one regular
+ * expression per field over the parsed JSON.
+ */
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { parseRegistered } from "../src/connection.ts";
+import { MAX_FRAME, parseFrame } from "../src/frames.ts";
+
+/** PRNG seed. */
+const SEED = Number(process.env["FUZZ_SEED"] ?? 20261226);
+
+/** Mutations per target. */
+const ITERATIONS = Number(process.env["FUZZ_ITERATIONS"] ?? 20_000);
+
+/** Any text. */
+const TEXT = /^[^]*$/;
+/** A code's hash. */
+const HASH = /^[\w-]{43}$/;
+/** A Discord id. */
+const SNOWFLAKE = /^\d{1,20}$/;
+/** A nonce or a request id. */
+const ID = /^[\w-]{1,32}$/;
+
+/** The fields each question must have. */
+const QUESTIONS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+  search: { query: TEXT },
+  recommend: {},
+  link: { code: HASH, name: TEXT },
+  pair: { code: HASH, guild: SNOWFLAKE },
+};
+
+/** The fields each message must have, a question's apart. */
+const FRAMES: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+  ask: { nonce: ID, user: SNOWFLAKE },
+  unlinked: { user: SNOWFLAKE },
+  unpaired: { guild: SNOWFLAKE },
+  done: { id: ID },
+  refused: { id: ID, reason: /^(code|not_paired|forbidden|later)$/ },
+  late: { nonce: ID },
+  unreadable: {},
+};
+
+/**
+ * Reads the fields a table asks for.
+ *
+ * @param table - Fields by kind.
+ * @param tag - The field that names the kind.
+ * @param value - Parsed JSON.
+ * @returns The named fields and no others, or `undefined`.
+ */
+function fields(
+  table: typeof FRAMES,
+  tag: string,
+  value: unknown,
+): Record<string, unknown> | undefined {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return undefined;
+  const from = value as Record<string, unknown>;
+  const kind = from[tag];
+  if (typeof kind !== "string" || !Object.hasOwn(table, kind)) return undefined;
+  const read: Record<string, unknown> = { [tag]: kind };
+  for (const [name, rule] of Object.entries(table[kind] ?? {})) {
+    const field = from[name];
+    if (typeof field !== "string" || !rule.test(field)) return undefined;
+    read[name] = field;
+  }
+  return read;
+}
+
+/**
+ * Parses JSON.
+ *
+ * @param text - Any text.
+ * @returns The value, or `undefined`.
+ */
+function json(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a message is, by the tables.
+ *
+ * @param text - The message.
+ * @returns The message, or `undefined`.
+ */
+function expectedFrame(text: string): unknown {
+  if (text.length > MAX_FRAME) return undefined;
+  const value = json(text);
+  const frame = fields(FRAMES, "type", value);
+  if (frame?.["type"] !== "ask") return frame;
+  const question = fields(QUESTIONS, "kind", (value as { question?: unknown }).question);
+  return question === undefined ? undefined : { ...frame, question };
+}
+
+/**
+ * What a registration's reply says, by one regular expression.
+ *
+ * @param text - The reply.
+ * @returns The library's id, or `undefined`.
+ */
+function expectedId(text: string): string | undefined {
+  if (text.length > 1024) return undefined;
+  const value = json(text);
+  const id = value === null || value === undefined ? undefined : (value as { id?: unknown }).id;
+  return typeof id === "string" ? /^[\w-]{22}$/.exec(id)?.[0] : undefined;
+}
+
+/**
+ * Deterministic PRNG (mulberry32).
+ *
+ * @param seed - 32-bit seed.
+ * @returns Uniform values in [0, 1).
+ */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Values put in place of a field. */
+const VALUES: readonly unknown[] = [
+  null,
+  0,
+  true,
+  "",
+  "a",
+  "1",
+  "__proto__",
+  "h".repeat(43),
+  "h".repeat(44),
+  "L".repeat(22),
+  "9".repeat(20),
+  "9".repeat(21),
+  "n1\n",
+  "\ud800",
+  [],
+  {},
+  ["1"],
+  "code",
+  "later",
+  ...Object.keys(FRAMES),
+  ...Object.keys(QUESTIONS),
+];
+
+/** Field names, known and not. */
+const NAMES = "type nonce user guild id reason question kind query code name toString".split(" ");
+
+/**
+ * Changes one field somewhere in a JSON value.
+ *
+ * @param rand - PRNG.
+ * @param value - The value.
+ * @returns The changed value.
+ */
+function mutateTree(rand: () => number, value: unknown): unknown {
+  const pick = <T>(from: readonly T[]): T => from[Math.floor(rand() * from.length)] as T;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return pick(VALUES);
+  const copy = { ...(value as Record<string, unknown>) };
+  const inner = Object.keys(copy).filter((key) => typeof copy[key] === "object");
+  const key = inner.length > 0 && rand() < 0.5 ? pick(inner) : pick(NAMES);
+  if (inner.includes(key)) copy[key] = mutateTree(rand, copy[key]);
+  else if (rand() < 0.2) Reflect.deleteProperty(copy, key);
+  else copy[key] = pick(VALUES);
+  return copy;
+}
+
+/**
+ * Changes one place in a text.
+ *
+ * @param rand - PRNG.
+ * @param text - The text.
+ * @returns The changed text.
+ */
+function mutateText(rand: () => number, text: string): string {
+  const at = Math.floor(rand() * (text.length + 1));
+  const gone = Math.floor(rand() * 4);
+  const added = rand() < 0.5 ? String.fromCharCode(Math.floor(rand() * 0x180)) : "";
+  return text.slice(0, at) + added + text.slice(at + gone);
+}
+
+/** The readers, each with its corpus and its rules. */
+const TARGETS: readonly [string, (text: string) => unknown, (text: string) => unknown][] = [
+  ["frame", parseFrame, expectedFrame],
+  ["registered", parseRegistered, expectedId],
+];
+
+for (const [target, read, expected] of TARGETS) {
+  const folder = new URL(`../fuzz/${target}/`, import.meta.url);
+  const seeds = readdirSync(folder).map((name) => readFileSync(new URL(name, folder), "utf8"));
+
+  test(`${target}: every seed reads by the rules, and some are taken`, () => {
+    for (const seed of seeds) assert.deepEqual(read(seed), expected(seed), seed);
+    assert.ok(seeds.some((seed) => read(seed) !== undefined));
+    assert.ok(seeds.some((seed) => read(seed) === undefined));
+  });
+
+  test(`${target}: mutated seeds read by the rules`, () => {
+    const rand = rng(SEED);
+    let taken = 0;
+    for (let i = 0; i < ITERATIONS; i++) {
+      let text = seeds[Math.floor(rand() * seeds.length)] ?? "";
+      const tree = json(text);
+      if (tree !== undefined && rand() < 0.7) text = JSON.stringify(mutateTree(rand, tree));
+      if (rand() < 0.4) text = mutateText(rand, text);
+      const got = read(text);
+      assert.deepEqual(got, expected(text), `seed ${String(SEED)}, round ${String(i)}: ${text}`);
+      if (got !== undefined) taken++;
+    }
+    assert.ok(taken > ITERATIONS / 100, `only ${String(taken)} were taken`);
+  });
+}
+
+test("a message or a reply that is too long is not read", () => {
+  const long = JSON.stringify({
+    type: "unreadable",
+    id: "L".repeat(22),
+    pad: "x".repeat(MAX_FRAME),
+  });
+  assert.equal(parseFrame(long), undefined);
+  assert.equal(parseRegistered(long), undefined);
+});

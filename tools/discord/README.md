@@ -6,7 +6,8 @@ WebSocket open to it, so a library needs no public address. The design is in
 the [Discord bot ADR](../../docs/adr/discord-bot.md).
 
 > [!NOTE]
-> There is no plugin to connect to it yet, so a library can't be linked.
+> A library links through the
+> [Discord plugin](../../crates/bookclerk-plugins/optional/integration-discord/README.md).
 
 ## What is here
 
@@ -58,8 +59,10 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
-An `added` message can be sent again with the same `id`: Discord posts it
-once within a few minutes.
+An `added` message can be sent again with the same `id`, also hours later: it
+is posted once. Each book has a `title` and `authors`, and may have
+`narrators`, a `series`, its `minutes` and the address of its `cover`. A cover
+is shown only from the image servers in `COVER_HOSTS`.
 
 ## Develop
 
@@ -113,9 +116,9 @@ Without any of the settings below it posts a notice and deploys nothing.
    deploy creates the D1 database.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
-5. It sets that adding the bot to a server asks for View Channels and Send
-   Messages, and adding it to a person's own account for nothing more than
-   its commands. Then it registers `COMMANDS` (`commands.ts`), replacing the
+5. It sets that adding the bot to a server asks for View Channel, Send
+   Messages and Embed Links, and adding it to a person's own account for
+   nothing more than its commands. Then it registers `COMMANDS` (`commands.ts`), replacing the
    ones Discord has. Someone who added the bot to their own account gets all
    of them but `/pair` and `/unpair`, which need the bot in the server.
 6. It gives Discord the address. Discord calls it with good and bad

@@ -12,7 +12,7 @@ import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
 import { TEXT } from "./render.ts";
-import { ABANDONED_MS, MAX_LINKS, type Routing } from "./routing.ts";
+import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, type Routing } from "./routing.ts";
 import {
   call,
   emptyRouting,
@@ -151,12 +151,12 @@ describe("interactions", () => {
       assert.equal(parsed?.kind, "command", command.name);
     }
     assert.equal(new Set(COMMANDS.map((c) => c.name)).size, COMMANDS.length);
-    // All but the server's own also work for someone who added the bot to
-    // their own account, in any conversation.
-    const servers = /^(un)?pair$/;
+    // Pairing needs the bot in the server. The rest also works for someone
+    // who added the bot to their own account, in any conversation.
     for (const { name, contexts, integration_types: installs } of COMMANDS) {
-      assert.deepEqual(contexts, servers.test(name) ? [0] : [0, 1, 2], name);
-      assert.deepEqual(installs, servers.test(name) ? [0] : [0, 1], name);
+      const pairing = name === "pair" || name === "unpair";
+      assert.deepEqual(contexts, pairing ? [0] : [0, 1, 2], name);
+      assert.deepEqual(installs, pairing ? [0] : [0, 1], name);
     }
   });
 });
@@ -525,8 +525,16 @@ describe("a paired server", () => {
     type: "added",
     id: "p1",
     guild: ID.guild,
-    books: [{ title: "Dune", authors: [] }],
-    more: 0,
+    books: [
+      {
+        title: "Dune",
+        authors: ["Frank Herbert"],
+        narrators: ["Scott Brick"],
+        minutes: 1262,
+        cover: "https://m.media-amazon.com/images/I/dune.jpg",
+      },
+    ],
+    more: 2,
   };
 
   it("is paired by someone who manages it", async () => {
@@ -534,6 +542,11 @@ describe("a paired server", () => {
     assert.equal((await type("pair", { code: "x" })).data?.content, TEXT.serverOnly);
     assert.equal((await type("pair", { code: "x" }, MEMBER)).data?.content, TEXT.managersOnly);
     const button = await typeCode(library, "pair", MANAGER);
+    // Cards would be left out of the posts without a word.
+    const mute = { ...MANAGER, bot: "3072" };
+    assert.equal((await type("pair", { code: "x" }, mute)).data?.content, TEXT.cannotPost);
+    const muted = await interact(3, { custom_id: button }, mute);
+    assert.equal(muted.data?.content, TEXT.cannotPost);
     const sneaky = await interact(3, { custom_id: button }, MEMBER);
     assert.equal(sneaky.data?.content, TEXT.managersOnly);
     assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
@@ -554,6 +567,17 @@ describe("a paired server", () => {
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.unpaired);
     assert.deepEqual(await library.next(), { type: "unpaired", guild: ID.guild });
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.notPaired);
+  });
+
+  it("posts for a library in no more servers than it can post to in a minute", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    for (let n = 0; n < MAX_SERVERS; n++) await pair(routing, `g${String(n)}`, library.id, "c");
+    const button = await typeCode(library, "pair", MANAGER);
+    const refused = await interact(3, { custom_id: button }, MANAGER);
+    assert.equal(refused.data?.content, TEXT.tooManyServers);
+    // The code still works once there is room.
+    await routing.unpair("g0", library.id);
+    assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
   });
 
   it("stays unpaired when that was asked before the library agreed", async () => {
@@ -608,7 +632,15 @@ describe("a paired server", () => {
     const post = await sent();
     assert.equal(post.line, `POST /channels/${ID.channel}/messages`);
     assert.equal(post.authorization, "Bot test-bot-token");
-    assert.equal(post.body.content, "New in **Maple Street**\n- **Dune**");
+    assert.equal(post.body.content, "New in **Maple Street**, and 2 more");
+    assert.deepEqual(post.body["embeds"], [
+      {
+        title: "Dune",
+        description: "by Frank Herbert · read by Scott Brick\n21 h 2 min",
+        color: 0xb4_53_09,
+        thumbnail: { url: "https://m.media-amazon.com/images/I/dune.jpg" },
+      },
+    ]);
     assert.equal(post.body["enforce_nonce"], true);
     assert.equal(String(post.body["nonce"]).length, 25);
     const other = await (await FakeLibrary.register("Other")).connect();
@@ -633,8 +665,36 @@ describe("a paired server", () => {
     await pair(routing, ID.guild, library.id, ID.channel);
     const ends = new Set<unknown>();
     // More than 10 in one clock minute, also when a new minute starts meanwhile.
-    for (let i = 0; i < 22; i++) ends.add((await library.request(ADDED))["reason"]);
+    for (let i = 0; i < 22; i++)
+      ends.add((await library.request({ ...ADDED, id: `n${String(i)}` }))["reason"]);
     assert.deepEqual(ends, new Set([undefined, "later"]));
+  });
+
+  it("posts once, however often and however late the library sends it", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await pair(routing, ID.guild, library.id, ID.channel);
+    for (let i = 0; i < 15; i++)
+      assert.deepEqual(await library.request(ADDED), { type: "done", id: "p1" });
+    assert.equal(discord.length, 1);
+    await library.request({ ...ADDED, id: "p2" });
+    assert.equal(discord.length, 2);
+  });
+
+  it("remembers every post of a round, although they are on their way together", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    const guilds = [ID.guild, "300000000000000002", "300000000000000003"];
+    for (const guild of guilds) await pair(routing, guild, library.id, ID.channel);
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((done) => {
+      answer = done;
+    });
+    discord = fakeDiscord(() => answered.then(() => new Response("{}")));
+    for (const guild of guilds) library.send({ ...ADDED, guild, id: `r${guild}` });
+    await vi.waitFor(() => assert.equal(discord.length, guilds.length));
+    answer();
+    for (const _ of guilds) assert.equal((await library.next())["type"], "done");
+    for (const guild of guilds) await library.request({ ...ADDED, guild, id: `r${guild}` });
+    assert.equal(discord.length, guilds.length);
   });
 
   it("stops trying a channel that refuses it, and unpairs one that is gone", async () => {

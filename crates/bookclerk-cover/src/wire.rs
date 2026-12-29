@@ -6,22 +6,22 @@
 //!
 //! | Frame | Body |
 //! | --- | --- |
-//! | Request | `id: u64`, then the cover bytes (at most [`MAX_INPUT_BYTES`]) |
-//! | Reply, ok | `id: u64`, `0u8`, `width: u32`, `height: u32`, `fingerprint: u64` ([`crate::CoverFingerprint`]), `source_width: u32`, `source_height: u32`, then for each [`CoverSize`] in order a `u32` length and that many JPEG bytes (none for a smaller size the full image stands for) |
+//! | Request | `id: u64`, `sizes: u8` ([`CoverSizes::bits`]), then the cover bytes (at most [`MAX_INPUT_BYTES`]) |
+//! | Reply, ok | `id: u64`, `0u8`, `width: u32`, `height: u32`, `fingerprint: u64` ([`crate::CoverFingerprint`]), `source_width: u32`, `source_height: u32`, then for each [`CoverSize`] in order `0u8` when it was not made, `1u8` when the full image stands for it, or `2u8`, a `u32` length and that many JPEG bytes |
 //! | Reply, error | `id: u64`, `1u8`, then a UTF-8 message of at most [`MAX_ERROR_BYTES`] |
 //!
 //! All integers are big-endian. The host reads replies from a process that
 //! decoded untrusted bytes, so [`decode_reply`] checks every length, and
-//! accepts an ok reply only when each image starts with the JPEG signature or,
-//! for a size other than the full one, is empty.
+//! accepts an ok reply only when each image starts with the JPEG signature, and
+//! none stands for the full one.
 
-use crate::{sniff, CoverFormat, CoverSet, CoverSize, MAX_INPUT_BYTES};
+use crate::{sniff, CoverFormat, CoverSet, CoverSize, CoverSizes, Rendition, MAX_INPUT_BYTES};
 
 /// Longest error message a reply carries, in bytes.
 pub const MAX_ERROR_BYTES: usize = 1024;
 
-/// Largest request body: an id and a cover.
-pub const MAX_REQUEST_BODY: usize = 8 + MAX_INPUT_BYTES;
+/// Largest request body: an id, the sizes and a cover.
+pub const MAX_REQUEST_BODY: usize = 8 + 1 + MAX_INPUT_BYTES;
 
 /// Largest reply body. A JPEG of a cover that fits the decode limits is far
 /// smaller than this; a longer frame means the worker is broken.
@@ -32,6 +32,15 @@ const TAG_OK: u8 = 0;
 
 /// Reply tag of a refused cover.
 const TAG_ERR: u8 = 1;
+
+/// Tag of [`Rendition::NotMade`].
+const IMAGE_NOT_MADE: u8 = 0;
+
+/// Tag of [`Rendition::AsFull`].
+const IMAGE_AS_FULL: u8 = 1;
+
+/// Tag of [`Rendition::Jpeg`].
+const IMAGE_JPEG: u8 = 2;
 
 /// Why a frame body could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -48,6 +57,13 @@ pub enum WireError {
     /// The reply tag is neither ok nor error.
     #[error("unknown reply tag {0}")]
     UnknownTag(u8),
+    /// A request's sizes have a bit that stands for none.
+    #[error("unknown cover sizes {0:#010b}")]
+    UnknownSizes(u8),
+    /// An image's tag is unknown, or says that the full image stands for
+    /// itself.
+    #[error("unknown image tag {0}")]
+    UnknownImage(u8),
     /// An error message is not UTF-8 or is too long.
     #[error("bad error message")]
     BadMessage,
@@ -61,6 +77,8 @@ pub enum WireError {
 pub struct Request {
     /// Id the reply echoes.
     pub id: u64,
+    /// The sizes to make.
+    pub sizes: CoverSizes,
     /// The untrusted cover bytes.
     pub cover: Vec<u8>,
 }
@@ -130,8 +148,9 @@ pub fn encode_request(request: &Request) -> Result<Vec<u8>, WireError> {
     if request.cover.len() > MAX_INPUT_BYTES {
         return Err(WireError::TooLarge);
     }
-    let mut body = Vec::with_capacity(8 + request.cover.len());
+    let mut body = Vec::with_capacity(8 + 1 + request.cover.len());
     body.extend_from_slice(&request.id.to_be_bytes());
+    body.push(request.sizes.bits());
     body.extend_from_slice(&request.cover);
     framed(body)
 }
@@ -140,16 +159,20 @@ pub fn encode_request(request: &Request) -> Result<Vec<u8>, WireError> {
 ///
 /// # Errors
 ///
-/// [`WireError::Truncated`] without a full id, [`WireError::TooLarge`] over
-/// [`MAX_REQUEST_BODY`].
+/// [`WireError::Truncated`] without a full id and sizes,
+/// [`WireError::UnknownSizes`] for sizes that do not exist, and
+/// [`WireError::TooLarge`] over [`MAX_REQUEST_BODY`].
 pub fn decode_request(body: &[u8]) -> Result<Request, WireError> {
     if body.len() > MAX_REQUEST_BODY {
         return Err(WireError::TooLarge);
     }
     let mut reader = Reader(body);
     let id = reader.u64()?;
+    let bits = reader.u8()?;
+    let sizes = CoverSizes::from_bits(bits).ok_or(WireError::UnknownSizes(bits))?;
     Ok(Request {
         id,
+        sizes,
         cover: reader.0.to_vec(),
     })
 }
@@ -174,10 +197,16 @@ pub fn encode_reply(reply: &Reply) -> Result<Vec<u8>, WireError> {
             body.extend_from_slice(&set.source_width.to_be_bytes());
             body.extend_from_slice(&set.source_height.to_be_bytes());
             for size in CoverSize::ALL {
-                let image = set.own(size);
-                let len = u32::try_from(image.len()).map_err(|_| WireError::TooLarge)?;
-                body.extend_from_slice(&len.to_be_bytes());
-                body.extend_from_slice(image);
+                match set.own(size) {
+                    Rendition::NotMade => body.push(IMAGE_NOT_MADE),
+                    Rendition::AsFull => body.push(IMAGE_AS_FULL),
+                    Rendition::Jpeg(jpeg) => {
+                        let len = u32::try_from(jpeg.len()).map_err(|_| WireError::TooLarge)?;
+                        body.push(IMAGE_JPEG);
+                        body.extend_from_slice(&len.to_be_bytes());
+                        body.extend_from_slice(jpeg);
+                    }
+                }
             }
         }
         Reply::Err { message, .. } => {
@@ -196,8 +225,8 @@ pub fn encode_reply(reply: &Reply) -> Result<Vec<u8>, WireError> {
 /// # Errors
 ///
 /// A [`WireError`] for a truncated, oversized or trailing body, an unknown
-/// tag, a bad message, zero dimensions, or an image without the JPEG
-/// signature.
+/// tag, a bad message, zero dimensions, an image without the JPEG signature,
+/// or a full image that another one stands for.
 pub fn decode_reply(body: &[u8]) -> Result<Reply, WireError> {
     if body.len() > MAX_REPLY_BODY {
         return Err(WireError::TooLarge);
@@ -217,15 +246,22 @@ pub fn decode_reply(body: &[u8]) -> Result<Reply, WireError> {
             if source_width == 0 || source_height == 0 {
                 return Err(WireError::NotJpeg);
             }
-            let mut images = [const { Vec::new() }; CoverSize::ALL.len()];
+            let mut images = [const { Rendition::NotMade }; CoverSize::ALL.len()];
             for (size, image) in CoverSize::ALL.into_iter().zip(&mut images) {
-                let len = usize::try_from(reader.u32()?).map_err(|_| WireError::TooLarge)?;
-                let bytes = reader.take(len)?;
-                let stands_in = bytes.is_empty() && size != CoverSize::Full;
-                if !stands_in && sniff(bytes) != Some(CoverFormat::Jpeg) {
-                    return Err(WireError::NotJpeg);
-                }
-                *image = bytes.to_vec();
+                *image = match reader.u8()? {
+                    IMAGE_NOT_MADE => Rendition::NotMade,
+                    IMAGE_AS_FULL if size != CoverSize::Full => Rendition::AsFull,
+                    IMAGE_JPEG => {
+                        let len =
+                            usize::try_from(reader.u32()?).map_err(|_| WireError::TooLarge)?;
+                        let bytes = reader.take(len)?;
+                        if sniff(bytes) != Some(CoverFormat::Jpeg) {
+                            return Err(WireError::NotJpeg);
+                        }
+                        Rendition::Jpeg(bytes.to_vec())
+                    }
+                    other => return Err(WireError::UnknownImage(other)),
+                };
             }
             if !reader.0.is_empty() {
                 return Err(WireError::Trailing);
@@ -313,13 +349,13 @@ mod tests {
             source_width: 30,
             source_height: 60,
             images: [
-                JPEG.to_vec(),
-                [JPEG, &[9]].concat(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                [JPEG, &[8, 8]].concat(),
+                Rendition::Jpeg(JPEG.to_vec()),
+                Rendition::Jpeg([JPEG, &[9]].concat()),
+                Rendition::NotMade,
+                Rendition::AsFull,
+                Rendition::AsFull,
+                Rendition::AsFull,
+                Rendition::Jpeg([JPEG, &[8, 8]].concat()),
             ],
         }
     }
@@ -334,14 +370,20 @@ mod tests {
     fn requests_round_trip() {
         let request = Request {
             id: 7,
+            sizes: CoverSizes::only(CoverSize::Card).with(CoverSize::Full),
             cover: vec![1, 2, 3],
         };
         let frame = encode_request(&request).expect("encode");
         assert_eq!(decode_request(body(&frame)), Ok(request));
-        assert_eq!(decode_request(&[0; 7]), Err(WireError::Truncated));
+        assert_eq!(decode_request(&[0; 8]), Err(WireError::Truncated));
+        assert_eq!(
+            decode_request(&[0, 0, 0, 0, 0, 0, 0, 1, 0x80]),
+            Err(WireError::UnknownSizes(0x80))
+        );
         assert_eq!(
             encode_request(&Request {
                 id: 1,
+                sizes: CoverSizes::NONE,
                 cover: vec![0; MAX_INPUT_BYTES + 1]
             }),
             Err(WireError::TooLarge)
@@ -391,13 +433,20 @@ mod tests {
         assert_eq!(decode_reply(&trailing), Err(WireError::Trailing));
         let mut not_jpeg = good.clone();
         // First image byte follows id, tag, width, height, fingerprint,
-        // source width, source height and its length.
-        not_jpeg[8 + 1 + 4 + 4 + 8 + 4 + 4 + 4] = 0;
+        // source width, source height, its tag and its length.
+        not_jpeg[8 + 1 + 4 + 4 + 8 + 4 + 4 + 1 + 4] = 0;
         assert_eq!(decode_reply(&not_jpeg), Err(WireError::NotJpeg));
         // The full image, last in the frame, has nothing to stand for it.
-        let mut no_full = good[..good.len() - 4 - 9].to_vec();
-        no_full.extend_from_slice(&0u32.to_be_bytes());
-        assert_eq!(decode_reply(&no_full), Err(WireError::NotJpeg));
+        let mut no_full = good[..good.len() - 1 - 4 - 9].to_vec();
+        no_full.push(IMAGE_AS_FULL);
+        assert_eq!(
+            decode_reply(&no_full),
+            Err(WireError::UnknownImage(IMAGE_AS_FULL))
+        );
+        if let Some(tag) = no_full.last_mut() {
+            *tag = 3;
+        }
+        assert_eq!(decode_reply(&no_full), Err(WireError::UnknownImage(3)));
         let mut zero = good.clone();
         zero[9..13].copy_from_slice(&0u32.to_be_bytes());
         assert_eq!(decode_reply(&zero), Err(WireError::NotJpeg));

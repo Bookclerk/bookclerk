@@ -11,7 +11,7 @@ const ANYWHERE: readonly number[] = [0, 1, 2];
 /** How the bot can be added. 0: to a server, 1: to a person's own account. */
 const ANY_INSTALL: readonly number[] = [0, 1];
 
-/** Only as a member of the server: these commands need the bot in its channel. */
+/** Only as a member of the server: pairing needs the bot in its channel. */
 const SERVER_INSTALL: readonly number[] = [0];
 
 /** Servers only. */

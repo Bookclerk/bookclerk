@@ -8605,6 +8605,11 @@ pub struct LibraryEdition {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isbn: Option<String>,
+    /// The public `https` address of its cover, as the store or a metadata source
+    /// gave it. It names no one, but whoever loads it is seen by that site.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
 }
 
 /// A series, author or narrator.
@@ -8893,6 +8898,13 @@ pub struct FingerprintedCopy {
     /// Its audio files in playing order, at most `maxFingerprintFiles`.
     #[serde(default)]
     pub files: Vec<AudioFingerprint>,
+    /// Those of `identifiers` that are the product id of the edition at the
+    /// store this copy came from (`store`); empty when `store` is absent or it
+    /// numbers its products with ids of its own. The rest may be another
+    /// store's, or come from a lookup that found them by the title, so only
+    /// these say for certain what the audio is a copy of.
+    #[serde(default)]
+    pub store_identifiers: Vec<Identifier>,
 }
 
 /// Success payload of `Library.fingerprints`.
@@ -20835,6 +20847,9 @@ pub fn write_library_edition(
     if let Some(value) = &v.isbn {
         b.set_isbn(value);
     }
+    if let Some(value) = &v.cover_url {
+        b.set_cover_url(value);
+    }
     Ok(())
 }
 
@@ -20855,6 +20870,7 @@ pub fn read_library_edition(
         published_at: opt_text(r.get_published_at()?)?,
         asin: opt_text(r.get_asin()?)?,
         isbn: opt_text(r.get_isbn()?)?,
+        cover_url: opt_text(r.get_cover_url()?)?,
     })
 }
 
@@ -21569,6 +21585,14 @@ pub fn write_fingerprinted_copy(
             write_audio_fingerprint(items.reborrow().get(list_len(i)?), item)?;
         }
     }
+    {
+        let mut items = b
+            .reborrow()
+            .init_store_identifiers(list_len(v.store_identifiers.len())?);
+        for (i, item) in v.store_identifiers.iter().enumerate() {
+            write_identifier(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
     Ok(())
 }
 
@@ -21593,6 +21617,11 @@ pub fn read_fingerprinted_copy(
             .get_files()?
             .iter()
             .map(|item| read_audio_fingerprint(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        store_identifiers: r
+            .get_store_identifiers()?
+            .iter()
+            .map(|item| read_identifier(item))
             .collect::<capnp::Result<Vec<_>>>()?,
     })
 }

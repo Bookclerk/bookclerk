@@ -86,6 +86,100 @@ describe("robots.txt", () => {
   });
 });
 
+describe("report key", () => {
+  /** Every route the ingest Action opens with the report key. */
+  const KEYED: ReadonlyArray<readonly [string, string]> = [
+    ["GET", "/report?since=0"],
+    ["POST", "/report/cursor"],
+    ["POST", "/issues/notify"],
+    ["POST", "/issues/attach"],
+    ["GET", "/issues/summaries"],
+    ["POST", "/issues/summary"],
+    ["POST", "/triage"],
+  ];
+
+  /**
+   * Calls a key-guarded route whose handler has nothing to work with, so a
+   * call the guard lets through never answers 401.
+   *
+   * @param route - Method and path.
+   * @param key - The Worker's configured key; undefined for none.
+   * @param headers - The caller's headers.
+   * @returns The answer.
+   */
+  async function ask(
+    [method, path]: readonly [string, string],
+    key: string | undefined,
+    headers: Record<string, string>,
+  ): Promise<Response> {
+    console.error = () => {};
+    stubFetch({ "": () => new Response("{}", { status: 503 }) });
+    const request = new Request(`https://collector.test${path}`, {
+      method,
+      headers,
+      body: method === "POST" ? "{}" : null,
+    });
+    return worker.fetch(request, key === undefined ? {} : { REPORT_API_KEY: key }, CTX);
+  }
+
+  it("refuses a missing or wrong key on every route that needs one", async () => {
+    for (const route of KEYED) {
+      for (const headers of [
+        {},
+        { authorization: "" },
+        { authorization: "Bearer " },
+        { authorization: KEY },
+        { authorization: `Basic ${KEY}` },
+        { authorization: `Bearer ${"x".repeat(KEY.length)}` },
+        { authorization: `Bearer ${KEY.slice(1)}` },
+        { authorization: `Bearer ${KEY}k` },
+        { authorization: `Bearer ${KEY.slice(1)}x` },
+        { "x-bookclerk-report-key": "" },
+        { "x-bookclerk-report-key": "x".repeat(KEY.length) },
+        { "x-bookclerk-report-key": `Bearer ${KEY}` },
+      ] as Record<string, string>[]) {
+        const res = await ask(route, KEY, headers);
+        const label = `${route.join(" ")} ${JSON.stringify(headers)}`;
+        assert.equal(res.status, 401, label);
+        assert.deepEqual(await res.json(), { error: "unauthorized" }, label);
+      }
+    }
+  });
+
+  it("refuses everyone while the configured key is missing, empty or short", async () => {
+    for (const route of KEYED) {
+      for (const key of [undefined, "", " ", "k", "k".repeat(15)]) {
+        // The empty headers would equal an empty key, and the others match a
+        // short one exactly.
+        for (const headers of [
+          {},
+          { authorization: `Bearer ${key ?? ""}` },
+          { "x-bookclerk-report-key": key ?? "" },
+        ] as Record<string, string>[]) {
+          const res = await ask(route, key, headers);
+          const label = `${route.join(" ")} ${JSON.stringify([key, headers])}`;
+          assert.equal(res.status, 401, label);
+        }
+      }
+    }
+  });
+
+  it("opens every route to the key in either header, from 16 characters", async () => {
+    for (const route of KEYED) {
+      for (const key of [KEY, "k".repeat(16)]) {
+        for (const headers of [
+          { authorization: `Bearer ${key}` },
+          { authorization: `bearer ${key}` },
+          { "x-bookclerk-report-key": key },
+        ] as Record<string, string>[]) {
+          const res = await ask(route, key, headers);
+          assert.notEqual(res.status, 401, `${route.join(" ")} ${JSON.stringify(headers)}`);
+        }
+      }
+    }
+  });
+});
+
 describe("worker errors", () => {
   it("names the failed B2 stage to a caller with the report key", async () => {
     const logged: string[] = [];

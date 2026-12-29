@@ -14,7 +14,7 @@ import {
   type Offer,
   type OfferAnswer,
 } from "./intake.ts";
-import { base64Url, normalizeAsin, normalizeIsbn, normalizeOlid } from "./protocol.ts";
+import { base64Url, normalizeAsin, normalizeIsbn } from "./protocol.ts";
 import {
   goOn,
   LIBRARY_SPACING_MS,
@@ -39,8 +39,11 @@ export interface StoredPrint {
 
 /** A stored copy as the library lists it. */
 export interface StoredCopy {
-  /** The edition's own identifiers. */
-  readonly identifiers: readonly { readonly scheme: string; readonly value: string }[];
+  /**
+   * Those of the edition's identifiers that are its product id at the store
+   * the copy came from; absent from a host that does not tell them apart.
+   */
+  readonly storeIdentifiers?: readonly { readonly scheme: string; readonly value: string }[];
   /** The store it was downloaded from; absent for an upload. */
   readonly store?: string;
   /** Its audio files in playing order. */
@@ -98,8 +101,12 @@ const WALK_KEY = "walk";
 const MAX_PARTS = 2000;
 
 /**
- * The identifiers a copy is offered under: the edition's own ISBN, ASIN and
- * Open Library id.
+ * The identifiers a copy is offered under: the ISBNs and ASINs its store
+ * gave the edition.
+ *
+ * The library also keeps identifiers a lookup found by the title. Every
+ * library runs the same lookup, so two of them would vouch for the same
+ * wrong one, and the catalog would publish the audio under it.
  *
  * @param copy - The copy.
  * @returns `[scheme, value]` pairs, normalized, sorted and distinct, at most
@@ -110,11 +117,10 @@ const MAX_PARTS = 2000;
 export function offerIds(copy: StoredCopy): (readonly [string, string])[] {
   if (!copy.store || copy.files.length === 0 || copy.files.length > MAX_PARTS) return [];
   const ids = new Map<string, readonly [string, string]>();
-  for (const { scheme, value } of copy.identifiers) {
+  for (const { scheme, value } of copy.storeIdentifiers ?? []) {
     let id: readonly [string, string | undefined];
     if (scheme === "isbn") id = ["isbn", normalizeIsbn(value)];
     else if (scheme === "asin") id = ["asin", normalizeAsin(value)];
-    else if (scheme === "openLibraryEdition") id = ["olid", normalizeOlid(value, "M")];
     else continue;
     if (id[1] !== undefined) ids.set(id.join(":"), [id[0], id[1]]);
   }

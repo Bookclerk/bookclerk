@@ -103,7 +103,7 @@ test("a walk rests a day, and the next offers only what is new", async () => {
   assert.deepEqual(other, { end: "walked", offered: 2, uploaded: 0 });
 });
 
-test("only store copies with an edition's own identifier are offered", () => {
+test("only store copies are offered, under what their store gave", () => {
   const files = [new Library(Date.now).print(1)];
   const asin = { scheme: "asin", value: "b08g9prs1k" };
   const every = [
@@ -116,18 +116,20 @@ test("only store copies with an edition's own identifier are offered", () => {
     { scheme: "sourceEdition", value: "librivox:12" },
     { scheme: "hardcoverEdition", value: "12" },
   ];
-  assert.deepEqual(offerIds({ store: "audible", identifiers: every, files }), [
+  assert.deepEqual(offerIds({ store: "audible", storeIdentifiers: every, files }), [
     ["asin", "B08G9PRS1K"],
     ["isbn", "9781603935470"],
-    ["olid", "OL400M"],
   ]);
-  assert.deepEqual(offerIds({ identifiers: every, files }), [], "an upload");
-  assert.deepEqual(offerIds({ store: "x", identifiers: every.slice(4), files }), []);
-  assert.deepEqual(offerIds({ store: "x", identifiers: every, files: [] }), []);
+  // What a lookup found by the title is not what the audio is a copy of.
+  assert.deepEqual(offerIds({ store: "audible", storeIdentifiers: [], files }), []);
+  assert.deepEqual(offerIds({ store: "audible", files }), [], "a host that does not say");
+  assert.deepEqual(offerIds({ storeIdentifiers: every, files }), [], "an upload");
+  assert.deepEqual(offerIds({ store: "x", storeIdentifiers: every.slice(4), files }), []);
+  assert.deepEqual(offerIds({ store: "x", storeIdentifiers: every, files: [] }), []);
   const many = Array.from({ length: 2001 }, () => files[0] as (typeof files)[number]);
-  assert.deepEqual(offerIds({ store: "x", identifiers: every, files: many }), []);
+  assert.deepEqual(offerIds({ store: "x", storeIdentifiers: every, files: many }), []);
   const isbns = Array.from({ length: 12 }, (_, n) => ({ scheme: "isbn", value: isbn(n) }));
-  assert.equal(offerIds({ store: "x", identifiers: isbns, files }).length, 8);
+  assert.equal(offerIds({ store: "x", storeIdentifiers: isbns, files }).length, 8);
 });
 
 test("a run stops at the host's word and the next goes on from its page", async () => {
