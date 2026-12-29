@@ -5804,8 +5804,11 @@ export function editionSampleUrl(editionId: string): string {
   return `/api/library/editions/${encodeURIComponent(editionId)}/sample`;
 }
 
-/** A processed cover size the daemon serves: thumbnail, card, or full size. */
-export type CoverSize = 128 | 360 | "full";
+/** The longest sides the daemon makes covers in, in pixels, smallest first. */
+export const COVER_EDGES = [128, 240, 360, 540, 720, 1080] as const;
+
+/** A processed cover size the daemon serves: one of {@link COVER_EDGES}, or the full image. */
+export type CoverSize = (typeof COVER_EDGES)[number] | "full";
 
 /**
  * The same-origin URL of one processed size of a remote cover.

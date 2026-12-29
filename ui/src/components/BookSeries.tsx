@@ -79,7 +79,6 @@ export function BookSeries({
             <CoverThumb
               key={path}
               path={path}
-              size={360}
               className={cn(
                 "absolute h-[4.5rem] w-[4.5rem] rounded-md shadow-md ring-1 ring-paper",
                 FAN[i],

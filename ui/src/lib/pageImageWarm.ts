@@ -6,7 +6,7 @@
  * Covers and store icons are answered with a year-long `immutable` cache
  * header, so an image loaded here is reused when its page renders the same
  * URL. Each URL is the one the page itself renders, at the size it renders
- * (128 px covers; store icons as their `brand.logo`).
+ * (covers for a list row on this screen; store icons as their `brand.logo`).
  *
  * The warm starts once per signed-in session, a few seconds after sign-in
  * and once the first page's own covers have loaded, and yields to any cover
@@ -26,9 +26,13 @@ import {
   portalSources,
 } from "@/lib/api";
 import { coversSettled } from "@/lib/coverLoads";
+import { coverSizeHere } from "@/lib/coverSize";
 
 /** Library rows warmed: the first page the Library opens on. */
 export const WARM_LIBRARY_ROWS = 40;
+
+/** Longer side of the cover in a list row of those pages, in CSS pixels. */
+const ROW_COVER = 56;
 
 /** Images loading at once while warming. */
 export const WARM_CONCURRENCY = 2;
@@ -62,7 +66,7 @@ export interface PageImageSources {
 /**
  * The same-origin image URLs to warm, without duplicates.
  *
- * Covers get the 128 px size every one of those pages renders; store logos
+ * Covers get the size a list row of those pages renders; store logos
  * are kept only when they are same-origin paths (the API hands out
  * `/api/…` paths for them). Order: store logos (few, and Accounts shows
  * nothing else), wishlist, queue, then Library.
@@ -88,7 +92,7 @@ export function pageImageUrls(sources: PageImageSources): string[] {
     ...sources.queueCovers,
     ...sources.libraryCovers,
   ]) {
-    add(coverSrc(path, 128));
+    add(coverSrc(path, coverSizeHere(ROW_COVER)));
   }
   return out;
 }

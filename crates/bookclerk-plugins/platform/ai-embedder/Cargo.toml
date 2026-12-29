@@ -25,10 +25,7 @@ async-trait.workspace = true
 bookclerk-model-pack.workspace = true
 bookclerk-plugin-sdk.workspace = true
 bookclerk-sentencepiece.workspace = true
-# Runs the graphs. Pinned exactly: a new version may give slightly different
-# vectors, and libraries that share vectors need the same ones.
-rten = { version = "=0.28.0", default-features = false, features = ["onnx_format"] }
-rten-tensor = "=0.28.0"
+bookclerk-text-model.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

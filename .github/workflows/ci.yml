@@ -52,7 +52,7 @@ env:
   # step lists its own; test_ci_contract.py fails until they match the
   # planner (docs/contributing/ci.md#caches).
   CI_BUILD_PLAN_LINT: "a9885bbc58ce6b86"
-  CI_BUILD_PLAN_DEBUG: "14d66169668da7bf"
+  CI_BUILD_PLAN_DEBUG: "3d117c041ee67ebf"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
   # with RUST_BACKTRACE alone, every error built by an error library such as
@@ -121,6 +121,7 @@ jobs:
       check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
       check_link_test: ${{ steps.resolve.outputs.check_link_test }}
       check_discord_test: ${{ steps.resolve.outputs.check_discord_test }}
+      check_search_words_test: ${{ steps.resolve.outputs.check_search_words_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -2008,6 +2009,7 @@ jobs:
             tools/catalog/package-lock.json
             tools/link/package-lock.json
             tools/discord/package-lock.json
+            tools/search-words/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2075,8 +2077,19 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run discord_test
 
+      # Builds the Worker's Wasm module first, with the runner's rustup and
+      # the toolchain rust-toolchain.toml pins.
+      - name: Search-words Worker tests
+        if: needs.plan.outputs.check_search_words_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run search_words_test
+
       # One artifact for the Workers that ran: site/, collector/, demo/,
-      # catalog/, link/ and discord/, each with its JUnit report. Failed tests
+      # catalog/, link/, discord/ and search-words/, each with its JUnit
+      # report. Failed tests
       # still upload their results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}

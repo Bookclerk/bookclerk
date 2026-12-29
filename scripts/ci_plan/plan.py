@@ -133,6 +133,9 @@ DISCORD_PREFIX = "tools/discord/"
 # The scripts that train the embedding model. A maintainer runs them by hand;
 # the plan job's test_embedding_training.py covers what needs no packages.
 EMBEDDING_TRAINING_PREFIX = "tools/embedding-training/"
+# The search-words Worker (docs/adr/global-catalog.md). Its Wasm module and
+# test model come from crates (relations.toml).
+SEARCH_WORDS_PREFIX = "tools/search-words/"
 # Run by every Worker check to profile its Worker's startup.
 WORKER_STARTUP_FILES = frozenset({"scripts/worker_startup.py", "scripts/worker_startup.toml"})
 # Files outside tools/demo/ that its tests read: the route table must give
@@ -365,9 +368,10 @@ JOB_CHECKS: dict[str, tuple[str, ...]] = {
     # The Workers outside the Cargo workspace: the website's generator and
     # Worker tests, its Lighthouse and axe-core audit, and the diagnostics
     # collector's tests, the hosted demo Worker's tests, the global catalog
-    # Worker's tests, the sign-in relay Worker's tests and the Discord bot
-    # Worker's tests. No Rust toolchain.
-    "site": ("site_test", "site_audit", "collector_test", "demo_test", "catalog_test", "link_test", "discord_test"),
+    # Worker's tests, the sign-in relay Worker's tests, the Discord bot
+    # Worker's tests and the search-words Worker's tests. Only the last one
+    # needs the Rust toolchain, for its Wasm module.
+    "site": ("site_test", "site_audit", "collector_test", "demo_test", "catalog_test", "link_test", "discord_test", "search_words_test"),
     # The SPA's Storybook stories checked with axe-core and compared with
     # baseline screenshots, inside the pinned Playwright image. No Rust
     # toolchain (docs/contributing/ui/visual-testing.md).
@@ -1215,6 +1219,7 @@ class _Surfaces:
         self.catalog: list[str] = []
         self.link: list[str] = []
         self.discord: list[str] = []
+        self.search_words: list[str] = []
         self.docs: list[str] = []
         self.lint: list[str] = []
         self.e2e_full: list[str] = []
@@ -1376,6 +1381,9 @@ def build_plan(
         if path.startswith(DISCORD_PREFIX):
             surf.discord.append(path)
             classified = True
+        if path.startswith(SEARCH_WORDS_PREFIX):
+            surf.search_words.append(path)
+            classified = True
         if path in WORKER_STARTUP_FILES:
             surf.site.append(path)
             surf.collector.append(path)
@@ -1383,6 +1391,7 @@ def build_plan(
             surf.catalog.append(path)
             surf.link.append(path)
             surf.discord.append(path)
+            surf.search_words.append(path)
             classified = True
         if path in DEMO_TEST_INPUTS:
             # Also a bookclerkd, website or UI file, classified with its
@@ -1593,6 +1602,8 @@ def _select_checks(
         _select(plan, "link_test", [f"path {p}" for p in surf.link])
     if surf.discord:
         _select(plan, "discord_test", [f"path {p}" for p in surf.discord])
+    if surf.search_words:
+        _select(plan, "search_words_test", [f"path {p}" for p in surf.search_words])
 
     ui_why = [f"path {p}" for p in surf.ui]
     if UI_HOST_PACKAGE in compiled:

@@ -1,5 +1,5 @@
 //! Book samples encoded for streaming in the formats browsers play: MP3,
-//! Opus in Ogg, and AAC-LC in ADTS (`docs/adr/book-samples.md`).
+//! Opus and AAC-LC in MP4 (`docs/adr/book-samples.md`).
 //!
 //! The listener's player picks the format; the worker re-encodes the
 //! source into it at the source's own channels (up to stereo) and about
@@ -11,34 +11,27 @@
 //! ([`SampleLayout`]): the worker holds the stream to exactly that many
 //! frames, cutting what runs past and padding a short end with silence, and
 //! the host computes the same size from the same facts, so it can answer
-//! with `Content-Length` and serve byte ranges while the cut runs.
+//! with `Content-Length` and serve byte ranges while the cut runs. The same
+//! facts give the MP4 index of an Opus or AAC sample, which goes out first
+//! ([`SampleLayout::mp4_head`]), so a player needs nothing from the end.
 
 use kodecs_opus::{Application, Encoder};
 
 use crate::aac_enc::AacStream;
 use crate::mp3::Mp3Stream;
-use crate::opus_enc::{ogg_crc, opus_error};
+use crate::opus_enc::opus_error;
 use crate::resample::Resampler;
 use bookclerk_media::sample::{
-    opus_lookahead, opus_packets_per_page, AAC_FRAME_SAMPLES, OPUS_PACKET_MS, OPUS_VENDOR,
+    opus_lookahead, AAC_FRAME_SAMPLES, ADTS_HEADER_BYTES, OPUS_PACKET_MS,
 };
 use bookclerk_media::{MediaError, Result, SampleCodec, SampleEncoding, SampleLayout};
-
-/// Serial number of a sample's Ogg stream.
-const OGG_SERIAL: u32 = 0x4243_4C53;
-
-/// Ogg page header flag: the first page.
-const BEGINNING_OF_STREAM: u8 = 0x02;
-
-/// Ogg page header flag: the last page.
-const END_OF_STREAM: u8 = 0x04;
 
 /// Encodes a sample: PCM at the source's rate in, the encoding's bytes
 /// out, held to its [`SampleLayout`] when it has one.
 pub(crate) struct SampleEncoder {
     /// Rate conversion when the source's rate is not the encoding's.
     resampler: Option<Resampler>,
-    /// Bytes to send before the first audio (Info frame, Ogg headers).
+    /// Bytes to send before the first audio (Info frame, MP4 index).
     head: Vec<u8>,
     /// The format's encoder.
     inner: Inner,
@@ -48,10 +41,10 @@ pub(crate) struct SampleEncoder {
 enum Inner {
     /// LAME, and the gate holding it to its layout.
     Mp3(Mp3Stream, Option<ExactBytes>),
-    /// The Opus encoder and its Ogg pages.
-    Opus(Box<OpusPages>),
+    /// The Opus encoder and its packets.
+    Opus(Box<OpusPackets>),
     /// FDK-AAC, and the frames its layout still owes and their size.
-    Aac(AacStream, Option<(u64, usize)>),
+    Aac(AacStream, OwedFrames),
 }
 
 impl SampleEncoder {
@@ -60,7 +53,8 @@ impl SampleEncoder {
     ///
     /// # Errors
     ///
-    /// [`MediaError::Native`] when the codec library refuses the settings.
+    /// [`MediaError::Native`] when the codec library refuses the settings,
+    /// or an Opus or AAC sample has no `layout` to write its index from.
     pub(crate) fn new(
         encoding: SampleEncoding,
         source_hz: u32,
@@ -88,19 +82,19 @@ impl SampleEncoder {
                 (head, Inner::Mp3(stream, gate))
             }
             SampleCodec::Opus => {
-                let (pages, head) = OpusPages::new(encoding, layout)?;
-                (head, Inner::Opus(Box::new(pages)))
+                let layout = layout.ok_or_else(no_layout)?;
+                let packets = OpusPackets::new(encoding, layout)?;
+                (layout.mp4_head(), Inner::Opus(Box::new(packets)))
             }
             SampleCodec::Aac => {
+                let layout = layout.ok_or_else(no_layout)?;
                 let stream =
                     AacStream::new(encoding.rate_hz, encoding.channels, encoding.bitrate_bps)?;
-                let owed = layout.map(|layout| {
-                    (
-                        layout.units,
-                        usize::try_from(layout.unit_bytes).unwrap_or(usize::MAX),
-                    )
-                });
-                (Vec::new(), Inner::Aac(stream, owed))
+                let owed = OwedFrames {
+                    left: layout.units,
+                    size: usize::try_from(layout.unit_bytes).unwrap_or(usize::MAX),
+                };
+                (layout.mp4_head(), Inner::Aac(stream, owed))
             }
         };
         Ok(Self {
@@ -164,9 +158,8 @@ impl SampleEncoder {
                     None => out.extend(tail),
                 }
             }
-            Inner::Opus(pages) => pages.finish(&mut out)?,
-            Inner::Aac(stream, Some((owed, size))) => aac_fill(stream, owed, size, &mut out)?,
-            Inner::Aac(stream, None) => out.extend(stream.finish()?.concat()),
+            Inner::Opus(packets) => packets.finish(&mut out)?,
+            Inner::Aac(stream, owed) => aac_fill(stream, owed, &mut out)?,
         }
         Ok(out)
     }
@@ -182,18 +175,10 @@ impl SampleEncoder {
                     None => out.extend(bytes),
                 }
             }
-            Inner::Opus(pages) => pages.push(samples, out)?,
+            Inner::Opus(packets) => packets.push(samples, out)?,
             Inner::Aac(stream, owed) => {
                 for frame in stream.push(&to_i16(samples))? {
-                    match owed {
-                        Some((0, _)) => {}
-                        Some((left, size)) => {
-                            check_aac_frame(&frame, *size)?;
-                            *left -= 1;
-                            out.extend(frame);
-                        }
-                        None => out.extend(frame),
-                    }
+                    owed.pass(&frame, out)?;
                 }
             }
         }
@@ -214,46 +199,68 @@ fn to_i16(samples: &[f32]) -> Vec<i16> {
         .collect()
 }
 
-/// Fails unless an AAC `frame` is the `size` its layout states.
-///
-/// # Errors
-///
-/// [`MediaError::Native`] for a frame of another size, which would make
-/// the sample's stated size wrong.
-fn check_aac_frame(frame: &[u8], size: usize) -> Result<()> {
-    if frame.len() == size {
+/// The error for an Opus or AAC sample of unknown length: its index, which
+/// goes out first, cannot be written.
+fn no_layout() -> MediaError {
+    MediaError::Native("a sample in MP4 needs a stated duration".into())
+}
+
+/// The AAC frames a sample's layout still needs.
+struct OwedFrames {
+    /// How many.
+    left: u64,
+    /// Bytes in each, without its ADTS header.
+    size: usize,
+}
+
+impl OwedFrames {
+    /// Appends one ADTS `frame` to `out` without its header, unless the
+    /// layout has all its frames.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Native`] for a frame of another size than the layout
+    /// states, which would make the sample's index wrong.
+    fn pass(&mut self, frame: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        if self.left == 0 {
+            return Ok(());
+        }
+        let header = usize::try_from(ADTS_HEADER_BYTES).unwrap_or(usize::MAX);
+        let audio = frame
+            .get(header..)
+            .filter(|audio| audio.len() == self.size)
+            .ok_or_else(|| {
+                MediaError::Native(format!(
+                    "fdk-aac wrote a {} byte frame, not {}",
+                    frame.len(),
+                    self.size.saturating_add(header)
+                ))
+            })?;
+        out.extend_from_slice(audio);
+        self.left -= 1;
         Ok(())
-    } else {
-        Err(MediaError::Native(format!(
-            "fdk-aac wrote a {} byte frame, not {size}",
-            frame.len()
-        )))
     }
 }
 
-/// Feeds an AAC encoder silence until it has written the `owed` frames
-/// (of `size` bytes) its layout still needs, appending them to `out`.
+/// Feeds an AAC encoder silence until it has written the `owed` frames its
+/// layout still needs, appending them to `out`.
 ///
 /// # Errors
 ///
 /// [`MediaError::Native`] when FDK-AAC fails, writes a frame of another
 /// size, or stops writing frames.
-fn aac_fill(mut stream: AacStream, mut owed: u64, size: usize, out: &mut Vec<u8>) -> Result<()> {
-    let silence = vec![0_i16; usize::try_from(AAC_FRAME_SAMPLES).unwrap_or(1024) * 2];
+fn aac_fill(mut stream: AacStream, mut owed: OwedFrames, out: &mut Vec<u8>) -> Result<()> {
+    let frame = usize::try_from(AAC_FRAME_SAMPLES).unwrap_or(1024) * stream.channels();
+    let silence = vec![0_i16; frame];
     // Every whole frame of silence fed past the delay yields a frame.
-    let mut budget = owed.saturating_add(8);
-    while owed > 0 {
+    let mut budget = owed.left.saturating_add(8);
+    while owed.left > 0 {
         if budget == 0 {
             return Err(MediaError::Native("fdk-aac stopped writing frames".into()));
         }
         budget -= 1;
-        let feed = usize::try_from(AAC_FRAME_SAMPLES).unwrap_or(1024) * stream.channels();
-        for frame in stream.push(&silence[..feed])? {
-            if owed > 0 {
-                check_aac_frame(&frame, size)?;
-                owed -= 1;
-                out.extend(frame);
-            }
+        for frame in stream.push(&silence)? {
+            owed.pass(&frame, out)?;
         }
     }
     Ok(())
@@ -306,52 +313,33 @@ impl ExactBytes {
     }
 }
 
-/// Opus packets of one size, laid on Ogg pages.
+/// Opus packets of one size, one after another as an MP4 holds them.
 ///
 /// The encoder only writes packets of varying size, so each gets a buffer
 /// of the wanted size, which it doesn't pass, and is padded to that size
 /// ([`pad_packet`]). From about 64 kbit/s it fills the buffer.
-struct OpusPages {
+struct OpusPackets {
     /// The encoder.
     encoder: Encoder,
-    /// Interleaved channels: 1 or 2.
-    channels: u8,
     /// Interleaved samples per packet.
     frame: usize,
-    /// Samples per channel per packet.
-    per_packet: u64,
-    /// 48 kHz samples per encoder-rate sample (granule positions count
-    /// 48 kHz samples whatever the rate).
-    scale: u64,
-    /// The encoder's look-ahead, in samples at its rate.
-    lookahead: u64,
-    /// Packets on a full page.
-    per_page: usize,
     /// Samples not yet a whole packet.
     pending: Vec<f32>,
-    /// Encoded packets waiting for their page.
-    page: Vec<Vec<u8>>,
-    /// Packets encoded so far.
-    packets: u64,
-    /// Samples per channel of audio fed so far.
-    fed: u64,
-    /// The layout's packets and samples, when it has one.
-    layout: Option<(u64, u64)>,
-    /// The next page's sequence number.
-    sequence: u32,
+    /// Packets the layout still needs.
+    left: u64,
     /// Buffer the encoder writes one packet into, as long as every packet
     /// of the sample is.
     scratch: Vec<u8>,
 }
 
-impl OpusPages {
-    /// An encoder for `encoding` and the bytes of its two header pages.
+impl OpusPackets {
+    /// An encoder for the packets of `layout`.
     ///
     /// # Errors
     ///
     /// [`MediaError::Native`] when the encoder refuses a setting or its
     /// look-ahead is not the one the layout assumes.
-    fn new(encoding: SampleEncoding, layout: Option<SampleLayout>) -> Result<(Self, Vec<u8>)> {
+    fn new(encoding: SampleEncoding, layout: SampleLayout) -> Result<Self> {
         let mut encoder = Encoder::new(encoding.rate_hz, encoding.channels, Application::Audio)
             .map_err(|err| opus_error("encoder", err))?;
         encoder
@@ -360,155 +348,59 @@ impl OpusPages {
         let lookahead = encoder
             .lookahead()
             .map_err(|err| opus_error("look-ahead", err))?;
-        let lookahead = u64::try_from(lookahead).unwrap_or(u64::MAX);
-        if lookahead != opus_lookahead(encoding.rate_hz) {
+        if u64::try_from(lookahead).ok() != Some(opus_lookahead(encoding.rate_hz)) {
             return Err(MediaError::Native(format!(
                 "opus look-ahead {lookahead} is not the {} a sample assumes",
                 opus_lookahead(encoding.rate_hz)
             )));
         }
-        let scale = u64::from(48_000 / encoding.rate_hz);
-        let per_packet = u64::from(encoding.rate_hz * OPUS_PACKET_MS / 1000);
-        let packet_bytes = encoding.bitrate_bps / 400;
-        let buffer = usize::try_from(packet_bytes).unwrap_or(0);
-        let mut pages = Self {
+        let per_packet = encoding.rate_hz * OPUS_PACKET_MS / 1000;
+        Ok(Self {
             encoder,
-            channels: encoding.channels,
             frame: usize::try_from(per_packet).unwrap_or(960) * usize::from(encoding.channels),
-            per_packet,
-            scale,
-            lookahead,
-            per_page: usize::try_from(opus_packets_per_page(u64::from(packet_bytes))).unwrap_or(1),
             pending: Vec::new(),
-            page: Vec::new(),
-            packets: 0,
-            fed: 0,
-            layout: layout.map(|layout| (layout.units, layout.samples)),
-            sequence: 0,
-            scratch: vec![0; buffer],
-        };
-        let pre_skip = u16::try_from(lookahead * scale)
-            .map_err(|_| MediaError::Native("opus pre-skip out of range".into()))?;
-        let mut opus_head = b"OpusHead".to_vec();
-        opus_head.push(1);
-        opus_head.push(encoding.channels);
-        opus_head.extend_from_slice(&pre_skip.to_le_bytes());
-        opus_head.extend_from_slice(&encoding.rate_hz.to_le_bytes());
-        opus_head.extend_from_slice(&0_i16.to_le_bytes());
-        opus_head.push(0);
-        let mut tags = b"OpusTags".to_vec();
-        tags.extend_from_slice(&u32::try_from(OPUS_VENDOR.len()).unwrap_or(0).to_le_bytes());
-        tags.extend_from_slice(OPUS_VENDOR);
-        tags.extend_from_slice(&0_u32.to_le_bytes());
-        let mut head = Vec::new();
-        pages.write_page(BEGINNING_OF_STREAM, 0, &[opus_head], &mut head)?;
-        pages.write_page(0, 0, &[tags], &mut head)?;
-        Ok((pages, head))
+            left: layout.units,
+            scratch: vec![0; usize::try_from(layout.unit_bytes).unwrap_or(0)],
+        })
     }
 
     /// Queues samples (interleaved floats at the encoder's rate) and
     /// encodes every whole packet the layout has room for.
     fn push(&mut self, samples: &[f32], out: &mut Vec<u8>) -> Result<()> {
-        let frames = samples.len() / usize::from(self.channels).max(1);
-        self.fed += u64::try_from(frames).unwrap_or(0);
         self.pending.extend_from_slice(samples);
         while self.pending.len() >= self.frame {
             let packet: Vec<f32> = self.pending.drain(..self.frame).collect();
-            if self.full() {
-                continue;
-            }
             self.encode(&packet, out)?;
         }
         Ok(())
     }
 
-    /// Whether the layout's packets are all encoded.
-    fn full(&self) -> bool {
-        self.layout
-            .is_some_and(|(packets, _)| self.packets >= packets)
-    }
-
-    /// Encodes one packet, first writing the queued page when it is full.
-    /// A page is written only when another packet needs room, so the last
-    /// packets always stay for the end-of-stream page.
+    /// Appends one packet to `out`, unless the layout has all its packets.
     fn encode(&mut self, packet: &[f32], out: &mut Vec<u8>) -> Result<()> {
+        if self.left == 0 {
+            return Ok(());
+        }
         let len = self
             .encoder
             .encode_float(packet, &mut self.scratch)
             .map_err(|err| opus_error("encode", err))?;
-        let coded = pad_packet(&self.scratch[..len], self.scratch.len())?;
-        if self.page.len() >= self.per_page {
-            let granule = self.packets * self.per_packet * self.scale;
-            let packets = std::mem::take(&mut self.page);
-            self.write_page(0, granule, &packets, out)?;
-        }
-        self.page.push(coded);
-        self.packets += 1;
+        out.extend(pad_packet(&self.scratch[..len], self.scratch.len())?);
+        self.left -= 1;
         Ok(())
     }
 
     /// Encodes the rest: the partial packet padded with silence, then
-    /// silent packets until the layout's count (or, without one, one more
-    /// to carry the look-ahead out), and the last page, whose granule ends
-    /// the stream at the last sample of audio.
+    /// silent packets until the layout's count.
     fn finish(mut self, out: &mut Vec<u8>) -> Result<()> {
-        let silence = vec![0.0; self.frame];
-        if !self.pending.is_empty() && !self.full() {
-            let mut last = std::mem::take(&mut self.pending);
+        let mut last = std::mem::take(&mut self.pending);
+        if !last.is_empty() {
             last.resize(self.frame, 0.0);
             self.encode(&last, out)?;
         }
-        let (packets, samples) = match self.layout {
-            Some(layout) => layout,
-            None => {
-                let samples = self.fed;
-                let packets = (samples + self.lookahead).div_ceil(self.per_packet).max(1);
-                (packets, samples)
-            }
-        };
-        while self.packets < packets {
+        let silence = vec![0.0; self.frame];
+        while self.left > 0 {
             self.encode(&silence, out)?;
         }
-        let granule = (self.lookahead + samples) * self.scale;
-        let last = std::mem::take(&mut self.page);
-        self.write_page(END_OF_STREAM, granule, &last, out)
-    }
-
-    /// Appends one Ogg page holding `packets`, each ending on it.
-    ///
-    /// # Errors
-    ///
-    /// [`MediaError::Native`] when the packets need more than 255 lacing
-    /// values.
-    fn write_page(
-        &mut self,
-        flags: u8,
-        granule: u64,
-        packets: &[Vec<u8>],
-        out: &mut Vec<u8>,
-    ) -> Result<()> {
-        let mut lacing = Vec::new();
-        for packet in packets {
-            lacing.extend(std::iter::repeat_n(255_u8, packet.len() / 255));
-            lacing.push(u8::try_from(packet.len() % 255).unwrap_or(0));
-        }
-        let segments = u8::try_from(lacing.len())
-            .map_err(|_| MediaError::Native("Ogg page needs too many segments".into()))?;
-        let mut page = b"OggS\0".to_vec();
-        page.push(flags);
-        page.extend_from_slice(&granule.to_le_bytes());
-        page.extend_from_slice(&OGG_SERIAL.to_le_bytes());
-        page.extend_from_slice(&self.sequence.to_le_bytes());
-        page.extend_from_slice(&0_u32.to_le_bytes());
-        page.push(segments);
-        page.extend_from_slice(&lacing);
-        for packet in packets {
-            page.extend_from_slice(packet);
-        }
-        let crc = ogg_crc(&page);
-        page[22..26].copy_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&page);
-        self.sequence = self.sequence.wrapping_add(1);
         Ok(())
     }
 }
