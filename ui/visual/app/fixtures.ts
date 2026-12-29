@@ -927,6 +927,140 @@ function metaFor(title: string) {
   };
 }
 
+/** The sample books that come in more than sound, and the formats held. */
+const MORE_FORMATS: Record<string, { all: string[]; held: string[] }> = {
+  "w-dracula": { all: ["audiobook", "ebook", "print"], held: ["audiobook", "ebook"] },
+  "w-frankenstein": { all: ["audiobook", "ebook"], held: ["audiobook"] },
+  "w-time": { all: ["audiobook", "ebook", "comic"], held: ["audiobook", "ebook", "comic"] },
+};
+
+/** The scenarios whose library holds something else than audiobooks alone. */
+const HOLDINGS: Partial<Record<Scenario, (b: Book) => { all: string[]; held: string[] }>> = {
+  // Audiobooks, and some of the books in other formats too.
+  formats: (b) => MORE_FORMATS[b.id] ?? AUDIOBOOK,
+  // Audiobooks, and every other book as an eBook too.
+  "two-formats": (b) =>
+    BOOKS.indexOf(b) % 2 === 0
+      ? { all: ["audiobook", "ebook"], held: ["audiobook", "ebook"] }
+      : AUDIOBOOK,
+  // Nothing to listen to.
+  "ebooks-only": () => ({ all: ["ebook"], held: ["ebook"] }),
+};
+
+/** A book there is only the recording of. */
+const AUDIOBOOK = { all: ["audiobook"], held: ["audiobook"] };
+
+/** The variation the answer being made is for. */
+let answering: Scenario | undefined;
+
+/** The formats a sample book comes in, and those the library has. */
+function formatsOf(b: Book): { all: string[]; held: string[] } {
+  return (answering && HOLDINGS[answering]?.(b)) ?? AUDIOBOOK;
+}
+
+/** Whether a sample book is listened to in a format, or in any it is held in. */
+function isHeard(b: Book, format: string | null): boolean {
+  return format === null ? formatsOf(b).held.includes("audiobook") : format === "audiobook";
+}
+
+/**
+ * The editions of a sample book beside the recording it is named for: its
+ * other formats and, for Dracula, other versions of the recording.
+ *
+ * @param b - The book.
+ * @returns The editions.
+ */
+function otherEditions(b: Book): Record<string, unknown>[] {
+  const { all, held } = formatsOf(b);
+  const edition = (key: string, over: Record<string, unknown>, isHeld = false) => ({
+    id: `${b.edition}-${key}`,
+    work_id: b.id,
+    expression_id: `x-${b.id}-${key}`,
+    expression_kind: "narration",
+    language: "en",
+    abridgement: "unabridged",
+    media_kind: "audio",
+    format: "audiobook",
+    narrators: [],
+    publisher: null,
+    title: b.title,
+    published_at: "2019-10-08",
+    duration_minutes: null,
+    // Acquired before the recording is, it would hide that the book failed.
+    acquire_status: isHeld && b.status === "acquired" ? "acquired" : "not_acquired",
+    identifiers: [],
+    languages: [],
+    listings: [
+      {
+        id: `l-${b.id}-${key}`,
+        plugin_key: folderKey(b.store),
+        store: b.store,
+        marketplace: "us",
+        product_id: `p-${b.edition}-${key}`,
+        url: null,
+        holdings: isHeld
+          ? [
+              {
+                id: `h-${b.id}-${key}`,
+                holder: {
+                  kind: "account",
+                  plugin_key: folderKey(b.store),
+                  account_id: `robin@${b.store}`,
+                },
+                entitlement: "purchase",
+                access: "available",
+                purchased_at: ago(b.boughtDaysAgo * DAY),
+                added_at: ago(b.boughtDaysAgo * DAY),
+              },
+            ]
+          : [],
+      },
+    ],
+    ...over,
+  });
+  const texts = all
+    .filter((format) => format !== "audiobook")
+    .map((format) =>
+      edition(
+        format,
+        {
+          expression_kind: format === "comic" ? "graphic" : "text",
+          media_kind: format === "comic" ? "ebook" : format,
+          format,
+          publisher: "Quill & Ink",
+        },
+        held.includes(format),
+      ),
+    );
+  if (answering !== "formats" || b.id !== "w-dracula") return texts;
+  return [
+    edition("cast", {
+      expression_kind: "dramatisation",
+      publisher: "Stage Left Audio",
+      duration_minutes: 412,
+    }),
+    edition("reissue", {
+      narrators: b.narrators.split(", "),
+      publisher: "Old Oak Audio",
+      published_at: "2011-05-26",
+      duration_minutes: 938,
+    }),
+    edition("short", {
+      narrators: ["Sam Hollis"],
+      abridgement: "abridged",
+      publisher: "Echo Audio",
+      duration_minutes: 178,
+    }),
+    edition("de", {
+      narrators: ["Greta Lindt"],
+      language: "de",
+      publisher: "Echo Audio",
+      duration_minutes: 1004,
+    }),
+    ...texts,
+  ];
+}
+
 /**
  * A work's detail page data.
  *
@@ -953,6 +1087,9 @@ function workDetail(id: string) {
         language: "en",
         abridgement: "unabridged",
         media_kind: "audio",
+        format: "audiobook",
+        narrators: b.narrators.split(", "),
+        publisher: "Echo Audio",
         title: b.title,
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
@@ -985,6 +1122,7 @@ function workDetail(id: string) {
           },
         ],
       },
+      ...otherEditions(b),
     ],
     state: {
       is_finished: false,
@@ -1610,9 +1748,13 @@ const QR_SVG = (() => {
  * A sample book as a row of `GET /api/library/works`.
  *
  * @param b - The book.
+ * @param format - The only format the row tells of; none for every one.
  * @returns Its work summary.
  */
-function workSummary(b: Book): Record<string, unknown> {
+function workSummary(b: Book, format: string | null = null): Record<string, unknown> {
+  const waiting = b.status === "not_acquired" || b.status === "error";
+  const listening = LISTENING[b.id];
+  const heard = isHeard(b, format);
   return {
     id: b.id,
     kind: "book",
@@ -1621,17 +1763,20 @@ function workSummary(b: Book): Record<string, unknown> {
     series: b.series ?? null,
     series_position: b.position ?? null,
     cover_edition_id: b.edition,
-    media_kinds: ["audio"],
+    formats: formatsOf(b).all,
+    held_formats: formatsOf(b).held,
     acquire_status: b.status,
     edition_count: 1,
     holding_count: b.status === "acquired" ? 1 : 0,
-    acquirable_editions: b.status === "not_acquired" || b.status === "error" ? 1 : 0,
+    acquirable_editions: waiting ? (format ? 1 : formatsOf(b).held.length) : 0,
     added_at: ago(b.boughtDaysAgo * DAY),
-    length_minutes: b.minutes,
+    length_minutes: heard ? b.minutes : null,
     purchased_at: ago(b.boughtDaysAgo * DAY),
-    narrators: b.narrators.split(", "),
+    narrators: formatsOf(b).held.includes("audiobook") ? b.narrators.split(", ") : [],
     stores: [b.store],
-    ...(LISTENING[b.id] ? { listening: LISTENING[b.id] } : {}),
+    ...(listening && (formatsOf(b).held.includes("audiobook") || listening.is_finished)
+      ? { listening }
+      : {}),
     ...(MATCHES[b.id] === undefined ? {} : { taste_match: MATCHES[b.id] }),
   };
 }
@@ -1715,8 +1860,7 @@ const GENRES = [
 /** Each filter's values of a sample book, as `filters` of the works list names them. */
 const FACETS: Record<string, (b: Book) => string[]> = {
   status: (b) => [b.status],
-  media_kind: () => ["audio"],
-  kind: () => ["book"],
+  format: (b) => formatsOf(b).held,
   genre: (b) => GENRES.filter((g) => g.works.includes(b.id)).map((g) => g.id),
   author: (b) => [b.authors],
   narrator: (b) => b.narrators.split(", "),
@@ -1765,11 +1909,13 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
   if (pathname !== "/api/library/works") return undefined;
   const filters = JSON.parse(params.get("filters") ?? "{}") as Record<string, string[]>;
   const q = params.get("q")?.toLowerCase();
+  const format = params.get("format");
   const found = BOOKS.filter(
     (b) =>
       Object.entries(filters).every(([name, wanted]) =>
         FACETS[name]?.(b).some((value) => wanted.includes(value)),
       ) &&
+      (!format || formatsOf(b).held.includes(format)) &&
       (!q || `${b.title} ${b.authors}`.toLowerCase().includes(q)),
   );
   if (params.get("sort") === "for_you") {
@@ -1778,7 +1924,7 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
   if (params.get("sort") === "added") found.sort((a, b) => a.boughtDaysAgo - b.boughtDaysAgo);
   return {
     json: {
-      works: found.map(workSummary),
+      works: found.map((b) => workSummary(b, format)),
       next_cursor: null,
       ...(q ? {} : { total: found.length }),
     },
@@ -2561,7 +2707,10 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
-    ...statsAnswers(NOW_MS, BOOKS.map(workSummary)),
+    ...statsAnswers(
+      NOW_MS,
+      BOOKS.map((b) => workSummary(b)),
+    ),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",
@@ -2881,7 +3030,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "PUT /api/playback/queue": (body) => {
       const { works } = body as { works: string[] };
       const books = works.flatMap((id) => BOOKS.filter((b) => workSummary(b).id === id));
-      return { json: { works: books.map(workSummary) } };
+      return { json: { works: books.map((b) => workSummary(b)) } };
     },
     "POST /api/playback/sessions": (body) => {
       const id = (body as { edition_id?: string } | null)?.edition_id ?? "";
@@ -3600,6 +3749,7 @@ export function answer(
   search = "",
 ): Answer | undefined {
   const role = new URLSearchParams(search).get("role");
+  answering = scenario;
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
@@ -3678,7 +3828,7 @@ export function answer(
           state: "ready",
           works: BOOKS.filter((b) => b.id !== id)
             .slice(0, 4)
-            .map(workSummary),
+            .map((b) => workSummary(b)),
         },
       };
     }
@@ -3794,6 +3944,10 @@ function delivery(id: string, title: string, to: string, state: string, reason: 
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** Some books come in more than sound ({@link MORE_FORMATS}). */
+  formats: {},
+  "two-formats": {},
+  "ebooks-only": {},
   /** The signed-in patron keeps their listening to themselves. */
   "stats-hidden": {
     "GET /api/stats/patrons": () => ({

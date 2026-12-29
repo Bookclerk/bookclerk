@@ -30,8 +30,8 @@ use bookclerk_library::{
     EditionListing, Entitlement, ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder,
     IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MatchFloor, MatchPercent,
     MediaKind, TastePageCursor, TastePageCursorError, UserTitleState, WorkCursor, WorkDetail,
-    WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery, WorkRowNames, WorkScope,
-    WorkSort,
+    WorkFacet, WorkFilter, WorkFormat, WorkKind, WorkListening, WorkPageQuery, WorkRowNames,
+    WorkScope, WorkSort,
 };
 use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
 use bookclerkd_core::plugin_names::{store_id_of, store_ids, StoreIds};
@@ -127,10 +127,8 @@ pub enum WorkFacetParam {
     /// The furthest acquire state of the work's editions, such as
     /// `acquired`.
     Status,
-    /// The carrier of any of the work's editions, such as `audio`.
-    MediaKind,
-    /// `book` or `podcast`.
-    Kind,
+    /// A format the library has the work in, such as `audiobook`.
+    Format,
 }
 
 impl WorkFacetParam {
@@ -145,7 +143,7 @@ impl WorkFacetParam {
             Self::Source => Some(WorkFacet::Source),
             Self::LibraryTag => Some(WorkFacet::Tag),
             Self::Collection => Some(WorkFacet::Collection),
-            Self::Tag | Self::Progress | Self::Status | Self::MediaKind | Self::Kind => None,
+            Self::Tag | Self::Progress | Self::Status | Self::Format => None,
         }
     }
 }
@@ -160,8 +158,8 @@ impl WorkFacetParam {
 ///
 /// # Errors
 ///
-/// Returns a 400 answer for a value `progress`, `status`, `media_kind` or
-/// `kind` does not have, or an empty value for any facet but series.
+/// Returns a 400 answer for a value `progress`, `status` or `format`
+/// does not have, or an empty value for any facet but series.
 fn work_filter(
     facet: Option<WorkFacetParam>,
     value: Option<&str>,
@@ -194,10 +192,12 @@ fn work_filter(
                     "a status `value` is `not_acquired`, `queued`, `downloading`, `acquired` or `error`",
                 )
             })?]),
-        WorkFacetParam::MediaKind => WorkFilter::AnyMedia(vec![MediaKind::parse(value)
-            .ok_or_else(|| bad_request("a media_kind `value` is `audio`, `ebook` or `print`"))?]),
-        WorkFacetParam::Kind => WorkFilter::AnyKind(vec![WorkKind::parse(value)
-            .ok_or_else(|| bad_request("a kind `value` is `book` or `podcast`"))?]),
+        WorkFacetParam::Format => WorkFilter::AnyFormat(vec![WorkFormat::parse(value)
+            .ok_or_else(|| {
+                bad_request(
+                    "a format `value` is `audiobook`, `podcast`, `ebook`, `comic` or `print`",
+                )
+            })?]),
         WorkFacetParam::Tag => WorkFilter::Tag {
             user_id,
             tag: value.to_string(),
@@ -215,7 +215,7 @@ fn work_filter(
 }
 
 /// Book or podcast (`works.kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WorkKindJson {
     /// A book, in any expression and on any carrier.
@@ -233,17 +233,8 @@ impl From<WorkKind> for WorkKindJson {
     }
 }
 
-impl From<WorkKindJson> for WorkKind {
-    fn from(value: WorkKindJson) -> Self {
-        match value {
-            WorkKindJson::Book => Self::Book,
-            WorkKindJson::Podcast => Self::Podcast,
-        }
-    }
-}
-
 /// Carrier of an edition (`editions.media_kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MediaKindJson {
     /// Downloadable audio.
@@ -264,12 +255,43 @@ impl From<MediaKind> for MediaKindJson {
     }
 }
 
-impl From<MediaKindJson> for MediaKind {
-    fn from(value: MediaKindJson) -> Self {
+/// What a work is read or listened to as: a tab of the Library, and a
+/// choice on a book's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkFormatJson {
+    /// A book to listen to: a reading, a dramatisation or a lecture.
+    Audiobook,
+    /// A podcast.
+    Podcast,
+    /// The text of a book, as a file.
+    Ebook,
+    /// Sequential art, on paper or as a file.
+    Comic,
+    /// The text of a book, on paper.
+    Print,
+}
+
+impl From<WorkFormat> for WorkFormatJson {
+    fn from(value: WorkFormat) -> Self {
         match value {
-            MediaKindJson::Audio => Self::Audio,
-            MediaKindJson::Ebook => Self::Ebook,
-            MediaKindJson::Print => Self::Print,
+            WorkFormat::Audiobook => Self::Audiobook,
+            WorkFormat::Podcast => Self::Podcast,
+            WorkFormat::Ebook => Self::Ebook,
+            WorkFormat::Comic => Self::Comic,
+            WorkFormat::Print => Self::Print,
+        }
+    }
+}
+
+impl From<WorkFormatJson> for WorkFormat {
+    fn from(value: WorkFormatJson) -> Self {
+        match value {
+            WorkFormatJson::Audiobook => Self::Audiobook,
+            WorkFormatJson::Podcast => Self::Podcast,
+            WorkFormatJson::Ebook => Self::Ebook,
+            WorkFormatJson::Comic => Self::Comic,
+            WorkFormatJson::Print => Self::Print,
         }
     }
 }
@@ -390,13 +412,11 @@ pub struct WorksQuery {
     /// Order of the page (default `title`).
     #[param(inline)]
     sort: Option<WorkSortParam>,
-    /// Only works with an edition on this carrier.
+    /// Only works the library has in this format: one tab of the Library.
     #[param(inline)]
-    media_kind: Option<MediaKindJson>,
-    /// Only works of this kind.
-    #[param(inline)]
-    kind: Option<WorkKindJson>,
-    /// Only works whose furthest acquire state is this one.
+    format: Option<WorkFormatJson>,
+    /// Only works whose furthest acquire state is this one; with `format`,
+    /// that of their editions in it.
     #[param(inline)]
     status: Option<AcquireStatus>,
     /// Only works held by this store account id.
@@ -454,9 +474,15 @@ pub struct WorkSummaryJson {
     /// Same-origin path of that cover, when it has one.
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
-    /// Carriers of the work's editions.
-    media_kinds: Vec<MediaKindJson>,
-    /// The furthest acquire state any edition reached.
+    /// The formats the work exists in, as far as the library knows, in the
+    /// order of the Library's tabs.
+    formats: Vec<WorkFormatJson>,
+    /// Those of `formats` the library has: someone holds an edition in it,
+    /// or one was acquired.
+    held_formats: Vec<WorkFormatJson>,
+    /// The furthest acquire state any edition reached. A list asked for one
+    /// `format` answers this, `acquirable_editions` and `length_minutes` for
+    /// the editions in it alone.
     acquire_status: AcquireStatus,
     /// How many editions the work has.
     #[schema(example = 2)]
@@ -655,6 +681,8 @@ pub(crate) struct EditionJson {
     abridgement: AbridgementJson,
     /// Carrier of the edition.
     media_kind: MediaKindJson,
+    /// What the edition is read or listened to as.
+    format: WorkFormatJson,
     /// The edition's title.
     #[schema(example = "The Left Hand of Darkness")]
     title: String,
@@ -667,6 +695,13 @@ pub(crate) struct EditionJson {
     /// Running time in minutes, for audio.
     #[schema(example = 682)]
     duration_minutes: Option<i64>,
+    /// Who reads it, in billing order; empty when no source says, and for
+    /// an edition nobody reads aloud.
+    #[schema(example = json!(["George Guidall"]))]
+    narrators: Vec<String>,
+    /// Who published it, when known.
+    #[schema(example = "Recorded Books")]
+    publisher: Option<String>,
     /// Same-origin path of the edition's cover, when it has one.
     #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
@@ -1104,7 +1139,12 @@ fn summary(
         series_position: row.series_position,
         cover_edition_id: row.cover_edition_id,
         cover_path,
-        media_kinds: row.media_kinds.into_iter().map(Into::into).collect(),
+        formats: row.formats.into_iter().map(Into::into).collect(),
+        held_formats: row
+            .held_formats
+            .into_iter()
+            .map(|held| held.format.into())
+            .collect(),
         acquire_status: row.acquire_status,
         edition_count: row.edition_count,
         holding_count: row.holding_count,
@@ -1172,10 +1212,13 @@ fn edition_json(
         language: edition.language,
         abridgement: edition.abridgement.into(),
         media_kind: edition.media_kind.into(),
+        format: edition.format.into(),
         title: edition.title,
         subtitle: edition.subtitle,
         published_at: edition.published_at,
         duration_minutes: edition.duration_minutes,
+        narrators: edition.narrators,
+        publisher: edition.publisher,
         acquire_status: edition.acquire_status,
         listings: edition
             .listings
@@ -1258,13 +1301,8 @@ struct SearchCursor {
 /// a cursor is refused under other filters.
 fn search_filter_key(filters: &WorkPageQuery) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-        filters.media_kind,
-        filters.kind,
-        filters.status,
-        filters.account,
-        filters.filter,
-        filters.scope
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        filters.format, filters.status, filters.account, filters.filter, filters.scope
     )
 }
 
@@ -1760,8 +1798,7 @@ pub(crate) async fn list_works(
     let filter = (!every.is_empty()).then_some(WorkFilter::All(every));
     let mut filters = WorkPageQuery {
         sort: query.sort.unwrap_or_default().into(),
-        media_kind: query.media_kind.map(Into::into),
-        kind: query.kind.map(Into::into),
+        format: query.format.map(Into::into),
         status: query.status,
         account: query.account.filter(|a| !a.is_empty()),
         filter,
@@ -2588,8 +2625,7 @@ pub(crate) async fn list_facet_values(
         },
         None => match facet {
             WorkFacetParam::Status => FacetValuesOf::Status,
-            WorkFacetParam::MediaKind => FacetValuesOf::Media,
-            WorkFacetParam::Kind => FacetValuesOf::Kind,
+            WorkFacetParam::Format => FacetValuesOf::Format,
             // The rest are answered above.
             WorkFacetParam::Progress
             | WorkFacetParam::Tag

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { bookFromPath, bookRouteFor, pathForBook, sameBook } from "@/lib/bookRoute";
+import {
+  bookFromPath,
+  bookRouteFor,
+  formatFromSearch,
+  pathForBook,
+  sameBook,
+  searchWithFormat,
+} from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 
 /**
@@ -94,4 +101,18 @@ describe("bookRouteFor", () => {
 it("tells books apart by their address", () => {
   expect(sameBook({ work: "a" }, { work: "a" })).toBe(true);
   expect(sameBook({ work: "a" }, { store: "a", product: "a" })).toBe(false);
+});
+
+describe("the format in a book's address", () => {
+  it("is read, changed and removed beside the rest", () => {
+    expect(formatFromSearch("?from=library&format=ebook")).toBe("ebook");
+    expect(formatFromSearch("?format=vinyl")).toBeNull();
+    expect(formatFromSearch("")).toBeNull();
+    expect(searchWithFormat("?from=library", "comic")).toBe("?from=library&format=comic");
+    expect(searchWithFormat("?from=library&format=comic", "ebook")).toBe(
+      "?from=library&format=ebook",
+    );
+    expect(searchWithFormat("?format=comic", null)).toBe("");
+    expect(searchWithFormat("", undefined)).toBe("");
+  });
 });

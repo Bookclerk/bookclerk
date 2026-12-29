@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkFormat, WorkKind,
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
@@ -18,7 +18,7 @@ use super::library_index::counted_listings;
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
-    edition_acquisitions, edition_identifiers, editions, expressions, holdings, store_listings,
+    contributors, credits, edition_acquisitions, edition_identifiers, editions, expressions, holdings, store_listings,
     user_title_state, works,
 };
 use crate::error::{LibraryError, Result};
@@ -139,6 +139,8 @@ pub struct EditionDetail {
     pub abridgement: Abridgement,
     /// Carrier of the edition.
     pub media_kind: MediaKind,
+    /// What it is read or listened to as.
+    pub format: WorkFormat,
     /// The edition's title.
     pub title: String,
     /// The edition's subtitle.
@@ -147,6 +149,12 @@ pub struct EditionDetail {
     pub published_at: Option<String>,
     /// Running time in minutes, for audio.
     pub duration_minutes: Option<i64>,
+    /// Who reads it, in billing order: the narrators credited on the
+    /// expression or the edition, else the names a store lists.
+    pub narrators: Vec<String>,
+    /// Who published it: the publisher credited on the edition, else the
+    /// one a store lists.
+    pub publisher: Option<String>,
     /// Cover image URL from the store, when known.
     pub cover_url: Option<String>,
     /// The edition's acquire state.
@@ -395,6 +403,44 @@ fn listing_holding(model: holdings::Model) -> Option<ListingHolding> {
     })
 }
 
+/// The names credited on the recordings and editions of one work, by target
+/// id (an expression's or an edition's) and role, in billing order.
+type EditionCredits = HashMap<(String, String), Vec<String>>;
+
+/// The names a store lists for an edition when nothing is credited on it.
+#[derive(Debug, Clone, Default)]
+struct ListedNames {
+    /// The narrators of the first listing that names any.
+    narrators: Vec<String>,
+    /// The publisher of the first listing that names one.
+    publisher: Option<String>,
+}
+
+impl ListedNames {
+    /// Fills what is still missing from one more listing.
+    fn add(&mut self, listing: &store_listings::Model) {
+        if self.narrators.is_empty() {
+            self.narrators = listing
+                .narrators
+                .as_deref()
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if self.publisher.is_none() {
+            self.publisher = listing
+                .publisher
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string);
+        }
+    }
+}
+
 /// An edition's acquire state from its stored row: never acquired without
 /// one, `None` (the edition is skipped) for text that names no state.
 fn edition_status(stored: Option<&String>) -> Option<AcquireStatus> {
@@ -526,8 +572,9 @@ impl LibraryStore {
             }
         }
         let mut listing_covers: HashMap<String, String> = HashMap::new();
-        // Everyone sees the cover, so outside word shows one only on a work
-        // the library does not vouch for.
+        let mut listed_names: HashMap<String, ListedNames> = HashMap::new();
+        // Everyone sees the cover and the names, so outside word shows them
+        // only on a work the library does not vouch for.
         let doubtful_editions: HashSet<&str> = edition_rows
             .iter()
             .filter(|e| {
@@ -546,6 +593,10 @@ impl LibraryStore {
                     .entry(listing.edition_id.clone())
                     .or_insert_with(|| cover.to_string());
             }
+            listed_names
+                .entry(listing.edition_id.clone())
+                .or_default()
+                .add(listing);
         }
         let mut listings_by_edition: HashMap<String, Vec<EditionListing>> = HashMap::new();
         for listing in listings {
@@ -625,18 +676,34 @@ impl LibraryStore {
         let mut languages = self
             .edition_stream_languages(&edition_ids, &own_languages)
             .await?;
+        let mut credited = self.edition_credits(&edition_rows).await?;
         let (authors, _) = self.work_authors(&work, &edition_rows).await?;
         let series = self.work_series(&work.id).await?;
         let editions = edition_rows
             .into_iter()
             .filter_map(|edition| {
                 let expression = expressions.get(&edition.expression_id)?;
+                let expression_kind = ExpressionKind::parse(&expression.kind)?;
+                let media_kind = MediaKind::parse(&edition.media_kind)?;
+                let mut names = listed_names.remove(&edition.id).unwrap_or_default();
+                let role = |id: &str, role: CreditRole| (id.to_string(), role.to_string());
+                // Several editions share an expression, so its names stay.
+                let narrators = credited
+                    .get(&role(&edition.expression_id, CreditRole::Narrator))
+                    .or_else(|| credited.get(&role(&edition.id, CreditRole::Narrator)))
+                    .cloned();
+                let publisher = credited
+                    .remove(&role(&edition.id, CreditRole::Publisher))
+                    .and_then(|names| names.into_iter().next());
                 Some(EditionDetail {
+                    narrators: narrators.unwrap_or_else(|| std::mem::take(&mut names.narrators)),
+                    publisher: publisher.or(names.publisher),
                     work_id: expression.work_id.clone(),
-                    expression_kind: ExpressionKind::parse(&expression.kind)?,
+                    expression_kind,
                     language: expression.language.clone(),
                     abridgement: Abridgement::parse(&expression.abridgement)?,
-                    media_kind: MediaKind::parse(&edition.media_kind)?,
+                    media_kind,
+                    format: WorkFormat::of(kind, expression_kind, media_kind),
                     acquire_status: edition_status(statuses.get(&edition.id))?,
                     listings: listings_by_edition.remove(&edition.id).unwrap_or_default(),
                     identifiers: identifiers_by_edition
@@ -675,6 +742,69 @@ impl LibraryStore {
             genres,
             store_genres,
         }))
+    }
+
+    /// The narrators and publishers credited on `editions` and on the
+    /// expressions they carry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn edition_credits(&self, editions: &[editions::Model]) -> Result<EditionCredits> {
+        let targets: Vec<String> = editions
+            .iter()
+            .flat_map(|e| [e.id.clone(), e.expression_id.clone()])
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut rows = find_chunked_paged::<credits::Entity, _>(
+            self,
+            &targets,
+            &[
+                credits::Column::TargetKind,
+                credits::Column::TargetId,
+                credits::Column::ContributorId,
+                credits::Column::Role,
+            ],
+            |part| {
+                credits::Entity::find()
+                    .filter(credits::Column::TargetKind.is_in(["expression", "edition"]))
+                    .filter(credits::Column::TargetId.is_in(part.iter().cloned()))
+                    .filter(credits::Column::Role.is_in([
+                        CreditRole::Narrator.as_str(),
+                        CreditRole::Publisher.as_str(),
+                    ]))
+            },
+        )
+        .await?;
+        rows.sort_by(|a, b| {
+            (a.position, a.contributor_id.as_str()).cmp(&(b.position, b.contributor_id.as_str()))
+        });
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|c| c.contributor_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let names: HashMap<String, String> =
+            find_chunked::<contributors::Entity, _>(self, &ids, |part| {
+                contributors::Entity::find()
+                    .filter(contributors::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
+        let mut credited = EditionCredits::new();
+        for row in rows {
+            if let Some(name) = names.get(&row.contributor_id) {
+                credited
+                    .entry((row.target_id, row.role))
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        Ok(credited)
     }
 
     /// The subtitles of `edition_ids`, as their editions record them: the

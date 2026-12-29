@@ -9689,7 +9689,7 @@ mod tests {
             .await
             .unwrap();
         let series = library
-            .library_entities_page(bookclerk_library::BrowseKind::Series, None, 10, None)
+            .library_entities_page(bookclerk_library::BrowseKind::Series, None, 10, None, None)
             .await
             .unwrap();
         assert!(series.rows.is_empty(), "nothing is held");

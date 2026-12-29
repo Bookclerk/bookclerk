@@ -721,6 +721,7 @@ async fn a_members_branch_changes_nothing_the_library_stored() {
             claim.book.categories = Some("Children".into());
             claim.book.series = Some("Kids".into());
             claim.book.publisher = Some("Kids Press".into());
+            claim.book.narrators = Some("Kind Reader".into());
             claim.cover_url = Some("https://img.example/other.jpg".into());
             claim.is_explicit = Some(true);
             store
@@ -733,6 +734,16 @@ async fn a_members_branch_changes_nothing_the_library_stored() {
         assert_eq!(covers, [None, None], "{profile:?}");
         assert!(genres.contains("Horror"), "{profile:?}: {genres}");
         assert!(!genres.contains("Children"), "{profile:?}: {genres}");
+        let work = store.work_of_holding(&own.holding_id).await.unwrap();
+        let work = work.unwrap();
+        let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+        for edition in &detail.editions {
+            assert_eq!(edition.publisher, None, "{profile:?}");
+            assert!(edition.narrators.is_empty(), "{profile:?}: {edition:?}");
+        }
+        let (_, found) = store.work_search_document(&work).await.unwrap();
+        let found = found.unwrap();
+        assert!(found.other_titles.is_empty(), "{profile:?}: {found:?}");
         let after: Vec<_> = store_listings::Entity::find()
             .all(store.db())
             .await

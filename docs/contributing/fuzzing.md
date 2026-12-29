@@ -191,6 +191,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
+| `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` or `/scan`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
 | `collections_request`        | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-library::config_documents::parse_collections_request`                                                                                                                                                                                                                                                                                                                                            |
@@ -2073,7 +2074,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   key by key. It is accepted exactly when every key is a facet, written
   once, naming a list of strings: for a text facet at most 256 bytes once
   the white space around them is dropped (and empty only under `series`),
-  for `progress`, `status`, `media_kind`, `kind` and `match` one of the
+  for `progress`, `status`, `format` and `match` one of the
   names each has, and at most 40 in all once repeats are dropped, where each `,`,
   `;`, `|` and `>` inside a `genre` value counts as one more (a store's
   label can name several genres). The same text is read as a store
@@ -2164,6 +2165,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   one paragraph and in order, no empty paragraph, no control character,
   and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
+- **`transcript_words`**: reading never panics, and a refused segment
+  leaves no word behind. An accepted one holds words of 1 to 160 bytes,
+  each once, in byte order and said at least once; written again they
+  read back the same and are no longer than the input, unless that is so
+  near the size limit that they take a second segment, whose first word
+  is then spelled in full. The input read as ASCII text gives the counts
+  a plain split at everything but letters, digits, apostrophes and
+  hyphens gives, once initials and grouped digits are put together and
+  only the first 131,072 different words are kept. The oracle is
+  `fuzz/oracles/transcript_words.rs`, replayed from
+  `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once
   and no other, a string of 1 to 32,768 bytes once trimmed, its CRLF line

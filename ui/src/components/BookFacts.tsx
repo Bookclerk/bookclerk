@@ -9,6 +9,7 @@ import {
 import type { GenreFacet, StoreGenres, WorkGenre } from "@/lib/api";
 import { splitGenres, splitMetaList, storeLabel } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
+import { formatName } from "@/lib/formats";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { inAppClick } from "@/lib/links";
 import { namedEntity } from "@/lib/entityNames";
@@ -202,6 +203,13 @@ function GenreTagsRow({
   );
 }
 
+/** The book's format and whether it is whole, such as `Audiobook, unabridged`. */
+function formatFact({ format, is_abridged }: TitleDetail): string | null {
+  const whole = is_abridged == null ? null : is_abridged ? "Abridged" : "Unabridged";
+  if (!format) return whole;
+  return whole ? `${formatName(format)}, ${whole.toLowerCase()}` : formatName(format);
+}
+
 /**
  * Everything the library and the stores record about a book, as a list.
  *
@@ -240,9 +248,7 @@ export function BookFacts({
       <Fact label="Publisher">{detail.publisher}</Fact>
       <Fact label="Length">{formatDuration(detail.length_minutes ?? null)}</Fact>
       <Fact label="Published">{formatDate(detail.published_at ?? null)}</Fact>
-      <Fact label="Format">
-        {detail.is_abridged == null ? null : detail.is_abridged ? "Abridged" : "Unabridged"}
-      </Fact>
+      <Fact label="Format">{formatFact(detail)}</Fact>
       <GenreTagsRow
         raw={detail.categories}
         concepts={detail.genre_concepts}

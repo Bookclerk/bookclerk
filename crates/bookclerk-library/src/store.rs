@@ -8013,6 +8013,7 @@ test_visible_mod! {
     mod edition_enrichment;
     mod edition_files;
     mod file_fingerprints;
+    mod transcript_words;
     mod transcripts;
     mod entity_pages;
     mod entity_reconcile;
