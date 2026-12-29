@@ -163,8 +163,22 @@ fn search_doc(
 ) -> Option<WorkSearchDoc> {
     let WorkModel { inputs, names } = model;
     let work = inputs.work.as_ref()?;
+    // Neither a listing nor an edition only outside word made gives a work
+    // the library vouches for another title to be found by.
+    let counted: BTreeSet<&str> = super::library_index::counted_listings(work, &inputs.listings)
+        .map(|listing| listing.edition_id.as_str())
+        .collect();
+    let told: BTreeSet<&str> = inputs
+        .listings
+        .iter()
+        .map(|listing| listing.edition_id.as_str())
+        .filter(|edition| !counted.contains(edition))
+        .collect();
     let mut titles = BTreeSet::new();
     for edition in &inputs.editions {
+        if told.contains(edition.id.as_str()) {
+            continue;
+        }
         titles.insert(edition.title.clone());
         titles.extend(edition.subtitle.clone());
     }

@@ -766,6 +766,44 @@ async fn a_members_branch_changes_nothing_the_library_stored() {
     }
 }
 
+/// A new product a branch reports under a confirmed book's title and author
+/// becomes an edition of it, whose subtitle finds the book for no one. On a
+/// book only the branch knows, it does.
+#[tokio::test]
+async fn an_edition_only_a_branch_reported_gives_no_title_to_search_by() {
+    for profile in Profile::ALL {
+        for confirmed in [true, false] {
+            let store = store_under(profile).await;
+            let first = if confirmed {
+                store.upsert_scanned_title(&hidden()).await.unwrap()
+            } else {
+                store
+                    .upsert_reported_title(&hidden(), Reporter::Outside)
+                    .await
+                    .unwrap()
+            };
+            let mut claim = scanned("patron", "P1", "Hidden Book", "Ann Dark", "9780306406157");
+            claim.book.subtitle = Some("Told by a branch".into());
+            let told = store
+                .upsert_reported_title(&claim, Reporter::Outside)
+                .await
+                .unwrap();
+            let work = store.work_of_holding(&first.holding_id).await.unwrap();
+            assert_eq!(
+                store.work_of_holding(&told.holding_id).await.unwrap(),
+                work,
+                "{profile:?}"
+            );
+            let (_, found) = store.work_search_document(&work.unwrap()).await.unwrap();
+            assert_eq!(
+                found.unwrap().other_titles.is_empty(),
+                confirmed,
+                "{profile:?}"
+            );
+        }
+    }
+}
+
 /// The holding ids of `account`.
 async fn holdings_of(store: &LibraryStore, account: &str) -> Vec<String> {
     crate::entities::holdings::Entity::find()
