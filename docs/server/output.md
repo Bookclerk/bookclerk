@@ -1079,10 +1079,13 @@ missing it when:
 
 - no destination holds the main output, so there is no stored copy to
   make the others from;
-- one of them keeps clips (`download_clips_bookmarks`), since clips come
-  only from the store;
-- it goes through the acquire, keeps the catalog record or the cover, and
-  no one destination that holds the title stores all of what it keeps;
+- one of them keeps clips (`download_clips_bookmarks`), which come only
+  from the store, and the store plugin can't hand them back
+  [without the audio](#store-records-and-clips);
+- it goes through the acquire, keeps the cover, and no destination that
+  holds the title stores one; or keeps the catalog record, no one
+  destination stores all of what it keeps, and the plugin can't hand
+  back the record without the audio;
 - the order of its stored parts isn't known: Bookclerk recorded none when
   it wrote them, and their names don't number them (part titles with no
   number say nothing of the order);
@@ -1341,6 +1344,8 @@ save_metadata_json = false
 download_clips_bookmarks = false
 ```
 
+### Store records and clips
+
 `save_metadata_json` stores the store's catalog record of the book beside
 its audio as `<name>.metadata.json`, and `download_clips_bookmarks`
 stores your clips, notes and bookmarks for it as `<name>.clips.json`.
@@ -1354,8 +1359,16 @@ for itself: a destination that asks for a record gets it even when the
 primary destination does not. A destination filled later from a copy on
 another destination (`multi_destination = "sync_missing"`) gets the catalog
 record from that copy when a destination stores one beside the title, and
-is downloaded from the store again when none does or when it asks for
-clips, which never come from a copy. When the store can't be asked, it
+asks the store for it when none does. Clips never come from a copy, so it
+always asks the store for those.
+
+Asking for the records doesn't download the book again when the store
+plugin can hand them back on their own, as Audible's can. The audio is
+copied first, then the store is asked once, which counts as one download
+toward the account's daily pace. If the store doesn't answer, the book
+stays stored without the records and Bookclerk logs why; downloading it
+again (`--force`) asks for them again. With a plugin that can't, the book
+is downloaded from the store again. When the store can't be asked, it
 [gets what the copy has](#copying-to-the-destinations-missing-a-title).
 
 > [!NOTE]

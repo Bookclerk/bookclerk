@@ -1807,7 +1807,7 @@ the handed credentials only. There is no in-process fallback.
   and a destination that also receives another copy or the catalog
   record, are filled through the acquire from the stored copy
   ([copy sources](copy-sources.md)). Only a destination that keeps the
-  store's clips needs the store; it is left to an acquire on a node that
+  store's clips needs the store for them; it is left to an acquire on a node that
   runs the store, and a branch is not sent to fetch it. Each copy is recorded
   in `edition_copies`, so a failed one is retried by a later run, and no
   copy counts toward an account's pace (#689). An administrator's fill

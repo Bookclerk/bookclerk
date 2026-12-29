@@ -8118,6 +8118,7 @@ mod tests {
                 },
                 wanted_titles: true,
                 open_titles: true,
+                store_records: true,
             },
             ..PluginDescribe::default()
         };

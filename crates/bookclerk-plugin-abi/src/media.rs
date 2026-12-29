@@ -219,6 +219,12 @@ pub enum FetchError {
     SecondAnnotations,
     /// The reply listed more than one `companionPdf`.
     SecondCompanionPdf,
+    /// The reply to a records-only fetch listed a file that is neither a
+    /// `catalogRecord` nor an `annotations` file.
+    NotARecord {
+        /// Index of the file in `files`.
+        index: usize,
+    },
 }
 
 impl std::fmt::Display for FetchError {
@@ -256,6 +262,10 @@ impl std::fmt::Display for FetchError {
             Self::SecondCatalogRecord => f.write_str("fetch lists more than one `catalogRecord`"),
             Self::SecondAnnotations => f.write_str("fetch lists more than one `annotations` file"),
             Self::SecondCompanionPdf => f.write_str("fetch lists more than one `companionPdf`"),
+            Self::NotARecord { index } => write!(
+                f,
+                "fetched file {index} is not a store record, though only records were asked for"
+            ),
         }
     }
 }
@@ -293,17 +303,7 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
     let (mut records, mut annotations, mut pdfs) = (0usize, 0usize, 0usize);
     let mut keys = std::collections::HashSet::with_capacity(fetch.files.len());
     for (index, file) in fetch.files.iter().enumerate() {
-        if !valid_fetch_key(&file.key) {
-            return Err(FetchError::BadKey { index });
-        }
-        if !keys.insert(file.key.as_str()) {
-            return Err(FetchError::DuplicateKey { index });
-        }
-        if file.validator.as_ref().is_some_and(|v| {
-            v.len() > usize::try_from(MAX_FETCH_VALIDATOR_BYTES).unwrap_or(usize::MAX)
-        }) {
-            return Err(FetchError::ValidatorTooLong { index });
-        }
+        check_file_name(index, file, &mut keys)?;
         match file.role {
             FetchedFileRole::Unspecified => return Err(FetchError::UnspecifiedRole { index }),
             // An archive's audio entries become parts once the host
@@ -336,6 +336,74 @@ pub fn validate_plain_fetch(fetch: &PlainFetch, media: &MediaSupport) -> Result<
         (0, _) | (_, 0) => Ok(()),
         _ => Err(FetchError::PartsAndWhole),
     }
+}
+
+/// Checks the reply to a `fetchTitle` that asked for the store's records
+/// only (`FetchOptions.recordsOnly`).
+///
+/// Every file must be a `catalogRecord` or an `annotations` file, at most
+/// one of each, with a unique well-formed key. No file at all is a title
+/// the store has no records of. The carrier says nothing here (there is no
+/// audio) and is not checked.
+///
+/// # Arguments
+///
+/// * `fetch` - The guest's reply (untrusted).
+///
+/// # Errors
+///
+/// Returns the first [`FetchError`] the reply breaks, in file order.
+pub fn validate_store_records(fetch: &PlainFetch) -> Result<(), FetchError> {
+    let (mut records, mut annotations) = (0usize, 0usize);
+    let mut keys = std::collections::HashSet::new();
+    for (index, file) in fetch.files.iter().enumerate() {
+        check_file_name(index, file, &mut keys)?;
+        match file.role {
+            FetchedFileRole::Unspecified => return Err(FetchError::UnspecifiedRole { index }),
+            FetchedFileRole::CatalogRecord => records += 1,
+            FetchedFileRole::Annotations => annotations += 1,
+            FetchedFileRole::Part
+            | FetchedFileRole::Archive
+            | FetchedFileRole::Whole
+            | FetchedFileRole::Cover
+            | FetchedFileRole::CompanionPdf => return Err(FetchError::NotARecord { index }),
+        }
+        // Checked per file, so a long list ends at its first repeat.
+        if records > 1 {
+            return Err(FetchError::SecondCatalogRecord);
+        }
+        if annotations > 1 {
+            return Err(FetchError::SecondAnnotations);
+        }
+    }
+    Ok(())
+}
+
+/// Checks the key and validator of `file`, the reply's file at `index`, and
+/// adds its key to `keys`, the ones before it.
+///
+/// # Errors
+///
+/// Returns why the key or the validator is refused.
+fn check_file_name<'a>(
+    index: usize,
+    file: &'a crate::FetchedStream,
+    keys: &mut std::collections::HashSet<&'a str>,
+) -> Result<(), FetchError> {
+    if !valid_fetch_key(&file.key) {
+        return Err(FetchError::BadKey { index });
+    }
+    if !keys.insert(file.key.as_str()) {
+        return Err(FetchError::DuplicateKey { index });
+    }
+    if file
+        .validator
+        .as_ref()
+        .is_some_and(|v| v.len() > usize::try_from(MAX_FETCH_VALIDATOR_BYTES).unwrap_or(usize::MAX))
+    {
+        return Err(FetchError::ValidatorTooLong { index });
+    }
+    Ok(())
 }
 
 /// Whether `key` is a well-formed fetched-file key: 1 to
@@ -643,6 +711,60 @@ mod tests {
         // Companions alone are no edition.
         fetch.files = vec![file("book-json", FetchedFileRole::CatalogRecord)];
         assert_eq!(validate_plain_fetch(&fetch, &m), Err(FetchError::NoContent));
+    }
+
+    #[test]
+    fn a_records_only_reply_carries_records_and_nothing_else() {
+        let reply = |files| PlainFetch {
+            files,
+            ..PlainFetch::default()
+        };
+        let record = || file("book-json", FetchedFileRole::CatalogRecord);
+        let clips = || file("clips-json", FetchedFileRole::Annotations);
+        assert_eq!(validate_store_records(&reply(Vec::new())), Ok(()));
+        assert_eq!(
+            validate_store_records(&reply(vec![record(), clips()])),
+            Ok(())
+        );
+        for role in [
+            FetchedFileRole::Part,
+            FetchedFileRole::Archive,
+            FetchedFileRole::Whole,
+            FetchedFileRole::Cover,
+            FetchedFileRole::CompanionPdf,
+        ] {
+            assert_eq!(
+                validate_store_records(&reply(vec![clips(), file("other", role)])),
+                Err(FetchError::NotARecord { index: 1 }),
+                "{role:?}"
+            );
+        }
+        assert_eq!(
+            validate_store_records(&reply(vec![file("x", FetchedFileRole::Unspecified)])),
+            Err(FetchError::UnspecifiedRole { index: 0 })
+        );
+        assert_eq!(
+            validate_store_records(&reply(vec![
+                record(),
+                file("again", FetchedFileRole::CatalogRecord)
+            ])),
+            Err(FetchError::SecondCatalogRecord)
+        );
+        assert_eq!(
+            validate_store_records(&reply(vec![
+                clips(),
+                file("again", FetchedFileRole::Annotations)
+            ])),
+            Err(FetchError::SecondAnnotations)
+        );
+        assert_eq!(
+            validate_store_records(&reply(vec![record(), clips(), clips()])),
+            Err(FetchError::DuplicateKey { index: 2 })
+        );
+        assert_eq!(
+            validate_store_records(&reply(vec![file("../x", FetchedFileRole::Annotations)])),
+            Err(FetchError::BadKey { index: 0 })
+        );
     }
 
     #[test]

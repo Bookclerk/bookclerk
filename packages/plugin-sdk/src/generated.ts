@@ -2994,6 +2994,14 @@ export interface CatalogCapabilities {
    * shelves like any store's.
    */
   openTitles: boolean;
+  /**
+   * True when `fetchTitle` answers `FetchOptions.recordsOnly`: the store's
+   * own records of a title (`catalogRecord`, `annotations`) without its
+   * audio. The host then takes the audio from a copy it can reach and asks
+   * the store only for the records. A store that leaves it false is never
+   * sent `recordsOnly`.
+   */
+  storeRecords: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -3787,6 +3795,17 @@ export interface FetchOptions {
    * `catalogRecord` file.
    */
   saveMetadataJson: boolean;
+  /**
+   * When true, hand back only the records `saveMetadataJson` and
+   * `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
+   * `PlainFetch.files` then holds at most one `catalogRecord` and one
+   * `annotations` file, or none when the store has neither, and
+   * `mediaKind`, the chapters and the cuts are ignored. A reply with any
+   * other file is refused. Answer with an error when the store did not
+   * answer, so the host can tell that from a title without records. Sent
+   * only to a storefront that declares `CatalogCapabilities.storeRecords`.
+   */
+  recordsOnly: boolean;
 }
 
 /**

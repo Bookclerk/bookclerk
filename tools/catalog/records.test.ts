@@ -117,7 +117,7 @@ describe("records", () => {
       27,
       28,
       29,
-      39,
+      41,
       1.5,
       ...Object.values(NAME_KINDS).flatMap((c) => [c, c + 1]),
     ])
