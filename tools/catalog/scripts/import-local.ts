@@ -91,6 +91,8 @@ function folderStore(root: string, reads: Set<string>): Store {
       await this.put(key, bytes);
       return true;
     },
+    // One import runs over the folder at a time.
+    lease: async () => true,
     async list(prefix) {
       try {
         const found = await readdir(join(root, prefix), { recursive: true, withFileTypes: true });

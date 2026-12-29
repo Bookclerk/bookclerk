@@ -25,6 +25,7 @@ import {
   type CatalogSet,
   type CatalogSource,
 } from "./scripts/catalog-source.ts";
+import { idsByIdentifier } from "./scripts/pack-support.ts";
 import { wikidataSteps } from "./scripts/wikidata-steps.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
@@ -271,6 +272,33 @@ describe("live catalog source", () => {
     const at = `http://127.0.0.1:${(bad.address() as AddressInfo).port}`;
     await assert.rejects(liveSource(at, 1), /manifest is malformed/);
     bad.close();
+  });
+});
+
+describe("identifier lookups of a pack", () => {
+  it("counts an edition once that the changes hold again", async () => {
+    const key = await indexKey(ISBN);
+    const ids = await Promise.all(
+      [1, 2, 3, 4, 5].map(async (n) => (await openLibraryEditionId(`OL${n}M`)).bytes),
+    );
+    const row = (cid: Uint8Array): Record<string, unknown> => ({
+      key,
+      scheme: rowCode(ISBN),
+      cid,
+    });
+    // The base's index with four editions, then the changes' with all five.
+    const source: CatalogSource = {
+      generation: GENERATION,
+      async *rows() {
+        yield* [...ids.slice(0, 4), ...ids].map(row);
+      },
+    };
+    for (const max of [5, Infinity]) {
+      const found = await idsByIdentifier(source, [ISBN], max);
+      assert.deepEqual([...found.values()], [ids]);
+    }
+    const capped = await idsByIdentifier(source, [ISBN], 2);
+    assert.deepEqual([...capped.values()], [ids.slice(0, 2)]);
   });
 });
 
