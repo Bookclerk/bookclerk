@@ -240,6 +240,7 @@ async fn a_copy_tells_what_its_store_gave_from_what_a_lookup_found() {
                 marketplace: Set(String::new()),
                 strength: Set("strong".into()),
                 strong_key: Set(Some(format!("test:{scheme}:{value}"))),
+                vouched: Set(1),
                 created_at: Set("2026-12-01T00:00:00Z".into()),
             }
             .insert(store.db())
