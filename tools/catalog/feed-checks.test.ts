@@ -585,10 +585,15 @@ describe("the list of changed shows", () => {
     const bucket = memoryBucket(objects);
     await publishChanged(bucket, HOUR);
     objects.set(signalsKey(HOUR), new Uint8Array());
+    const { changes, shows } = changesKeys(HOUR, 1, 0);
+    objects.set(shows, new Uint8Array());
+    objects.set(changes, new Uint8Array(1));
     await publishChanged(bucket, HOUR + CHANGED_KEPT);
+    // The round's numbers were read; its changes wait until they are embedded.
+    assert.deepEqual([objects.has(shows), objects.has(changes)], [false, true]);
     assert.deepEqual(
       [...objects.keys()].sort(),
-      [CHANGED_INDEX_KEY, changedKey(HOUR + CHANGED_KEPT)].sort(),
+      [CHANGED_INDEX_KEY, changedKey(HOUR + CHANGED_KEPT), changes].sort(),
     );
   });
 

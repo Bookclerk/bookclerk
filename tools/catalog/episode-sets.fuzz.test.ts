@@ -123,10 +123,10 @@ function buildable(day: unknown): unknown[] {
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   if (date < 1 || date > (lengths[month - 1] ?? 0)) return [];
-  if (date > 1) return [`${y}-${m}`, "shows"];
-  const before = month === 1 ? [year - 1, 12] : [year, month - 1];
-  const [by = 0, bm = 0] = before;
-  return [`${String(by).padStart(4, "0")}-${String(bm).padStart(2, "0")}`, "shows"];
+  const [by, bm] = month === 1 ? [year - 1, 12] : [year, month - 1];
+  const before = `${String(by).padStart(4, "0")}-${String(bm).padStart(2, "0")}`;
+  if (date === 1) return [before, "shows"];
+  return [...(date < 4 ? [before] : []), `${y}-${m}`, "shows"];
 }
 
 /**

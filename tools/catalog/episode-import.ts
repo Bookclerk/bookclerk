@@ -9,7 +9,7 @@ import { CATALOG_HOST, serveFound } from "./catalog-outbound.ts";
 import {
   EPISODE_POLL_SECONDS,
   episodeTick,
-  monthBuilt,
+  monthsBuilt,
   publishedSets,
   setsDue,
   type EpisodeStart,
@@ -45,13 +45,14 @@ export class EpisodeSearch extends ImportObject<unknown> {
    */
   async check(day: string): Promise<BuildOutcome> {
     const bucket = this.catalogBucket();
-    const month = monthBuilt(day);
-    const [live, episodes, shows] = await Promise.all([
+    const withRows = async (month: string): Promise<string[]> =>
+      (await bucket.list(foundPrefix(month))).keys.length > 0 ? [month] : [];
+    const [live, months, shows] = await Promise.all([
       publishedSets(bucket),
-      bucket.list(foundPrefix(month)),
+      Promise.all(monthsBuilt(day).map(withRows)),
       listKeys(bucket, foundPrefix(SHOWS_SET)),
     ]);
-    const sets = setsDue(day, live, episodes.keys, shows);
+    const sets = setsDue(day, live, months.flat(), shows);
     if (sets.length === 0) return "nothing new";
     await this.beginRun({ generation: day, sets } satisfies EpisodeStart);
     return "started";

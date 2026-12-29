@@ -56,20 +56,37 @@ export function monthBuilt(day: string): string {
   return monthOf(((daysOf(day) ?? 0) - 1) * 24);
 }
 
+/** The last day of a month on which the month before may still be completed. */
+const LATE_DAYS = 3;
+
+/**
+ * The months a day's run may build.
+ *
+ * @param day - `YYYY-MM-DD`, a day that exists.
+ * @returns The month of its build (monthBuilt); on the second and third of
+ *   a month also the one before, first, in case the build on the first failed.
+ */
+export function monthsBuilt(day: string): string[] {
+  const month = monthBuilt(day);
+  const date = Number(day.slice(8));
+  return date > 1 && date <= LATE_DAYS ? [monthBuilt(`${month}-01`), month] : [month];
+}
+
 /**
  * Which sets a day's run builds.
  *
  * @param day - The day.
  * @param live - The live sets.
- * @param episodes - Keys of the month's rows (monthBuilt); the first will do.
+ * @param months - Those of the day's months (monthsBuilt) that have rows.
  * @param shows - Keys of all rows of shows.
  * @returns The month's while it has episodes and today's is not live yet,
- *   and the shows' when any was embedded since their set was built.
+ *   the month before's when it was not built after its end, and the shows'
+ *   when any was embedded since their set was built.
  */
 export function setsDue(
   day: string,
   live: EpisodeSets | undefined,
-  episodes: readonly string[],
+  months: readonly string[],
   shows: readonly string[],
 ): string[] {
   const builtOn = (set: string): string | undefined =>
@@ -79,7 +96,9 @@ export function setsDue(
   const since = (daysOf(builtOn(SHOWS_SET) ?? "") ?? 0) * 24;
   const hourOf = (key: string): number => Number(/\/(\d+)-[^/]*$/.exec(key)?.[1] ?? NaN);
   return [
-    ...(episodes.length > 0 && builtOn(month) !== day ? [month] : []),
+    ...months.filter((own) =>
+      own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
+    ),
     ...(builtOn(SHOWS_SET) !== day && shows.some((key) => hourOf(key) >= since) ? [SHOWS_SET] : []),
   ];
 }
@@ -88,7 +107,7 @@ export function setsDue(
 export interface EpisodeStart {
   /** The day, which names the run. */
   readonly generation: string;
-  /** The sets to build: the month's (monthBuilt), the shows' or both. */
+  /** The sets to build: those of its months (monthsBuilt), the shows', or several. */
   readonly sets: readonly string[];
 }
 
@@ -122,7 +141,7 @@ export function parseEpisodeStart(text: string): EpisodeStart | undefined {
  * @returns True for one or both of the month's and the shows', once each.
  */
 function areBuildable(names: readonly unknown[], day: string): names is readonly string[] {
-  const allowed: readonly unknown[] = [monthBuilt(day), SHOWS_SET];
+  const allowed: readonly unknown[] = [...monthsBuilt(day), SHOWS_SET];
   return (
     names.length > 0 &&
     names.every((name, i) => allowed.includes(name) && names.indexOf(name) === i)
@@ -143,7 +162,7 @@ export function parseMade(text: string): EpisodeSet[] | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(value) || value.length > 2) return undefined;
+  if (!Array.isArray(value) || value.length > 3) return undefined;
   const sets = value.map(parseEpisodeSet).filter((set) => set !== undefined);
   const day = sets[0]?.search.generation ?? "";
   return sets.length === value.length &&

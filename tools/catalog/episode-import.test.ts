@@ -70,10 +70,14 @@ describe("episode search object", () => {
   it("starts nothing for a month without episodes or a build that is live", async () => {
     const o = fakeObject([ROWS]);
     assert.equal(await check.call(o.self, DAY), "nothing new");
-    assert.equal(await check.call(o.self, "2027-01-02"), "nothing new");
-    // The first of January still completes December.
+    assert.equal(await check.call(o.self, "2027-01-04"), "nothing new");
     assert.deepEqual(o.calls, []);
-    assert.equal(await check.call(o.self, "2027-01-01"), "started");
+    // The first of January still completes December, and the next days do if it did not.
+    for (const day of ["2027-01-01", "2027-01-02"]) {
+      const late = fakeObject([ROWS]);
+      assert.equal(await check.call(late.self, day), "started");
+      assert.equal(late.calls[1], `http://job/start {"generation":"${day}","sets":["2026-12"]}`);
+    }
     // Shows that were embedded need no episode of the month.
     const shows = fakeObject(["podcasts/found/shows/499587-ff-0-0.jsonl.gz"]);
     assert.equal(await check.call(shows.self, "2027-01-02"), "started");

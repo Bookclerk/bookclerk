@@ -47,7 +47,7 @@ export interface PartRun {
   readonly part: number;
 }
 
-/** Hours a run's announcements are kept. */
+/** Hours a run's announcements, and the numbers of the shows its rounds changed, are kept. */
 const SIGNALS_KEPT = 48;
 
 /** Hours a list of changed shows is kept; a library that was away longer reads its shows' feeds itself. */
@@ -470,7 +470,8 @@ export async function listKeys(
 /**
  * Publishes the shows that changed: those of the hour's rounds, and of the
  * hour before's that ended after its list was made. The list comes first
- * and the index last. Lists and announcements past their time are deleted.
+ * and the index last. Lists, announcements and rounds' numbers past their
+ * time are deleted.
  *
  * @param bucket - The catalog bucket.
  * @param hour - The run's hour.
@@ -504,7 +505,12 @@ export async function publishChanged(bucket: CatalogBucket, hour: number): Promi
     (await listKeys(bucket, prefix)).filter(
       (key) => Number(/\/(\d+)\.\w+$/.exec(key)?.[1] ?? hour) <= hour - kept,
     );
+  // Changes themselves go once they are embedded (episode-embed.ts).
+  const rounds = (await listKeys(bucket, "podcasts/changes/")).filter(
+    (key) => Number(/\/(\d+)\/[^/]+\.txt$/.exec(key)?.[1] ?? hour) <= hour - SIGNALS_KEPT,
+  );
   await bucket.delete([
+    ...rounds,
     ...(await old("podcasts/signals/", SIGNALS_KEPT)),
     ...(await old("podcasts/changed/", CHANGED_KEPT)),
   ]);

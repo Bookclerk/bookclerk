@@ -1489,6 +1489,7 @@ all of those rows.
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
+Should that last build fail, the next two days' builds make it up.
 It builds the shows' set too when any show was embedded since.
 The Container holds no bucket credentials: it can read those sets' rows
 through the Worker, and the object copies only the files that the set's own
@@ -1503,8 +1504,9 @@ grouped by meaning, so each hour would touch most of the files.
 **The first run** is embedded on a workstation. `scripts/seed-episodes.ts`
 writes the texts of the episodes `scripts/seed-feeds.ts` found and turns the
 vectors back into rows, and `scripts/build-episodes.ts` builds a set of about
-six of the 64 parts. The shows go the same way, and their rows into the bucket. The files under `podcasts/changes/` stay there, since the
-hourly run would embed them again.
+six of the 64 parts. The shows go the same way, and their rows into the
+bucket. The files under `podcasts/changes/` stay there, since the hourly run
+would embed them again.
 
 **Measured** on a workstation with made-up episodes of 150 words of notes;
 nothing has run on Cloudflare yet:

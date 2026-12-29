@@ -18,6 +18,7 @@ import {
   isEpisodeOutput,
   MADE_KEY,
   monthBuilt,
+  monthsBuilt,
   parseEpisodeStart,
   publishedSets,
   setsDue,
@@ -40,6 +41,7 @@ import {
   withSets,
   writeGone,
   type EpisodeSet,
+  type EpisodeSets,
   type SetFile,
 } from "./episode-sets.ts";
 import type { PodcastDeps } from "./podcast-job.ts";
@@ -605,10 +607,29 @@ describe("the daily build", () => {
     // Nothing of the shows changed since, and the month's is of today.
     const rows = [...objects.keys()].filter((key) => key.startsWith("podcasts/found/shows/"));
     const newest = at(`shows/${Date.UTC(2026, 11, 30) / 3_600_000}-ff-0-0`);
-    assert.deepEqual(setsDue(DAY, live, ["x"], [...rows, newest]), []);
-    assert.deepEqual(setsDue("2026-12-31", live, ["x"], rows), ["2026-12"]);
+    assert.deepEqual(setsDue(DAY, live, ["2026-12"], [...rows, newest]), []);
+    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), ["2026-12"]);
     assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET]);
     assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET]);
+  });
+
+  it("completes the month before when the build on the first failed", () => {
+    assert.deepEqual(["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04"].map(monthsBuilt), [
+      ["2026-12"],
+      ["2026-12", "2027-01"],
+      ["2026-12", "2027-01"],
+      ["2027-01"],
+    ]);
+    const live = (generation: string): EpisodeSets => ({
+      sets: [{ name: "2026-12", gone: 0, search: { generation } } as EpisodeSet],
+      retired: [],
+    });
+    const months = ["2026-12", "2027-01"];
+    assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), months, []), months);
+    assert.deepEqual(setsDue("2027-01-02", undefined, months, []), months);
+    assert.deepEqual(setsDue("2027-01-02", live("2027-01-01"), months, []), ["2027-01"]);
+    assert.deepEqual(setsDue("2027-01-03", live("2027-01-02"), months, []), ["2027-01"]);
+    assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), ["2026-12"], []), ["2026-12"]);
   });
 
   it("is of the month before on the first of a month", () => {
