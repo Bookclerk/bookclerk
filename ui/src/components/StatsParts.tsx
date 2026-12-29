@@ -257,8 +257,8 @@ export function PatronPicture({
 /**
  * A book's cover as a button that opens the book.
  *
- * @param props - The book, what opens it, the picture to ask for (`size`:
- *   360 for a cover drawn wider than a row's), and the cover's classes.
+ * @param props - The book, what opens it, and the classes that size the
+ *   cover, whose picture loads in the size it is drawn at.
  */
 export function CoverButton({
   work,

@@ -149,7 +149,9 @@ covers` process turns each download into the JPEGs Bookclerk serves:
 
 The web app measures each cover on the page and asks for the smallest size
 that covers the pixels it is drawn on, so a cover is sharp on a
-high-density screen and small in a list.
+high-density screen and small in a list. A picture cropped to fill its frame,
+such as a portrait in a square, is asked for again in a larger size once its
+shape is known.
 
 Unlike a media job, a cover needs no file, so this process is confined to
 no path and no network before it reads its first image, and then serves

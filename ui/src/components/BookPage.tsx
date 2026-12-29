@@ -35,7 +35,7 @@ import { storeLinksOf, storeOffers } from "@/lib/bookDetail";
 import { titleFromExample, titleFromWork, useOpenBook } from "@/lib/bookNav";
 import type { SourceRating } from "@/lib/bookPage";
 import { combineRatings, ratersOf } from "@/lib/bookRatings";
-import type { BookRoute, BookSeed } from "@/lib/bookRoute";
+import { seedOfPage, type BookRoute, type BookSeed } from "@/lib/bookRoute";
 import { storeLabel } from "@/lib/catalogTitle";
 import { bestOffer } from "@/lib/playerExtras";
 import { playableEdition } from "@/lib/playTarget";
@@ -187,7 +187,7 @@ function BookBody({
     <>
       <BookHero
         route={route}
-        seed={seed}
+        seed={seedOfPage(seed, data.title, format)}
         detail={detail}
         work={work}
         formats={formats}

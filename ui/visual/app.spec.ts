@@ -5664,6 +5664,70 @@ test("a cover that grows loads a larger picture and keeps it", async ({ page }) 
   await expect(cover).toHaveAttribute("src", /\/360$/);
 });
 
+/**
+ * Answers every cover with a picture whose longer side is the size asked for.
+ *
+ * @param page - The page.
+ * @param ratio - Width over height.
+ * @param fails - Whether to refuse a size.
+ * @returns The sizes asked for, in order.
+ */
+async function serveCovers(
+  page: Page,
+  ratio: number,
+  fails: (size: number) => boolean = () => false,
+): Promise<number[]> {
+  const asked: number[] = [];
+  await page.route(/\/api\/covers\/.+\/\d+$/, (route) => {
+    const size = Number(route.request().url().split("/").at(-1));
+    asked.push(size);
+    if (fails(size)) return route.fulfill({ status: 503, body: "" });
+    const [width, height] = ratio < 1 ? [size * ratio, size] : [size, size / ratio];
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`,
+    });
+  });
+  return asked;
+}
+
+test("a cropped portrait loads the size that fills its frame", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "sizes for a screen of density 1");
+  await serveSamples(page, "owner");
+  await serveCovers(page, 0.5);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  await cover.scrollIntoViewIfNeeded();
+  const enough = () =>
+    cover.evaluate((img: HTMLImageElement) => img.naturalWidth >= img.offsetWidth);
+  await expect.poll(enough).toBe(true);
+  await expect(cover).toHaveAttribute("src", /\/(360|540)$/);
+});
+
+test("a cover stays while its larger picture fails, then takes it", async ({ page }) => {
+  await page.clock.install();
+  await serveSamples(page, "owner");
+  let down = true;
+  const asked = await serveCovers(page, 1, (size) => down && size === 1080);
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const cover = page.getByRole("region", { name: "Similar series" }).locator("img").first();
+  await cover.scrollIntoViewIfNeeded();
+  const loaded = () =>
+    cover.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0));
+  await expect.poll(loaded).toBeGreaterThan(0);
+  const before = await cover.getAttribute("src");
+  const edge = await page.evaluate(() => 1000 / window.devicePixelRatio);
+  await cover.locator("..").evaluate((el, px) => (el.style.height = `${px}px`), edge);
+  await expect.poll(() => asked.includes(1080)).toBe(true);
+  await expect(cover).toHaveAttribute("src", before!);
+  expect(await loaded()).toBeGreaterThan(0);
+  down = false;
+  await page.clock.fastForward(10_000);
+  await expect(cover).toHaveAttribute("src", /\/1080$/);
+  await expect.poll(loaded).toBe(1080);
+});
+
 test("the cards of a row are as tall as each other", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "a phone has one card across");
   await page.setViewportSize({ width: 1600, height: 900 });

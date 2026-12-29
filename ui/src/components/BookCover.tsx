@@ -6,15 +6,15 @@ import type { TitleDetail } from "@/lib/titleDetail";
 import { cn } from "@/lib/utils";
 
 /**
- * A book's cover, in the size that fills its square. While it loads, the card-sized cover the
- * shelf most likely already loaded shows under it, over the mark, so the
- * square is never blank.
+ * A book's cover, in the size that fills its square. While it loads, the
+ * card-sized cover the shelf most likely already loaded shows under it, over
+ * the mark, so the square is never blank.
  *
  * @param props - The book, and the classes that size the square.
  */
 export function BookCover({ detail, className }: { detail: TitleDetail; className?: string }) {
   const frame = useRef<HTMLDivElement>(null);
-  const size = useCoverSize(frame);
+  const { size, onPicture } = useCoverSize(frame);
   const candidates = size ? coversFor(detail, size) : [];
   const [failed, setFailed] = useState<readonly string[]>([]);
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -53,7 +53,11 @@ export function BookCover({ detail, className }: { detail: TitleDetail; classNam
           isMark ? "object-contain p-[14%] opacity-80" : "object-cover",
           !isMark && loaded !== src && "opacity-0",
         )}
-        onLoad={() => setLoaded(src)}
+        onLoad={(event) => {
+          setLoaded(src);
+          const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+          if (size && src === coverSrc(detail.cover_path, size)) onPicture({ width, height }, size);
+        }}
         onError={() => setFailed((was) => (was.includes(src) ? was : [...was, src]))}
       />
     </div>

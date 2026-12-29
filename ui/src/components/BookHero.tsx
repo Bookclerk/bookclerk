@@ -163,8 +163,8 @@ function FormatSwitch({
 export interface BookHeroProps extends NameLinks {
   /** The page it heads. */
   route: BookRoute;
-  /** What the page was opened with, when it was opened from a list. */
-  seed: BookSeed | null;
+  /** What a link back to the page passes on, once anything is known of the book. */
+  seed: BookSeed | undefined;
   /** The book. */
   detail: TitleDetail;
   /** The library's record in the format shown, when it holds the book. */
@@ -412,7 +412,7 @@ export function BookHero(props: BookHeroProps) {
                   }}
                   narrators={detail.narrators}
                   book={props.route}
-                  seed={props.seed ?? undefined}
+                  seed={props.seed}
                   coverPath={detail.cover_path}
                   offer={props.sampleOffer}
                 />

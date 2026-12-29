@@ -168,8 +168,7 @@ export function TitleButton({
  * A result's cover, which opens its page for a pointer; the keyboard
  * has the title beside it.
  *
- * @param props - The result, the press, the size to load, and the frame's
- *   classes.
+ * @param props - The result, the press, and the classes that size the frame.
  */
 export function CoverButton({
   title,

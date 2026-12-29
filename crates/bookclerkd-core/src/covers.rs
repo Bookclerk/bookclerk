@@ -839,7 +839,7 @@ impl CoverService {
             return Ok(bytes);
         }
         if let Err(failure) = self.recent_failure(&key) {
-            return kept_full(&dir, &key).await.ok_or(failure);
+            return self.kept_full(&dir, &key).await.ok_or(failure);
         }
 
         let started = std::time::Instant::now();
@@ -908,7 +908,7 @@ impl CoverService {
         self.land(&key, &flight);
         match outcome {
             Ok(set) => Ok(set.get(size).to_vec()),
-            Err(failure) => kept_full(&dir, &key).await.ok_or(failure),
+            Err(failure) => self.kept_full(&dir, &key).await.ok_or(failure),
         }
     }
 
@@ -936,13 +936,32 @@ impl CoverService {
         let stale = lock(&self.index)
             .get(key)
             .is_none_or(|entry| entry.is_stale(now));
-        let index = Arc::clone(&self.index);
-        let served = key.to_owned();
-        bookclerk_config::task::spawn_blocking(move || lock(&index).served(&served, now));
+        self.note_served(key, now);
         if stale && refresh == Refresh::WhenStale {
             self.revalidate(Arc::clone(backend), url.to_owned(), key.to_owned());
         }
         Some(bytes)
+    }
+
+    /// The full image of an entry written before the size asked for existed,
+    /// for when the cover can't be downloaded again to make that size, noting
+    /// that the entry was served.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the entry is not on disk.
+    async fn kept_full(&self, dir: &Path, key: &str) -> Option<Vec<u8>> {
+        let bytes = read_cached(dir, key, CoverSize::Full).await?;
+        self.note_served(key, Stamp::now());
+        Some(bytes)
+    }
+
+    /// Records in the background that the entry for `key` was served at
+    /// `now`, which the sweep reads to tell which covers are still viewed.
+    fn note_served(&self, key: &str, now: Stamp) {
+        let index = Arc::clone(&self.index);
+        let served = key.to_owned();
+        bookclerk_config::task::spawn_blocking(move || lock(&index).served(&served, now));
     }
 
     /// Revalidates the stale entry for `key` in the background, unless it
@@ -1548,16 +1567,6 @@ async fn read_cached(dir: &Path, key: &str, size: CoverSize) -> Option<Vec<u8>> 
         return read(CoverSize::Full).await.ok();
     }
     Some(own)
-}
-
-/// The full image of an entry written before the size asked for existed,
-/// for when the cover can't be downloaded again to make that size.
-///
-/// # Returns
-///
-/// `None` when the entry is not on disk.
-async fn kept_full(dir: &Path, key: &str) -> Option<Vec<u8>> {
-    read_cached(dir, key, CoverSize::Full).await
 }
 
 /// Writes every size of `set` as entry `key`, replacing any older
@@ -2503,6 +2512,11 @@ mod tests {
         assert!(lock(&service.flights).is_empty());
     }
 
+    /// When the index says the entry for `key` was last served.
+    fn served(service: &CoverService, key: &str) -> Option<Stamp> {
+        lock(&service.index).get(key).map(|entry| entry.served)
+    }
+
     /// An entry without the size asked for, as an older version wrote it, is
     /// downloaded again; when that fails, its full image is served.
     #[tokio::test]
@@ -2519,6 +2533,18 @@ mod tests {
             write_entry(&dir, &key, &set).expect("write");
             let missing = dir.join(&key).join(file_name(CoverSize::Large));
             std::fs::remove_file(&missing).expect("older entry");
+            let long_ago = Stamp::now().before(Duration::from_secs(24 * 3600));
+            lock(&service.index).put(
+                &key,
+                Entry {
+                    fetched: long_ago,
+                    fresh_until: long_ago,
+                    etag: None,
+                    last_modified: None,
+                    served: long_ago,
+                    bytes: 1,
+                },
+            );
             let backend = Arc::new(Fake::default());
             let token = token_for(&service, url);
             // Twice: the second answer to a failure comes from memory.
@@ -2530,6 +2556,14 @@ mod tests {
                 assert_eq!(bytes == set.get(CoverSize::Full), !downloads, "{url}");
             }
             assert_eq!(missing.is_file(), downloads, "{url}");
+            // Serving the full image counts as a view, so a sweep keeps it.
+            for _ in 0..200 {
+                if served(&service, &key) != Some(long_ago) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(served(&service, &key) > Some(long_ago), "{url}");
             assert_eq!(backend.fetched.load(Ordering::SeqCst), 1, "{url}");
         }
     }

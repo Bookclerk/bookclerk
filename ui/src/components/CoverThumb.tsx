@@ -1,8 +1,8 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { coverSrc } from "@/lib/api";
+import { coverSrc, type CoverSize } from "@/lib/api";
 import { coverRetryDelay } from "@/lib/coverRetry";
 import { trackCoverLoad } from "@/lib/coverLoads";
-import { useCoverSize } from "@/lib/coverSize";
+import { largerSize, useCoverSize, type Box } from "@/lib/coverSize";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { cn } from "@/lib/utils";
 
@@ -31,8 +31,9 @@ const COVER_BUFFER_SCREENS = 1;
  * that did not load starts over when it comes near again.
  *
  * A cover from the API loads in the size that fills the frame (see
- * {@link useCoverSize}). When the frame grows, the picture stays until the
- * larger one is in.
+ * {@link useCoverSize}). When a larger one is needed, because the frame grew
+ * or the picture is cropped to fill it, the picture stays until the larger
+ * one is in, also when that one fails and is tried again.
  *
  * @param props - `path` is a `cover_path` from the API;
  *   `sources` are other same-origin URLs (a library sidecar), tried before
@@ -51,7 +52,7 @@ export function CoverThumb({
   className?: string;
 }) {
   const frameRef = useRef<HTMLSpanElement>(null);
-  const size = useCoverSize(frameRef);
+  const { size, onPicture } = useCoverSize(frameRef);
   // The full address stands for the cover, whichever size of it is loaded.
   const remote = coverSrc(path, "full");
   const candidates = remote ? (sourcesLast ? [remote, ...sources] : [...sources, remote]) : sources;
@@ -61,7 +62,13 @@ export function CoverThumb({
   const current = state.key === key ? state : freshState(key);
   const candidate = candidates[current.index] ?? null;
   const exhausted = candidates.length > 0 && candidate === null;
-  const src = candidate === remote && size ? coverSrc(path, size) : candidate;
+  const sized = remote !== null && candidate === remote;
+  // The size on screen, else the one to load first.
+  const asked = (current.loaded ? current.size : null) ?? size;
+  const src = sized && asked ? coverSrc(path, asked) : candidate;
+  const larger =
+    sized && current.loaded && size && asked && largerSize(asked, size) !== asked ? size : null;
+  const largerSrc = larger ? coverSrc(path, larger) : null;
   const byDistance = useContext(CoversNearScreen);
   const [near, setNear] = useState(false);
   const wanted = size !== null && (!byDistance || near || current.loaded);
@@ -88,6 +95,7 @@ export function CoverThumb({
         key,
         index: 0,
         loaded: false,
+        size: null,
         retry: current.retry + 1,
         round: current.round + 1,
       });
@@ -111,6 +119,13 @@ export function CoverThumb({
     };
   }, [exhausted, key, current.retry, current.round]);
 
+  useEffect(() => {
+    if (!larger || !largerSrc) return;
+    return loadPicture(largerSrc, () =>
+      setState((prev) => (prev.key === key && prev.loaded ? { ...prev, size: larger } : prev)),
+    );
+  }, [larger, largerSrc, key]);
+
   const frame = cn(
     "relative block shrink-0 overflow-hidden rounded-md bg-ink/5 shadow-sm",
     className,
@@ -130,7 +145,10 @@ export function CoverThumb({
           key={`${current.round}\n${candidate}`}
           src={src}
           lazy={!byDistance}
-          onLoad={() => setState({ ...current, loaded: true, retry: 0 })}
+          onLoad={(picture) => {
+            setState({ ...current, loaded: true, size: sized ? asked : null, retry: 0 });
+            if (sized && asked) onPicture(picture, asked);
+          }}
           onError={() => setState({ ...current, index: current.index + 1, loaded: false })}
         />
       ) : null}
@@ -146,6 +164,8 @@ type CoverState = {
   index: number;
   /** Whether a candidate has loaded. */
   loaded: boolean;
+  /** The size of the API's cover on screen; null for another image or none. */
+  size: CoverSize | null;
   /** Retry rounds made since the cover last loaded. */
   retry: number;
   /** Rounds started in all, so each one remounts the image. */
@@ -159,7 +179,34 @@ type CoverState = {
  * @returns State that tries the first candidate.
  */
 function freshState(key: string): CoverState {
-  return { key, index: 0, loaded: false, retry: 0, round: 0 };
+  return { key, index: 0, loaded: false, size: null, retry: 0, round: 0 };
+}
+
+/**
+ * Downloads a picture without showing it, trying again after each failure as
+ * long as {@link coverRetryDelay} allows.
+ *
+ * @param src - The picture's address.
+ * @param onLoad - Called once it is in the browser's cache.
+ * @returns Stops, and cancels a download under way.
+ */
+function loadPicture(src: string, onLoad: () => void): () => void {
+  let retry = 0;
+  let timer: number | undefined;
+  const picture = new Image();
+  picture.onload = onLoad;
+  picture.onerror = () => {
+    const delay = coverRetryDelay(retry);
+    retry += 1;
+    if (delay !== null) timer = window.setTimeout(() => (picture.src = src), delay);
+  };
+  picture.src = src;
+  return () => {
+    window.clearTimeout(timer);
+    picture.onload = null;
+    picture.onerror = null;
+    picture.removeAttribute("src");
+  };
 }
 
 /**
@@ -167,7 +214,7 @@ function freshState(key: string): CoverState {
  * unmounts first.
  *
  * @param props - Image URL, whether the browser decides when to load it
- *   (`lazy`), and load/error callbacks.
+ *   (`lazy`), and load/error callbacks; `onLoad` gets the picture's own size.
  */
 function CoverLayer({
   src,
@@ -177,7 +224,7 @@ function CoverLayer({
 }: {
   src: string;
   lazy: boolean;
-  onLoad: () => void;
+  onLoad: (picture: Box) => void;
   onError: () => void;
 }) {
   const ref = useRef<HTMLImageElement>(null);
@@ -208,10 +255,11 @@ function CoverLayer({
         "absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-300",
         shown ? "opacity-100" : "opacity-0",
       )}
-      onLoad={() => {
+      onLoad={(event) => {
         settle.current();
         setShown(true);
-        onLoad();
+        const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+        onLoad({ width, height });
       }}
       onError={() => {
         settle.current();
