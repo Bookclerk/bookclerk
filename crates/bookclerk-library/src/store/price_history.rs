@@ -16,6 +16,7 @@ use bookclerk_storefront::{CreditSale, OfferTerms};
 
 use super::catalog_listings::{ListedProduct, ListingOffer, OfferAudience};
 use super::library_model::find_chunked_paged;
+use super::write_batches::WriteBatches;
 use super::{parse_dt, LibraryStore};
 use crate::entities::{editions, listing_offers, listing_price_history, store_listings};
 use crate::error::Result;
@@ -71,6 +72,19 @@ impl PricedListingRow {
     pub fn offer(&self, audience: OfferAudience) -> Option<&ListingOffer> {
         self.offers.iter().find(|o| o.audience == audience)
     }
+}
+
+/// A product as `store_listings` spells it: its PluginKey, marketplace and
+/// product id.
+type ProductKey = (String, String, String);
+
+/// The [`ProductKey`] of `product`.
+fn stored_key(product: &ListedProduct) -> ProductKey {
+    (
+        product.plugin_key.clone(),
+        product.marketplace.trim().to_ascii_lowercase(),
+        resolve::stored_product_id(&product.product_id),
+    )
 }
 
 /// Text bind for an optional value, trimmed; blank becomes NULL.
@@ -406,37 +420,9 @@ impl LibraryStore {
         &self,
         offers: &[(ListedProduct, ListingOffer)],
     ) -> Result<()> {
-        let stored_key = |product: &ListedProduct| {
-            (
-                product.plugin_key.clone(),
-                product.marketplace.trim().to_ascii_lowercase(),
-                resolve::stored_product_id(&product.product_id),
-            )
-        };
-        let products: Vec<String> = offers
-            .iter()
-            .map(|(product, _)| stored_key(product).2)
-            .filter(|id| !id.is_empty())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if products.is_empty() {
-            return Ok(());
-        }
-        let listed: HashMap<(String, String, String), String> =
-            find_chunked_paged::<store_listings::Entity, _>(
-                self,
-                &products,
-                &[store_listings::Column::Id],
-                |part| {
-                    store_listings::Entity::find()
-                        .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
-                },
-            )
-            .await?
-            .into_iter()
-            .map(|row| ((row.plugin_key, row.marketplace, row.product_id), row.id))
-            .collect();
+        let listed = self
+            .listing_ids_of(offers.iter().map(|(product, _)| product))
+            .await?;
         let known: Vec<(String, ListingOffer)> = offers
             .iter()
             .filter_map(|(product, offer)| {
@@ -444,6 +430,80 @@ impl LibraryStore {
             })
             .collect();
         self.record_listing_offers(&known).await
+    }
+
+    /// Drops the current prices of products their store no longer sells.
+    /// Their price history stays.
+    ///
+    /// # Arguments
+    ///
+    /// * `products` - The products, in the marketplace the store was asked
+    ///   about.
+    /// * `asked_at` - When the store said so; a price quoted later stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; the prices of other batches may be gone.
+    pub async fn forget_product_offers(
+        &self,
+        products: &[ListedProduct],
+        asked_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let listed = self.listing_ids_of(products).await?;
+        let gone: BTreeSet<&String> = products
+            .iter()
+            .filter_map(|product| listed.get(&stored_key(product)))
+            .collect();
+        let at = asked_at.to_rfc3339();
+        let mut batches = WriteBatches::new(self.db_capabilities(), "forgotten listing offer");
+        for listing_id in gone {
+            let delete = batch::exec(
+                "DELETE FROM listing_offers WHERE listing_id = ? AND observed_at <= ?",
+                vec![batch::text(listing_id), batch::text(&at)],
+            );
+            if let Some(full) = batches.push_group(vec![delete])? {
+                self.run_catalog_batch(full).await?;
+            }
+        }
+        if let Some(last) = batches.finish() {
+            self.run_catalog_batch(last).await?;
+        }
+        Ok(())
+    }
+
+    /// The ids of the pool's listings of `products`, by [`stored_key`]. It
+    /// may hold listings of the same product id at other stores too.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    async fn listing_ids_of<'a>(
+        &self,
+        products: impl IntoIterator<Item = &'a ListedProduct>,
+    ) -> Result<HashMap<ProductKey, String>> {
+        let ids: Vec<String> = products
+            .into_iter()
+            .map(|product| stored_key(product).2)
+            .filter(|id| !id.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            &ids,
+            &[store_listings::Column::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|row| ((row.plugin_key, row.marketplace, row.product_id), row.id))
+        .collect())
     }
 
     /// The prices `listing_ids` had, oldest first.

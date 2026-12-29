@@ -1284,24 +1284,42 @@ async fn ask_store_now(
         asked,
         answers,
     };
-    keep_prices(batch, &store);
+    keep_prices(batch, &store, &opts);
     settle_answers(source, batch, store, PoolRecords::New).await
 }
 
 /// Writes the prices of a store's bare hints to the listings the pool has
 /// for them, in the background. A title search's records carry theirs into
 /// the pool themselves ([`spawn_placement`]).
-fn keep_prices(batch: &Batch, store: &StoreAnswers) {
+///
+/// A product the store was asked about and no longer sells ([`not_sold`])
+/// loses its stored price the same way, so that price can't answer for the
+/// store once this process has forgotten what the store said.
+///
+/// # Arguments
+///
+/// * `batch` - The batch.
+/// * `store` - What the store answered.
+/// * `opts` - What it was asked, in the order of its answers.
+fn keep_prices(batch: &Batch, store: &StoreAnswers, opts: &[PurchaseHintOpts]) {
     let Some(library) = batch.library.clone() else {
         return;
     };
     let now = chrono::Utc::now();
     let mut offers = Vec::new();
-    for (&card, answer) in store.asked.iter().zip(&store.answers) {
+    let mut gone = Vec::new();
+    for ((&card, answer), opts) in store.asked.iter().zip(&store.answers).zip(opts) {
+        let region = batch.regions.get(card).map_or("us", String::as_str);
+        if let Some(product_id) = not_sold(opts, answer) {
+            gone.push(ListedProduct::new(
+                store.plugin_key.clone(),
+                region,
+                product_id,
+            ));
+        }
         let (Some(hint), true) = (&answer.hint, answer.records.is_empty()) else {
             continue;
         };
-        let region = batch.regions.get(card).map_or("us", String::as_str);
         let product = ListedProduct::new(store.plugin_key.clone(), region, hint.product_id.clone());
         let hint = hint.clone().decode_html_entities();
         offers.extend(
@@ -1310,7 +1328,7 @@ fn keep_prices(batch: &Batch, store: &StoreAnswers) {
                 .map(|offer| (product.clone(), offer)),
         );
     }
-    if offers.is_empty() {
+    if offers.is_empty() && gone.is_empty() {
         return;
     }
     let writing = crate::stored_prices::PriceWrite::begin();
@@ -1321,7 +1339,25 @@ fn keep_prices(batch: &Batch, store: &StoreAnswers) {
         if let Err(err) = library.record_product_offers(&offers).await {
             tracing::debug!(error = %err, "store prices not kept");
         }
+        if let Err(err) = library.forget_product_offers(&gone, now).await {
+            tracing::debug!(error = %err, "prices of titles no longer sold not dropped");
+        }
     });
+}
+
+/// The product a store was asked about by its own id and no longer sells: it
+/// finished the lookup and named that product nowhere. A product it still
+/// names without a price is not one, as a plugin also answers so when it
+/// could not read the price.
+fn not_sold<'a>(opts: &'a PurchaseHintOpts, answer: &PricedAnswer) -> Option<&'a str> {
+    let asked = opts.product_id.as_deref()?;
+    let named = answer
+        .hint
+        .iter()
+        .map(|hint| &hint.product_id)
+        .chain(answer.records.iter().map(|record| &record.hint.product_id))
+        .any(|product_id| product_id.trim().eq_ignore_ascii_case(asked.trim()));
+    (opts.lookup == PriceLookup::Product && !answer.incomplete && !named).then_some(asked)
 }
 
 /// Places answers whose cards the pool lacked again, now that another store
@@ -3573,6 +3609,67 @@ mod tests {
         let prices: Vec<_> = member.periods.iter().map(|p| p.price_cents).collect();
         assert_eq!(prices, vec![777, 500]);
         assert_eq!(calls.load(SeqCst), 1, "a history asks no store");
+    }
+
+    /// A store that says it no longer sells a product drops the price stored
+    /// for it, which would else answer for the store later. One that did not
+    /// finish the lookup leaves it.
+    #[tokio::test]
+    async fn a_product_no_longer_sold_loses_its_stored_price() {
+        for (id, answer, kept) in [
+            ("sold-out", Answer::NotSold, false),
+            ("not-asked", Answer::Untried, true),
+        ] {
+            let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+                .await
+                .unwrap();
+            let hit = bookclerk_source::CatalogHit {
+                product_id: "CARD".into(),
+                title: "The Sunlit Man".into(),
+                price_cents: Some(777),
+                currency: Some("USD".into()),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..Default::default()
+            };
+            let (registry, _) = one_store(id, answer);
+            let plugin_key = registry.get(id).unwrap().plugin_key().to_string();
+            let quoted = chrono::Utc::now() - chrono::Duration::hours(2);
+            let listed = library
+                .record_catalog_listings(&[crate::pool::catalog_listing(
+                    &plugin_key,
+                    "us",
+                    &hit,
+                    quoted,
+                )])
+                .await
+                .unwrap()
+                .ids[0]
+                .clone()
+                .unwrap();
+            let card = PurchaseHintsQuery {
+                candidate_source: Some(id.into()),
+                candidate_product_id: Some("CARD".into()),
+                ..batch_query(id, &[])
+            };
+            resolve_purchase_hints(&registry, Some(&library), &card, StoreWait::AllStores)
+                .await
+                .unwrap();
+            crate::stored_prices::writes_done().await;
+            let offers = library
+                .catalog_listings(std::slice::from_ref(&listed))
+                .await
+                .unwrap()
+                .remove(0)
+                .offers;
+            assert_eq!(!offers.is_empty(), kept, "{id}");
+            let history = library
+                .price_history(std::slice::from_ref(&listed))
+                .await
+                .unwrap();
+            assert_eq!(history[&listed].len(), 1, "{id}: the history stays");
+        }
     }
 
     /// A store that does not answer leaves an older stored price showing,

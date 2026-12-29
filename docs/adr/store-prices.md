@@ -49,7 +49,9 @@ Discover stored prices, and only the newest one. So:
 4. **Every quoted price is stored.** A live lookup writes to the shared
    listing pool after it has answered, as the background job always did.
    Only products the pool already lists are written, since nothing else
-   says which book a bare price is for.
+   says which book a bare price is for. A store that finishes a lookup of
+   its own product and no longer names it has stopped selling it, so the
+   stored price is dropped and the history stays.
 
 5. **Stored prices answer first.** A stored price younger than 6 hours
    answers for its store on a page of cards, and one younger than an hour

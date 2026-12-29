@@ -871,4 +871,28 @@ async fn offers_are_kept_only_for_listed_products() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].product_id, "9780000000001");
     assert_eq!(rows[0].offers, record.offers);
+
+    // The store stops selling it: a price quoted since stays, an older goes.
+    let product = ListedProduct::new("libro", "us", "9780000000001");
+    let elsewhere = ListedProduct::new("libro", "uk", "9780000000001");
+    let current = |store: LibraryStore, id: String| async move {
+        store
+            .catalog_listings(&[id])
+            .await
+            .unwrap()
+            .remove(0)
+            .offers
+    };
+    let id = record.id;
+    for (gone, at, left) in [
+        (&elsewhere, now, 1),
+        (&product, now - chrono::Duration::seconds(1), 1),
+        (&product, now, 0),
+    ] {
+        store
+            .forget_product_offers(std::slice::from_ref(gone), at)
+            .await
+            .unwrap();
+        assert_eq!(current(store.clone(), id.clone()).await.len(), left);
+    }
 }

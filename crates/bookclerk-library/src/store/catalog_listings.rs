@@ -1449,7 +1449,7 @@ impl LibraryStore {
     }
 
     /// Sends one chunk of catalog writes as one atomic host batch.
-    async fn run_catalog_batch(&self, statements: Vec<TypedDbStatement>) -> Result<()> {
+    pub(super) async fn run_catalog_batch(&self, statements: Vec<TypedDbStatement>) -> Result<()> {
         let operation_id = format!("catalog-listings-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
