@@ -447,6 +447,39 @@ fn outside_word_adds_only_a_listing_to_the_librarys_work() {
 }
 
 #[test]
+fn the_librarys_first_listing_of_an_edition_replaces_what_outside_word_said_of_it() {
+    // A branch adds a product of a book the library vouches for, or knows
+    // nothing of yet, and the library reports that product next.
+    for vouched_first in [true, false] {
+        let mut c = MemoryCatalog::default();
+        if vouched_first {
+            record(&mut c, &titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "a1");
+        }
+        let mut claim = titled(CHEAP.0, HIDDEN.1, CHEAP.2);
+        claim.subtitle = Some("Told by a branch".into());
+        claim.duration_minutes = Some(7);
+        let told = record(&mut c, &outside(claim), "a2");
+        let mut own = titled(CHEAP.0, HIDDEN.1, CHEAP.2);
+        own.subtitle = Some("As the store says".into());
+        let p = record(&mut c, &own, "a2");
+        assert_eq!(p.listing.edition_id, told.listing.edition_id);
+        assert_eq!(p.edition_retold, vouched_first);
+        let edition = &c.editions[&p.listing.edition_id];
+        assert_eq!(edition.subtitle.as_deref(), Some("As the store says"));
+        assert_eq!(edition.duration_minutes, None);
+        // Once: what the library said is not replaced by its next listing.
+        assert!(record(&mut c, &own, "a2").is_noop());
+        let mut again = own.clone();
+        again.subtitle = Some("Another subtitle".into());
+        assert!(!record(&mut c, &again, "a2").edition_retold);
+        assert_eq!(
+            c.editions[&p.listing.edition_id].subtitle.as_deref(),
+            Some("As the store says")
+        );
+    }
+}
+
+#[test]
 fn outside_word_never_moves_a_listing_the_library_linked() {
     let mut c = MemoryCatalog::default();
     let own = record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a1");

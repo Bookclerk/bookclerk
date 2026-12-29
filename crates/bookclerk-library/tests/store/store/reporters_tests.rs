@@ -804,6 +804,40 @@ async fn an_edition_only_a_branch_reported_gives_no_title_to_search_by() {
     }
 }
 
+/// A branch adds a product to a book the library vouches for, with a subtitle
+/// and narrator of its own. Once the library reports that product itself, the
+/// edition says what the library's listing says and nothing of the branch's.
+#[tokio::test]
+async fn an_edition_a_branch_reported_first_says_what_the_library_says() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store.upsert_scanned_title(&hidden()).await.unwrap();
+        let mut claim = scanned("patron", "P1", "Hidden Book", "Ann Dark", "9780306406157");
+        claim.book.subtitle = Some("Told by a branch".into());
+        claim.book.narrators = Some("Made Up".into());
+        let told = store
+            .upsert_reported_title(&claim, Reporter::Outside)
+            .await
+            .unwrap();
+        let work = store.work_of_holding(&told.holding_id).await.unwrap();
+        let mut own = scanned("patron", "P1", "Hidden Book", "Ann Dark", "9780306406157");
+        own.book.subtitle = Some("As the store says".into());
+        let kept = store.upsert_scanned_title(&own).await.unwrap();
+        assert_eq!(
+            store.work_of_holding(&kept.holding_id).await.unwrap(),
+            work,
+            "{profile:?}"
+        );
+        let (_, found) = store.work_search_document(&work.unwrap()).await.unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.other_titles, ["As the store says"], "{profile:?}");
+        assert!(
+            !found.narrators.contains(&"Made Up".to_string()),
+            "{profile:?}"
+        );
+    }
+}
+
 /// The holding ids of `account`.
 async fn holdings_of(store: &LibraryStore, account: &str) -> Vec<String> {
     crate::entities::holdings::Entity::find()

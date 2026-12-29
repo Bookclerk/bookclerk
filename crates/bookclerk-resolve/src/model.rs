@@ -146,7 +146,9 @@ pub enum Override {
 /// - which included works, expressions and editions already have credits,
 ///   and the languages in which included works already have series entries;
 /// - the identifiers outside word put on an included work the library does
-///   not vouch for, on every one of its editions.
+///   not vouch for, on every one of its editions;
+/// - which included editions and expressions only outside word describes, for
+///   a listing the library reports for the first time.
 ///
 /// [`Snapshot::is_closed`] checks the references are complete.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -187,6 +189,14 @@ pub struct Snapshot {
     /// Every identifier on an included work nobody vouches for (its own and
     /// its editions') that came from outside word, with the work's id.
     pub doubtful_identifiers: Vec<(String, IdentifierKey)>,
+    /// Included editions that have listings, all of them outside word.
+    ///
+    /// Read only for a library listing the library has not vouched for yet;
+    /// empty otherwise.
+    pub outside_editions: Vec<String>,
+    /// Expressions of `outside_editions` whose every edition is such an
+    /// edition.
+    pub outside_expressions: Vec<String>,
 }
 
 impl Snapshot {
@@ -478,9 +488,14 @@ pub struct Plan {
     pub new_edition: Option<EditionRow>,
     /// New metadata for an existing edition a rescan changed.
     pub edition_update: Option<EditionRow>,
+    /// True when `edition_update` replaces what outside word alone had said
+    /// of the edition, its credits included, rather than fill what it lacks.
+    pub edition_retold: bool,
     /// The stored expression of an existing edition with the language,
     /// abridgement or performer key it lacked filled from the listing.
     pub expression_update: Option<ExpressionRow>,
+    /// As `edition_retold`, for `expression_update`.
+    pub expression_retold: bool,
     /// The show link a stored, show-less episode work gains.
     pub work_parent: Option<WorkParent>,
     /// The matcher key a stored work without one gains.

@@ -124,6 +124,34 @@ impl MemoryCatalog {
         on_editions.chain(on_work).collect()
     }
 
+    /// The editions among `editions` that have listings, all of them outside
+    /// word, and the expressions whose every edition is such an edition.
+    fn outside_only(&self, editions: &[EditionRow]) -> (Vec<String>, Vec<String>) {
+        let told = |edition: &EditionRow| {
+            let mut on_it = self
+                .listings
+                .values()
+                .filter(|row| row.edition_id == edition.id)
+                .peekable();
+            on_it.peek().is_some() && on_it.all(|row| !row.vouched)
+        };
+        let editions: Vec<&EditionRow> = editions.iter().filter(|e| told(e)).collect();
+        let expressions: BTreeSet<&String> = editions
+            .iter()
+            .map(|e| &e.expression_id)
+            .filter(|id| {
+                self.editions
+                    .values()
+                    .filter(|e| e.expression_id == **id)
+                    .all(told)
+            })
+            .collect();
+        (
+            editions.iter().map(|e| e.id.clone()).collect(),
+            expressions.into_iter().cloned().collect(),
+        )
+    }
+
     /// Applies the library's word for a work outside word had made.
     fn confirm(&mut self, confirmed: &WorkConfirmation) -> Result<(), ApplyError> {
         let id = &confirmed.work_id;
@@ -335,8 +363,17 @@ impl MemoryCatalog {
                     .map(|key| (w.id.clone(), key))
             })
             .collect();
+        let (outside_editions, outside_expressions) = if listing.reported_by == Reporter::Library
+            && !stored.as_ref().is_some_and(|row| row.vouched)
+        {
+            self.outside_only(&editions)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Snapshot {
             doubtful_identifiers,
+            outside_editions,
+            outside_expressions,
             listing: stored,
             parent_listing: parent,
             edition_identifiers,
@@ -433,12 +470,22 @@ impl MemoryCatalog {
                 return fail(format!("updated edition {} missing", update.id));
             };
             *current = update.clone();
+            if plan.edition_retold {
+                self.credits.retain(|(level, target, _, _)| {
+                    *level != Level::Edition || *target != update.id
+                });
+            }
         }
         if let Some(update) = &plan.expression_update {
             let Some(current) = self.expressions.get_mut(&update.id) else {
                 return fail(format!("updated expression {} missing", update.id));
             };
             *current = update.clone();
+            if plan.expression_retold {
+                self.credits.retain(|(level, target, _, _)| {
+                    *level != Level::Expression || *target != update.id
+                });
+            }
         }
         for key in &plan.identifiers_taken {
             self.doubtful_edition_identifiers.retain(|row| {

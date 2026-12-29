@@ -721,10 +721,22 @@ fn resolve_with(
         .work(&work_id)
         .filter(|_| new_work.is_none())
         .and_then(|work| confirmation(snapshot, listing, work, &edition_id, &expression_id));
-    // A confirmation drops the credits and series outside word wrote.
+    // The library's first listing of an edition only outside word described
+    // says what the edition is. A confirmation does the same for the work.
+    let retells = listing.reported_by == Reporter::Library && work_confirmed.is_none();
+    let edition_retold = retells && snapshot.outside_editions.contains(&edition_id);
+    let expression_retold = edition_retold
+        && snapshot.outside_expressions.contains(&expression_id)
+        && snapshot
+            .expression(&expression_id)
+            .is_some_and(|stored| stored.kind == listing.expression_kind);
+    // A confirmation drops the credits and series outside word wrote, and a
+    // retelling the credits.
     let uncredited = |level: Level, id: &str| {
         !id.is_empty()
             && (work_confirmed.is_some()
+                || (level == Level::Edition && edition_retold)
+                || (level == Level::Expression && expression_retold)
                 || !snapshot
                     .credited
                     .iter()
@@ -768,6 +780,14 @@ fn resolve_with(
     // lacks: two listings of one edition that disagree must not overwrite
     // each other on every scan.
     let edition_update = match link {
+        _ if edition_retold => snapshot.edition(&edition_id).map(|current| EditionRow {
+            media_kind: listing.media_kind,
+            title: listing.title.clone(),
+            subtitle: listing.subtitle.clone(),
+            published_at: listing.published_at.clone(),
+            duration_minutes: listing.duration_minutes,
+            ..current.clone()
+        }),
         LinkReason::Listing
         | LinkReason::Pinned
         | LinkReason::StrongIdentifier
@@ -793,6 +813,16 @@ fn resolve_with(
     // becomes known, so later listings can pass `expression_compatible`.
     // A listing of another expression kind fills nothing.
     let expression_update = match link {
+        _ if expression_retold => {
+            snapshot
+                .expression(&expression_id)
+                .map(|current| ExpressionRow {
+                    language: listing.language.clone(),
+                    abridgement: listing.abridgement,
+                    credit_key: listing.expression_credit_key(),
+                    ..current.clone()
+                })
+        }
         LinkReason::Listing
         | LinkReason::Pinned
         | LinkReason::StrongIdentifier
@@ -1025,7 +1055,9 @@ fn resolve_with(
         new_expression,
         new_edition,
         edition_update,
+        edition_retold,
         expression_update,
+        expression_retold,
         work_parent,
         work_match_key,
         identifiers_taken,

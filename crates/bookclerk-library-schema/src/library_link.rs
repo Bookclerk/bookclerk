@@ -276,9 +276,18 @@ pub struct ListingLinkParams {
     /// Fields to fill on a stored edition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edition_fill: Option<LinkEditionFill>,
+    /// The stored edition as the library's first listing of it describes it,
+    /// in place of what outside word alone had said. Applies only while no
+    /// listing the library vouches for sells the edition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition_retold: Option<LinkEditionRow>,
     /// Fields to fill on the stored edition's expression.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression_fill: Option<LinkExpressionFill>,
+    /// As `edition_retold`, for that edition's expression: applies only
+    /// while no such listing sells any of its editions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression_retold: Option<LinkExpressionRow>,
     /// A show link for a stored episode work that has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_parent: Option<LinkWorkParent>,

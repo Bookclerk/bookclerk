@@ -888,18 +888,36 @@ pub fn link_params(
         }),
         new_expression: plan.new_expression.as_ref().map(expression_row),
         new_edition: plan.new_edition.as_ref().map(edition_row),
-        edition_fill: plan.edition_update.as_ref().map(|e| LinkEditionFill {
-            subtitle: e.subtitle.clone(),
-            published_at: e.published_at.clone(),
-            duration_minutes: e.duration_minutes,
-        }),
-        expression_fill: plan.expression_update.as_ref().map(|x| LinkExpressionFill {
-            expression_id: x.id.clone(),
-            kind: x.kind.as_str().to_string(),
-            language: x.language.clone(),
-            abridgement: x.abridgement.as_str().to_string(),
-            credit_key: x.credit_key.clone(),
-        }),
+        edition_retold: plan
+            .edition_update
+            .as_ref()
+            .filter(|_| plan.edition_retold)
+            .map(edition_row),
+        expression_retold: plan
+            .expression_update
+            .as_ref()
+            .filter(|_| plan.expression_retold)
+            .map(expression_row),
+        edition_fill: plan
+            .edition_update
+            .as_ref()
+            .filter(|_| !plan.edition_retold)
+            .map(|e| LinkEditionFill {
+                subtitle: e.subtitle.clone(),
+                published_at: e.published_at.clone(),
+                duration_minutes: e.duration_minutes,
+            }),
+        expression_fill: plan
+            .expression_update
+            .as_ref()
+            .filter(|_| !plan.expression_retold)
+            .map(|x| LinkExpressionFill {
+                expression_id: x.id.clone(),
+                kind: x.kind.as_str().to_string(),
+                language: x.language.clone(),
+                abridgement: x.abridgement.as_str().to_string(),
+                credit_key: x.credit_key.clone(),
+            }),
         work_parent: plan.work_parent.as_ref().map(|link| LinkWorkParent {
             work_id: link.work_id.clone(),
             parent_work_id: link.parent_work_id.clone(),
@@ -3150,8 +3168,19 @@ impl LibraryStore {
         let doubtful_identifiers = self
             .doubtful_identifiers(&works_found, &expressions_found)
             .await?;
+        // The library's own rescan of a listing it vouches for needs no read.
+        let (outside_editions, outside_expressions) = if listing.reported_by
+            == resolve::Reporter::Library
+            && !stored.as_ref().is_some_and(|row| row.vouched)
+        {
+            self.outside_only(&editions_found).await?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let snapshot = resolve::Snapshot {
             doubtful_identifiers,
+            outside_editions,
+            outside_expressions,
             listing: stored,
             parent_listing: parent,
             edition_identifiers: identifier_rows.into_iter().collect(),
@@ -3166,6 +3195,75 @@ impl LibraryStore {
             works_with_episodes,
         };
         Ok((snapshot, stored_row))
+    }
+
+    /// The editions among `found` that only outside word lists, and the
+    /// expressions whose every edition is such an edition
+    /// ([`resolve::Snapshot::outside_editions`]). Costs no read when `found`
+    /// is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn outside_only(
+        &self,
+        found: &[resolve::EditionRow],
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let expression_ids: Vec<String> = found
+            .iter()
+            .map(|e| e.expression_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if expression_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let expression_of: BTreeMap<String, String> = find_chunked_paged::<editions::Entity, _>(
+            self,
+            &expression_ids,
+            &[editions::Column::Id],
+            |part| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|e| (e.id, e.expression_id))
+        .collect();
+        let edition_ids: Vec<String> = expression_of.keys().cloned().collect();
+        // Whether every listing seen so far of each edition is outside word.
+        let mut told: BTreeMap<String, bool> = BTreeMap::new();
+        for listing in find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            &edition_ids,
+            &[store_listings::Column::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::EditionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            *told.entry(listing.edition_id).or_insert(true) &= listing.vouched == 0;
+        }
+        let is_told = |edition: &str| told.get(edition).copied().unwrap_or(false);
+        let editions: Vec<String> = found
+            .iter()
+            .filter(|e| is_told(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        let known: BTreeSet<&String> = expression_of
+            .iter()
+            .filter(|(edition, _)| !is_told(edition))
+            .map(|(_, expression)| expression)
+            .collect();
+        let expressions = expression_ids
+            .iter()
+            .filter(|id| !known.contains(id))
+            .cloned()
+            .collect();
+        Ok((editions, expressions))
     }
 
     /// The identifiers outside word gave the works in `works` the library

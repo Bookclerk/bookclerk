@@ -380,6 +380,83 @@ fn linked(p: &ListingLinkParams) -> (&'static str, Vec<DbValue>) {
     )
 }
 
+/// The statements that replace what outside word alone had said of the
+/// planned edition and its expression with the library's listing of it.
+///
+/// They run before the listing is written, so "no listing the library vouches
+/// for sells it" still speaks of the others. The expression goes first and
+/// each row's credits before the row itself. What an enricher found followed
+/// outside word's title, so the edition is looked up again.
+fn retell(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt> {
+    let (unchanged, unchanged_binds) = listing_unchanged(p);
+    let mut out = Vec::new();
+    if let Some(x) = &p.expression_retold {
+        let told = "NOT EXISTS (SELECT 1 FROM store_listings l \
+                    JOIN editions e ON e.id = l.edition_id \
+                    WHERE e.expression_id = ? AND l.vouched = 1)";
+        let gated = |mut binds: Vec<DbValue>| {
+            binds.push(j_str(&x.id));
+            binds.extend(unchanged_binds.clone());
+            binds
+        };
+        out.push(sql(
+            &format!(
+                "DELETE FROM credits WHERE target_kind = 'expression' AND target_id = ? \
+                 AND {told} AND {unchanged}"
+            ),
+            gated(vec![j_str(&x.id)]),
+        ));
+        out.push(sql(
+            &format!(
+                "UPDATE expressions SET language = ?, abridgement = ?, credit_key = ?, \
+                 updated_at = ? WHERE id = ? AND kind = ? AND {told} AND {unchanged}"
+            ),
+            gated(vec![
+                j_opt_str(x.language.as_deref()),
+                j_str(&x.abridgement),
+                j_str(&x.credit_key),
+                j_str(now),
+                j_str(&x.id),
+                j_str(&x.kind),
+            ]),
+        ));
+    }
+    if let Some(e) = &p.edition_retold {
+        let told = "NOT EXISTS (SELECT 1 FROM store_listings l \
+                    WHERE l.edition_id = ? AND l.vouched = 1)";
+        let gated = |mut binds: Vec<DbValue>| {
+            binds.push(j_str(&e.id));
+            binds.extend(unchanged_binds.clone());
+            binds
+        };
+        out.push(sql(
+            &format!(
+                "DELETE FROM credits WHERE target_kind = 'edition' AND target_id = ? \
+                 AND {told} AND {unchanged}"
+            ),
+            gated(vec![j_str(&e.id)]),
+        ));
+        out.push(sql(
+            &format!(
+                "UPDATE editions SET media_kind = ?, title = ?, subtitle = ?, \
+                 published_at = ?, duration_minutes = ?, enrich_source = NULL, \
+                 enrich_confidence = NULL, enrich_updated_at = NULL, cover_url = NULL, \
+                 updated_at = ? WHERE id = ? AND {told} AND {unchanged}"
+            ),
+            gated(vec![
+                j_str(&e.media_kind),
+                j_str(&e.title),
+                j_opt_str(e.subtitle.as_deref()),
+                j_opt_str(e.published_at.as_deref()),
+                j_opt_i64(e.duration_minutes),
+                j_str(now),
+                j_str(&e.id),
+            ]),
+        ));
+    }
+    out
+}
+
 /// Compiles `p` into its statements; the last is the outcome `SELECT`.
 pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt> {
     let mut out = Vec::new();
@@ -497,6 +574,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             binds,
         ));
     }
+    out.extend(retell(p, now));
     // Updates to stored rows carry the listing guard too: a plan that lost
     // the listing to another writer must not fill rows it no longer sells.
     if let Some(fill) = &p.edition_fill {

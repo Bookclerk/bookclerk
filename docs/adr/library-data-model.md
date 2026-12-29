@@ -253,6 +253,9 @@ a `vouched` column, 1 when the library's word made the row.
   identifiers, and takes back any store id or work id that outside word had
   put on another title. An open wish that named the title by that id moves
   with it, so buying the wished book still meets the wish.
+- The library's first listing of an edition only outside word described
+  replaces what the edition says (title, subtitle, dates, length and credits);
+  later listings only fill what it lacks. An expression follows the same rule.
 - The covers and store genres shown for a vouched work come only from its
   vouched listings.
 - An unvouched work is confirmed by one library listing with the same title
