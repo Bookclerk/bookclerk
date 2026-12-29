@@ -335,3 +335,21 @@ fn a_wishlist_change_names_the_lists_state() {
         })
     );
 }
+
+/// A cursor names the place it was made for, and only cursors made here are
+/// taken.
+#[test]
+fn a_wishlist_cursor_reads_back_and_a_foreign_one_is_refused() {
+    assert_eq!(WishlistPlace::parse(""), Some(WishlistPlace::default()));
+    for (cursor, skip, token) in [("50.", 50, None), ("0.P.2", 0, Some("P.2"))] {
+        let place = WishlistPlace {
+            token: token.map(str::to_owned),
+            skip,
+        };
+        assert_eq!(place.cursor(), cursor);
+        assert_eq!(WishlistPlace::parse(cursor), Some(place));
+    }
+    for cursor in ["x", "0.", "-1.T", "1", "3.a b", "+5.T", "05.T"] {
+        assert_eq!(WishlistPlace::parse(cursor), None, "{cursor}");
+    }
+}

@@ -146,6 +146,47 @@ pub struct WishlistPage {
     pub unusable_continuation: bool,
 }
 
+/// Where a part of the wishlist starts, as the cursor of `listWantedTitles`
+/// spells it: Audible's token of the page, and how many of its titles
+/// earlier parts listed. Audible may put more titles on a page than one
+/// reply carries.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WishlistPlace {
+    /// Audible's continuation token; `None` for the first page.
+    pub token: Option<String>,
+    /// Titles of the page already listed.
+    pub skip: usize,
+}
+
+impl WishlistPlace {
+    /// The place `cursor` names; the start for an empty one.
+    ///
+    /// # Returns
+    ///
+    /// `None` for anything but the empty cursor and what [`Self::cursor`]
+    /// writes for a place past the start.
+    pub fn parse(cursor: &str) -> Option<Self> {
+        if cursor.is_empty() {
+            return Some(Self::default());
+        }
+        let (skip, token) = cursor.split_once('.')?;
+        let usable = token.len() <= MAX_FINISHED_CONTINUATION_BYTES
+            && token.bytes().all(|b| b.is_ascii_graphic());
+        let place = Self {
+            token: (!token.is_empty()).then(|| token.to_owned()),
+            skip: skip.parse().ok()?,
+        };
+        // Another spelling of a number (`+5`, `05`) is not one of ours.
+        (usable && place != Self::default() && place.cursor() == cursor).then_some(place)
+    }
+
+    /// The cursor [`Self::parse`] reads back: the count, a dot and the
+    /// token.
+    pub fn cursor(&self) -> String {
+        format!("{}.{}", self.skip, self.token.as_deref().unwrap_or(""))
+    }
+}
+
 /// Audible's store name in a listening-stats event.
 const STATS_STORE: &str = "Audible";
 

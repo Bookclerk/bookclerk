@@ -8,7 +8,8 @@
 //! `collections/__WISHLIST/items` or `collections/__WISHLIST`), which the
 //! `audible` guest's `readPersonalState`, `writePersonalState` and
 //! `listWantedTitles` read. Every parser sees every input, since the store
-//! controls all of them.
+//! controls all of them. The input is also read as the cursor of
+//! `listWantedTitles`, which carries Audible's token back.
 //!
 //! The invariants, checked against a walk of `serde_json`'s own `Value`
 //! rather than the crate's mapping:
@@ -39,6 +40,10 @@
 //! - the wishlist is exactly the first entry per ASIN in reply order, with a
 //!   continuation read as for the finished marks, and the state token is the
 //!   reply's own `state_token` under the same bounds, else none;
+//! - a wishlist cursor is taken exactly when it is empty or a whole number
+//!   without a sign or leading zeros, a dot and a token under the same
+//!   bounds, not both zero and empty, and a taken one is written back
+//!   byte for byte; the continuation of a wishlist page makes such a cursor;
 //! - entries built from these answers the way the guest builds them pass
 //!   the host's own reply check (`validate_read_personal_state`): ids,
 //!   bounds, star range, review text length and control characters. The
@@ -46,8 +51,8 @@
 
 use bookclerk_audible_catalog::personal::{
     parse_collection_state, parse_content_acr, parse_finished_page, parse_last_positions,
-    parse_user_review, parse_wishlist_page, review_saved, PersonalReplyError, MAX_ACR_BYTES,
-    MAX_FINISHED_CONTINUATION_BYTES,
+    parse_user_review, parse_wishlist_page, review_saved, PersonalReplyError, WishlistPlace,
+    MAX_ACR_BYTES, MAX_FINISHED_CONTINUATION_BYTES,
 };
 use bookclerk_plugin_abi::{
     validate_read_personal_state, FinishedState, PersonalStateEntry, ReadPersonalStateResult,
@@ -105,12 +110,50 @@ fn stars(ratings: Option<&Value>, key: &str) -> Option<u32> {
         .filter(|n| (1..=MAX_STAR_RATING).contains(n))
 }
 
+/// Whether `cursor` is one `listWantedTitles` may have written, restated.
+fn is_own_cursor(cursor: &[u8]) -> bool {
+    let Some(dot) = cursor.iter().position(|&b| b == b'.') else {
+        return cursor.is_empty();
+    };
+    let (skip, token) = (&cursor[..dot], &cursor[dot + 1..]);
+    let whole = match skip {
+        [b'0'] => !token.is_empty(),
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    // Within `usize`: shorter than its largest value, or as long and no
+    // greater digit by digit.
+    let largest = usize::MAX.to_string();
+    let fits = (skip.len(), skip) <= (largest.len(), largest.as_bytes());
+    whole
+        && fits
+        && token.len() <= MAX_FINISHED_CONTINUATION_BYTES
+        && token.iter().all(|b| (0x21..=0x7e).contains(b))
+}
+
+/// Checks the input as a wishlist cursor.
+fn check_cursor(data: &[u8]) {
+    let Ok(cursor) = std::str::from_utf8(data) else {
+        return;
+    };
+    let place = WishlistPlace::parse(cursor);
+    assert_eq!(
+        place.is_some(),
+        is_own_cursor(data),
+        "the cursor {cursor:?}"
+    );
+    if let Some(place) = place.filter(|_| !cursor.is_empty()) {
+        assert_eq!(place.cursor(), cursor, "a cursor reads back");
+    }
+}
+
 /// Checks one body against every parser.
 ///
 /// # Panics
 ///
 /// Panics when an invariant breaks.
 pub fn check(data: &[u8]) {
+    check_cursor(data);
     let reply: Option<Value> = serde_json::from_slice(data).ok();
 
     // Positions.
@@ -325,6 +368,17 @@ pub fn check(data: &[u8]) {
                 named && token.is_none(),
                 "an unusable wishlist token is told apart from the last page"
             );
+            if token.is_some() {
+                let next = WishlistPlace {
+                    token: page.continuation.clone(),
+                    skip: 0,
+                };
+                assert_eq!(
+                    WishlistPlace::parse(&next.cursor()),
+                    Some(next),
+                    "the next page's cursor"
+                );
+            }
         }
         (got, _, _) => panic!("the wishlist answered {got:?} for this reply"),
     }

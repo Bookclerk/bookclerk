@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 use audible_rs::api::client::Client;
 use bookclerk_audible_catalog::personal::{
-    parse_collection_state, parse_wishlist_page, wishlist_add_body, WishlistPage,
-    MAX_FINISHED_CONTINUATION_BYTES, WISHLIST_ID,
+    parse_collection_state, parse_wishlist_page, wishlist_add_body, WishlistPage, WishlistPlace,
+    WISHLIST_ID,
 };
 use bookclerk_audible_catalog::{
     is_valid_asin, parse_catalog_products, CatalogList, CatalogProduct,
@@ -37,47 +37,6 @@ const MAX_WISHLIST_PAGES: usize = 200;
 
 /// Most ASINs one catalog lookup names.
 const MAX_CATALOG_ASINS: usize = 50;
-
-/// Where a page of the wishlist starts: Audible's token of the page, and how
-/// many of its titles earlier calls listed. Audible may put more titles on a
-/// page than one reply carries.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct Place {
-    /// Audible's continuation token; `None` for the first page.
-    token: Option<String>,
-    /// Titles of the page already listed.
-    skip: usize,
-}
-
-impl Place {
-    /// The place `cursor` names; the start for an empty one.
-    ///
-    /// # Errors
-    ///
-    /// `invalid_cursor` when the host sent one this plugin never made.
-    fn parse(cursor: &str) -> Result<Self, PluginError> {
-        if cursor.is_empty() {
-            return Ok(Self::default());
-        }
-        let invalid = || PluginError::invalid_cursor("not a place in the wishlist");
-        let (skip, token) = cursor.split_once('.').ok_or_else(invalid)?;
-        let skip = skip.parse().map_err(|_| invalid())?;
-        let usable = token.len() <= MAX_FINISHED_CONTINUATION_BYTES
-            && token.bytes().all(|b| b.is_ascii_graphic());
-        if !usable || (skip == 0 && token.is_empty()) {
-            return Err(invalid());
-        }
-        Ok(Self {
-            token: (!token.is_empty()).then(|| token.to_owned()),
-            skip,
-        })
-    }
-
-    /// The cursor [`Self::parse`] reads back.
-    fn cursor(&self) -> String {
-        format!("{}.{}", self.skip, self.token.as_deref().unwrap_or(""))
-    }
-}
 
 /// One page of the wishlist as Audible cuts it.
 ///
@@ -242,7 +201,7 @@ fn wanted_title(asin: &str, marketplace: &str, product: &CatalogProduct) -> Opti
 async fn list_titles(
     client: &Client,
     marketplace: &str,
-    place: &Place,
+    place: &WishlistPlace,
 ) -> Result<WantedTitles, PluginError> {
     let page = read_page(client, marketplace, place.token.as_deref()).await?;
     let asins: Vec<String> = page
@@ -253,12 +212,12 @@ async fn list_titles(
         .map(|item| item.asin.clone())
         .collect();
     let next = if place.skip.saturating_add(asins.len()) < page.items.len() {
-        Some(Place {
+        Some(WishlistPlace {
             token: place.token.clone(),
             skip: place.skip + asins.len(),
         })
     } else {
-        page.continuation.map(|token| Place {
+        page.continuation.map(|token| WishlistPlace {
             token: Some(token),
             skip: 0,
         })
@@ -284,7 +243,8 @@ async fn list_titles(
 pub async fn guest_list_wanted_titles(
     params: &ListWantedTitlesParams,
 ) -> Result<WantedTitles, PluginError> {
-    let place = Place::parse(&params.cursor)?;
+    let place = WishlistPlace::parse(&params.cursor)
+        .ok_or_else(|| PluginError::invalid_cursor("not a place in the wishlist"))?;
     let creds = credential_for(&params.account_id, &params.credential)?;
     let (auth, refreshed) = capturing_authenticator(&creds).map_err(internal)?;
     let marketplace = auth.locale().country_code.to_string();

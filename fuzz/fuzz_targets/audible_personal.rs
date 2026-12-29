@@ -1,6 +1,7 @@
 //! Coverage-guided parsing of Audible's signed personal-state replies
 //! (`bookclerk-audible-catalog::personal`): last positions, finished marks,
-//! the account holder's own review and the review-save answer. The store
+//! the wishlist, the account holder's own review and the review-save answer,
+//! and the wishlist cursor that carries Audible's token back. The store
 //! controls these bytes, and the positions, marks, ratings and review text
 //! they carry are merged into the patron's own state. The oracle in
 //! `fuzz/oracles/audible_personal.rs` is shared with the replay test.

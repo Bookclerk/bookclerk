@@ -85,7 +85,7 @@ async fn the_list_names_its_titles_from_the_catalog() {
         .expect(1)
         .mount(&server)
         .await;
-    let page = list_titles(&client_for_server(&server), "us", &Place::default())
+    let page = list_titles(&client_for_server(&server), "us", &WishlistPlace::default())
         .await
         .unwrap();
     assert_eq!(page.next_cursor, "");
@@ -146,7 +146,7 @@ async fn a_long_page_is_listed_in_parts() {
     let mut listed = Vec::new();
     let mut cursors = Vec::new();
     loop {
-        let place = Place::parse(&cursor).unwrap();
+        let place = WishlistPlace::parse(&cursor).unwrap();
         let page = list_titles(&client, "us", &place).await.unwrap();
         listed.extend(page.titles.into_iter().map(|t| t.store_ref));
         cursor = page.next_cursor;
@@ -159,18 +159,6 @@ async fn a_long_page_is_listed_in_parts() {
     let mut want = asins;
     want.push("B0LAST0001".into());
     assert_eq!(listed, want);
-}
-
-/// Only cursors this plugin made are taken.
-#[test]
-fn a_foreign_cursor_is_refused() {
-    for cursor in ["x", "0.", "-1.T", "1", "3.a b"] {
-        assert_eq!(
-            Place::parse(cursor).unwrap_err().code,
-            PluginErrorCode::InvalidCursor,
-            "{cursor}"
-        );
-    }
 }
 
 /// A next page that cannot be asked for fails the read, so a list cut short

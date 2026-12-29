@@ -1223,7 +1223,7 @@ artifacts = ["bookclerk"]
 
 [targets.audible_personal]
 crate = "bookclerk-audible-catalog"
-boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, the wishlist and its state token, their own review and a review save's answer"
+boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, the wishlist and its state token, their own review and a review save's answer, and the wishlist cursor that carries Audible's token back"
 input_from = "store"
 # Only the audible guest's readPersonalState, writePersonalState and listWantedTitles parse it.
 side = "guest"
