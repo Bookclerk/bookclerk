@@ -2408,7 +2408,10 @@ def check_whisper(spec: WhisperSpec, work: Path, out: Path, examples: Path) -> d
                 return logits[0, -1]
 
             start = whisper["start_of_transcript"]
-            spoken = max(range(len(languages)), key=lambda index: step([start])[whisper["language_tokens"][index]])
+            # One step, read for every language: a second step would
+            # read the first one's values.
+            heard_logits = step([start])
+            spoken = max(range(len(languages)), key=lambda index: heard_logits[whisper["language_tokens"][index]])
             past.clear()
             prompt = [whisper["start_of_previous"], *hints, start, whisper["language_tokens"][spoken], whisper["transcribe"], whisper["no_timestamps"]]
             limit = whisper["max_tokens"] - len(prompt) - WHISPER_CONTEXT_MARGIN
