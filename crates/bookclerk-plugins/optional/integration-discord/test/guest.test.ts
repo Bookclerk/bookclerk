@@ -481,6 +481,40 @@ each("counts what does not fit in the post of a big import", async (w) => {
   assert.deepEqual(await w.store.fresh(), []);
 });
 
+each("posts to every server it can have, however long the names are", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const guilds = Array.from({ length: 10 }, (_, at) => `3000000000000000${String(at + 10)}`);
+  for (const guild of guilds) await w.store.addServer(guild);
+  // Three bytes each in the database.
+  const title = "書".repeat(200);
+  const names = Array.from({ length: 5 }, (_, at) => ({
+    kind: "author" as const,
+    id: String(at),
+    name: `${String(at)}${title}`,
+  }));
+  for (let n = 0; n < MAX_BOOKS; n++) {
+    w.books.set(`e${String(n)}`, book(n, { title: `${String(n)}${title}`, names }));
+    await guest.onAcquired(w.ctx, { editionId: `e${String(n)}` });
+  }
+  await guest.onSchedule(w.state, w.ctx);
+  const sent = socketOf(w).sent.slice(2) as unknown as { guild: string; books: unknown[] }[];
+  assert.deepEqual(sent.map((post) => post.guild).sort(), guilds);
+  assert.ok(sent.every((post) => post.books.length === MAX_BOOKS));
+  assert.deepEqual(await w.store.fresh(), []);
+});
+
+each("sends nothing of a round that did not finish", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const post = { id: "p1", guild: ID.guild, body: "x".repeat(10) };
+  // The second is no text a database takes, so the round stops there.
+  const broken = { id: "p2", guild: ID.guild, body: undefined as unknown as string };
+  await assert.rejects(w.store.queue([], ["w1"], [post, broken], NOW));
+  assert.deepEqual(await w.store.posts(9), []);
+  assert.equal(await w.store.announced("w1"), false);
+  await w.store.queue([], ["w1"], [{ ...post, id: "p3" }], NOW);
+  assert.deepEqual(await w.store.posts(9), [{ ...post, id: "p3" }]);
+});
+
 test("an answer names as many books as fit", () => {
   const title = '"'.repeat(200);
   const authors = Array.from({ length: 5 }, () => title);

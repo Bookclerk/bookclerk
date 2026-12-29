@@ -7,6 +7,8 @@
 export const STATE_BINDING = "DISCORD_STATE";
 /** Most new books kept until the next post; the rest is only counted. */
 export const MAX_FRESH = 1000;
+/** `tried_ms` of a post that is not part of a finished round yet. */
+const DRAFT = -1;
 /** The tables. */
 const TABLES = [
     // One row at most, `slot` = "bot".
@@ -16,7 +18,7 @@ const TABLES = [
     "CREATE TABLE IF NOT EXISTS discord_fresh (edition TEXT NOT NULL PRIMARY KEY, at_ms INTEGER NOT NULL)",
     // Works that were posted, so that a second download posts nothing.
     "CREATE TABLE IF NOT EXISTS discord_announced (work TEXT NOT NULL PRIMARY KEY)",
-    // Posts the bot has not confirmed yet, one per server.
+    // Posts the bot has not confirmed yet, one per server, and drafts.
     "CREATE TABLE IF NOT EXISTS discord_posts (id TEXT NOT NULL PRIMARY KEY, guild TEXT NOT NULL, body TEXT NOT NULL, at_ms INTEGER NOT NULL, tried_ms INTEGER NOT NULL)",
     // Links and connections the bot may still call too late.
     "CREATE TABLE IF NOT EXISTS discord_agreed (nonce TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, who TEXT NOT NULL, at_ms INTEGER NOT NULL)",
@@ -233,8 +235,11 @@ export class Store {
         return rows.length > 0;
     }
     /**
-     * Turns waiting books into posts, in one step: afterwards the books are
-     * posted, or on their way, exactly once.
+     * Turns waiting books into posts: afterwards the books are posted, or on
+     * their way, exactly once. All posts together can be larger than one
+     * request may be, so each is written down on its own as a draft, which
+     * nothing sends. One last step makes them count and forgets the books; a
+     * round that stops before it starts over.
      *
      * @param editions - The editions dealt with.
      * @param works - The works the posts speak of.
@@ -243,22 +248,33 @@ export class Store {
      */
     async queue(editions, works, posts, now) {
         const each = (sql, rows) => rows.length === 0 ? [] : [this.#db.prepare(sql).bindEach(rows).asRun()];
+        await this.#sql("DELETE FROM discord_posts WHERE tried_ms = ?", int(DRAFT)).run();
+        for (const post of posts)
+            await this.#sql("INSERT OR IGNORE INTO discord_posts (id, guild, body, at_ms, tried_ms) VALUES (?, ?, ?, ?, ?)", text(post.id), text(post.guild), text(post.body), int(now), int(DRAFT)).run();
         await this.#db.batch([
-            ...each("INSERT OR IGNORE INTO discord_posts (id, guild, body, at_ms, tried_ms) VALUES (?, ?, ?, ?, 0)", posts.map((post) => [text(post.id), text(post.guild), text(post.body), int(now)])),
+            this.#sql("UPDATE discord_posts SET tried_ms = 0 WHERE tried_ms = ?", int(DRAFT)).asRun(),
             ...each("INSERT OR IGNORE INTO discord_announced (work) VALUES (?)", works.map((work) => [text(work)])),
             ...each("DELETE FROM discord_fresh WHERE edition = ?", editions.map((edition) => [text(edition)])),
         ]);
     }
     /**
      * Posts the bot has not confirmed: the untried first, then the ones tried
-     * longest ago.
+     * longest ago. Their texts are read one by one, since a reply has a limit
+     * too.
      *
      * @param limit - Most posts.
      * @returns The posts.
      */
     async posts(limit) {
-        const rows = await this.#read(this.#sql("SELECT id, guild, body FROM discord_posts ORDER BY tried_ms, at_ms, id LIMIT ?", int(limit)), "id", "guild", "body");
-        return rows.map(([id = "", guild = "", body = ""]) => ({ id, guild, body }));
+        const rows = await this.#read(this.#sql("SELECT id, guild FROM discord_posts WHERE tried_ms >= 0 ORDER BY tried_ms, at_ms, id LIMIT ?", int(limit)), "id", "guild");
+        const posts = [];
+        for (const [id = "", guild = ""] of rows) {
+            const [row] = await this.#read(this.#sql("SELECT body FROM discord_posts WHERE id = ?", text(id)), "body");
+            // Settled meanwhile otherwise.
+            if (row?.[0] !== undefined)
+                posts.push({ id, guild, body: row[0] });
+        }
+        return posts;
     }
     /**
      * Notes that posts are being sent.
