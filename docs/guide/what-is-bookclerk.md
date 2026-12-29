@@ -1,8 +1,8 @@
 # What is Bookclerk?
 
-Bookclerk is your personal book clerk. It helps you find your next
-audiobook, keeps every one you own in a single library, and works with the
-bookstores and players you already like.
+Bookclerk is your personal book clerk. It gives every reader the freedom to
+discover, buy, organize and enjoy books across formats, stores and devices.
+It starts with audiobooks.
 
 It is independent and open source. You run it on your own computer and use
 it in a web browser, there or anywhere on your home network.

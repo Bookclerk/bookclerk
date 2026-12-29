@@ -243,7 +243,7 @@ const CONTACT_EMAIL = "contact@bookclerk.app";
 
 /** One-sentence summary of Bookclerk, shared by the home page, JSON-LD and llms.txt. */
 const SUMMARY =
-  "Bookclerk is an independent, open-source app that helps you find your next audiobook and keeps every one you own in a single library, whichever store it came from.";
+  "Bookclerk is an independent, open-source app that gives every reader the freedom to discover, buy, organize and enjoy books across formats, stores and devices, starting with audiobooks.";
 
 /**
  * Pages rendered from src/<file> to dist/<file>.
@@ -260,7 +260,7 @@ export const PAGES: readonly Page[] = [
   {
     file: "index.html",
     path: "/",
-    title: "Bookclerk: your personal book clerk for audiobooks",
+    title: "Bookclerk: your personal book clerk",
     description: SUMMARY,
     indexable: true,
     markdown: "/index.md",
@@ -270,7 +270,7 @@ export const PAGES: readonly Page[] = [
     path: "/download",
     title: "Download Bookclerk",
     description:
-      "Get Bookclerk, the free, self-hosted app for finding your next audiobook and keeping every one you own in a single library.",
+      "Get Bookclerk, the free, self-hosted app for discovering, organizing and enjoying your books, starting with audiobooks.",
     indexable: true,
     markdown: "/download.md",
   },

@@ -10,9 +10,9 @@
 <p align="center">
   <strong>Your personal book clerk.</strong>
   <br/>
-  Find your next audiobook, keep every one you own in a single library,
+  The freedom to discover, buy, organize and enjoy books
   <br/>
-  and use the bookstores and players you already like.
+  across formats, stores and devices, starting with audiobooks.
 </p>
 
 <div align="center">
@@ -35,10 +35,11 @@
 > and may break your library. See
 > [what pre-release means](https://bookclerk.app/download#pre-release).
 
-Bookclerk is an independent, open-source app for finding, collecting and
-listening to audiobooks. It brings together your library, your favorite
-bookstores and the players you use, and it runs on your own computer or
-server.
+Bookclerk is an independent, open-source app that gives every reader the
+freedom to discover, buy, organize and enjoy books across formats, stores and
+devices. It brings together your library, your favorite bookstores and the
+tools you read and listen with, and it runs on your own computer or server.
+It starts with audiobooks.
 
 Stores, players and storage each want to decide how you read. Bookclerk is
 built so that you do: buy from any store, keep your books where you like, and

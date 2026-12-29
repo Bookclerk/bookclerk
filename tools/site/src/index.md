@@ -2,7 +2,7 @@
 
 {{#prerelease}}> **Pre-release.** Bookclerk has no stable release yet. The development version is unstable: settings and the library format may change between updates.
 
-{{/prerelease}}Bookclerk helps you find your next audiobook, keeps every one you own in a single library, and works with the bookstores and players you already like.
+{{/prerelease}}Bookclerk gives every reader the freedom to discover, buy, organize and enjoy books across formats, stores and devices. It starts with audiobooks.
 
 Independent, free and open source. Yours to run on Linux, macOS or Windows. Works with Libro.fm, Chirp, GraphicAudio, Audible and LibriVox, and more through plugins.
 

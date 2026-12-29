@@ -1,7 +1,7 @@
 # Use Bookclerk
 
-This shelf is for people who love audiobooks and want to find, keep and
-play them their own way. Start with what Bookclerk is, then set it up and connect
+This shelf is for people who love books and want to find, keep and enjoy
+them their own way, starting with audiobooks. Start with what Bookclerk is, then set it up and connect
 your stores.
 
 ## Pages on this shelf

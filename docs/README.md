@@ -1,8 +1,8 @@
 # Bookclerk documentation
 
-Bookclerk is your personal book clerk: it helps you find your next audiobook,
-keeps every one you own in a single library that you control, and works with
-the bookstores and players you already like.
+Bookclerk is your personal book clerk: it gives every reader the freedom to
+discover, buy, organize and enjoy books across formats, stores and devices,
+starting with audiobooks.
 
 The docs are grouped by what you want to do. Start with the first group; the
 others go deeper.
