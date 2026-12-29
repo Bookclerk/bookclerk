@@ -40,6 +40,13 @@ interface CommandOption {
   readonly max_value?: number;
   /** Whether Discord asks the bot for suggestions while it is typed. */
   readonly autocomplete?: boolean;
+  /** The only texts Discord lets a person choose. */
+  readonly choices?: readonly {
+    /** What the person sees. */
+    readonly name: string;
+    /** What the command gets. */
+    readonly value: string;
+  }[];
 }
 
 /** One slash command. */
@@ -150,6 +157,16 @@ export const COMMANDS: readonly CommandDefinition[] = [
     "Show books picked for you, or books for a theme",
     text("theme", "Such as cozy mystery. Leave it out for your own library's picks", false),
   ),
+  command("taste", "Choose whether your library's knowledge of your taste helps clubs choose", {
+    type: 3,
+    name: "clubs",
+    description: "Whether it counts, without your name, in servers where you use the bot",
+    required: true,
+    choices: [
+      { name: "On", value: "on" },
+      { name: "Off", value: "off" },
+    ],
+  }),
   command("forget", "Delete everything the bot keeps about you"),
   command("help", "What the bot can do"),
   managers(

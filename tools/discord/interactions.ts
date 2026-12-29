@@ -125,6 +125,12 @@ export type Command =
       readonly author: string | undefined;
     }
   | {
+      /** Choose whether one's taste counts in clubs. */
+      readonly name: "taste";
+      /** Whether it does. */
+      readonly clubs: boolean;
+    }
+  | {
       /** Take a book off the server's list. */
       readonly name: "withdraw";
       /** A suggestion's value, or its title. */
@@ -176,6 +182,12 @@ export type Button =
       readonly days: number;
       /** The nominations chosen, each once. */
       readonly books: readonly number[];
+    }
+  | {
+      /** See how a recommended book goes with oneself. */
+      readonly name: "suits";
+      /** Its work id in the global catalog. */
+      readonly work: string;
     }
   | {
       /** Nominate a recommended book. */
@@ -374,6 +386,10 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
     }
     case "recommend":
       return { name, theme: option(data, "theme")?.slice(0, MAX_QUERY) };
+    case "taste": {
+      const clubs = option(data, "clubs");
+      return clubs === "on" || clubs === "off" ? { name, clubs: clubs === "on" } : undefined;
+    }
     case "nominate":
     case "withdraw": {
       const book = option(data, "book")?.slice(0, MAX_QUERY);
@@ -440,6 +456,11 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
   if (id === "pick") {
     const [book, more] = parseChosen(data) ?? [];
     return book === undefined || more !== undefined ? undefined : { name: "pick", book };
+  }
+  if (id === "suits") {
+    const values: unknown = data["values"];
+    const [work, more] = Array.isArray(values) ? (values as unknown[]) : [];
+    return isWorkId(work) && more === undefined ? { name: id, work } : undefined;
   }
   const [name, rest, extra] = id.split(":");
   if (rest === undefined || extra !== undefined) return undefined;

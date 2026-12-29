@@ -631,7 +631,8 @@ way a person names them, in four methods:
 - `books(ids)`: up to 25 works by id.
 
 A book carries its title, authors, description, genres, series, first
-publication date and whether an audio edition is known. Covers are left out
+publication date, whether an audio edition is known, and an ASIN and an ISBN
+of one when it is. Covers are left out
 until there is a way to serve them that hotlinks nobody. A book the catalog
 lacks is an empty list; `not_loaded` and `invalid` are answers too, so a
 caller only sees an exception when a read fails.

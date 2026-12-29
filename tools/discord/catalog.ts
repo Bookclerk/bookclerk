@@ -98,6 +98,12 @@ export interface BookDetails {
   readonly genres: readonly string[];
   /** Whether an audiobook of it is known. False says nothing. */
   readonly audio: boolean;
+  /** The series it is in, comma-separated; empty when none is known. */
+  readonly series: string;
+  /** An ASIN of an audiobook of it. */
+  readonly asin?: string;
+  /** An ISBN of an audiobook of it. */
+  readonly isbn?: string;
 }
 
 /** A book of the catalog. */
@@ -142,6 +148,19 @@ function textsOf(value: unknown): string[] {
     .slice(0, MAX_LIST)
     .map((one) => textOf(one, MAX_BOOK_TEXT))
     .filter((one) => one !== "");
+}
+
+/**
+ * The names of a book's series.
+ *
+ * @param value - Candidate: a list of `{ name }`.
+ * @returns The names in one line, empty for anything else.
+ */
+function seriesOf(value: unknown): string {
+  const names = (Array.isArray(value) ? (value as unknown[]) : [])
+    .slice(0, MAX_LIST)
+    .map((one) => (isObject(one) ? one["name"] : undefined));
+  return oneLine(textsOf(names).join(", "), MAX_BOOK_TEXT);
 }
 
 /**
@@ -192,6 +211,26 @@ export function readFound(reply: unknown): FoundBook[] | undefined {
 }
 
 /**
+ * An identifier of a book.
+ *
+ * @param entry - The book.
+ * @param scheme - Which one.
+ * @param shape - What it looks like.
+ * @returns The identifier as a field, or no field.
+ */
+function identifier<K extends "asin" | "isbn">(
+  entry: Record<string, unknown>,
+  scheme: K,
+  shape: RegExp,
+): { [key in K]?: string } {
+  const value = entry[scheme];
+  // An object literal's computed key is typed as any string.
+  return (typeof value === "string" && shape.test(value) ? { [scheme]: value } : {}) as {
+    [key in K]?: string;
+  };
+}
+
+/**
  * Reads what is known about books, by work id.
  *
  * @param reply - `{ ok: true, value: [...] }`, or a refusal.
@@ -207,6 +246,9 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       description: textOf(entry["description"], MAX_DESCRIPTION),
       genres: textsOf(entry["genres"]),
       audio: entry["audio"] === true,
+      series: seriesOf(entry["series"]),
+      ...identifier(entry, "asin", /^[0-9A-Z]{10}$/),
+      ...identifier(entry, "isbn", /^[0-9]{13}$/),
     });
   }
   return details;
@@ -333,4 +375,29 @@ export async function bookDetails(
   if (env.CATALOG === undefined || works.length === 0) return new Map();
   if (!(await clubs.countCall(DAILY_BROWSING))) return new Map();
   return (await within(env.CATALOG.books(works), readDetails, SEARCH_WAIT_MS)) ?? new Map();
+}
+
+/**
+ * One recommended book, looked up again by its id.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param user - Who asks.
+ * @param work - Its work id.
+ * @returns The book and what is known about it, or undefined when a limit is
+ *   reached, the catalog is away or no longer has it.
+ */
+export async function lookUp(
+  env: Env,
+  clubs: Clubs,
+  user: string,
+  work: string,
+): Promise<{ book: CatalogBook; details: BookDetails | undefined } | undefined> {
+  if (env.CATALOG === undefined) return undefined;
+  if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
+  if (!(await clubs.countCall(DAILY_BROWSING))) return undefined;
+  return within(env.CATALOG.books([work]), (reply) => {
+    const book = readBooks(reply)?.find((one) => one.work === work);
+    return book === undefined ? undefined : { book, details: readDetails(reply)?.get(work) };
+  });
 }

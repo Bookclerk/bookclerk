@@ -2709,6 +2709,7 @@ BINDING_PARTS = {
     "activity.reviews": (True, True),
     "discover.search": (False, False),
     "discover.shelves": (False, False),
+    "discover.matches": (False, False),
     "patrons": (True, False),
 }
 """Every row ``[bindings]`` can have, in the order the consent screen shows them.

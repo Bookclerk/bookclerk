@@ -2579,6 +2579,24 @@ export interface DiscoverShelfResults {
 }
 
 /**
+ * Params envelope of `Discover.matches`.
+ *
+ * @internal
+ */
+export interface DiscoverMatchesParams {
+  params: T.MatchQuery;
+}
+
+/**
+ * Results envelope of `Discover.matches`.
+ *
+ * @internal
+ */
+export interface DiscoverMatchesResults {
+  result: T.BookMatchesReply;
+}
+
+/**
  * Params envelope of `Database.openSession`.
  *
  * @internal
@@ -18862,6 +18880,230 @@ export const ShelfQueryCodec: StructCodec<T.ShelfQuery> = {
 };
 
 /**
+ * Wire codec for `MatchBook` (0 data words, 7 pointers).
+ *
+ * @internal
+ */
+export const MatchBookCodec: StructCodec<T.MatchBook> = {
+  dataWords: 0,
+  pointerCount: 7,
+  write(s, v, caps) {
+    void caps;
+    if (v.asin !== undefined) {
+      s.setText(0, v.asin ?? "");
+    }
+    if (v.isbn !== undefined) {
+      s.setText(1, v.isbn ?? "");
+    }
+    s.setText(2, v.title ?? "");
+    if (v.authors !== undefined) {
+      s.setText(3, v.authors ?? "");
+    }
+    if (v.series !== undefined) {
+      s.setText(4, v.series ?? "");
+    }
+    if (v.genres !== undefined) {
+      s.setText(5, v.genres ?? "");
+    }
+    if (v.description !== undefined) {
+      s.setText(6, v.description ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.MatchBook = {
+      title: s.getText(2),
+    };
+    const asinValue = s.getText(0);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const isbnValue = s.getText(1);
+    if (!(isbnValue === "")) {
+      out.isbn = isbnValue;
+    }
+    const authorsValue = s.getText(3);
+    if (!(authorsValue === "")) {
+      out.authors = authorsValue;
+    }
+    const seriesValue = s.getText(4);
+    if (!(seriesValue === "")) {
+      out.series = seriesValue;
+    }
+    const genresValue = s.getText(5);
+    if (!(genresValue === "")) {
+      out.genres = genresValue;
+    }
+    const descriptionValue = s.getText(6);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `MatchQuery` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const MatchQueryCodec: StructCodec<T.MatchQuery> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.patronId ?? "");
+    {
+      const list = v.books ?? [];
+      const items = s.initStructList(1, list.length, 0, 7);
+      for (let i = 0; i < items.length; i++) {
+        MatchBookCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setBool(0, v.withOffers ?? false);
+  },
+  read(s, caps) {
+    return {
+      patronId: s.getText(0),
+      books: s.getStructList(1, 0, 7).map((item) => MatchBookCodec.read(item, caps)),
+      withOffers: s.getBool(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `BookOffer` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const BookOfferCodec: StructCodec<T.BookOffer> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.pluginKey ?? "");
+    s.setUint32(0, v.priceCents ?? 0);
+    s.setText(1, v.currency ?? "");
+    if (v.url !== undefined) {
+      s.setText(2, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.BookOffer = {
+      pluginKey: s.getText(0),
+      priceCents: s.getUint32(0),
+      currency: s.getText(1),
+    };
+    const urlValue = s.getText(2);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `BookMatch` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const BookMatchCodec: StructCodec<T.BookMatch> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setBool(0, v.known ?? false);
+    s.setUint32(1, v.percent ?? 0);
+    s.setBool(1, v.held ?? false);
+    {
+      const list = v.offers ?? [];
+      const items = s.initStructList(0, list.length, 1, 3);
+      for (let i = 0; i < items.length; i++) {
+        BookOfferCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.sampleUrl !== undefined) {
+      s.setText(1, v.sampleUrl ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.BookMatch = {
+      known: s.getBool(0),
+      percent: s.getUint32(1),
+      held: s.getBool(1),
+      offers: s.getStructList(0, 1, 3).map((item) => BookOfferCodec.read(item, caps)),
+    };
+    const sampleUrlValue = s.getText(1);
+    if (!(sampleUrlValue === "")) {
+      out.sampleUrl = sampleUrlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `BookMatches` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const BookMatchesCodec: StructCodec<T.BookMatches> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.books ?? [];
+      const items = s.initStructList(0, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        BookMatchCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      books: s.getStructList(0, 1, 2).map((item) => BookMatchCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `BookMatchesReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const BookMatchesReplyCodec: StructCodec<T.BookMatchesReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          BookMatchesCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("BookMatchesReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: BookMatchesCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("BookMatchesReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `FetchedStream` (4 data words, 5 pointers).
  *
  * @internal
@@ -26355,6 +26597,46 @@ export const DiscoverShelfResultsCodec: StructCodec<DiscoverShelfResults> = {
   read(s, caps) {
     return {
       result: StoreBookPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Discover.matches` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DiscoverMatchesParamsCodec: StructCodec<DiscoverMatchesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MatchQueryCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MatchQueryCodec.read(s.getStruct(0, 1, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Discover.matches` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DiscoverMatchesResultsCodec: StructCodec<DiscoverMatchesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      BookMatchesReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: BookMatchesReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

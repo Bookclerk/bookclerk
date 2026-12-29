@@ -98,6 +98,38 @@ impl ContentSource for TwoBookStore {
             listed("TB-2", "Wolf Brother", "Michelle Paver"),
         ])
     }
+
+    /// "Wolf Hall" is dearer for those without an account.
+    async fn purchase_hint(
+        &self,
+        opts: &bookclerk_source::PurchaseHintOpts,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::SourcePurchaseHint>> {
+        let sold = opts.title.as_deref() == Some("Wolf Hall");
+        Ok(sold.then(|| bookclerk_source::SourcePurchaseHint {
+            product_id: "TB-1".into(),
+            title: opts.title.clone(),
+            url: Some("https://twobooks.example/wolf-hall".into()),
+            price_cents: Some(1499),
+            list_price_cents: Some(2999),
+            member_price_cents: Some(1499),
+            currency: Some("USD".into()),
+            ..bookclerk_source::SourcePurchaseHint::default()
+        }))
+    }
+
+    fn answers_catalog_detail_by_product_id(&self) -> bool {
+        true
+    }
+
+    async fn catalog_detail(
+        &self,
+        product_id: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        Ok(Some(CatalogHit {
+            sample_url: Some(format!("https://twobooks.example/{product_id}.mp3")),
+            ..listed(product_id, "Wolf Hall", "Hilary Mantel")
+        }))
+    }
 }
 
 /// A daemon whose library holds "Alpha" and "Beta" on one account, with one
@@ -584,4 +616,135 @@ async fn a_daemon_that_is_gone_answers_unavailable() {
     let gone = DaemonLibrary { state: Weak::new() };
     let refused = gone.state().err().unwrap();
     assert_eq!(refused.code, PluginErrorCode::Unavailable);
+}
+
+/// An ask about "Alpha", which the library has, and "Wolf Hall", which the
+/// store sells.
+fn matched(patron: i64, with_offers: bool) -> MatchQuery {
+    let book = |asin: &str, title: &str| MatchBook {
+        asin: Some(asin.into()),
+        title: title.into(),
+        ..MatchBook::default()
+    };
+    MatchQuery {
+        patron_id: patron.to_string(),
+        books: vec![book("B0ALPHA001", "Alpha"), book("B0WOLF0001", "Wolf Hall")],
+        with_offers,
+    }
+}
+
+#[tokio::test]
+async fn a_match_says_what_the_patron_can_see_the_library_has() {
+    let fixture = Fixture::new().await;
+    let services = fixture.services();
+    for (scope, held) in [
+        (None, true),
+        (Some(WorkScope::default()), true),
+        (Some(without("Ann Author")), false),
+    ] {
+        let query = matched(fixture.patron, false);
+        let answer = services
+            .matches(&fixture.library, fixture.patron, scope, &query)
+            .await
+            .unwrap();
+        let [alpha, wolf] = answer.books.as_slice() else {
+            panic!("two books: {answer:?}");
+        };
+        assert_eq!(alpha.held, held);
+        // No taste is stored, and nobody asked where it is sold.
+        assert_eq!(wolf, &BookMatch::default());
+    }
+}
+
+#[tokio::test]
+async fn a_match_offers_the_price_the_patron_pays() {
+    let fixture = Fixture::new().await;
+    fixture
+        .state
+        .sources
+        .write()
+        .await
+        .register(Arc::new(TwoBookStore));
+    let services = fixture.services();
+    let query = matched(fixture.patron, true);
+    let ask = async || {
+        let answer = services
+            .matches(&fixture.library, fixture.patron, None, &query)
+            .await
+            .unwrap();
+        assert!(answer.books[0].offers.is_empty(), "nobody sells it");
+        answer.books[1].clone()
+    };
+    let offer = |price_cents| {
+        [BookOffer {
+            plugin_key: "twobooks".into(),
+            price_cents,
+            currency: "USD".into(),
+            url: Some("https://twobooks.example/wolf-hall".into()),
+        }]
+    };
+    let stranger = ask().await;
+    assert_eq!(stranger.offers, offer(2999));
+    assert_eq!(
+        stranger.sample_url.as_deref(),
+        Some("https://twobooks.example/TB-1.mp3")
+    );
+
+    let identity = fixture
+        .library
+        .link_portal_identity_to_user("test", "riley", fixture.patron, None)
+        .await
+        .unwrap();
+    fixture
+        .library
+        .upsert_account("twobooks", "acct", "us", None, true, "twobooks")
+        .await
+        .unwrap();
+    fixture
+        .library
+        .link_account(identity.id, "twobooks", "acct", "twobooks")
+        .await
+        .unwrap();
+    assert_eq!(ask().await.offers, offer(1499), "a member's price");
+
+    bookclerk_control_plane::set_member_control_overrides(
+        &fixture.library,
+        fixture.patron,
+        bookclerk_control_plane::ControlOverrides {
+            see_prices: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let hidden = ask().await;
+    assert!(hidden.offers.is_empty(), "{hidden:?}");
+    assert!(hidden.sample_url.is_some(), "a sample is no price");
+}
+
+#[test]
+fn an_offer_needs_a_price_a_currency_and_a_public_link() {
+    let keys = StoreKeys(HashMap::from([("shop".into(), "platform:shop".into())]));
+    let hint = |change: fn(&mut PurchaseHint)| {
+        let mut hint = PurchaseHint::link("shop", "1", None, Some("https://shop.example/1".into()));
+        hint.price_cents = Some(0);
+        hint.currency = Some("EUR".into());
+        change(&mut hint);
+        offer_of(hint, &keys)
+    };
+    let free = hint(|_| ()).expect("free is a price");
+    assert_eq!(
+        (free.price_cents, free.url.as_deref()),
+        (0, Some("https://shop.example/1"))
+    );
+    assert_eq!(hint(|hint| hint.price_cents = None), None);
+    assert_eq!(hint(|hint| hint.price_cents = Some(-1)), None);
+    assert_eq!(hint(|hint| hint.currency = None), None);
+    assert_eq!(hint(|hint| hint.source = "gone".into()), None);
+    for url in ["http://shop.example/1", "https://me:pw@shop.example/1"] {
+        let mut hint = PurchaseHint::link("shop", "1", None, Some(url.into()));
+        hint.price_cents = Some(1);
+        hint.currency = Some("EUR".into());
+        assert_eq!(offer_of(hint, &keys).expect("an offer").url, None, "{url}");
+    }
 }

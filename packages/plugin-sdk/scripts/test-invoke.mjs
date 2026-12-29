@@ -853,6 +853,7 @@ class Ai extends AiEntrypoint {
           stores: await DISCOVER.search({ query: "wolf" }),
           shelves: await DISCOVER.shelves.list("7"),
           shelf: await DISCOVER.shelves.get({ patronId: "7", shelfId: "new" }),
+          matches: await DISCOVER.matches({ patronId: "7", books: [{ title: "Tide" }] }),
         };
       }
       // `env.AI` round-trips through the adapter's ai grant.
@@ -1189,6 +1190,7 @@ const granted = {
           "/discover/search": books,
           "/discover/shelves": { shelves: [{ shelfId: "new", title: "New", books: 3 }] },
           "/discover/shelf": books,
+          "/discover/matches": books,
         }[u.pathname],
       );
     }
@@ -3464,13 +3466,14 @@ const jobParams = (commandType) => ({
       "library.listings:read",
       "discover.search:read",
       "discover.shelves:read",
+      "discover.matches:read",
     ],
   });
   assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
   assert.deepEqual(calls.library, {
     parts: [
       ["books", "downloads", "fingerprints", "listings"],
-      ["search", "shelves"],
+      ["search", "shelves", "matches"],
     ],
     walked: { books: [{ title: "/library/search" }] },
     book: { workId: "w1" },
@@ -3485,6 +3488,7 @@ const jobParams = (commandType) => ({
     stores: { books: [{ title: "/discover/search" }] },
     shelves: [{ shelfId: "new", title: "New", books: 3 }],
     shelf: { books: [{ title: "/discover/shelf" }] },
+    matches: [{ title: "/discover/matches" }],
   });
   assert.ok(granted.library.every((r) => r.auth === "Bearer bindtok"));
   assert.deepEqual(
@@ -3503,6 +3507,7 @@ const jobParams = (commandType) => ({
       ["/discover/search", { query: "wolf" }],
       ["/discover/shelves", { patronId: "7" }],
       ["/discover/shelf", { patronId: "7", shelfId: "new" }],
+      ["/discover/matches", { patronId: "7", books: [{ title: "Tide" }], withOffers: false }],
     ],
   );
 

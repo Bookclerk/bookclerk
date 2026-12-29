@@ -600,6 +600,7 @@ changes. Neither includes the other.
 | `patrons:read` | The names of all patrons | None: a lookup |
 | `discover.search:read` | Books in the connected stores | None: a lookup |
 | `discover.shelves:read` | What the library recommends to each patron | None: a lookup |
+| `discover.matches:read` | How well any book goes with each patron's taste, whether they have it, and what it costs them | None: a lookup |
 | `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
 | `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
 
@@ -632,8 +633,8 @@ also turns down its identity.
 > [!NOTE]
 > In a small household, "a book was finished" can point to one person even
 > without a name. That is why the consent screen marks every `activity` scope
-> as sensitive. `discover.shelves` is marked too: a shelf says what a patron
-> likes.
+> as sensitive. `discover.shelves` and `discover.matches` are marked too: they
+> say what a patron likes.
 
 **Required and optional.** A scope is optional unless the manifest says
 otherwise:

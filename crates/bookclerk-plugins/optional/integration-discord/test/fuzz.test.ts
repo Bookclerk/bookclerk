@@ -32,6 +32,8 @@ const ID = /^[\w-]{1,32}$/;
 const QUESTIONS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
   search: { query: TEXT },
   recommend: {},
+  tastes: {},
+  suits: {},
   link: { code: HASH, name: TEXT },
   pair: { code: HASH, guild: SNOWFLAKE },
 };
@@ -98,8 +100,35 @@ function expectedFrame(text: string): unknown {
   const value = json(text);
   const frame = fields(FRAMES, "type", value);
   if (frame?.["type"] !== "ask") return frame;
-  const question = fields(QUESTIONS, "kind", (value as { question?: unknown }).question);
-  return question === undefined ? undefined : { ...frame, question };
+  const from = (value as { question?: Record<string, unknown> }).question;
+  const question = fields(QUESTIONS, "kind", from);
+  if (question === undefined || from === undefined) return undefined;
+  if (question["kind"] === "suits") {
+    const book = expectedBook(from["book"]);
+    return book === undefined ? undefined : { ...frame, question: { ...question, book } };
+  }
+  if (question["kind"] === "tastes") {
+    const books = Array.isArray(from["books"]) ? from["books"].map(expectedBook) : [];
+    return books.length < 1 || books.length > 48 || books.includes(undefined)
+      ? undefined
+      : { ...frame, question: { ...question, books } };
+  }
+  return { ...frame, question };
+}
+
+/**
+ * What a book the bot asks about is: a title, and texts it may have.
+ *
+ * @param value - Parsed JSON.
+ * @returns The book, or `undefined`.
+ */
+function expectedBook(value: unknown): object | undefined {
+  if (Object.prototype.toString.call(value) !== "[object Object]") return undefined;
+  const names = "title authors series genres description asin isbn".split(" ");
+  const has = Object.entries(value as object).filter(([name]) => names.includes(name));
+  const good = has.every(([, text]) => typeof text === "string");
+  const book = Object.fromEntries(has) as { title?: string };
+  return good && (book.title ?? "").length > 0 ? book : undefined;
 }
 
 /**
@@ -151,6 +180,10 @@ const VALUES: readonly unknown[] = [
   [],
   {},
   ["1"],
+  [{ title: "T" }],
+  [{ title: "T", asin: 1 }],
+  Array.from({ length: 49 }, () => ({ title: "T" })),
+  { title: "T", authors: "A", other: "x" },
   "code",
   "later",
   ...Object.keys(FRAMES),
@@ -158,7 +191,10 @@ const VALUES: readonly unknown[] = [
 ];
 
 /** Field names, known and not. */
-const NAMES = "type nonce user guild id reason question kind query code name toString".split(" ");
+const NAMES =
+  "type nonce user guild id reason question kind query code name toString books book title isbn".split(
+    " ",
+  );
 
 /**
  * Changes one field somewhere in a JSON value.

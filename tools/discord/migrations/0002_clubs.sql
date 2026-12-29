@@ -62,6 +62,24 @@ CREATE TABLE picks (
 
 CREATE INDEX picks_guild ON picks (guild_id, id);
 
+-- Whether the person's taste may help a club choose books, the same for all
+-- their links. /taste sets it.
+ALTER TABLE links ADD COLUMN taste INTEGER NOT NULL DEFAULT 1 CHECK (taste IN (0, 1));
+
+-- Where people with a linked library use the bot, which is all it can know
+-- of who belongs to a club. Nobody whose taste does not count is here.
+CREATE TABLE club_members (
+  guild_id TEXT NOT NULL REFERENCES clubs (guild_id) ON DELETE CASCADE,
+  -- Discord user id.
+  user_id TEXT NOT NULL,
+  -- When they last used it there, to the day, Unix ms.
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+) STRICT;
+
+CREATE INDEX club_members_user ON club_members (user_id);
+CREATE INDEX club_members_seen ON club_members (seen_at);
+
 -- How often the global catalog was asked, by day, for the daily limit.
 CREATE TABLE catalog_calls (
   -- Days since 1970 in UTC.

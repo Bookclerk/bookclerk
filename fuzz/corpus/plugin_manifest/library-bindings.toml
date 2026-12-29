@@ -37,3 +37,7 @@ reason = "Looks a recording up by its sound."
 [bindings.library.listings]
 access = ["read"]
 reason = "Compares what the stores say."
+
+[bindings.discover.matches]
+access = ["read"]
+reason = "Says how well a book suits you."

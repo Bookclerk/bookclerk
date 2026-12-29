@@ -43,6 +43,8 @@ export interface Env {
   readonly LIMIT_THEMES: RateLimiter;
   /** Questions to the global catalog per Discord server. */
   readonly LIMIT_CLUB: RateLimiter;
+  /** Questions about its patrons' tastes per library. */
+  readonly LIMIT_TASTES: RateLimiter;
   /** Messages per library. */
   readonly LIMIT_FRAMES: RateLimiter;
   /** Posts per library. */

@@ -20,6 +20,12 @@ export const MAX_PICKS = 200;
 /** How long a book stays on a list nobody finishes, in milliseconds. */
 export const STALE_MS = 180 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long a vote whose poll never showed up keeps another from starting, in
+ * milliseconds. Discord says within seconds where a poll is.
+ */
+export const START_MS = 60 * 1000;
+
 /** One day, in milliseconds. */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -268,9 +274,9 @@ export class Clubs {
 
   /**
    * Starts a vote. Who nominated its books is deleted. The other books stay
-   * for the next round. While the place of the running vote's poll is
-   * unknown, because Discord may not have shown it, a vote can be started
-   * again.
+   * for the next round. When the place of the running vote's poll is still
+   * unknown after {@link START_MS}, because Discord may not have shown it, a
+   * vote can be started again.
    *
    * @param guild - Server id.
    * @param ids - The poll's books, each once and on the list.
@@ -279,18 +285,18 @@ export class Clubs {
    */
   async startVote(guild: string, ids: readonly number[]): Promise<Vote | undefined> {
     const chosen = "id IN (SELECT value FROM json_each(?2))";
+    const now = this.#now();
     const [started, books] = await this.#db.batch([
       this.#db
         .prepare(
           `UPDATE clubs
            SET voting = 1, vote = vote + 1, voted_at = ?4, poll_channel = NULL, poll_message = NULL
-           WHERE guild_id = ?1 AND (voting = 0 OR poll_message IS NULL)
+           WHERE guild_id = ?1 AND (voting = 0 OR (poll_message IS NULL AND voted_at <= ?5))
              AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
            RETURNING vote`,
         )
-        .bind(guild, JSON.stringify(ids), ids.length, this.#now()),
-      // A vote without a poll was started just now, by the statement before
-      // or by one it lost to; the second changes nothing then.
+        .bind(guild, JSON.stringify(ids), ids.length, now, now - START_MS),
+      // Only when the statement before started this vote.
       this.#db
         .prepare(
           `UPDATE nominations
@@ -298,10 +304,11 @@ export class Clubs {
            WHERE guild_id = ?1
              AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
              AND EXISTS (SELECT 1 FROM clubs
-                         WHERE guild_id = ?1 AND voting = 1 AND poll_message IS NULL)
+                         WHERE guild_id = ?1 AND voting = 1 AND poll_message IS NULL
+                           AND voted_at = ?4)
            RETURNING id, title, authors, in_poll`,
         )
-        .bind(guild, JSON.stringify(ids), ids.length),
+        .bind(guild, JSON.stringify(ids), ids.length, now),
     ]);
     const number = (started?.results[0] as { vote: number } | undefined)?.vote;
     if (number === undefined) return undefined;

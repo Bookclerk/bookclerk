@@ -133,7 +133,8 @@ fn plain_text(blurb: &str) -> String {
     text.trim().to_owned()
 }
 
-/// Longest address of a picture or page a plugin is given, in bytes.
+/// Longest address of a cover, sample or store page a plugin is given, in
+/// bytes.
 const MAX_PUBLIC_URL_BYTES: usize = 2048;
 
 /// Whether a plugin may pass on an address a store or a metadata source

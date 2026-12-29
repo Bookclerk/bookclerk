@@ -249,6 +249,11 @@ describe("interaction", () => {
         const work = id.slice(9);
         return workId(work) ? { button: { name: "nominate", work } } : undefined;
       }
+      if (id === "suits") {
+        const [work, ...more] = [at(data, "values") ?? []].flat();
+        const listed = Array.isArray(at(data, "values")) && more.length === 0;
+        return listed && workId(work) ? { button: { name: id, work } } : undefined;
+      }
       const books = chosenOracle(data);
       if (id === "pick")
         return books?.length === 1 ? { button: { name: id, book: books[0] } } : undefined;
@@ -283,6 +288,12 @@ describe("interaction", () => {
     if (name === "nominate") {
       const author = optionOracle(data, "author")?.substring(0, 100);
       return book === undefined ? undefined : { command: { name, book, author } };
+    }
+    if (name === "taste") {
+      const clubs = optionOracle(data, "clubs");
+      return ["on", "off"].includes(clubs ?? "")
+        ? { command: { name, clubs: clubs === "on" } }
+        : undefined;
     }
     if (BARE.includes(name)) return { command: { name } };
     if (name === "link" || name === "pair") {
@@ -347,6 +358,9 @@ describe("interaction", () => {
       '"name":"vote",',
       '"value":32,',
       '"custom_id":"pick",',
+      '"custom_id":"suits",',
+      '"name":"taste",',
+      '"W0123456789ABCDEFGHJKMNPQRS"',
       "vote:",
       "nominate:",
       '"authorizing_integration_owners":{"0":"300000000000000001"},',
@@ -473,6 +487,55 @@ describe("frame", () => {
   }
 
   /**
+   * Whether a value is a link the bot may show, by what `URL` would change.
+   *
+   * @param value - Candidate.
+   * @returns True when it is.
+   */
+  function linkOracle(value: Json | undefined): value is string {
+    if (typeof value !== "string" || value.length > MAX_COVER) return false;
+    const host = /^https:[/]{2}([^/?#]+)[/]/.exec(value)?.[1];
+    if (host === undefined || host.includes("@")) return false;
+    try {
+      return new URL(value).toString() === value;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * How one book goes with a patron.
+   *
+   * @param json - The answer.
+   * @returns What it says, or undefined.
+   */
+  function suitsOracle(json: Json | undefined): object | undefined {
+    const [percent, held, price, sample] = ["percent", "held", "price", "sample"].map((key) =>
+      at(json, key),
+    );
+    if (held !== true && held !== false) return undefined;
+    const amount = at(price, "amount");
+    const currency = at(price, "currency");
+    const url = at(price, "url");
+    const paid =
+      typeof amount === "number" &&
+      amount % 1 === 0 &&
+      amount >= 0 &&
+      amount <= 1e8 &&
+      typeof currency === "string" &&
+      currency.length === 3 &&
+      [...currency].every((ch) => ch >= "A" && ch <= "Z");
+    return {
+      ...(typeof percent === "number" && percent % 1 === 0 && percent >= 0 && percent <= 100
+        ? { percent }
+        : {}),
+      held,
+      ...(paid ? { price: { amount, currency, ...(linkOracle(url) ? { url } : {}) } } : {}),
+      ...(linkOracle(sample) ? { sample } : {}),
+    };
+  }
+
+  /**
    * What the Worker should make of a message.
    *
    * @param text - The message.
@@ -492,6 +555,19 @@ describe("frame", () => {
       if (kind === "done") return { type, nonce, answer: { kind } };
       if (kind === "refused" && /^(not_linked|not_allowed|expired|failed)$/.test(String(reason)))
         return typeof reason === "string" ? { type, nonce, answer: { kind, reason } } : undefined;
+      if (kind === "tastes") {
+        const books = at(answer, "books");
+        const said = /^(likely|neutral|unlikely|unknown)$/;
+        const good =
+          Array.isArray(books) &&
+          books.length < 49 &&
+          books.every((one) => typeof one === "string" && said.test(one));
+        return good ? { type, nonce, answer: { kind, books } } : undefined;
+      }
+      if (kind === "suits") {
+        const suits = suitsOracle(answer);
+        return suits === undefined ? undefined : { type, nonce, answer: { kind, ...suits } };
+      }
       const list = kind === "books" ? booksOracle(answer) : undefined;
       return list === undefined ? undefined : { type, nonce, answer: { kind, ...list } };
     }
@@ -525,6 +601,14 @@ describe("frame", () => {
       '{"title":"\\u200b \\u202e","authors":[]},',
       '"narrators":["N"],',
       '"minutes":60,',
+      '"likely",',
+      '"maybe",',
+      '"percent":101,',
+      '"amount":-1,',
+      '"currency":"usd",',
+      '"held":1,',
+      "https://a:b@shop.example/x",
+      "https://shop.example",
       "100001",
       "https://m.media-amazon.com/images/I/a.jpg",
       "https://m.media-amazon.com@evil.example/a.jpg",
@@ -776,9 +860,19 @@ describe("the catalog's themes", () => {
       );
       assert.deepEqual([...(details?.keys() ?? [])].toSorted(), [...last.keys()].toSorted());
       for (const [id, one] of details ?? []) {
-        assert.equal(one.audio, at(last.get(id), "audio") === true);
+        const from = last.get(id);
+        assert.equal(one.audio, at(from, "audio") === true);
+        for (const [scheme, size] of [
+          ["asin", 10],
+          ["isbn", 13],
+        ] as const) {
+          const value = String(at(from, scheme));
+          const told = value.length === size && typeof at(from, scheme) === "string";
+          const odd = scheme === "asin" ? /[^0-9A-Z]/ : /[^0-9]/;
+          assert.equal(one[scheme], told && !odd.test(value) ? value : undefined);
+        }
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
-        for (const line of [one.description, ...one.genres]) {
+        for (const line of [one.description, one.series, ...one.genres]) {
           assert.ok(line.length <= 220);
           assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
         }

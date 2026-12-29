@@ -365,6 +365,15 @@ pub const DISCOVER_CALLS_PER_MINUTE: u32 = crate::plugin_capnp::DISCOVER_CALLS_P
 /// Most books on one page of the `DISCOVER` binding.
 pub const MAX_STORE_BOOK_PAGE: u32 = crate::plugin_capnp::MAX_STORE_BOOK_PAGE;
 
+/// Most books one `matches` call of the `DISCOVER` binding asks about.
+pub const MAX_MATCH_BOOKS: u32 = crate::plugin_capnp::MAX_MATCH_BOOKS;
+
+/// Most books one `matches` call asks about with offers.
+pub const MAX_OFFER_BOOKS: u32 = crate::plugin_capnp::MAX_OFFER_BOOKS;
+
+/// Most UTF-8 bytes the text of all books of one `matches` call takes.
+pub const MAX_MATCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_MATCH_TEXT_BYTES;
+
 /// Longest text of a search on the `LIBRARY` and `DISCOVER` bindings, in
 /// UTF-8 bytes.
 pub const MAX_SEARCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SEARCH_TEXT_BYTES;

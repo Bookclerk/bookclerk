@@ -138,10 +138,10 @@ describe("interactions", () => {
   it("defines each command so that Discord's own form of it is understood", () => {
     for (const command of COMMANDS) {
       assert.ok(command.description.length <= 100, command.name);
-      const options = (command.options ?? []).map(({ type: kind, name }) => ({
+      const options = (command.options ?? []).map(({ type: kind, name, choices }) => ({
         type: kind,
         name,
-        value: kind === 4 ? 2 : "abc",
+        value: kind === 4 ? 2 : (choices?.[0]?.value ?? "abc"),
       }));
       const parsed = parseInteraction(
         JSON.stringify({

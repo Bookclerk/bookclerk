@@ -7,20 +7,20 @@ use tokio::io::AsyncRead;
 
 use crate::generated::{
     ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, AiModelList, AiRunOk, AiRunParams,
-    AuthenticateUserParams, BookLookup, BookPage, BookSearch, CatalogDetailParams, CatalogHit,
-    CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
-    DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
-    EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook, ListContributorParams,
-    ListDealsParams, ListSeriesParams, ListWantedTitlesParams, ListeningProgress,
-    ListeningSessionsParams, ListeningSessionsResult, ListingPage, ListingQuery,
-    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
-    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataPerson,
-    MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage, NameQuery,
-    NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams,
+    AuthenticateUserParams, BookLookup, BookMatches, BookPage, BookSearch, CatalogDetailParams,
+    CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig,
+    DeprovisionRequest, DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult,
+    EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList,
+    FeedPage, FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
+    ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
+    ListeningProgress, ListeningSessionsParams, ListeningSessionsResult, ListingPage, ListingQuery,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MatchQuery,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
+    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage,
+    NameQuery, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams,
     NotifyValidated, ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest,
     ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PatronLinkParams,
     PatronLinkUrl, PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned,
@@ -845,7 +845,8 @@ pub trait Library {
 }
 
 /// Books in the stores and a patron's recommendations, granted on
-/// [`Bindings::discover`]. No answer carries a price.
+/// [`Bindings::discover`]. Only [`Self::matches`] answers prices, to a patron
+/// who may see them.
 #[async_trait::async_trait(?Send)]
 pub trait Discover {
     /// Searches the stores. Needs `discover.search:read`.
@@ -854,6 +855,9 @@ pub trait Discover {
     async fn shelves(&self, patron_id: String) -> Result<ShelfList>;
     /// The books on one of them. Needs `discover.shelves:read`.
     async fn shelf(&self, params: ShelfQuery) -> Result<StoreBookPage>;
+    /// How well books go with a patron's taste, and whether they have them.
+    /// Needs `discover.matches:read`.
+    async fn matches(&self, params: MatchQuery) -> Result<BookMatches>;
 }
 
 /// The library's patrons, granted on [`Bindings::patrons`].

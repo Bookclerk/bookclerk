@@ -1,0 +1,13 @@
+{
+ "type": "answer",
+ "nonce": "bm9uY2U",
+ "answer": {
+  "kind": "tastes",
+  "books": [
+   "likely",
+   "neutral",
+   "unlikely",
+   "unknown"
+  ]
+ }
+}

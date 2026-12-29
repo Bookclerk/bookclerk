@@ -31,6 +31,20 @@ export const ABANDONED_MS = 180 * 24 * 60 * 60 * 1000;
 /** How long a registration that never connected is kept. */
 export const UNUSED_MS = 24 * 60 * 60 * 1000;
 
+/** How long someone counts as a club's member after they last used the bot. */
+export const MEMBER_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** How often a member's last use is written down. */
+const SEEN_MS = 24 * 60 * 60 * 1000;
+
+/** A club's member whose taste may be asked for. */
+export interface Taster {
+  /** Discord user id. */
+  readonly user: string;
+  /** Their default library. */
+  readonly library: string;
+}
+
 /** A library, as routing needs it. */
 export interface LibraryRow {
   /** Library id. */
@@ -190,6 +204,12 @@ export class Routing {
       this.#db
         .prepare("DELETE FROM libraries WHERE seen_at IS NULL AND created_at < ?")
         .bind(now - UNUSED_MS),
+      this.#db
+        .prepare(
+          `DELETE FROM club_members WHERE seen_at < ? OR NOT EXISTS
+             (SELECT 1 FROM links k WHERE k.user_id = club_members.user_id)`,
+        )
+        .bind(now - MEMBER_MS),
     ]);
   }
 
@@ -290,8 +310,10 @@ export class Routing {
         .bind(user, now),
       this.#db
         .prepare(
-          `INSERT INTO links (user_id, library_id, linked_at, waits_until)
-           SELECT ?1, id, ?3, ?4 FROM libraries
+          // What they chose with /taste holds for the next library too.
+          `INSERT INTO links (user_id, library_id, linked_at, waits_until, taste)
+           SELECT ?1, id, ?3, ?4,
+             COALESCE((SELECT MIN(taste) FROM links WHERE user_id = ?1), 1) FROM libraries
            WHERE id = ?2 AND (SELECT COUNT(*) FROM links WHERE user_id = ?1) < ?5
            ON CONFLICT (user_id, library_id) DO NOTHING`,
         )
@@ -372,10 +394,93 @@ export class Routing {
    * @param library - Library id.
    */
   async unlink(user: string, library: string): Promise<void> {
-    await this.#db
-      .prepare("DELETE FROM links WHERE user_id = ? AND library_id = ?")
-      .bind(user, library)
-      .run();
+    await this.#db.batch([
+      this.#db
+        .prepare("DELETE FROM links WHERE user_id = ? AND library_id = ?")
+        .bind(user, library),
+      this.#db
+        .prepare(
+          `DELETE FROM club_members WHERE user_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM links WHERE user_id = ?1)`,
+        )
+        .bind(user),
+    ]);
+  }
+
+  /**
+   * Chooses whether a person's taste counts in clubs. Turning it off also
+   * deletes the servers they were seen in.
+   *
+   * @param user - Discord user id.
+   * @param on - Whether it counts.
+   * @returns False when they linked no library.
+   */
+  async setTaste(user: string, on: boolean): Promise<boolean> {
+    const [set] = await this.#db.batch([
+      this.#db.prepare("UPDATE links SET taste = ? WHERE user_id = ?").bind(on ? 1 : 0, user),
+      this.#db
+        .prepare("DELETE FROM club_members WHERE user_id = ? AND ? = 0")
+        .bind(user, on ? 1 : 0),
+    ]);
+    return (set?.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * Notes that a person uses the bot in a server. Nothing is noted of someone
+   * who linked no library or whose taste does not count.
+   *
+   * @param guild - Server id.
+   * @param user - Discord user id.
+   */
+  async seeMember(guild: string, user: string): Promise<void> {
+    const now = this.#now();
+    const counts =
+      "EXISTS (SELECT 1 FROM links WHERE user_id = ?2 AND waits_until = 0 AND taste = 1)";
+    const recent =
+      "SELECT 1 FROM club_members WHERE guild_id = ?1 AND user_id = ?2 AND seen_at > ?4";
+    await this.#db.batch([
+      this.#db
+        .prepare(
+          `INSERT INTO clubs (guild_id, checked_at) SELECT ?1, ?3
+           WHERE ${counts} AND NOT EXISTS (${recent})
+           ON CONFLICT (guild_id) DO NOTHING`,
+        )
+        .bind(guild, user, now, now - SEEN_MS),
+      this.#db
+        .prepare(
+          `INSERT INTO club_members (guild_id, user_id, seen_at) SELECT ?1, ?2, ?3
+           WHERE ${counts} AND NOT EXISTS (${recent})
+           ON CONFLICT (guild_id, user_id) DO UPDATE SET seen_at = excluded.seen_at`,
+        )
+        .bind(guild, user, now, now - SEEN_MS),
+    ]);
+  }
+
+  /**
+   * Members of a server whose tastes may be asked for, chosen at random.
+   *
+   * @param guild - Server id.
+   * @param limit - Most members.
+   * @param perLibrary - Most members of one library.
+   * @returns The members, each with their default library.
+   */
+  async tasters(guild: string, limit: number, perLibrary: number): Promise<Taster[]> {
+    const { results } = await this.#db
+      .prepare(
+        `SELECT user, library FROM
+           (SELECT user, library,
+                   row_number() OVER (PARTITION BY library ORDER BY random()) AS place FROM
+             (SELECT k.user_id AS user, k.library_id AS library,
+                     row_number() OVER (PARTITION BY k.user_id
+                       ORDER BY k.chosen_at DESC, k.linked_at, k.library_id) AS choice
+              FROM club_members m JOIN links k ON k.user_id = m.user_id
+              WHERE m.guild_id = ? AND m.seen_at >= ? AND k.waits_until = 0 AND k.taste = 1)
+            WHERE choice = 1)
+         WHERE place <= ? ORDER BY random() LIMIT ?`,
+      )
+      .bind(guild, this.#now() - MEMBER_MS, perLibrary, limit)
+      .all<Taster>();
+    return results;
   }
 
   /**
@@ -404,11 +509,11 @@ export class Routing {
    * @returns The libraries they were linked to or about to be.
    */
   async forget(user: string): Promise<string[]> {
-    const { results } = await this.#db
-      .prepare("DELETE FROM links WHERE user_id = ? RETURNING library_id")
-      .bind(user)
-      .all<{ library_id: string }>();
-    return results.map((row) => row.library_id);
+    const [links] = await this.#db.batch<{ library_id: string }>([
+      this.#db.prepare("DELETE FROM links WHERE user_id = ? RETURNING library_id").bind(user),
+      this.#db.prepare("DELETE FROM club_members WHERE user_id = ?").bind(user),
+    ]);
+    return (links?.results ?? []).map((row) => row.library_id);
   }
 
   /**

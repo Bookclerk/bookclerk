@@ -45,7 +45,7 @@ fn scope_of(binding: &str, first: &str, second: Option<&str>) -> Option<String> 
             "linkUrl" | "link_url" | "linked" | "unlink" | "redeemCode" | "redeem_code",
             _,
         ) => return Some("patrons:write".to_owned()),
-        ("DISCOVER", "search", _)
+        ("DISCOVER", "search" | "matches", _)
         | ("DISCOVER", "shelves", "list" | "get")
         | ("LIBRARY", "books", "search" | "get" | "names")
         | ("LIBRARY", "downloads" | "holdings", "list")

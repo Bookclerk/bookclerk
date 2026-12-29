@@ -21,6 +21,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `answers.ts` | The first answer to an interaction, shared by the commands |
 | `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
 | `recommend.ts` | `/recommend` with a theme |
+| `tastes.ts` | How recommended books go with a club's members and with the person who asks |
 | `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
@@ -59,7 +60,7 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 
 | From the Worker | What it means |
 | --- | --- |
-| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `link` or `pair` |
+| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `link` or `pair` |
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
@@ -67,6 +68,13 @@ An `added` message can be sent again with the same `id`, also hours later: it
 is posted once. Each book has a `title` and `authors`, and may have
 `narrators`, a `series`, its `minutes` and the address of its `cover`. A cover
 is shown only from the image servers in `COVER_HOSTS`.
+
+`tastes` asks how up to 48 books of the global catalog go with a patron's
+taste, and is answered with `likely`, `neutral`, `unlikely` or `unknown` for
+each. `suits` asks about one book for the patron's own eyes. Its answer says
+whether the library has it (`held`), and may have the match in `percent`, a
+`price` (`amount` in minor units, `currency`, `url`) and the address of a
+`sample`. Both questions wait in memory only.
 
 ## Book clubs
 
@@ -77,9 +85,10 @@ library, and the server needs no pairing.
 | --- | --- | --- |
 | `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
 | `/nominations` | Everyone | Shows the list |
-| `/recommend` with a theme | Everyone | Shows five books about it from the global catalog, each with a button to nominate it. What the server nominated and picked moves books with the same genres up. Without a theme it shows picks from the person's own library |
+| `/recommend` with a theme | Everyone | Shows five books about it from the global catalog, each with a button to nominate it. What the server nominated and picked moves books with the same genres up, and so do the tastes of members who linked a library. A menu shows how one of the books suits whoever opens it, only to them. Without a theme it shows picks from the person's own library |
 | `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
 | `/picks` | Everyone | Shows what the server picked before |
+| `/taste` | Everyone, anywhere | Chooses whether one's taste may help clubs choose; on unless turned off |
 | `/vote` | Manage Server | Closes nominations and posts a Discord poll for 1 to 32 days, 3 by default |
 | `/pick` | Manage Server | Shows how the poll stands, then announces the book that is chosen and opens nominations again |
 | `/clearclub` | Manage Server | Deletes the list and the past picks |

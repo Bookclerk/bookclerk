@@ -60,6 +60,7 @@ export function testEnv(extra: Partial<Env> = {}): Env {
     LIMIT_SUGGEST: OPEN,
     LIMIT_THEMES: OPEN,
     LIMIT_CLUB: OPEN,
+    LIMIT_TASTES: OPEN,
     ...extra,
   };
 }

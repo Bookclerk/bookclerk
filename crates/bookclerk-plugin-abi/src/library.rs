@@ -13,13 +13,14 @@ use crate::activity::{
     check_book, check_cursor, is_id, limit as length, page_limit, parse_patron_id, sent, BookName,
 };
 use crate::generated::{
-    BookLookup, BookPage, BookSearch, DownloadAsk, DownloadFilter, DownloadPage, DownloadQuery,
-    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, ListingPage, ListingQuery, NamePage, NameQuery, ShelfQuery,
-    StoreBookPage, StoreSearch,
+    BookLookup, BookMatches, BookPage, BookSearch, DownloadAsk, DownloadFilter, DownloadPage,
+    DownloadQuery, DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, ListingPage, ListingQuery, MatchQuery, NamePage,
+    NameQuery, ShelfQuery, StoreBookPage, StoreSearch,
 };
 use crate::limits::{
-    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
+    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_MATCH_BOOKS, MAX_MATCH_TEXT_BYTES,
+    MAX_OFFER_BOOKS, MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
 };
 use crate::{PluginError, Result};
 
@@ -41,6 +42,8 @@ pub enum LibraryArea {
     Search,
     /// What the library recommends to a patron.
     Shelves,
+    /// How books go with a patron's taste.
+    Matches,
 }
 
 impl LibraryArea {
@@ -54,7 +57,7 @@ impl LibraryArea {
     ];
 
     /// The areas of `env.DISCOVER`.
-    pub const DISCOVER: [Self; 2] = [Self::Search, Self::Shelves];
+    pub const DISCOVER: [Self; 3] = [Self::Search, Self::Shelves, Self::Matches];
 
     /// The area's scope without its access, such as `library.books`: also its
     /// row under `[bindings]`, and in upper case its place on `env`.
@@ -68,6 +71,7 @@ impl LibraryArea {
             Self::Listings => "library.listings",
             Self::Search => "discover.search",
             Self::Shelves => "discover.shelves",
+            Self::Matches => "discover.matches",
         }
     }
 
@@ -392,6 +396,76 @@ pub fn check_shelf_query(params: &ShelfQuery) -> Result<CheckedShelfQuery<'_>> {
         shelf_id: &params.shelf_id,
         page: check_store_page(params.cursor.as_ref(), params.limit)?,
     })
+}
+
+/// Checks an ask about how books go with a patron's taste.
+///
+/// # Returns
+///
+/// Whose taste.
+///
+/// # Errors
+///
+/// `invalid_params` for a malformed patron id, no books or too many, a book
+/// without a title, a malformed ASIN or ISBN, or more text than
+/// `maxMatchTextBytes`.
+pub fn check_match_query(params: &MatchQuery) -> Result<i64> {
+    let patron = check_shelf_patron(&params.patron_id)?;
+    let most = if params.with_offers {
+        MAX_OFFER_BOOKS
+    } else {
+        MAX_MATCH_BOOKS
+    };
+    if params.books.is_empty() || params.books.len() > length(most) {
+        return Err(PluginError::invalid_params(format!(
+            "1 to {most} books are matched at once"
+        )));
+    }
+    let mut bytes = 0_usize;
+    for book in &params.books {
+        if book.title.trim().is_empty() {
+            return Err(PluginError::invalid_params("a book needs a title"));
+        }
+        let ids = [&book.asin, &book.isbn];
+        if ids
+            .into_iter()
+            .filter_map(|id| sent(id.as_ref()))
+            .any(|id| !is_id(id))
+        {
+            return Err(PluginError::invalid_params("an ASIN or ISBN is malformed"));
+        }
+        let texts = [&book.authors, &book.series, &book.genres, &book.description];
+        let texts: usize = texts.into_iter().flatten().map(String::len).sum();
+        bytes = bytes.saturating_add(book.title.len()).saturating_add(texts);
+    }
+    if bytes > length(MAX_MATCH_TEXT_BYTES) {
+        return Err(PluginError::invalid_params(format!(
+            "the books' text takes at most {MAX_MATCH_TEXT_BYTES} bytes together"
+        )));
+    }
+    Ok(patron)
+}
+
+/// Checks what the host answers to `asked`: one match for each book, none
+/// over 100 percent, and offers only when they were asked for.
+///
+/// # Errors
+///
+/// `internal`, which is a fault of the host; nothing of the answer reaches
+/// the plugin.
+pub fn check_book_matches(answer: &BookMatches, asked: &MatchQuery) -> Result<()> {
+    let sound = answer.books.len() == asked.books.len()
+        && answer.books.iter().all(|book| {
+            book.percent <= 100
+                && (book.known || book.percent == 0)
+                && book.offers.len() <= usize::from(asked.with_offers)
+                && (asked.with_offers || book.sample_url.is_none())
+        });
+    if sound {
+        Ok(())
+    } else {
+        Err(PluginError::internal("malformed book matches"))
+    }
 }
 
 /// Checks that a page the host answers holds no more entries than asked.

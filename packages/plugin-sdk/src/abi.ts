@@ -347,6 +347,22 @@ export const DISCOVER_CALLS_PER_MINUTE = 20 as const;
 /** Most books in one `StoreBookPage`; also what a `limit` of 0 asks for. */
 export const MAX_STORE_BOOK_PAGE = 48 as const;
 
+/** Most books one `Discover.matches` call asks about. */
+export const MAX_MATCH_BOOKS = 48 as const;
+
+/**
+ * Most books one `Discover.matches` call asks about with `withOffers`, since
+ * the stores are asked for each.
+ */
+export const MAX_OFFER_BOOKS = 5 as const;
+
+/**
+ * Most bytes of UTF-8 all text of the books of one `Discover.matches` call
+ * takes together. Shorten each synopsis to fit: its first paragraph says
+ * most.
+ */
+export const MAX_MATCH_TEXT_BYTES = 32768 as const;
+
 /** Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes. */
 export const MAX_SEARCH_TEXT_BYTES = 256 as const;
 

@@ -25,7 +25,7 @@ export interface Env extends BookclerkEnv {
   SECRETS: Record<string, string>;
   /** `[bindings.library]` (books); absent until an Administrator approves a part. */
   LIBRARY?: LibraryBinding;
-  /** `[bindings.discover]` (shelves); absent until an Administrator approves a part. */
+  /** `[bindings.discover]` (shelves, matches); absent until an Administrator approves a part. */
   DISCOVER?: DiscoverBinding;
   /** `[bindings.patrons]`; absent until an Administrator approves it. */
   PATRONS?: PatronsBinding;

@@ -2805,8 +2805,8 @@ export interface Library {
 
 /**
  * `DISCOVER` binding: books in the stores the library is connected to, and
- * what the library recommends to a patron. Prices are never part of an answer,
- * as a patron may not be allowed to see them.
+ * what the library recommends to a patron. Only `matches` answers prices, and
+ * only to a patron who may see them.
  */
 export interface Discover {
   /**
@@ -2831,6 +2831,14 @@ export interface Discover {
    * @returns {@link StoreBookPageReply}
    */
   shelf(params: ShelfQuery): Promise<StoreBookPageReply>;
+  /**
+   * How well books from anywhere, such as a catalog, go with a patron's taste,
+   * and whether they have them. Needs `discover.matches:read`.
+   *
+   * @param params - Whose taste, and the books.
+   * @returns {@link BookMatchesReply}
+   */
+  matches(params: MatchQuery): Promise<BookMatchesReply>;
 }
 
 /**
@@ -8756,6 +8764,118 @@ export interface ShelfQuery {
    */
   limit?: number;
 }
+
+/**
+ * A book to match with a patron's taste, by what the plugin knows of it. The
+ * more it says, the better the match: a title alone says little.
+ */
+export interface MatchBook {
+  /**
+   * Its Audible ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Its ISBN.
+   * Omitted when absent (wire zero value).
+   */
+  isbn?: string;
+  /** Its title, never empty. */
+  title: string;
+  /**
+   * Its authors, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  authors?: string;
+  /**
+   * Its series, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  series?: string;
+  /**
+   * Its genres, comma-separated.
+   * Omitted when absent (wire zero value).
+   */
+  genres?: string;
+  /**
+   * Its synopsis.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
+}
+
+/** Params of `Discover.matches`. */
+export interface MatchQuery {
+  /** Whose taste. A patron that is disabled or does not exist is refused. */
+  patronId: string;
+  /**
+   * The books, 1 to `maxMatchBooks`, or 1 to `maxOfferBooks` with
+   * `withOffers`. Their text takes at most `maxMatchTextBytes` together.
+   */
+  books: MatchBook[];
+  /**
+   * Whether to look up where the patron can buy or hear each book, which asks
+   * the stores and takes some seconds.
+   */
+  withOffers: boolean;
+}
+
+/** Where a book is sold. */
+export interface BookOffer {
+  /** Plugin key of the store. */
+  pluginKey: string;
+  /**
+   * What the patron pays there in minor units of `currency`, the member price
+   * where they have an account; 0 is free.
+   */
+  priceCents: number;
+  /** ISO 4217 code of the currency. */
+  currency: string;
+  /**
+   * The store's `https` page of the book.
+   * Omitted when absent (wire zero value).
+   */
+  url?: string;
+}
+
+/** How one book goes with a patron. */
+export interface BookMatch {
+  /**
+   * Whether `percent` is known. It is not without a taste of the patron's own
+   * or before the library could read the book's text.
+   */
+  known: boolean;
+  /** How well the book goes with their taste, 0 to 100; 0 when not known. */
+  percent: number;
+  /**
+   * Whether the library has it where this patron can see it. Told by ASIN and
+   * ISBN alone, so `false` can also mean it is there as another edition.
+   */
+  held: boolean;
+  /**
+   * The lowest price the stores answered, at most one. Empty without
+   * `withOffers`, when no store answered a price, or when the patron may not
+   * see prices.
+   */
+  offers: BookOffer[];
+  /**
+   * A store's public `https` address of an audio sample, when asked
+   * `withOffers`. Never a part of the library's own copy.
+   * Omitted when absent (wire zero value).
+   */
+  sampleUrl?: string;
+}
+
+/** Success payload of `Discover.matches`. */
+export interface BookMatches {
+  /** One for each book, in the order asked. */
+  books: BookMatch[];
+}
+
+/** Result union of `Discover.matches`. */
+export type BookMatchesReply =
+  | { kind: "ok"; value: BookMatches } // The matches.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

@@ -6,11 +6,12 @@ import { replace, RESPONSE, say, type Context, type FirstAnswer } from "./answer
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
+import { onSuits } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
-import type { CodeKind, Question } from "./frames.ts";
+import type { CodeKind } from "./frames.ts";
 import type { Button, Command, Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
-import type { LibrarySocket } from "./library.ts";
+import type { Asked, LibrarySocket } from "./library.ts";
 import { confirmMessage, EPHEMERAL, librariesMessage, message, TEXT } from "./render.ts";
 import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
 
@@ -39,7 +40,7 @@ async function ask(
   context: Context,
   origin: Origin,
   library: string,
-  question: Question,
+  question: Asked["question"],
   request?: string,
 ): Promise<void> {
   const { application, token, user } = origin;
@@ -149,7 +150,7 @@ async function confirm(
   if (kind === "server" && origin.server?.canPost === false) return replace(TEXT.cannotPost);
   const code = await routing.peekCode(codeHash);
   if (code?.kind !== kind) return replace(TEXT.badCode);
-  let question: Question;
+  let question: Asked["question"];
   if (kind === "server" && origin.server !== undefined) {
     const { guild } = origin.server;
     const current = (await routing.pairing(guild))?.library;
@@ -219,6 +220,9 @@ export async function onCommand(
   const { env, routing } = context;
   const user = origin.user.id;
   if (!(await allowed(env.LIMIT_COMMANDS, user))) return say(TEXT.tooManyTries);
+  // Discord tells the bot of no other way who belongs to a club.
+  if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
+    context.later(routing.seeMember(origin.server.guild, user));
   switch (command.name) {
     case "help":
       return say(TEXT.help);
@@ -236,6 +240,9 @@ export async function onCommand(
     }
     case "unlink":
       return unlink(context, user, command.library);
+    case "taste":
+      if (!(await routing.setTaste(user, command.clubs))) return say(TEXT.noLink);
+      return say(command.clubs ? TEXT.tasteOn : TEXT.tasteOff);
     case "forget":
       await context.clubs.forget(user);
       for (const id of await routing.forget(user))
@@ -268,7 +275,7 @@ export async function onCommand(
         return recommendTheme(context, origin, command.theme);
       const library = await route(routing, origin);
       if (library === undefined) return say(TEXT.noLink);
-      const question: Question =
+      const question: Asked["question"] =
         command.name === "search"
           ? { kind: "search", query: command.query }
           : { kind: "recommend" };
@@ -297,6 +304,8 @@ export async function onButton(
     case "link":
     case "pair":
       return confirm(context, origin, button);
+    case "suits":
+      return onSuits(context, origin, await route(context.routing, origin), button.work);
     case "nominate":
     case "vote":
     case "pick":

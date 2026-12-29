@@ -24,6 +24,8 @@ export const COVER_HOSTS = [
     "m.media-amazon.com",
     "www.graphicaudio.net",
 ];
+/** Most books the bot asks about at once, as many as the host compares. */
+export const MAX_ASKED_BOOKS = 48;
 /** Every {@link RequestRefusal}. */
 const REFUSALS = [
     "code",
@@ -68,6 +70,46 @@ function isObject(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 /**
+ * Reads a book the bot asks about.
+ *
+ * @param value - Candidate.
+ * @returns The book, or `undefined` without a title or with a field that is
+ *   no text.
+ */
+function parseAsked(value) {
+    if (!isObject(value) || typeof value["title"] !== "string" || value["title"] === "")
+        return undefined;
+    const book = { title: value["title"] };
+    for (const field of ["authors", "series", "genres", "description", "asin", "isbn"]) {
+        const text = value[field];
+        if (text === undefined)
+            continue;
+        if (typeof text !== "string")
+            return undefined;
+        book[field] = text;
+    }
+    return book;
+}
+/**
+ * Reads the books the bot asks about.
+ *
+ * @param value - Candidate.
+ * @returns The books, or `undefined` when there are none, too many or one
+ *   cannot be read.
+ */
+function parseAskedBooks(value) {
+    if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ASKED_BOOKS)
+        return undefined;
+    const books = [];
+    for (const one of value) {
+        const book = parseAsked(one);
+        if (book === undefined)
+            return undefined;
+        books.push(book);
+    }
+    return books;
+}
+/**
  * Reads a question.
  *
  * @param value - The `question` object.
@@ -82,6 +124,14 @@ function parseQuestion(value) {
             return typeof query === "string" ? { kind, query } : undefined;
         case "recommend":
             return { kind };
+        case "tastes": {
+            const books = parseAskedBooks(value["books"]);
+            return books === undefined ? undefined : { kind, books };
+        }
+        case "suits": {
+            const book = parseAsked(value["book"]);
+            return book === undefined ? undefined : { kind, book };
+        }
         case "link":
             return isCodeHash(code) && typeof name === "string" ? { kind, code, name } : undefined;
         case "pair":

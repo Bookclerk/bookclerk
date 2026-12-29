@@ -419,6 +419,8 @@ describe("getBooks", () => {
     assert.deepEqual(book?.series, [{ name: "Shoreline", place: "2" }]);
     assert.equal(book?.published, "1998");
     assert.equal(book?.audio, true);
+    assert.equal(book?.isbn, "9780306406157");
+    assert.equal("asin" in book, false);
   });
 });
 

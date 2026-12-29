@@ -436,6 +436,8 @@ export type BindingsToml = {
     search?: BindingRowToml;
     /** What the library recommends to each patron; `read` only. */
     shelves?: BindingRowToml;
+    /** How well books go with each patron's taste; `read` only. */
+    matches?: BindingRowToml;
   };
   /**
    * Who the patrons are, through `env.PATRONS`: `read` lists them by name,
@@ -468,6 +470,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "activity.reviews", writable: true, identity: true },
   { area: "discover.search", writable: false, identity: false },
   { area: "discover.shelves", writable: false, identity: false },
+  { area: "discover.matches", writable: false, identity: false },
   { area: "patrons", writable: true, identity: false },
 ];
 

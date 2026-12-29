@@ -6,7 +6,7 @@ import { MAX_DESCRIPTION, type BookDetails } from "./catalog.ts";
 import { MAX_NOMINATIONS, MAX_PER_PERSON, MAX_POLL, MIN_POLL } from "./clubs.ts";
 import type { ClubBook, Nomination, PastPick, Round } from "./clubs.ts";
 import type { Tally } from "./discord.ts";
-import type { AnswerRefusal, Book, BookList, CodeKind } from "./frames.ts";
+import type { AnswerRefusal, Book, BookList, CodeKind, Price, Suits } from "./frames.ts";
 
 /** Longest message Discord accepts, in characters. */
 export const MAX_CONTENT = 2000;
@@ -293,7 +293,7 @@ export function confirmMessage(kind: CodeKind, library: string, codeHash: string
   const name = plain(library, 80);
   const content =
     kind === "patron"
-      ? `Link your Discord account to **${name}**?\nThat library will see your Discord name and what you ask the bot there. Go on only if you got this code from Bookclerk yourself.`
+      ? `Link your Discord account to **${name}**?\nThat library will see your Discord name and what you ask the bot there. In servers where you use the bot, your taste may help choose books, never with your name; \`/taste\` turns that off. Go on only if you got this code from Bookclerk yourself.`
       : `Pair this server with **${name}**?\nIts new books will be posted in this channel.`;
   const button = kind === "patron" ? "link" : "pair";
   return {
@@ -365,6 +365,9 @@ export const TEXT = {
   unpaired: "This server is no longer paired. Nothing more will be posted here.",
   tooManyLibraries: "You have linked as many libraries as the bot allows. `/unlink` one first.",
   whichLibrary: "No linked library has that name or number. `/libraries` lists yours.",
+  tasteOn:
+    "Your taste may help choose books in servers where you use the bot. Nobody is told that it did.",
+  tasteOff: "Your taste no longer counts in any server.",
   forgotten: "Done. The bot has deleted everything it kept about you.",
   asking: "Asking the library…",
   cancelled: "Nothing was changed.",
@@ -379,6 +382,7 @@ export const TEXT = {
     "`/search` finds books in your library",
     "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
     "`/libraries` and `/default` list your libraries and choose one",
+    "`/taste` chooses whether your taste helps clubs choose books",
     "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
     "`/pair` and `/unpair` choose where a server's new books are posted",
     "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
@@ -686,8 +690,87 @@ const GENRES_SHOWN = 3;
 const MAX_GENRE = 30;
 
 /**
- * Books for a theme: a card for each, and in a server a button to nominate
- * it.
+ * A menu to see how one of the books goes with whoever opens it.
+ *
+ * @param books - The books, 1 to 5.
+ * @returns The row of the message.
+ */
+function suitsMenu(books: readonly Recommended["book"][]): Message["components"][number] {
+  const component = {
+    type: 3,
+    custom_id: "suits",
+    placeholder: "See how one suits you, only for your eyes",
+    min_values: 1,
+    max_values: 1,
+    options: books.map(({ work, title }, at) => ({
+      label: oneLine(`${String(at + 1)}. ${title}`, MAX_LABEL),
+      value: work,
+    })),
+  } as const;
+  return { type: 1, components: [component] };
+}
+
+/** Longest address of a link, so that two of them always fit in a message. */
+const MAX_LINK = 600;
+
+/**
+ * A link a person can press, with the server it leads to as its text.
+ *
+ * @param url - An address of {@link isLink}'s shape.
+ * @param label - Safe text before the server's name.
+ * @returns Discord's Markdown for it.
+ */
+function link(url: string, label: string): string {
+  const target = url.replaceAll("(", "%28").replaceAll(")", "%29");
+  const text = label + plain(new URL(url).host, 60);
+  return target.length > MAX_LINK ? text : `[${text}](<${target}>)`;
+}
+
+/**
+ * A price in words.
+ *
+ * @param price - The price.
+ * @returns Such as `$12.99 at www.audible.com`, with a link when known.
+ */
+function priceText(price: Price): string {
+  const { amount, currency, url } = price;
+  // Any three capitals are a currency to `Intl`; unknown ones get 2 digits.
+  const format = new Intl.NumberFormat("en-US", { style: "currency", currency });
+  const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+  const text = amount === 0 ? "free" : plain(format.format(amount / 10 ** digits), 40);
+  return url === undefined ? text : `${text} at ${link(url, "")}`;
+}
+
+/**
+ * How a book goes with the person who asked.
+ *
+ * @param library - Their library's name.
+ * @param book - The book.
+ * @param suits - What the library said.
+ * @returns The message, for them alone.
+ */
+export function suitsMessage(
+  library: string,
+  book: Pick<ClubBook, "title" | "authors">,
+  suits: Suits,
+): Message {
+  const { percent, held, price, sample } = suits;
+  const name = `**${plain(library, 80)}**`;
+  const lines = [
+    named(book),
+    percent === undefined
+      ? `${name} can't tell yet how it goes with your taste.`
+      : `A ${String(percent)}% match with your taste, says ${name}.`,
+    held ? "It is in your library." : "",
+    price === undefined || held ? "" : `Lowest price: ${priceText(price)}`,
+    sample === undefined ? "" : link(sample, "Hear a sample from "),
+  ];
+  return message(lines.filter((line) => line !== "").join("\n"));
+}
+
+/**
+ * Books for a theme: a card for each, a menu to see how one suits the
+ * reader, and in a server a button to nominate each.
  *
  * @param theme - What was asked for.
  * @param books - The books, 1 to 5.
@@ -731,7 +814,10 @@ export function themeMessage(
     ...message(show.cards ? heading : listText(heading, lines)),
     // As for new books: hiding link previews would hide the cards.
     ...(show.cards ? { flags: 0, embeds: cards } : {}),
-    components: show.buttons ? [{ type: 1, components: buttons }] : [],
+    components: [
+      ...(show.buttons ? [{ type: 1, components: buttons } as const] : []),
+      suitsMenu(books.map((one) => one.book)),
+    ],
   };
 }
 
@@ -756,6 +842,7 @@ export const CLUB_TEXT = {
   changed: "The list has changed since. Use the command again.",
   noTally: "I have no votes to count, so the choice is yours.",
   noTheme: "I can't look for books by theme right now. Try again later.",
+  noDetails: "I can't look that book up right now. Try again later.",
   nothingFound: "I found no book for that. Try other words, or fewer.",
   noPicks: "This server has picked nothing yet.",
   clear: "Delete this server's nominations, its running vote and its past picks?",

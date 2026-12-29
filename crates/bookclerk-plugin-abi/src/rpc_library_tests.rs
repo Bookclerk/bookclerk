@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::generated::{
-    AudioFingerprint, BookRef, BookSummary, DownloadAskOutcome, DownloadEntry, DownloadFilter,
-    DownloadState, EditionListing, FingerprintedCopy, HoldingEntry, LibraryName, ShelfInfo,
-    StoreBook, StoreListing,
+    AudioFingerprint, BookMatch, BookOffer, BookRef, BookSummary, DownloadAskOutcome,
+    DownloadEntry, DownloadFilter, DownloadState, EditionListing, FingerprintedCopy, HoldingEntry,
+    LibraryName, MatchBook, ShelfInfo, StoreBook, StoreListing,
 };
 use crate::{ActivityFollowKind, PluginErrorCode};
 
@@ -176,6 +176,43 @@ impl Discover for Recording {
         self.note(format!("shelf {}", params.shelf_id));
         Ok(self.store_books())
     }
+
+    async fn matches(&self, params: MatchQuery) -> Result<BookMatches> {
+        self.note(format!("matches {}", params.patron_id));
+        Ok(BookMatches {
+            books: vec![a_match(); self.entries],
+        })
+    }
+}
+
+/// How the book of [`matched`] goes with a patron.
+fn a_match() -> BookMatch {
+    BookMatch {
+        known: true,
+        percent: 83,
+        held: false,
+        offers: vec![BookOffer {
+            plugin_key: "bookclerk:shop".into(),
+            price_cents: 1499,
+            currency: "USD".into(),
+            url: Some("https://shop.example/tide".into()),
+        }],
+        sample_url: Some("https://shop.example/tide.mp3".into()),
+    }
+}
+
+/// An ask about one book, and where it is sold.
+fn matched() -> MatchQuery {
+    MatchQuery {
+        patron_id: "7".into(),
+        books: vec![MatchBook {
+            isbn: Some("9780000000002".into()),
+            title: "The Tide Clock".into(),
+            genres: Some("Fantasy".into()),
+            ..MatchBook::default()
+        }],
+        with_offers: true,
+    }
 }
 
 /// A read of the one fingerprint from `offset`.
@@ -298,6 +335,8 @@ async fn guest_calls_reach_the_host_binding() {
     let shelves = discover.shelves("7".into()).await.expect("shelves");
     assert_eq!(shelves.shelves[0].books, 3);
     assert_eq!(discover.shelf(shelf(1)).await.expect("shelf"), found);
+    let matches = discover.matches(matched()).await.expect("matches");
+    assert_eq!(matches.books, [a_match()]);
     assert_eq!(
         *host.calls.borrow(),
         [
@@ -313,6 +352,7 @@ async fn guest_calls_reach_the_host_binding() {
             "stores tide",
             "shelves 7",
             "shelf new",
+            "matches 7",
         ]
     );
 }
@@ -331,6 +371,11 @@ async fn both_sides_refuse_what_the_checks_refuse() {
         .expect_err("no digest");
     assert_eq!(refused.code, PluginErrorCode::InvalidParams);
     let refused = discover.shelves("0".into()).await.expect_err("nobody");
+    assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+    let refused = discover
+        .matches(MatchQuery::default())
+        .await
+        .expect_err("nobody");
     assert_eq!(refused.code, PluginErrorCode::InvalidParams);
 
     // Raw capabilities skip the guest-side checks, so only the server's own
@@ -412,6 +457,7 @@ async fn a_page_over_its_limit_never_leaves_the_host() {
         library.fingerprint(read(8)).await.map(drop),
         discover.search(stores(1)).await.map(drop),
         discover.shelf(shelf(1)).await.map(drop),
+        discover.matches(matched()).await.map(drop),
     ];
     for (call, outcome) in refused.into_iter().enumerate() {
         let err = outcome.expect_err("too many entries");

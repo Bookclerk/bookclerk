@@ -53,6 +53,7 @@ fn binding_scopes(manifest: &PluginManifest) -> BTreeMap<String, bool> {
         ("library.listings", &library.listings),
         ("discover.search", &bindings.discover.search),
         ("discover.shelves", &bindings.discover.shelves),
+        ("discover.matches", &bindings.discover.matches),
         ("patrons", &bindings.patrons),
     ] {
         if let Some(binding) = binding {

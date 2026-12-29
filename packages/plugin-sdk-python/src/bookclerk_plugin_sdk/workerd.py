@@ -2347,8 +2347,9 @@ class DiscoverShelves:
 class DiscoverBinding:
     """``DISCOVER`` binding, present when an Administrator approved any part of it.
 
-    A plugin asks for ``[bindings.discover.search]`` and
-    ``[bindings.discover.shelves]``. No answer carries a price. Every method
+    A plugin asks for ``[bindings.discover.search]``,
+    ``[bindings.discover.shelves]`` and ``[bindings.discover.matches]``. Only
+    :meth:`matches` answers prices, to a patron who may see them. Every method
     raises :class:`PluginError` as :class:`LibraryBinding`'s do, with
     ``DISCOVER_CALLS_PER_MINUTE`` as its budget.
 
@@ -2360,11 +2361,12 @@ class DiscoverBinding:
     def __init__(self, stub: Any, scopes: list[str]) -> None:
         self._stub = stub
         self._searches = "discover.search:read" in scopes
+        self._matches = "discover.matches:read" in scopes
         self.shelves = DiscoverShelves(stub) if "discover.shelves:read" in scopes else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return self._searches or self.shelves is not None
+        return self._searches or self._matches or self.shelves is not None
 
     async def search(
         self,
@@ -2388,6 +2390,30 @@ class DiscoverBinding:
         """
         params = _sent(query=query, forPatron=for_patron, cursor=cursor, limit=limit)
         return await _settle(self._stub, "stores", params)
+
+    async def matches(
+        self,
+        patron_id: str,
+        books: Sequence[abi.MatchBook],
+        *,
+        with_offers: bool = False,
+    ) -> list[abi.BookMatch]:
+        """Say how well books go with a patron's taste (``discover.matches:read``).
+
+        Also says whether the library has them where that patron can see it.
+        Keep the answer between you and that patron: it tells what they like.
+
+        Args:
+            patron_id: Whose taste.
+            books: The books, from anywhere, at most ``MAX_MATCH_BOOKS``.
+            with_offers: Also ask the stores where the patron can buy or hear
+                each, for at most ``MAX_OFFER_BOOKS`` books.
+
+        Returns:
+            One match for each book, in the order asked.
+        """
+        query = {"patronId": patron_id, "books": list(books), "withOffers": with_offers}
+        return (await _settle(self._stub, "matches", query))["books"]
 
 
 class AiBinding:

@@ -1,0 +1,428 @@
+// What linked libraries say about recommended books, end to end: signed
+// commands in, stand-ins for the catalog and for Discord, and libraries over
+// the real WebSocket.
+
+import assert from "node:assert/strict";
+import { env as bindings } from "cloudflare:test";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
+
+import type { CatalogBooks } from "./catalog.ts";
+import type { Env } from "./env.ts";
+import { MAX_FRAME, type AskedBook, type Suits } from "./frames.ts";
+import { CLUB_TEXT, confirmMessage, MAX_CONTENT, suitsMessage, TEXT } from "./render.ts";
+import { MEMBER_MS, Routing } from "./routing.ts";
+import { agreement, askedBook, fitting, MAX_ASKED, MAX_PER_LIBRARY } from "./tastes.ts";
+import {
+  emptyRouting,
+  FakeLibrary,
+  fakeDiscord,
+  ID,
+  interact,
+  link,
+  SHUT,
+  testEnv,
+  type,
+  type DiscordCall,
+  type From,
+} from "./test-support/bot.ts";
+
+/** The catalog's books, the best match of every theme first. */
+const SHELF = ["Lamp", "Keeper", "Storm", "Tide", "Rock", "Wreck"].map((title, at) => ({
+  id: `W${"0".repeat(25)}${String(at)}`,
+  title,
+  authors: ["A. Writer"],
+  score: 0.9 - at / 50,
+  genres: ["Lighthouses"],
+  series: [{ name: "Shore", place: "1" }],
+  description: "A keeper hides.",
+  audio: true,
+  asin: `B00000000${String(at)}`,
+}));
+
+/** A stand-in for the catalog. */
+const CATALOG: CatalogBooks = {
+  suggest: () => Promise.resolve({ ok: true, value: [] }),
+  find: () => Promise.resolve({ ok: true, value: [] }),
+  search: () => Promise.resolve({ ok: true, value: { books: SHELF, meaning: true } }),
+  books: (ids) =>
+    Promise.resolve({ ok: true, value: SHELF.filter((book) => ids.includes(book.id)) }),
+};
+
+/** The routing store. */
+let routing: Routing;
+
+/** What the bot asked Discord. */
+let discord: DiscordCall[];
+
+beforeEach(async () => {
+  routing = await emptyRouting();
+  discord = fakeDiscord();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/**
+ * A member of the test server.
+ *
+ * @param at - Tells members apart.
+ * @returns Where they send from.
+ */
+function member(at: number): From & { user: string } {
+  return { permissions: "2048", user: String(210_000_000_000_000_000n + BigInt(at)) };
+}
+
+/**
+ * The bindings with the catalog.
+ *
+ * @param extra - Bindings to replace.
+ * @returns The bindings.
+ */
+function withCatalog(extra: Partial<Env> = {}): Env {
+  return testEnv({ CATALOG, ...extra });
+}
+
+/**
+ * Members who linked one library and used the bot in the test server.
+ *
+ * @param library - The library.
+ * @param from - Number of the first.
+ * @param count - How many.
+ */
+async function join(library: FakeLibrary, from: number, count: number): Promise<void> {
+  for (let at = from; at < from + count; at++) {
+    await link(routing, member(at).user, library.id);
+    await type("nominations", {}, member(at));
+  }
+}
+
+/**
+ * Titles of the cards of the last answer.
+ *
+ * @returns The titles, without their numbers.
+ */
+function titles(): string[] {
+  const embeds = (discord.at(-1)?.body["embeds"] ?? []) as { title: string }[];
+  return embeds.map((card) => card.title.replace(/^[0-9]+\. /, ""));
+}
+
+/** The order without anyone's taste. */
+const PLAIN = ["Lamp", "Keeper", "Storm", "Tide", "Rock"];
+
+/** A member's opinion: the fifth book, not the first. */
+const OPINION = ["unlikely", "neutral", "neutral", "neutral", "likely", "unknown"];
+
+describe("a club's recommendations", () => {
+  it("follow the tastes of three members, and say nothing about it", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await join(library, 1, 3);
+    const asking = type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    const users = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const ask = await library.answer({ kind: "tastes", books: OPINION });
+      users.add(ask.user);
+      assert.ok(ask.question.kind === "tastes");
+      assert.equal(ask.question.books.length, 6);
+      assert.deepEqual(ask.question.books[0], {
+        title: "Lamp",
+        asin: "B000000000",
+        authors: "A. Writer",
+        series: "Shore",
+        genres: "Lighthouses",
+        description: "A keeper hides.",
+      });
+    }
+    await asking;
+    assert.equal(users.size, 3);
+    assert.deepEqual(titles(), ["Rock", "Keeper", "Storm", "Tide", "Wreck"]);
+    assert.doesNotMatch(JSON.stringify(discord.at(-1)?.body), /taste|member/i);
+    // Nothing of it is kept.
+    const { results } = await bindings.ROUTING.prepare("SELECT * FROM club_members").all();
+    assert.deepEqual(Object.keys(results[0] ?? {}), ["guild_id", "user_id", "seen_at"]);
+  });
+
+  it("do not follow two members, nor three of whom one has no opinion", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await join(library, 1, 2);
+    await type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    assert.deepEqual(titles(), PLAIN);
+    await join(library, 3, 1);
+    const asking = type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    await library.answer({ kind: "tastes", books: OPINION });
+    await library.answer({ kind: "tastes", books: OPINION });
+    await library.answer({ kind: "tastes", books: OPINION.map(() => "unknown") });
+    await asking;
+    assert.deepEqual(titles(), PLAIN);
+  });
+
+  it("do without libraries that are away, busy or answer something else", async () => {
+    const away = await FakeLibrary.register("Away");
+    const odd = await (await FakeLibrary.register("Odd")).connect();
+    await join(away, 1, 2);
+    await join(odd, 3, 2);
+    const env = withCatalog();
+    const asking = type("recommend", { theme: "lighthouses" }, member(1), env);
+    await odd.answer({ kind: "done" });
+    const dropped = await odd.answer({ kind: "refused", reason: "not_linked" });
+    await asking;
+    assert.deepEqual(titles(), PLAIN);
+    // The library's word ends the link here as well.
+    assert.deepEqual(await routing.librariesOf(dropped.user), []);
+    await join(odd, 5, 2);
+    await type(
+      "recommend",
+      { theme: "lighthouses" },
+      member(1),
+      withCatalog({ LIMIT_TASTES: SHUT }),
+    );
+    assert.deepEqual(titles(), PLAIN);
+  });
+
+  it("give up on a silent library", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    const question = { kind: "tastes", books: [{ title: "Lamp" }] } as const;
+    assert.equal(await stub.exchange(ID.user, question, 20), "silent");
+    const ask = await library.next();
+    library.send({ type: "answer", nonce: ask["nonce"], answer: { kind: "tastes", books: [] } });
+    assert.deepEqual(await library.next(), { type: "late", nonce: ask["nonce"] });
+  });
+
+  it("count only known opinions, and only from three on", () => {
+    const say = (...books: ("likely" | "neutral" | "unlikely" | "unknown")[]): typeof books =>
+      books;
+    const three = [say("likely", "unlikely"), say("likely", "neutral"), say("neutral", "unknown")];
+    assert.deepEqual(agreement(three, 3), [2 / 3, 0, 0]);
+    assert.deepEqual(agreement([...three, say("unlikely", "unlikely")], 2), [1 / 4, -2 / 3]);
+    assert.deepEqual(agreement([], 1), [0]);
+  });
+});
+
+describe("the switch", () => {
+  it("takes a person out of every club, also with a library linked later", async () => {
+    assert.equal((await type("taste", { clubs: "off" })).data?.content, TEXT.noLink);
+    const one = await FakeLibrary.register("One");
+    const two = await FakeLibrary.register("Two");
+    await join(one, 1, 1);
+    const { user } = member(1);
+    const tasters = (): ReturnType<Routing["tasters"]> => routing.tasters(ID.guild, 12, 4);
+    assert.deepEqual(await tasters(), [{ user, library: one.id }]);
+    const off = await type("taste", { clubs: "off" }, member(1));
+    assert.equal(off.data?.content, TEXT.tasteOff);
+    assert.deepEqual(await tasters(), []);
+    await link(routing, user, two.id);
+    await type("nominations", {}, member(1));
+    assert.deepEqual(await tasters(), []);
+    const count = await bindings.ROUTING.prepare("SELECT COUNT(*) AS n FROM club_members").first();
+    assert.deepEqual(count, { n: 0 });
+    const on = await type("taste", { clubs: "on" }, member(1));
+    assert.equal(on.data?.content, TEXT.tasteOn);
+    await type("nominations", {}, member(1));
+    assert.equal((await tasters()).length, 1);
+  });
+
+  it("is named before a person links", () => {
+    assert.match(confirmMessage("patron", "One", "h").content, /your taste may help.*`\/taste`/);
+    assert.doesNotMatch(confirmMessage("server", "One", "h").content, /taste/);
+  });
+});
+
+describe("a club's members", () => {
+  it("are only those with a linked library, in a server that added the bot", async () => {
+    const library = await FakeLibrary.register();
+    await type("nominations", {}, member(1));
+    await link(routing, member(2).user, library.id);
+    await type("libraries", {}, { ...member(2), personal: true });
+    await type("libraries", {}, { user: member(2).user });
+    assert.deepEqual(await routing.tasters(ID.guild, 12, 4), []);
+    await type("libraries", {}, member(2));
+    assert.equal((await routing.tasters(ID.guild, 12, 4)).length, 1);
+    assert.deepEqual(await routing.tasters("300000000000000009", 12, 4), []);
+  });
+
+  it("are asked in small numbers, each through their default library", async () => {
+    const [one, two] = [await FakeLibrary.register("One"), await FakeLibrary.register("Two")];
+    await join(one, 1, MAX_PER_LIBRARY + 2);
+    await join(two, 1, 1);
+    await routing.choose(member(1).user, two.id);
+    const asked = await routing.tasters(ID.guild, MAX_ASKED, MAX_PER_LIBRARY);
+    assert.equal(asked.filter((one_) => one_.library === one.id).length, MAX_PER_LIBRARY);
+    assert.deepEqual(
+      asked.filter((one_) => one_.library === two.id).map((one_) => one_.user),
+      [member(1).user],
+    );
+    assert.equal((await routing.tasters(ID.guild, 2, MAX_PER_LIBRARY)).length, 2);
+  });
+
+  it("are forgotten with their last link, on request and after a while", async () => {
+    const [one, two] = [await FakeLibrary.register("One"), await FakeLibrary.register("Two")];
+    const left = async (): Promise<number | null> =>
+      bindings.ROUTING.prepare("SELECT COUNT(*) AS n FROM club_members").first<number>("n");
+    await join(one, 1, 3);
+    await link(routing, member(1).user, two.id);
+    await routing.unlink(member(1).user, one.id);
+    assert.equal(await left(), 3);
+    await routing.unlink(member(1).user, two.id);
+    assert.equal(await left(), 2);
+    await type("forget", {}, member(2));
+    assert.equal(await left(), 1);
+    const later = new Routing(bindings.ROUTING, () => Date.now() + MEMBER_MS + 1000);
+    assert.deepEqual(await later.tasters(ID.guild, 12, 4), []);
+    await routing.purge();
+    assert.equal(await left(), 1);
+    await later.purge();
+    assert.equal(await left(), 0);
+    await join(one, 4, 1);
+    await routing.removeLibrary(one.id);
+    await routing.purge();
+    assert.equal(await left(), 0);
+  });
+});
+
+describe("how one book suits a person", () => {
+  /**
+   * Chooses a book in the menu.
+   *
+   * @param at - Which one.
+   * @param env - Bindings.
+   * @param from - Who chooses.
+   * @returns The first answer.
+   */
+  function choose(
+    at: number,
+    env: Env = withCatalog(),
+    from: From = {},
+  ): ReturnType<typeof interact> {
+    return interact(3, { custom_id: "suits", values: [SHELF[at]?.id ?? ""] }, from, env);
+  }
+
+  it("is told to them alone, with the price and a sample", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    await type("recommend", { theme: "lighthouses" }, {}, withCatalog());
+    const rows = discord.at(-1)?.body["components"] as {
+      components: { custom_id: string; options: { label: string; value: string }[] }[];
+    }[];
+    const [menu] = rows.at(-1)?.components ?? [];
+    assert.equal(menu?.custom_id, "suits");
+    assert.deepEqual(menu.options[1], { label: "2. Keeper", value: SHELF[1]?.id });
+
+    const first = choose(1, withCatalog(), member(0));
+    assert.equal((await first).data?.content, TEXT.noLink);
+    const answering = library.answer({
+      kind: "suits",
+      percent: 82,
+      held: false,
+      price: { amount: 1299, currency: "USD", url: "https://shop.example/a(b)" },
+      sample: "https://cdn.example/s.mp3",
+    });
+    assert.deepEqual(await choose(1), { type: 5, data: { flags: 64 } });
+    const { question, user } = await answering;
+    assert.equal(user, ID.user);
+    assert.ok(question.kind === "suits");
+    assert.equal(question.book.asin, "B000000001");
+    assert.equal(
+      discord.at(-1)?.body.content,
+      [
+        String.raw`**Keeper** by A\. Writer`,
+        "A 82% match with your taste, says **Maple Street**.",
+        String.raw`Lowest price: \$12\.99 at [shop\.example](<https://shop.example/a%28b%29>)`,
+        String.raw`[Hear a sample from cdn\.example](<https://cdn.example/s.mp3>)`,
+      ].join("\n"),
+    );
+  });
+
+  it("says why it cannot tell", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const last = (): string | undefined => discord.at(-1)?.body.content;
+    await choose(0, testEnv());
+    assert.equal(last(), CLUB_TEXT.noDetails);
+    await choose(0, withCatalog({ LIMIT_THEMES: SHUT }));
+    assert.equal(last(), CLUB_TEXT.noDetails);
+    const slow = await choose(0, withCatalog({ LIMIT_COMMANDS: SHUT }));
+    assert.equal(slow.data?.content, TEXT.tooManyTries);
+    for (const [answer, shown] of [
+      [{ kind: "refused", reason: "not_allowed" }, /may not do this/],
+      [{ kind: "done" }, /went wrong/],
+      [{ kind: "refused", reason: "not_linked" }, /not linked/],
+    ] as const) {
+      const answering = library.answer(answer);
+      await choose(0);
+      await answering;
+      assert.match(last() ?? "", shown);
+    }
+    assert.deepEqual(await routing.librariesOf(ID.user), []);
+    await link(routing, ID.user, (await FakeLibrary.register()).id);
+    await choose(0);
+    assert.equal(last(), TEXT.offline);
+  });
+
+  it("asks a library for one book at a time", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    const question = { kind: "suits", book: { title: "Keeper" } } as const;
+    const first = stub.exchange(ID.user, question, 50);
+    assert.equal(await stub.exchange(ID.user, question, 50), "busy");
+    // Other questions still go through, and so does the next book.
+    assert.equal(await stub.exchange(ID.user, { kind: "tastes", books: [] }, 50), "silent");
+    assert.equal(await first, "silent");
+    assert.equal(await stub.exchange(ID.user, question, 50), "silent");
+  });
+
+  it("cuts genres between characters", () => {
+    const book = { id: "W1", title: "Keeper", authors: "A. Writer" };
+    const details = { genres: ["\u{1F4DA}".repeat(150)] };
+    const asked = askedBook(
+      book as unknown as Parameters<typeof askedBook>[0],
+      details as unknown as Parameters<typeof askedBook>[1],
+    );
+    assert.doesNotThrow(() => encodeURIComponent(asked.genres ?? "\ud800"));
+  });
+
+  it("fits in a message, whatever the library says", () => {
+    const url = `https://shop.example/${"(".repeat(470)}`;
+    const book = { title: "*".repeat(200), authors: "_".repeat(200) };
+    const text = (suits: Suits): string => suitsMessage("*".repeat(80), book, suits).content;
+    const long = { amount: 1e8, currency: "XQZ" };
+    for (const link_ of [url, `https://shop.example/${"a".repeat(470)}`])
+      assert.ok(
+        text({ held: false, price: { ...long, url: link_ }, sample: link_ }).length <= MAX_CONTENT,
+      );
+    assert.doesNotMatch(text({ held: false, sample: url }), /\]\(/);
+    assert.match(text({ held: true, price: long }), /in your library\.$/);
+    assert.match(text({ held: false, price: { amount: 500, currency: "JPY" } }), /¥500$/);
+    assert.match(text({ held: false, price: { amount: 0, currency: "USD" } }), /free$/);
+  });
+});
+
+describe("a list of books for a library", () => {
+  it("fits in one message, and keeps the best books whole longest", () => {
+    const details = {
+      description: "é".repeat(220),
+      genres: Array.from({ length: 64 }, () => "ü".repeat(200)),
+      series: "ß".repeat(200),
+      audio: true,
+      isbn: "9780441172719",
+    };
+    const book = {
+      work: "W0123456789ABCDEFGHJKMNPQRS",
+      title: "語".repeat(200),
+      authors: "語".repeat(200),
+    };
+    const size = (books: readonly AskedBook[]): number =>
+      new TextEncoder().encode(JSON.stringify(books)).length;
+    for (const count of [1, 5, 10, 25]) {
+      const books = Array.from({ length: count }, () => askedBook(book, details));
+      const kept = fitting(books);
+      assert.ok(size(kept) < MAX_FRAME, String(count));
+      assert.ok(kept.length > 0);
+      assert.ok(kept.every((one) => one.title === book.title && one.isbn === details.isbn));
+      assert.deepEqual(kept.at(-1)?.description === undefined, count > 5);
+    }
+    assert.deepEqual(askedBook({ ...book, title: "T", authors: "" }, undefined), { title: "T" });
+  });
+});

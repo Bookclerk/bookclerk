@@ -114,8 +114,10 @@ learn it, and posting it in a server must be the patron's own choice.
     poll holds the votes. A book the catalog lacks is nominated by title and
     author. `/recommend` with a theme shows books from the catalog's search.
     Genres they share with what the server nominated and picked move them up.
-    That is the club's shared list, not a record of anyone's taste.
-17. **A club's list is the one exception to decision 9.** The database keeps
+    That is the club's shared list, not a record of anyone's taste. Linked
+    members' tastes count as decision 19 says.
+17. **A club's list and who takes part are the exceptions to decision 9.** The
+    database keeps
     a server's current nominations and its last 200 picks. Who nominated a
     book is needed for the limit per person and for taking it back, so it is
     kept until the book is in a vote and then deleted. `/forget` takes a person's
@@ -130,19 +132,58 @@ learn it, and posting it in a server must be the patron's own choice.
     Suggestions and themes may use 40,000 of them, and a search by theme
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
     nominating by title and author still works.
-19. **Linking is the choice to help a club choose.** Once libraries can
-    answer for it, a linked member's taste may count toward a theme's
-    recommendations in a server where they use the bot. That is the one use decision 10 does not
-    ask about again, so the page that links an account has to say it first.
-    The library compares the books itself and answers only likely, neutral
-    or unlikely. The bot never says whose taste counted, how many people's
-    did, or that any did, and uses it only when at least three members
-    answer.
+19. **Linking is the choice to help a club choose.** A linked member's taste
+    may move a theme's recommendations in a server where they use the bot.
+    Linking is the opt-in for that one use, so the bot says it before a person
+    confirms their code. `/taste` turns it off for all their libraries, and
+    nothing is asked about them then. Decision 10 still covers everything
+    that is about a person or sent to them unasked.
+20. **Anyone can ask how a recommended book suits them.** A menu under the
+    books asks the person's own library, with its exact match, whether it has
+    the book, the lowest price for them and a store's audio sample. Only they
+    see the answer. It is their library and their question, so it needs no
+    further choice. A library answers one question after the other, so it gets
+    one of these at a time and leaves the price out when the stores need more
+    than 5 seconds.
+
+### How a book goes with a patron
+
+A library answers both questions through one host call,
+`env.DISCOVER.matches` ([plugin library bindings](plugin-library-bindings.md)).
+It compares the book's text with the patron's taste as Discover does. An
+administrator approves it as a permission of its own, and the plugin works
+without it.
+
+For a club, little leaves the library and nothing stays:
+
+- The bot can't ask Discord who is in a server without a privileged intent. It
+  counts someone as a member for 90 days after they last typed a command there,
+  and only if they linked a library and left `/taste` on. The database keeps
+  that server, that person and the day.
+- For one answer it asks at most 12 members, at most 4 of one library, chosen
+  at random, and one library at most 10 times a minute.
+- The plugin sends one word per book: likely (a match of 80 or more), unlikely
+  (below 40), neutral or unknown. It sends neither the match nor whether the
+  library has the book. In one library of 1,750 works, 44% of its owner's own
+  books and 14% of the others reach 80. The 40 is a guess.
+- A book's place changes only when at least three members gave a word other
+  than unknown. The answers are averaged in memory and dropped.
+- The bot never says whose taste counted, how many people's did, or that any
+  did.
+
+The match can't be hidden from someone who sets out to find it. A person who
+controls two linked accounts could compare answers and guess the third
+member's rough opinion of a book. They would have to know who the third is,
+which the bot does not tell.
+
+Books come from the global catalog, which names an ASIN and an ISBN of an
+audio edition when it knows one. "In your library" is told by these alone,
+so another edition can be missed.
 
 Built so far: the Worker, linking by code in the plugin ABI, the plugin,
 with linking, pairing, `/search`, `/recommend` and posts of recently added
-books, and the club commands (decisions 16 to 18). Linked members' taste
-(decision 19) waits for a way to ask a library about a list of books. Joining from Discord and achievements follow in that order.
+books, the club commands (decisions 16 to 18), and how a book goes with a
+patron (19 and 20). Joining from Discord and achievements follow in that order.
 
 ## Consequences
 

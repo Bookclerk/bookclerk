@@ -63,6 +63,8 @@ pub enum ScopeArea {
     DiscoverSearch,
     /// `discover.shelves`: what the library recommends to each patron.
     DiscoverShelves,
+    /// `discover.matches`: how books go with each patron's taste.
+    DiscoverMatches,
     /// `patrons`: the patrons by name, and their links to outside accounts.
     Patrons,
     /// `plugins.<event>`: an event plugins publish.
@@ -174,6 +176,7 @@ impl ScopeArea {
             | Self::LibraryListings
             | Self::DiscoverSearch
             | Self::DiscoverShelves
+            | Self::DiscoverMatches
             | Self::Patrons => false,
             Self::LibraryDownloads
             | Self::LibraryHoldings
@@ -203,6 +206,7 @@ impl ScopeArea {
             | Self::LibraryListings
             | Self::DiscoverSearch
             | Self::DiscoverShelves
+            | Self::DiscoverMatches
             | Self::Patrons
             | Self::Plugins { .. } => false,
         }
@@ -264,7 +268,8 @@ impl ScopeArea {
             | Self::LibraryFingerprints
             | Self::LibraryListings
             | Self::DiscoverSearch
-            | Self::DiscoverShelves => false,
+            | Self::DiscoverShelves
+            | Self::DiscoverMatches => false,
         }
     }
 
@@ -285,6 +290,7 @@ impl ScopeArea {
             Self::ActivityReviews => "activity.reviews".into(),
             Self::DiscoverSearch => "discover.search".into(),
             Self::DiscoverShelves => "discover.shelves".into(),
+            Self::DiscoverMatches => "discover.matches".into(),
             Self::Patrons => "patrons".into(),
             Self::Plugins { event, .. } => format!("{PLUGINS_PREFIX}{event}"),
         }
@@ -306,6 +312,7 @@ impl ScopeArea {
             | Self::ActivityReviews
             | Self::DiscoverSearch
             | Self::DiscoverShelves
+            | Self::DiscoverMatches
             | Self::Patrons => None,
         }
     }
@@ -331,6 +338,7 @@ impl ScopeArea {
             "activity.reviews" => Self::ActivityReviews,
             "discover.search" => Self::DiscoverSearch,
             "discover.shelves" => Self::DiscoverShelves,
+            "discover.matches" => Self::DiscoverMatches,
             "patrons" => Self::Patrons,
             _ => {
                 let event = name.strip_prefix(PLUGINS_PREFIX).ok_or_else(unknown)?;
@@ -496,6 +504,7 @@ impl Scope {
                 | ScopeArea::ActivityReviews
                 | ScopeArea::DiscoverSearch
                 | ScopeArea::DiscoverShelves
+                | ScopeArea::DiscoverMatches
                 | ScopeArea::Patrons => "See which patron it was".into(),
             };
         }
@@ -555,6 +564,11 @@ impl Scope {
             (ScopeArea::DiscoverShelves, _) => {
                 "See what the library recommends to each patron".into()
             }
+            (ScopeArea::DiscoverMatches, _) => {
+                "See how well any book goes with each patron's taste, whether they have it, \
+                 and what it costs them"
+                    .into()
+            }
             (ScopeArea::Patrons, ScopeAccess::Read) => "See the names of all patrons".into(),
             (ScopeArea::Patrons, ScopeAccess::Write) => {
                 "Link patrons to their accounts elsewhere, once they confirm it".into()
@@ -582,7 +596,10 @@ impl Scope {
     pub fn is_sensitive(&self) -> bool {
         self.identity
             || self.area.is_activity()
-            || matches!(self.area, ScopeArea::Patrons | ScopeArea::DiscoverShelves)
+            || matches!(
+                self.area,
+                ScopeArea::Patrons | ScopeArea::DiscoverShelves | ScopeArea::DiscoverMatches
+            )
     }
 }
 
@@ -885,6 +902,7 @@ mod tests {
             "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
+            "discover.matches:read",
             "activity.wishlist.identity:read",
             "activity.wishlist:write",
             "activity.follows:read",
@@ -928,6 +946,8 @@ mod tests {
             "discover.search:write",
             "discover.shelves:write",
             "discover.shelves.identity:read",
+            "discover.matches:write",
+            "discover.matches.identity:read",
             "patrons",
             "patrons.identity:read",
             "patrons@platform:bookclerk/source-chirp:read",

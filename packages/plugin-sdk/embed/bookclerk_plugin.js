@@ -17124,7 +17124,8 @@ var LIBRARY_METHODS = [
   "shelf",
   "fingerprints",
   "fingerprint",
-  "listings"
+  "listings",
+  "matches"
 ];
 function fromBase64(text2) {
   return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
@@ -17142,6 +17143,7 @@ function libraryTransport(post) {
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
     listings: (query) => post("/library/listings", query),
+    matches: (query) => post("/discover/matches", query),
     fingerprint: async (read) => {
       const answer = await post("/library/fingerprint", read);
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -17191,6 +17193,12 @@ function discoverBinding(call3, scopes) {
       list: async (patronId) => (await call3("shelves", patronId)).shelves,
       get: async (query) => await call3("shelf", query)
     });
+  }
+  if (scopes.includes("discover.matches:read")) {
+    binding.matches = async (ask) => {
+      const query = { ...ask, withOffers: ask.withOffers ?? false };
+      return (await call3("matches", query)).books;
+    };
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
 }

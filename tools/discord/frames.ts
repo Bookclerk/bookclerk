@@ -77,8 +77,66 @@ export interface BookList {
   readonly more: number;
 }
 
+/** A book of the global catalog that a library is asked about. */
+export interface AskedBook {
+  /** Its title. */
+  readonly title: string;
+  /** Who wrote it, comma-separated. */
+  readonly authors?: string;
+  /** Its series, comma-separated. */
+  readonly series?: string;
+  /** Its genres, comma-separated. */
+  readonly genres?: string;
+  /** The start of its description. */
+  readonly description?: string;
+  /** An ASIN of an audiobook of it. */
+  readonly asin?: string;
+  /** An ISBN of an audiobook of it. */
+  readonly isbn?: string;
+}
+
+/** Most books a library is asked about at once. */
+export const MAX_ASKED_BOOKS = 48;
+
+/** How a book goes with a patron's taste, as roughly as a club needs it. */
+export type Taste = "likely" | "neutral" | "unlikely" | "unknown";
+
+/** What a book costs in a store. */
+export interface Price {
+  /** The amount in minor units of the currency; 0 is free. */
+  readonly amount: number;
+  /** ISO 4217 code. */
+  readonly currency: string;
+  /** The store's page of the book. */
+  readonly url?: string;
+}
+
+/** How one book goes with a patron. */
+export interface Suits {
+  /** How well it goes with their taste, 0 to 100; absent when unknown. */
+  readonly percent?: number;
+  /** Whether their library has it. */
+  readonly held: boolean;
+  /** The lowest price the library knows for them. */
+  readonly price?: Price;
+  /** A store's address of an audio sample. */
+  readonly sample?: string;
+}
+
 /** What the Worker asks a library. */
 export type Question =
+  | {
+      /** How these books go with this patron's taste, roughly. */
+      readonly kind: "tastes";
+      /** The books, 1 to {@link MAX_ASKED_BOOKS}. */
+      readonly books: readonly AskedBook[];
+    }
+  | {
+      /** How one book goes with this patron, and where they can get it. */
+      readonly kind: "suits";
+      /** The book. */
+      readonly book: AskedBook;
+    }
   | {
       /** Search the books this patron may see. */
       readonly kind: "search";
@@ -184,6 +242,16 @@ export type Answer =
       readonly kind: "books";
     } & BookList)
   | {
+      /** How the books go with the patron's taste. */
+      readonly kind: "tastes";
+      /** One for each book asked about, in the same order. */
+      readonly books: readonly Taste[];
+    }
+  | ({
+      /** How one book goes with the patron. */
+      readonly kind: "suits";
+    } & Suits)
+  | {
       /** Agreed to a link or a pairing. */
       readonly kind: "done";
     }
@@ -250,6 +318,12 @@ export type CodeKind = "patron" | "server";
 
 /** Something other than spaces, control and format characters. */
 const VISIBLE = /[^\p{Cc}\p{Cf}\p{Cs}\p{Z}]/u;
+
+/** Every {@link Taste}. */
+const TASTES: readonly string[] = ["likely", "neutral", "unlikely", "unknown"] satisfies Taste[];
+
+/** Highest price accepted, in minor units. */
+const MAX_AMOUNT = 100_000_000;
 
 /** Refusals an answer may carry. */
 const ANSWER_REFUSALS: readonly string[] = [
@@ -351,6 +425,58 @@ function parseBooks(json: Record<string, unknown>): BookList | undefined {
 }
 
 /**
+ * Whether a value is the address of a store's page or sample that a person
+ * may be shown. Their own library names it and only they see it, so any
+ * server will do.
+ *
+ * @param value - Candidate.
+ * @returns True for an `https` address, spelled as a browser would, without
+ *   a name or a password in it.
+ */
+export function isLink(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_COVER || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  const signedIn = url.username !== "" || url.password !== "";
+  return url.href === value && url.protocol === "https:" && !signedIn;
+}
+
+/**
+ * Reads a price.
+ *
+ * @param value - Candidate.
+ * @returns The price, or undefined.
+ */
+function parsePrice(value: unknown): Price | undefined {
+  if (!isObject(value)) return undefined;
+  const { amount, currency, url } = value;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount)) return undefined;
+  if (amount < 0 || amount > MAX_AMOUNT) return undefined;
+  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return undefined;
+  return { amount, currency, ...(isLink(url) ? { url } : {}) };
+}
+
+/**
+ * Reads how one book goes with a patron. What a library may leave out and
+ * gets wrong is dropped, as in {@link parseBook}.
+ *
+ * @param json - The answer.
+ * @returns What it says, or undefined when it does not say whether the
+ *   library has the book.
+ */
+function parseSuits(json: Record<string, unknown>): Suits | undefined {
+  const { percent, held, sample } = json;
+  if (typeof held !== "boolean") return undefined;
+  const price = parsePrice(json["price"]);
+  const known = Number.isInteger(percent) && Number(percent) >= 0 && Number(percent) <= 100;
+  return {
+    ...(known ? { percent: Number(percent) } : {}),
+    held,
+    ...(price === undefined ? {} : { price }),
+    ...(isLink(sample) ? { sample } : {}),
+  };
+}
+
+/**
  * Reads an answer.
  *
  * @param value - The `answer` object.
@@ -362,6 +488,18 @@ function parseAnswer(value: unknown): Answer | undefined {
     case "books": {
       const list = parseBooks(value);
       return list === undefined ? undefined : { kind: "books", ...list };
+    }
+    case "tastes": {
+      const books = value["books"];
+      return Array.isArray(books) &&
+        books.length <= MAX_ASKED_BOOKS &&
+        books.every((one) => typeof one === "string" && TASTES.includes(one))
+        ? { kind: "tastes", books: books as Taste[] }
+        : undefined;
+    }
+    case "suits": {
+      const suits = parseSuits(value);
+      return suits === undefined ? undefined : { kind: "suits", ...suits };
     }
     case "done":
       return { kind: "done" };

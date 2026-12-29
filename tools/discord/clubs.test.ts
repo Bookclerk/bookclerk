@@ -6,7 +6,15 @@ import { env as bindings } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
 import { DAILY_CALLS, DAILY_BROWSING, type CatalogBooks } from "./catalog.ts";
-import { Clubs, MAX_NOMINATIONS, MAX_PER_PERSON, MAX_PICKS, MAX_POLL, STALE_MS } from "./clubs.ts";
+import {
+  Clubs,
+  MAX_NOMINATIONS,
+  MAX_PER_PERSON,
+  MAX_PICKS,
+  MAX_POLL,
+  STALE_MS,
+  START_MS,
+} from "./clubs.ts";
 import type { Env } from "./env.ts";
 import { rank } from "./recommend.ts";
 import {
@@ -368,7 +376,9 @@ describe("recommending for a theme", () => {
     return {
       content: edit.body.content,
       titles: embeds.map((card) => card.title),
-      buttons: rows.flatMap((row) => row.components.map((button) => button.custom_id)),
+      buttons: rows
+        .flatMap((row) => row.components.map((button) => button.custom_id))
+        .filter((id) => id !== "suits"),
     };
   }
 
@@ -404,6 +414,7 @@ describe("recommending for a theme", () => {
           description: "",
           genres: at >= 2 ? ["Fiction", "Sea"] : at === 0 ? ["Fiction", "Law"] : ["fiction"],
           audio: false,
+          series: "",
         },
       ]),
     );
@@ -536,7 +547,7 @@ describe("a vote", () => {
     const during = textOf(await type("nominations", {}, MEMBER)) ?? "";
     assert.match(during, /\n9 more wait for the next round\.$/);
     // The menu is still there, but a second poll would split the votes.
-    assert.equal(textOf(await choose("vote:3", ids.slice(0, 3))), CLUB_TEXT.changed);
+    assert.equal(textOf(await choose("vote:3", ids.slice(0, 3))), CLUB_TEXT.running);
     assert.equal(textOf(await type("vote", {}, MANAGER)), CLUB_TEXT.running);
     assert.deepEqual(await titles(), ["Book 2", "Book 3", "Book 4"]);
     // A book that waits cannot win, and is on the list again afterwards.
@@ -552,7 +563,10 @@ describe("a vote", () => {
     await type("vote", {}, MANAGER);
     assert.equal((await clubs.round(ID.guild)).voting, true);
     assert.ok((textOf(await type("pick", {}, MANAGER)) ?? "").startsWith(CLUB_TEXT.noTally));
-    // The poll may never have shown up, so it can be posted again.
+    // Another manager was as quick: there is one poll.
+    assert.equal(textOf(await type("vote", {}, MANAGER)), CLUB_TEXT.running);
+    // The poll may never have shown up, so it can be posted again later.
+    now = Date.now() + START_MS;
     const again = await clubs.startVote(ID.guild, [1, 2].map(await offset()));
     assert.equal(again?.number, 2);
     const place = { channel: ID.channel, message: POLL_MESSAGE };
@@ -756,7 +770,7 @@ describe("club messages", () => {
   it("fit five recommended books in one message", () => {
     const book = { work: work(1), title: "*".repeat(200), authors: "_".repeat(200) };
     const genres = Array.from({ length: 5 }, () => "[".repeat(30));
-    const details = { description: "*".repeat(220), genres, audio: true };
+    const details = { description: "*".repeat(220), genres, audio: true, series: "" };
     const five = Array.from({ length: 5 }, () => ({ book, details }));
     const { embeds = [] } = themeMessage("*".repeat(100), five, { cards: true, buttons: true });
     const size = embeds.reduce(

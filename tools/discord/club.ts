@@ -140,7 +140,10 @@ async function startPoll(
 ): Promise<FirstAnswer> {
   const { guild } = origin.server;
   const started = await context.clubs.startVote(guild, ids);
-  if (started === undefined) return say(CLUB_TEXT.changed);
+  if (started === undefined) {
+    const { voting } = await context.clubs.round(guild);
+    return say(voting ? CLUB_TEXT.running : CLUB_TEXT.changed);
+  }
   // Discord says where the answer went only when it is asked. Without that,
   // `/pick` still works, but cannot count the votes.
   context.later(

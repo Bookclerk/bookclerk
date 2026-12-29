@@ -67,6 +67,12 @@ export class HostError extends Error {
   }
 }
 
+/** What the host says of one book. */
+type BookMatch = Awaited<ReturnType<NonNullable<DiscoverBinding["matches"]>>>[number];
+
+/** What the host says of a book it knows nothing about. */
+export const UNKNOWN_MATCH: BookMatch = { known: false, percent: 0, held: false, offers: [] };
+
 /** One socket of the fake bot. */
 export class FakeSocket {
   /** Everything the plugin sent, read by the bot's own parser. */
@@ -135,6 +141,8 @@ export interface World {
   readonly links: Map<string, string>;
   /** The library's books by edition id; an error is thrown. */
   readonly books: Map<string, LibraryBook | Error>;
+  /** What the host says of books, by title. */
+  readonly matches: Map<string, BookMatch>;
   /** What the next `connect` throws, first first. */
   readonly refusals: Error[];
   /** Replaces settings, bindings or the clock. */
@@ -177,6 +185,7 @@ export async function world(profile: TestDatabaseProfile = "first-party"): Promi
   const calls: [string, unknown][] = [];
   const links = new Map<string, string>();
   const books = new Map<string, LibraryBook | Error>();
+  const matches = new Map<string, BookMatch>();
   const refusals: Error[] = [];
   const socketsBinding = {
     connect: (url: string, options?: SocketConnectOptions) => {
@@ -235,6 +244,15 @@ export async function world(profile: TestDatabaseProfile = "first-party"): Promi
         return Promise.resolve({ books: titles.map((title) => ({ title, listings: [] })) });
       },
     },
+    matches: (query: { books: readonly { title: string }[]; withOffers?: boolean }) => {
+      calls.push(["matches", query]);
+      // A store that never answers.
+      if (query.withOffers && query.books.some(({ title }) => title === "Slow"))
+        return new Promise(() => undefined);
+      return Promise.resolve(
+        query.books.map(({ title }) => matches.get(title) ?? { ...UNKNOWN_MATCH }),
+      );
+    },
   } as unknown as DiscoverBinding;
   const ctx: Context = {
     settings: { libraryName: "Maple Street", postNewBooks: true },
@@ -260,6 +278,7 @@ export async function world(profile: TestDatabaseProfile = "first-party"): Promi
     calls,
     links,
     books,
+    matches,
     refusals,
     with: (change) => ({ ...ctx, ...change }),
     close: () => db.close(),
