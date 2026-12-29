@@ -1097,7 +1097,7 @@ To run it locally:
 
 ## Cloudflare Worker deploys
 
-Five workflows deploy Workers with `wrangler deploy`, sharing the
+These workflows deploy Workers with `wrangler deploy`, sharing the
 repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 
 | Workflow | Worker | Custom domain |

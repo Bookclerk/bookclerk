@@ -677,6 +677,12 @@ describe("a paired server", () => {
       assert.deepEqual(await library.request(ADDED), { type: "done", id: "p1" });
     assert.equal(discord.length, 1);
     await library.request({ ...ADDED, id: "p2" });
+    // What stops a repeat outlives the pairing, so it names no server.
+    await runInDurableObject(bindings.LIBRARIES.getByName(library.id), async (_object, state) => {
+      const kept = JSON.stringify([...(await state.storage.list())]);
+      assert.match(kept, /"posted"/);
+      assert.ok(!kept.includes(ADDED.guild));
+    });
     assert.equal(discord.length, 2);
   });
 

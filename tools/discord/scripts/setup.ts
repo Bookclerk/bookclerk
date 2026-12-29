@@ -113,9 +113,10 @@ async function call(
   body?: unknown,
 ): Promise<string> {
   const what = `${method} ${path.endsWith("/commands") ? "the slash commands" : "the application"}`;
-  let response: Response;
+  let status: number;
+  let text: string;
   try {
-    response = await fetchFn(API + path, {
+    const response = await fetchFn(API + path, {
       method,
       headers: {
         Authorization: `Bot ${token}`,
@@ -126,11 +127,13 @@ async function call(
       redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
+    status = response.status;
+    text = await response.text();
   } catch {
     throw new Error(`${what}: Discord could not be reached`);
   }
-  if (response.status !== 200) throw new Error(`${what}: Discord answered ${response.status}`);
-  return response.text();
+  if (status !== 200) throw new Error(`${what}: Discord answered ${status}`);
+  return text;
 }
 
 /**

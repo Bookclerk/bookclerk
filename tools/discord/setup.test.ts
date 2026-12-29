@@ -122,9 +122,14 @@ describe("setup", () => {
     const offline: FetchFn = async () => {
       throw new Error(ENV.DISCORD_BOT_TOKEN);
     };
-    await assert.rejects(check(readCredentials(ENV), offline), {
-      message: "GET the application: Discord could not be reached",
-    });
+    const broken: FetchFn = async () =>
+      new Response(
+        new ReadableStream({ pull: (stream) => stream.error(new Error(ENV.DISCORD_BOT_TOKEN)) }),
+      );
+    for (const fails of [offline, broken])
+      await assert.rejects(check(readCredentials(ENV), fails), {
+        message: "GET the application: Discord could not be reached",
+      });
   });
 
   it("takes only its two commands and an https origin", async () => {

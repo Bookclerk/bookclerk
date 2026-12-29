@@ -1892,10 +1892,20 @@ class DiscordBotSecretTests(unittest.TestCase):
 
     def test_the_deploy_takes_them_from_secrets_and_prints_none(self) -> None:
         text = self.DEPLOY.read_text(encoding="utf-8")
-        self.assertNotIn("vars.DISCORD_", text)
+        secrets = {
+            name: f"${{{{ secrets.{name} }}}}"
+            for name in ("DISCORD_BOT_ID", "DISCORD_BOT_KEY", "DISCORD_BOT_TOKEN")
+        }
+        given = 0
         for step in yaml.safe_load(text)["jobs"]["deploy"]["steps"]:
+            env = {k: v for k, v in step.get("env", {}).items() if "DISCORD" in f"{k}{v}"}
+            if env:
+                self.assertEqual(env, secrets, step.get("name"))
+                given += 1
             for value in (step.get("run", ""), str(step.get("with", {}))):
-                self.assertNotIn("secrets.DISCORD_", value, step.get("name"))
+                self.assertNotRegex(value, r"\b(secrets|vars)(\.|\[\W*)DISCORD_", step.get("name"))
+        # The settings check, the application check, the deploy and the setup.
+        self.assertEqual(given, 4)
 
     def test_the_worker_configuration_names_no_value(self) -> None:
         config = tomllib.loads((REPO / "tools/discord/wrangler.toml").read_text(encoding="utf-8"))
