@@ -225,9 +225,14 @@ async fn a_copy_tells_what_its_store_gave_from_what_a_lookup_found() {
         }
         .of(&store, edition)
         .await;
-        // An ASIN another marketplace has for a book of the same title, and
-        // an Open Library id: both found by a lookup, not given by the store.
-        for (scheme, value) in [("asin", "B0LOOKUP00"), ("openlibrary_edition", "OL7M")] {
+        // An ASIN another marketplace has for a book of the same title, an
+        // ISBN and an Open Library id: all found by a lookup, not given by
+        // the store, though nothing stored says so of the ISBN.
+        for (scheme, value) in [
+            ("asin", "B0LOOKUP00"),
+            ("isbn", "9780306406157"),
+            ("openlibrary_edition", "OL7M"),
+        ] {
             edition_identifiers::ActiveModel {
                 edition_id: Set(edition.clone()),
                 scheme: Set(scheme.into()),
@@ -245,7 +250,7 @@ async fn a_copy_tells_what_its_store_gave_from_what_a_lookup_found() {
         let [copy] = copies.as_slice() else {
             panic!("one copy under {profile:?}: {copies:?}");
         };
-        assert_eq!(copy.identifiers.len(), 3, "{copy:?}");
+        assert_eq!(copy.identifiers.len(), 4, "{copy:?}");
         let given: Vec<&str> = copy
             .store_identifiers
             .iter()
@@ -500,58 +505,117 @@ async fn a_print_is_read_by_its_name_a_run_at_a_time() {
     }
 }
 
+/// A book the store `shop` sells under `product`, held by its account, and
+/// its edition.
+async fn sold_by_shop(store: &LibraryStore, product: &str, isbn: &str) -> String {
+    store
+        .upsert_account("shop", "acct", "", None, true, "shop")
+        .await
+        .unwrap();
+    let mut book = NewBook::minimal(product, "acct", "", "Sold elsewhere");
+    book.plugin_key = "shop".into();
+    book.source = "shop".into();
+    book.asin = None;
+    book.isbn = Some(isbn.into());
+    let book = store.upsert_book(&book).await.unwrap();
+    store
+        .edition_of_holding(&book.holding_id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Makes every listing of the edition `from` one of the edition `to`, as
+/// when the library learns that they are one edition.
+async fn relist(store: &LibraryStore, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    let listings = store_listings::Entity::find()
+        .filter(store_listings::Column::EditionId.eq(from))
+        .all(store.db())
+        .await
+        .unwrap();
+    for listing in listings {
+        let mut listing: store_listings::ActiveModel = listing.into();
+        listing.edition_id = Set(to.to_owned());
+        listing.update(store.db()).await.unwrap();
+    }
+}
+
+/// The values of what the copy's store gave.
+fn given(copy: &FingerprintedCopy) -> Vec<&str> {
+    copy.store_identifiers
+        .iter()
+        .map(|id| id.value.as_str())
+        .collect()
+}
+
 #[tokio::test]
 async fn an_identifier_two_listings_give_is_named_once() {
     let isbn = "9780306406157";
     for profile in Profile::ALL {
         let (store, _) = library(profile, 0).await;
-        store
-            .upsert_account("shop", "acct", "", None, true, "shop")
-            .await
-            .unwrap();
-        // One store sells the edition under two of its numbers.
-        let mut editions = Vec::new();
-        for product in ["77", "78"] {
-            let mut book = NewBook::minimal(product, "acct", "", "Sold twice");
-            book.plugin_key = "shop".into();
-            book.source = "shop".into();
-            book.asin = None;
-            book.isbn = Some(isbn.into());
-            let book = store.upsert_book(&book).await.unwrap();
-            editions.push(
-                store
-                    .edition_of_holding(&book.holding_id)
-                    .await
-                    .unwrap()
-                    .unwrap(),
-            );
-        }
-        // The library learns that both are the first one's edition.
-        let moved = store_listings::Entity::find()
-            .filter(store_listings::Column::EditionId.eq(editions[1].as_str()))
-            .one(store.db())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut moved: store_listings::ActiveModel = moved.into();
-        moved.edition_id = Set(editions[0].clone());
-        moved.update(store.db()).await.unwrap();
+        // One store sells the edition under both spellings of its ISBN.
+        let first = sold_by_shop(&store, isbn, isbn).await;
+        let second = sold_by_shop(&store, "0306406152", isbn).await;
+        relist(&store, &second, &first).await;
         Recorded {
             store: Some("shop"),
             copy: Some(("m4b", "original")),
             ..Recorded::whole("S/S.m4b", 7)
         }
-        .of(&store, &editions[0])
+        .of(&store, &first)
         .await;
         let copies = listed(&store, 10).await;
         let [copy] = copies.as_slice() else {
             panic!("one copy under {profile:?}: {copies:?}");
         };
-        let isbns = copy
-            .store_identifiers
-            .iter()
-            .filter(|id| id.value == isbn)
-            .count();
-        assert_eq!(isbns, 1, "under {profile:?}: {copy:?}");
+        assert_eq!(given(copy), [isbn], "under {profile:?}: {copy:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_copy_is_told_only_what_its_own_store_gave() {
+    let isbn = "9780306406157";
+    for profile in Profile::ALL {
+        let (store, editions) = library(profile, 1).await;
+        let edition = &editions[0];
+        // Another store sells the same edition under its ISBN.
+        let other = sold_by_shop(&store, isbn, isbn).await;
+        relist(&store, &other, edition).await;
+        edition_identifiers::Entity::update_many()
+            .col_expr(
+                edition_identifiers::Column::EditionId,
+                sea_orm::sea_query::Expr::value(edition.clone()),
+            )
+            .filter(edition_identifiers::Column::EditionId.eq(other.as_str()))
+            .exec(store.db())
+            .await
+            .unwrap();
+        Recorded {
+            store: Some("audible"),
+            copy: Some(("m4b", "original")),
+            ..Recorded::whole("A/A.m4b", 7)
+        }
+        .of(&store, edition)
+        .await;
+        Recorded {
+            store: Some("shop"),
+            copy: Some(("mp3", "original")),
+            ..Recorded::whole("S/S.mp3", 8)
+        }
+        .of(&store, edition)
+        .await;
+        let copies = listed(&store, 10).await;
+        let of = |name: &str| {
+            let copy = copies
+                .iter()
+                .find(|copy| copy.store.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("a copy from {name} under {profile:?}: {copies:?}"));
+            given(copy)
+        };
+        assert_eq!(of("audible"), ["B0PRINT000"], "under {profile:?}");
+        assert_eq!(of("shop"), [isbn], "under {profile:?}");
     }
 }

@@ -24,7 +24,7 @@ use super::patron_activity::refusal;
 use super::patron_activity_lists::{PageOrder, Position};
 use super::plugin_library::media_kind;
 use super::LibraryStore;
-use crate::entities::{editions, expressions, holdings, store_listings, works};
+use crate::entities::{accounts, editions, expressions, holdings, store_listings, works};
 use crate::error::Result;
 
 /// The listings a store account holds.
@@ -167,63 +167,78 @@ fn edition_listing(
 }
 
 impl LibraryStore {
-    /// Those of each edition's identifiers a store that lists it can have
-    /// given ([`stated_identifiers`]), over the listings a store account
-    /// holds. An edition no account holds a listing of has none.
+    /// The identifiers that are a store's own product id of an edition, by
+    /// the edition and the store's plain id (the alias its plugin's accounts
+    /// carry, as [`Self::sole_store_of_edition`] names stores), over the
+    /// listings a store account holds.
+    ///
+    /// This is narrower than [`stated_identifiers`]: an identifier row does
+    /// not say who gave it, and a metadata lookup writes the ISBN it found
+    /// by the title beside the store's, so only the identifier that equals
+    /// the store's product id is certain to be the store's.
     ///
     /// # Arguments
     ///
     /// * `edition_ids` - The editions.
     /// * `identifiers` - Their identifiers ([`Self::wire_identifiers_of`]).
-    pub(super) async fn stated_identifiers_of(
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub(super) async fn product_identifiers_of(
         &self,
         edition_ids: &[String],
         identifiers: &HashMap<String, Vec<Identifier>>,
-    ) -> Result<HashMap<String, Vec<Identifier>>> {
+    ) -> Result<HashMap<(String, String), Vec<Identifier>>> {
         use store_listings::Column as C;
-        let listed =
+        let held =
             find_chunked_paged::<store_listings::Entity, _>(self, edition_ids, &[C::Id], |part| {
-                store_listings::Entity::find().filter(C::EditionId.is_in(part.iter().cloned()))
-            })
-            .await?;
-        let held: BTreeSet<String> = find_chunked_paged::<store_listings::Entity, _>(
-            self,
-            edition_ids,
-            &[C::Id],
-            |part| {
                 store_listings::Entity::find()
                     .filter(C::EditionId.is_in(part.iter().cloned()))
                     .filter(C::Id.in_subquery(held_by_an_account()))
-            },
-        )
-        .await?
-        .into_iter()
-        .map(|listing| listing.id)
-        .collect();
-        let mut stores: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-        for listing in &listed {
-            stores
-                .entry(listing.edition_id.as_str())
+            })
+            .await?;
+        let plugins: Vec<String> = held
+            .iter()
+            .map(|listing| listing.plugin_key.clone())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let mut aliases: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let of_plugins =
+            find_chunked_paged::<accounts::Entity, _>(self, &plugins, &[accounts::Column::Id], {
+                |part| {
+                    accounts::Entity::find()
+                        .filter(accounts::Column::PluginKey.is_in(part.iter().cloned()))
+                }
+            })
+            .await?;
+        for account in of_plugins {
+            aliases
+                .entry(account.plugin_key)
                 .or_default()
-                .insert(listing.plugin_key.as_str());
+                .insert(account.source);
         }
-        let mut stated: HashMap<String, Vec<Identifier>> = HashMap::new();
-        for listing in listed.iter().filter(|listing| held.contains(&listing.id)) {
-            let edition = listing.edition_id.as_str();
-            let shared = stores.get(edition).is_some_and(|stores| stores.len() > 1);
-            let given = stated_identifiers(
-                identifiers.get(edition).cloned().unwrap_or_default(),
-                &listing.product_id,
-                shared,
-            );
-            let of_edition = stated.entry(listing.edition_id.clone()).or_default();
-            for id in given {
-                if !of_edition.contains(&id) {
-                    of_edition.push(id);
+        let mut given: HashMap<(String, String), Vec<Identifier>> = HashMap::new();
+        for listing in &held {
+            let own: Vec<&Identifier> = identifiers
+                .get(&listing.edition_id)
+                .into_iter()
+                .flatten()
+                .filter(|id| names_product(id, &listing.product_id))
+                .collect();
+            for store in aliases.get(&listing.plugin_key).into_iter().flatten() {
+                let of_store = given
+                    .entry((listing.edition_id.clone(), store.clone()))
+                    .or_default();
+                for id in &own {
+                    if !of_store.contains(id) {
+                        of_store.push((*id).clone());
+                    }
                 }
             }
         }
-        Ok(stated)
+        Ok(given)
     }
 
     /// One page of what the stores say about the editions of books the

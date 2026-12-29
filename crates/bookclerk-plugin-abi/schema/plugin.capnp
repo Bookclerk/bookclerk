@@ -7789,10 +7789,11 @@ struct FingerprintedCopy {
   store @3 :Text $optional;
   # Its audio files in playing order, at most `maxFingerprintFiles`.
   files @4 :List(AudioFingerprint);
-  # Those of `identifiers` a store that lists the edition can have given, as
-  # `EditionListing.identifiers` are; empty when `store` is absent. The rest
-  # may come from a lookup that found them by the title, so only these say
-  # for certain what the audio is a copy of.
+  # Those of `identifiers` that are the product id of the edition at the
+  # store this copy came from (`store`); empty when `store` is absent or it
+  # numbers its products with ids of its own. The rest may be another
+  # store's, or come from a lookup that found them by the title, so only
+  # these say for certain what the audio is a copy of.
   storeIdentifiers @5 :List(Identifier);
 }
 

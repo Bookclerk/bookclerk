@@ -40,8 +40,8 @@ export interface StoredPrint {
 /** A stored copy as the library lists it. */
 export interface StoredCopy {
   /**
-   * Those of the edition's identifiers a store that lists it can have given;
-   * absent from a host that does not tell them apart.
+   * Those of the edition's identifiers that are its product id at the store
+   * the copy came from; absent from a host that does not tell them apart.
    */
   readonly storeIdentifiers?: readonly { readonly scheme: string; readonly value: string }[];
   /** The store it was downloaded from; absent for an upload. */

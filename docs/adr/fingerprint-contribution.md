@@ -29,11 +29,15 @@ up and paste it in.
 2. **A listing names the store, not the buyer.** Each copy carries its
    edition's own identifiers and the plugin id of the store it came from.
    It carries no account, patron, path, file name or size. It also says
-   which of the identifiers a store that lists the edition can have given
-   (`storeIdentifiers`), by the rule the
-   [listings binding](plugin-library-bindings.md) uses: the library keeps
-   one set of identifiers for an edition, and a metadata lookup may have
-   found one of them by the title.
+   which of the identifiers the copy's own store gave (`storeIdentifiers`):
+   those that are that store's product id of the edition. The library
+   keeps one set of identifiers for an edition and not who gave each, so
+   an ISBN beside a store's ASIN may be one a metadata lookup found by the
+   title, and another store's number says nothing of this copy's audio.
+   This is narrower than the rule of the
+   [listings binding](plugin-library-bindings.md), and it leaves out an
+   ISBN a store gave beside its own number until the library records where
+   an identifier came from.
 3. **The library makes the key.** A secret setting may say
    `generated = true`. The library then draws 32 random bytes the first
    time the plugin starts, seals them like any other secret and hands the
@@ -53,8 +57,9 @@ up and paste it in.
 5. **Only copies from a store.** An upload may be a private recording, and
    its identifiers are whatever someone typed. The store is known only for
    a file the library recorded as one of its copies. A fingerprint is
-   offered only under the ISBNs and ASINs the store gave, and a copy
-   without one is left out. An identifier a lookup found by the title
+   offered only under the ISBN or ASIN that is its store's own number for
+   the edition, and a copy without one (a store that numbers its products
+   otherwise) is left out. An identifier a lookup found by the title
    would be the same wrong one in every library, since all of them run
    the same lookup, and two libraries are all the catalog asks before it
    publishes a fingerprint under an identifier. Open Library ids always
