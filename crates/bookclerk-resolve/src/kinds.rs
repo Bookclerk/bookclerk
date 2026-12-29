@@ -99,6 +99,58 @@ stored_enum! {
 }
 
 stored_enum! {
+    /// What a patron reads or listens to a work as: the tabs of the Library
+    /// and the switch on a book's page.
+    ///
+    /// No table says an edition's format. [`WorkFormat::of`] derives it from
+    /// the kinds of its work, its expression and its carrier, so no source
+    /// of works has to name one. Declaration order is the order of the tabs.
+    WorkFormat {
+        /// A book to listen to: a reading, a dramatisation or a lecture.
+        Audiobook => "audiobook",
+        /// A podcast, whatever its episodes come as.
+        Podcast => "podcast",
+        /// The text of a book, as a file.
+        Ebook => "ebook",
+        /// Sequential art, on paper or as a file.
+        Comic => "comic",
+        /// The text of a book, on paper.
+        Print => "print",
+    }
+}
+
+impl WorkFormat {
+    /// The format of one edition.
+    ///
+    /// # Arguments
+    ///
+    /// * `work` - The kind of the work it belongs to.
+    /// * `expression` - How that work is realised in it.
+    /// * `media` - What it comes on.
+    #[must_use]
+    pub const fn of(work: WorkKind, expression: ExpressionKind, media: MediaKind) -> Self {
+        match (work, expression, media) {
+            (WorkKind::Podcast, _, _) => Self::Podcast,
+            (WorkKind::Book, _, MediaKind::Audio) => Self::Audiobook,
+            (WorkKind::Book, ExpressionKind::Graphic, MediaKind::Ebook | MediaKind::Print) => {
+                Self::Comic
+            }
+            (WorkKind::Book, _, MediaKind::Ebook) => Self::Ebook,
+            (WorkKind::Book, _, MediaKind::Print) => Self::Print,
+        }
+    }
+
+    /// Whether it is listened to, so the player can play it.
+    #[must_use]
+    pub const fn is_audio(self) -> bool {
+        match self {
+            Self::Audiobook | Self::Podcast => true,
+            Self::Ebook | Self::Comic | Self::Print => false,
+        }
+    }
+}
+
+stored_enum! {
     /// Whether an expression is abridged (`expressions.abridgement`).
     Abridgement {
         /// The source did not say. Never matches any value, itself included.
@@ -331,12 +383,35 @@ mod tests {
         round_trip!(WorkKind);
         round_trip!(ExpressionKind);
         round_trip!(MediaKind);
+        round_trip!(WorkFormat);
         round_trip!(Abridgement);
         round_trip!(IdentifierScheme);
         round_trip!(Strength);
         round_trip!(Level);
         round_trip!(CreditRole);
         round_trip!(Entitlement);
+    }
+
+    #[test]
+    fn a_format_comes_from_the_kinds_of_work_expression_and_carrier() {
+        use ExpressionKind::{Dramatisation, Graphic, Narration, OriginalAudio, Text};
+        use MediaKind::{Audio, Ebook, Print};
+        for (work, expression, media, format) in [
+            (WorkKind::Book, Narration, Audio, WorkFormat::Audiobook),
+            (WorkKind::Book, Dramatisation, Audio, WorkFormat::Audiobook),
+            (WorkKind::Book, OriginalAudio, Audio, WorkFormat::Audiobook),
+            (WorkKind::Book, Graphic, Audio, WorkFormat::Audiobook),
+            (WorkKind::Podcast, OriginalAudio, Audio, WorkFormat::Podcast),
+            (WorkKind::Podcast, Text, Ebook, WorkFormat::Podcast),
+            (WorkKind::Book, Text, Ebook, WorkFormat::Ebook),
+            (WorkKind::Book, Text, Print, WorkFormat::Print),
+            (WorkKind::Book, Graphic, Ebook, WorkFormat::Comic),
+            (WorkKind::Book, Graphic, Print, WorkFormat::Comic),
+        ] {
+            assert_eq!(WorkFormat::of(work, expression, media), format);
+        }
+        let heard: Vec<_> = WorkFormat::ALL.iter().filter(|f| f.is_audio()).collect();
+        assert_eq!(heard, [&WorkFormat::Audiobook, &WorkFormat::Podcast]);
     }
 
     #[test]

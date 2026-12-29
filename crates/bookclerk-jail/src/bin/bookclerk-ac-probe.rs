@@ -57,6 +57,8 @@ fn run() -> Result<(), String> {
     let mut reads: Vec<PathBuf> = Vec::new();
     let mut writes: Vec<PathBuf> = Vec::new();
     let mut deny_reads: Vec<PathBuf> = Vec::new();
+    let mut canonical: Vec<PathBuf> = Vec::new();
+    let mut rearrange: Option<PathBuf> = None;
     let mut signal: Option<PathBuf> = None;
     let mut temp_roundtrip = false;
     let mut spawn_child = false;
@@ -100,6 +102,16 @@ fn run() -> Result<(), String> {
             "--deny-read" => {
                 deny_reads.push(PathBuf::from(
                     args.next().ok_or("--deny-read needs a path")?,
+                ));
+            }
+            "--canonicalize" => {
+                canonical.push(PathBuf::from(
+                    args.next().ok_or("--canonicalize needs a path")?,
+                ));
+            }
+            "--rearrange" => {
+                rearrange = Some(PathBuf::from(
+                    args.next().ok_or("--rearrange needs a path")?,
                 ));
             }
             "--signal" => {
@@ -209,6 +221,18 @@ fn run() -> Result<(), String> {
         }));
     }
 
+    let mut canonical_results = Vec::new();
+    for path in &canonical {
+        canonical_results.push(serde_json::json!({
+            "path": path.display().to_string(),
+            "resolved": bookclerk_sandbox::canonicalize(path)
+                .ok()
+                .map(|real| real.display().to_string()),
+        }));
+    }
+
+    let rearranged = rearrange.as_deref().map(rearrange_folder);
+
     let mut temp_ok = None;
     if temp_roundtrip {
         let dir = temp
@@ -247,6 +271,8 @@ fn run() -> Result<(), String> {
         "reads": read_results,
         "writes": write_results,
         "deny_reads": deny_results,
+        "canonical": canonical_results,
+        "rearranged": rearranged,
         "temp_roundtrip_ok": temp_ok,
         "child_pid": child_pid,
     });
@@ -302,6 +328,31 @@ fn run() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+/// Does in `root` what storing a file takes, step by step, then tries to
+/// remove `root` itself, which no write grant allows.
+fn rearrange_folder(root: &std::path::Path) -> serde_json::Value {
+    use std::fs;
+
+    let old = root.join("host.txt");
+    let author = root.join("Author");
+    let made = author.join("book.part");
+    let kept = author.join("book.mp3");
+    let answer = |done: std::io::Result<()>| match done {
+        Ok(()) => "ok".to_string(),
+        Err(err) => err.to_string(),
+    };
+    serde_json::json!({
+        "make": answer(fs::create_dir(&author).and_then(|()| fs::write(&made, b"new"))),
+        "rename": answer(fs::rename(&made, &kept)),
+        "replace": answer(fs::write(&made, b"newer").and_then(|()| fs::rename(&made, &kept))),
+        "move_host_file": answer(fs::rename(&old, author.join("host.txt"))),
+        "remove_file": answer(fs::remove_file(&kept)),
+        "remove_tree": answer(fs::remove_dir_all(&author)),
+        "remove_root": answer(fs::remove_dir(root)),
+    })
 }
 
 #[cfg(windows)]

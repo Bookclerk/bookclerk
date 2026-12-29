@@ -16,8 +16,8 @@ use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_library::{
-    AcquireStatus, ChapterSpan, FacetValue, FacetValuesOf, MediaKind, PlayerItem, WorkFacet,
-    WorkFilter, WorkPageQuery, WorkSort,
+    AcquireStatus, ChapterSpan, FacetValue, FacetValuesOf, PlayerItem, WorkFacet, WorkFilter,
+    WorkFormat, WorkPageQuery, WorkSort,
 };
 use bookclerk_player_api::ids::{facet_id, is_entity_id, parse_facet_id, WHOLE_LIBRARY_ID};
 use bookclerk_player_api::request::{
@@ -72,11 +72,11 @@ fn require_library(id: &str) -> PlayerResult<()> {
     }
 }
 
-/// The page index query every list starts from: acquired audio inside the
-/// patron's scope.
+/// The page index query every list starts from: acquired audiobooks inside
+/// the patron's scope.
 fn base_query(patron: &Patron) -> WorkPageQuery {
     WorkPageQuery {
-        media_kind: Some(MediaKind::Audio),
+        format: Some(WorkFormat::Audiobook),
         status: Some(AcquireStatus::Acquired),
         scope: patron.scope.clone(),
         ..WorkPageQuery::default()

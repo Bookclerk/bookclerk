@@ -24,6 +24,7 @@ function edition(id: string, extra: Partial<Edition> = {}): Edition {
     language: "en",
     abridgement: "unabridged",
     media_kind: "audio",
+    format: "audiobook",
     title: "Dune",
     subtitle: null,
     published_at: "2019-01-01",
@@ -85,6 +86,7 @@ describe("titleDetailFromWork", () => {
       work([
         edition("print", {
           media_kind: "print",
+          format: "print",
           subtitle: "Paperback",
           abridgement: "abridged",
           listings: [
@@ -141,7 +143,7 @@ describe("titleDetailFromWork", () => {
           ],
         }),
         edition("audio-2", { languages: [{ language: "en", expression_id: "x" }] }),
-        edition("print", { media_kind: "print" }),
+        edition("print", { media_kind: "print", format: "print" }),
       ]),
       "acquired",
     );
@@ -214,7 +216,7 @@ describe("titleDetailFromWork", () => {
     const detail = titleDetailFromWork(
       work([
         edition("audio", { acquire_status: "acquired" }),
-        edition("ebook", { media_kind: "ebook" }),
+        edition("ebook", { media_kind: "ebook", format: "ebook" }),
       ]),
       "acquired",
     );

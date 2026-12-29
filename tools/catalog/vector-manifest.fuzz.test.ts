@@ -33,6 +33,8 @@ const FRAGMENTS = [
   "vectors/",
   "000-000.parquet",
   '"size": 0',
+  '"text_format": 65536,',
+  '"revision": "F",',
   '"first": "~"',
   "x".repeat(65),
 ];
@@ -41,10 +43,15 @@ const FRAGMENTS = [
 interface Expected {
   /** The generation. */
   readonly generation: string;
-  /** Each model's dimensions and files, in document order. */
+  /** Each model's dimensions, stated origin and files, in document order. */
   readonly models: Record<
     string,
-    { dims: number; files: { path: string; first: string; size: number }[] }
+    {
+      dims: number;
+      textFormat: number | undefined;
+      revision: string | undefined;
+      files: { path: string; first: string; size: number }[];
+    }
   >;
 }
 
@@ -96,6 +103,15 @@ function oracle(value: unknown): Expected | undefined {
     if (!isObject(spec)) return undefined;
     const dims = spec.dims;
     if (typeof dims !== "number" || dims % 1 !== 0 || dims < 16 || dims > 4096) return undefined;
+    const { text_format: textFormat, revision } = spec;
+    if (textFormat !== undefined) {
+      if (typeof textFormat !== "number" || textFormat % 1 !== 0) return undefined;
+      if (textFormat <= 0 || textFormat >= 65_536) return undefined;
+    }
+    if (revision !== undefined) {
+      if (typeof revision !== "string" || revision.length !== 32) return undefined;
+      if (!only(revision, "0123456789abcdef")) return undefined;
+    }
     if (!Array.isArray(spec.files)) return undefined;
     const files: Expected["models"][string]["files"] = [];
     let previous = "";
@@ -115,7 +131,7 @@ function oracle(value: unknown): Expected | undefined {
       previous = first;
       files.push({ path, first, size });
     }
-    models[name] = { dims, files };
+    models[name] = { dims, textFormat, revision, files };
   }
   return { generation, models };
 }
@@ -146,6 +162,8 @@ function check(text: string, label: string): void {
     const g: VectorManifest["models"][string] | undefined = got.models[name];
     assert.ok(g !== undefined, `${label}: ${name}`);
     assert.equal(g.dims, spec.dims, `${label}: ${name} dims`);
+    assert.equal(g.textFormat, spec.textFormat, `${label}: ${name} text format`);
+    assert.equal(g.revision, spec.revision, `${label}: ${name} revision`);
     assert.deepEqual(
       g.files.map((f) => ({ path: f.path, first: f.first, size: f.size })),
       spec.files,

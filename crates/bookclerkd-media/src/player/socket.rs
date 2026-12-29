@@ -159,7 +159,7 @@ async fn watermarks(patron: &Patron) -> Watermarks {
 async fn newest_items(patron: &Patron) -> Vec<bookclerk_library::PlayerItem> {
     let query = WorkPageQuery {
         sort: WorkSort::Added,
-        media_kind: Some(bookclerk_library::MediaKind::Audio),
+        format: Some(bookclerk_library::WorkFormat::Audiobook),
         status: Some(bookclerk_library::AcquireStatus::Acquired),
         scope: patron.scope.clone(),
         ..WorkPageQuery::default()

@@ -121,6 +121,18 @@ export const Finished: Story = {
   },
 };
 
+/** Captions on, in a book that has them: the lines being said. */
+export const WithCaptions: Story = {
+  args: {
+    state: {
+      ...deep,
+      captioned: true,
+      captionsOn: true,
+      caption: ["It is a truth universally acknowledged,", "that a single man in possession"],
+    },
+  },
+};
+
 /** A sample of a book the library lacks: its best price and the wishlist. */
 export const Sample: Story = {
   args: {

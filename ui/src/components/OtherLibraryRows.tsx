@@ -14,6 +14,7 @@ import {
   type WindowEntryView,
   type WindowRequest,
 } from "@/lib/join";
+import type { TitleTraits } from "@/lib/formats";
 import { cn } from "@/lib/utils";
 
 /** Where a request to a library stands. */
@@ -77,7 +78,7 @@ function remoteWork(entry: WindowEntryView) {
       : null,
     stores: [...new Set(entry.editions.map((e) => e.store))],
     formats: windowEntryFormats(entry)
-      .map((format) => (format === "pdf" ? "PDF" : "Audio"))
+      .map((format) => (format === "pdf" ? "PDF" : "Audiobook"))
       .join(", "),
     where:
       ask?.from === "branch"
@@ -93,8 +94,10 @@ function remoteWork(entry: WindowEntryView) {
  * marked Yours when it is on the person's own store accounts there, with
  * a Request button when no library holding it has a copy yet (it is on a
  * store account there, or only its branches hold it).
+ *
+ * @param props - The book, and what the list has columns for.
  */
-export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
+export function RemoteWorkRow({ entry, traits }: { entry: WindowEntryView; traits: TitleTraits }) {
   const book = remoteWork(entry);
   if (!book) return null;
   const { first, ask, series, stores, formats, where, yours } = book;
@@ -120,9 +123,9 @@ export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
         </p>
         {ask ? <RequestButton key={`${ask.libraryId}/${ask.workId}`} ask={ask} /> : null}
       </div>
-      <span className={wideCellClass}>{first.narrators}</span>
-      <span className={wideCellClass}>{series}</span>
-      <span className={wideCellClass} />
+      {traits.narrated ? <span className={wideCellClass}>{first.narrators}</span> : null}
+      {traits.inSeries ? <span className={wideCellClass}>{series}</span> : null}
+      {traits.narrated ? <span className={wideCellClass} /> : null}
       <span className={wideCellClass}>{formats}</span>
       <span className={wideCellClass}>
         {stores.map((store) => (
@@ -155,7 +158,10 @@ export function RemoteWorkTile({ entry }: { entry: WindowEntryView }) {
         <CoverThumb className="h-full w-full rounded-none bg-transparent shadow-none" />
         {yours ? <Badge className="absolute bottom-2 left-2 bg-ink text-paper">Yours</Badge> : null}
       </div>
-      <h3 className="mt-2 truncate font-semibold leading-snug text-ink" title={first.title}>
+      <h3
+        className="mt-2 line-clamp-2 break-words font-semibold leading-snug text-ink"
+        title={first.title}
+      >
         {first.title}
       </h3>
       {first.authors ? <p className="truncate text-sm text-ink/70">{first.authors}</p> : null}

@@ -4,6 +4,7 @@ import { readLibraryAddress, writeLibraryAddress, type LibraryAddress } from "@/
 
 /** The Library as it opens with nothing in the address. */
 const USUAL: LibraryAddress = {
+  format: null,
   browse: "titles",
   q: "",
   filters: {},
@@ -20,6 +21,7 @@ describe("the Library's address", () => {
 
   it("gives back every part it was given", () => {
     const state: LibraryAddress = {
+      format: "ebook",
       browse: "authors",
       q: 'author:"Ursula & Co"',
       filters: {
@@ -47,7 +49,7 @@ describe("the Library's address", () => {
     expect(
       readLibraryAddress(
         `?status=lost&status=queued&progress=soon&author=&author=%20A&author=%C2%85&author=${long}` +
-          "&genre=horror&genre=horror&browse=genres&sort=toString&place=moon&by=smell&show=some",
+          "&genre=horror&genre=horror&browse=genres&sort=toString&place=moon&by=smell&show=some&format=vinyl",
       ),
     ).toEqual({ ...USUAL, filters: { status: ["queued"], genre: ["horror"] } });
   });

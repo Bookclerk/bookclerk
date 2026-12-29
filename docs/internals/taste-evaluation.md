@@ -661,6 +661,59 @@ On one processor with 11,676 works a search of the index takes a median of
 1.3 ms for a short query and 6 ms for a pasted description (0.8 ms and 5 ms
 before), and the index takes 0.3 KB a work instead of 0.1 KB.
 
+### What is said in a book
+
+Whether transcripts help a description find its book was measured in
+December 2026 on English audiobooks heard in sampled windows, with the model `bookclerk-a8m-1`. Half of each publisher's
+description was stored and the other half asked. "Series" is the share of
+queries that put a book of the right series first, "book" the share that put
+the very book first. In the middle columns a random half of the books had a
+transcript, averaged over 20 such halves; its overall figures count every
+query. An interval is 2 to 4 points wide either way.
+
+| Way to read the transcript | Half have one: series / book | Books without one | All have one |
+| --- | --- | --- | --- |
+| Not at all | 88% / 55% | 88% / 55% | 88% / 55% |
+| Mean vector at length 1, spoken words at full worth | 86% / 52% | 81% / 34% | not measured |
+| Mean of similarities, spoken words at full worth | 88% / 55% | 85% / 43% | 92% / 63% |
+| Mean of similarities, spoken words at 0.75 | 89% / 56% | 86% / 47% | 91% / 63% |
+| **Mean of similarities, spoken words at half** | 89% / 57% | 88% / 50% | 91% / 63% |
+| Mean of similarities, spoken words at a quarter | 89% / 57% | 89% / 53% | 90% / 62% |
+| Mean of similarities, no spoken words | 89% / 57% | 90% / 56% | 89% / 60% |
+
+What it shows:
+
+- **Every book transcribed is worth 3 points of series and 8 of the very
+  book.** With half of them transcribed the overall gain, 1 and 2 points, is
+  within the error.
+- **A transcript must not be an advantage in itself.** A book with one has
+  more places to match a query. With spoken words at full worth, books
+  without one came first 12 points less often, and with a vector scaled back
+  to length 1 as well, 22 points less often. Half worth keeps
+  what the words bring once every book has some and costs the others least.
+- **The first transcripts have to count for less.** With one book in ten
+  transcribed, a book that has one comes first in 65% of its searches instead
+  of 55%, and the overall share stays at 56%. Measuring the length of a
+  recording against the transcribed books alone, instead of all books, gives
+  those 72% and costs the others more: the overall share is 1 point lower.
+  Fewer than one in ten was not measured.
+- **Not solved**: with half of the books transcribed, a book without a
+  transcript still comes first about 5 points less often than with none.
+- **Rarity has to count both places together.** Counted for each place
+  alone it cost up to 8 points.
+
+The limits: publishers' texts in English, both halves of a description by one
+writer, most of the books known to the model from its training, and the worth
+of a spoken word picked on the queries that judge it. Books with no
+description at all gain more, since a transcript is then the only text they
+have.
+
+A search takes about twice as long when every book has a sampled transcript.
+On one processor with 11,676 works the index answers a few words in a median
+of 5 ms instead of 3 ms and a pasted description in 16 ms instead of 8 ms.
+It takes 1.9 KB a work instead of 0.3 KB, and building it again for the whole
+library takes 32 seconds instead of 3.
+
 ## Whole descriptions
 
 Text format 4 embeds a book's whole description where format 3 kept its

@@ -370,13 +370,7 @@ async fn the_walk_transcribes_stored_books() {
     assert!(idle());
     queue_transcribe_settled(&state, "node-a", false, Duration::ZERO).await;
     set_idle_until(None);
-    assert_eq!(
-        take_pass(),
-        Pass {
-            stage: Stage::Unheard,
-            ..Pass::default()
-        }
-    );
+    assert_eq!(take_pass(), Pass::default());
     assert_eq!(model.runs.load(Ordering::SeqCst), 0);
 
     let pool = MediaPool::new(MediaPoolConfig {

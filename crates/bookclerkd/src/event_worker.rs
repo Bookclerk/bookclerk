@@ -860,30 +860,26 @@ pub(crate) async fn dispatch_pending(
     let catalog = library.list_live_event_subscribers().await?;
     let fingerprint = catalog_fingerprint(&catalog);
     let mut new_deliveries = false;
-    let mut dispatched = 0u64;
-    let mut dispatch_more = false;
-    loop {
-        let Some(event) = library.next_undispatched_event().await? else {
-            break;
-        };
-        let subs = catalog_subscribers_for_event(&catalog, &event);
-        let op = format!("dispatch-{}", event.id);
-        let n = library
-            .dispatch_event_deliveries(&event.id, &subs, &op)
-            .await?;
-        // A queue message carries no event type; its queue says what it is.
-        info!(
-            event_id = %event.id,
-            event_type = %event.event_type,
-            queue = %event.queue_name,
-            deliveries = n,
-            "dispatched domain event"
-        );
-        new_deliveries |= n > 0;
-        dispatched = dispatched.saturating_add(1);
-        if dispatched >= WAKE_PENDING_PAGE {
-            dispatch_more = true;
-            break;
+    let (pending, dispatch_more) = library.undispatched_events(WAKE_PENDING_PAGE).await?;
+    if !pending.is_empty() {
+        let pending: Vec<_> = pending
+            .into_iter()
+            .map(|pending| {
+                let subs = catalog_subscribers_for_event(&catalog, &pending.event);
+                (pending, subs)
+            })
+            .collect();
+        new_deliveries |= library.dispatch_events(&pending).await? > 0;
+        for (pending, subs) in &pending {
+            let event = &pending.event;
+            // A queue message carries no event type; its queue says what it is.
+            info!(
+                event_id = %event.id,
+                event_type = %event.event_type,
+                queue = %event.queue_name,
+                deliveries = subs.len(),
+                "dispatched domain event"
+            );
         }
     }
     let wake_token = Uuid::new_v4().to_string();
