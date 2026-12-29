@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { Env } from "../src/env.ts";
 import { STOREFRONTS } from "../src/lifecycle.ts";
-import type { SessionState } from "../src/live.ts";
+import type { LiveStatus, SessionState } from "../src/live.ts";
+import { CLOSE_TOO_MANY, LIVE_PATH, LIVE_SYNC, MAX_LIVE_SOCKETS } from "../src/live.ts";
 import { DemoSession } from "../src/session.ts";
 import { createD1 } from "../test-support/d1.ts";
 
@@ -179,6 +180,13 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
   }
   /** Status messages and closes the visitor's one open page received. */
   const page: string[] = [];
+  /** The open pages' sockets, oldest first. */
+  const sockets: unknown[] = [
+    {
+      send: (text: string) => page.push((JSON.parse(text) as { state: string }).state),
+      close: () => page.push("closed"),
+    },
+  ];
   const ctx = {
     vm,
     container: {
@@ -192,12 +200,11 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
       put: async (key: string, value: unknown) => void stored.set(key, structuredClone(value)),
       delete: async (key: string) => stored.delete(key),
     },
-    getWebSockets: () => [
-      {
-        send: (text: string) => page.push((JSON.parse(text) as { state: string }).state),
-        close: () => page.push("closed"),
-      },
-    ],
+    getWebSockets: () => [...sockets],
+    acceptWebSocket: (ws: WebSocket) => {
+      ws.accept();
+      sockets.push(ws);
+    },
   };
   const DB = createD1();
   await DB.prepare(
@@ -214,7 +221,9 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
     vm,
     stored,
     page,
+    sockets,
     endsAt,
+    DB,
     /** @returns The state the object keeps. */
     state: () => (stored.get("meta") as { state: SessionState } | undefined)?.state,
     /** @returns How D1 says the session ended; `reason` null while it runs. */
@@ -414,6 +423,23 @@ describe("starting a session", () => {
     assert.ok(!kept.includes(token!), "the operator token was stored");
   });
 
+  it("records how long the start took, and is ready even when it cannot", async () => {
+    for (const broken of [false, true]) {
+      const s = await session(undefined, {
+        routes: { ...BOOTS, "POST /api/portal/redeem": redeems(PORTAL, STORE) },
+      });
+      await s.demo.open({ id: ID, endsAt: s.endsAt, version: "v1", origin: ORIGIN });
+      if (broken) await s.DB.prepare("ALTER TABLE sessions DROP COLUMN startup_seconds").run();
+      await s.demo.boot();
+      assert.equal(s.state(), "ready");
+      assert.equal(s.vm.running, true);
+      assert.equal((await s.ended())?.reason, null);
+      if (broken) continue;
+      const row = await s.DB.prepare("SELECT startup_seconds AS seconds FROM sessions").first();
+      assert.equal(typeof row?.seconds, "number");
+    }
+  });
+
   // The visitor presses Start over (or the hard stop fires) at each step.
   for (const [step, key] of [
     ["the VM starts", null],
@@ -463,6 +489,18 @@ describe("starting a session", () => {
     assert.equal(s.stored.has("secrets"), false);
     assert.equal(s.vm.running, false);
     assert.deepEqual(await s.ended(), { reason: "failed", revoked: 0, failed: 0 });
+  });
+
+  it("stays ended when the start fails after the visitor left", async () => {
+    const s = await session("starting");
+    s.vm.onStart = async () => {
+      await s.demo.end("visitor");
+      throw new Error("no capacity");
+    };
+    await s.demo.boot();
+    assert.equal(s.state(), "ended");
+    assert.equal((await s.ended())?.reason, "visitor");
+    assert.equal(s.vm.running, false);
   });
 
   it("does not start a VM for a session that is over", async () => {
@@ -561,9 +599,124 @@ describe("handing the visitor their portal session", () => {
     assert.equal(s.stored.has("secrets"), false);
   });
 
+  it("hands out the kept one when bookclerkd does not answer the check", async () => {
+    const s = await session("ready", {
+      routes: {
+        "GET /api/auth/me": () => {
+          throw new Error("connection reset");
+        },
+      },
+    });
+    assert.deepEqual(await s.demo.portalSession(), { value: PORTAL, endsAt: s.endsAt });
+    assert.deepEqual(s.stored.get("secrets"), SECRETS);
+  });
+
+  it("prefers a session the browser got while it checked", async () => {
+    const newer = { portalSession: "c".repeat(64), storeSession: STORE };
+    const s = await session("ready");
+    s.vm.routes = {
+      ...expired("d".repeat(64)),
+      "GET /api/auth/me": () => {
+        s.stored.set("secrets", newer);
+        return new Response("", { status: 401 });
+      },
+    };
+    assert.equal((await s.demo.portalSession())?.value, newer.portalSession);
+    assert.deepEqual(s.stored.get("secrets"), newer);
+  });
+
   it("does not start a VM to check it", async () => {
     const s = await session("ready", { running: false });
     assert.deepEqual(await s.demo.portalSession(), { value: PORTAL, endsAt: s.endsAt });
     assert.deepEqual(s.vm.log, []);
+  });
+});
+
+describe("a page's live status socket", () => {
+  /** What a page received: each status' state, or its socket's close code. */
+  type Received = (LiveStatus["state"] | number)[];
+
+  /**
+   * Opens the socket as the Worker's live route does.
+   *
+   * @param s - The session.
+   * @returns What the page receives.
+   */
+  async function open(s: Awaited<ReturnType<typeof session>>): Promise<Received> {
+    const answer = await s.demo.fetch(
+      new Request(`${ORIGIN}${LIVE_PATH}`, { headers: { Upgrade: "websocket" } }),
+    );
+    assert.equal(answer.status, 101);
+    const received: Received = [];
+    const ws = answer.webSocket!;
+    ws.addEventListener("message", (event) => {
+      received.push((JSON.parse(event.data as string) as LiveStatus).state);
+    });
+    ws.addEventListener("close", (event) => received.push(event.code));
+    ws.accept();
+    return received;
+  }
+
+  /** A socket that only records what is done to it. */
+  const recorder = (log: unknown[], broken = false) => ({
+    readyState: WebSocket.OPEN,
+    send: (text: string) => log.push((JSON.parse(text) as LiveStatus).state),
+    close: (code: number) => {
+      if (broken) throw new Error("already closing");
+      log.push(code);
+    },
+  });
+
+  it("tells the page the status at once and at each change, then closes", async () => {
+    const s = await session("starting");
+    const received = await open(s);
+    await vi.waitFor(() => assert.deepEqual(received, ["starting"]));
+    await s.demo.setState("ready");
+    await vi.waitFor(() => assert.deepEqual(received, ["starting", "ready"]));
+    await s.demo.setState("ended");
+    await vi.waitFor(() => assert.deepEqual(received, ["starting", "ready", "ended", 1000]));
+    assert.deepEqual(s.vm.log, [], "a page started or woke the VM");
+  });
+
+  it("closes at once when the session is over", async () => {
+    const received = await open(await session("ended"));
+    await vi.waitFor(() => assert.deepEqual(received, ["ended", 1000]));
+  });
+
+  it("closes the oldest pages beyond the limit", async () => {
+    const s = await session("ready");
+    const logs = Array.from({ length: MAX_LIVE_SOCKETS + 1 }, (): unknown[] => []);
+    // The very oldest is already closing, which must not stop the rest.
+    s.sockets.splice(0, 1, ...logs.map((log, i) => recorder(log, i === 0)));
+    const received = await open(s);
+    await vi.waitFor(() => assert.deepEqual(received, ["ready"]));
+    assert.deepEqual(logs, [[], [CLOSE_TOO_MANY], ...logs.slice(2).map(() => [])]);
+  });
+
+  it("answers only a request for the status", async () => {
+    for (const [state, answer] of [
+      ["ready", ["ready"]],
+      ["ended", ["ended", 1000]],
+    ] as const) {
+      const s = await session(state);
+      const log: unknown[] = [];
+      const ws = recorder(log) as unknown as WebSocket;
+      for (const other of ["", "SYNC", "{}", new ArrayBuffer(4)]) {
+        await s.demo.webSocketMessage(ws, other);
+      }
+      assert.deepEqual(log, []);
+      await s.demo.webSocketMessage(ws, LIVE_SYNC);
+      assert.deepEqual(log, answer);
+    }
+  });
+
+  it("answers a page's close with a code it may send", async () => {
+    const s = await session("ready");
+    const log: unknown[] = [];
+    for (const code of [1000, 1006, 4001]) {
+      await s.demo.webSocketClose(recorder(log) as unknown as WebSocket, code);
+    }
+    assert.deepEqual(log, [1000, 1000, 4001]);
+    await s.demo.webSocketClose(recorder(log, true) as unknown as WebSocket, 1000);
   });
 });
