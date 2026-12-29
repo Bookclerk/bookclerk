@@ -137,6 +137,63 @@ def speech_spec() -> Any:
     return mp.parse_pins(json.dumps(speech_document())).models["heard"]
 
 
+def whisper_entry() -> dict[str, Any]:
+    """A small valid Whisper model entry of a pins document."""
+    return {
+        "kind": "speech",
+        "architecture": "whisper",
+        "license": "MIT",
+        "encoder": source("onnx/encoder_model.onnx", 7),
+        "encoder_data": source("onnx/encoder_model.onnx_data", 7),
+        "decoder": source("onnx/decoder_model.onnx", 7),
+        "decoder_with_past": source("onnx/decoder_with_past_model.onnx", 7),
+        "tokenizer": source("tokenizer.json", 30),
+        "generation_config": source("generation_config.json", 30),
+        "recordings": [source("wavs/en.wav"), source("wavs/de.wav")],
+        "max_audio_ms": 30000,
+        "word_times": True,
+        "shape": {"mel_bins": 4, "width": 8, "layers": 2, "decoder_heads": 2, "max_tokens": 32},
+        "alignment_heads": [[0, 1], [1, 0]],
+        "hints": ["Ada Lovelace"],
+        "pack": {"model_json_sha256": HEX_A, "manifest_sha256": HEX_B},
+    }
+
+
+def whisper_document() -> dict[str, Any]:
+    """`pins_document` with a Whisper model, `whisp`, beside `tiny`."""
+    document = pins_document()
+    document["models"]["whisp"] = whisper_entry()
+    return document
+
+
+def whisper_spec() -> Any:
+    """The Whisper model of `whisper_document`."""
+    return mp.parse_pins(json.dumps(whisper_document())).models["whisp"]
+
+
+def whisper_tokenizer() -> dict[str, Any]:
+    """A byte-level tokenizer as a Whisper model publishes it: six pieces and five control tokens."""
+    return {
+        "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "ab": 2, "\u0120a": 3, "\u00c3": 4, "\u0142": 5}},
+        "pre_tokenizer": {"type": "ByteLevel"},
+        "added_tokens": [{"id": 6 + index, "content": name} for index, name in enumerate(("<|endoftext|>", "<|startoftranscript|>", "<|de|>", "<|en|>", "<|transcribe|>", "<|startofprev|>", "<|notimestamps|>", "<|0.00|>"))],
+    }
+
+
+def whisper_generation() -> dict[str, Any]:
+    """Decoding settings that fit `whisper_tokenizer`."""
+    return {
+        "eos_token_id": 6,
+        "decoder_start_token_id": 7,
+        "lang_to_id": {"<|en|>": 9, "<|de|>": 8},
+        "task_to_id": {"transcribe": 10, "translate": 99},
+        "prev_sot_token_id": 11,
+        "no_timestamps_token_id": 12,
+        "suppress_tokens": [5, 1, 11],
+        "begin_suppress_tokens": [6, 3],
+    }
+
+
 #: A piece list as a speech model publishes it, the blank piece last.
 VOCABULARY = "<unk> 0\n\u2581a 1\nb 2\n\u2581c 3\n. 4\n<blk> 5\n"
 
@@ -180,9 +237,9 @@ def tokenizer_json(pre_tokenizer: dict[str, Any] | None = None) -> dict[str, Any
 class PinsTest(unittest.TestCase):
     def test_the_committed_pins_parse(self) -> None:
         pins = mp.parse_pins(mp.MODELS_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pins.models), ["bookclerk-a8m-1", "parakeet-tdt-v3"])
+        self.assertEqual(sorted(pins.models), ["bookclerk-a8m-1", "parakeet-tdt-v3", "whisper-large-v3-turbo"])
         self.assertEqual(pins.registry, pins.registry.lower())
-        self.assertEqual({spec.model_id: (spec.kind, spec.license) for spec in pins.models.values()}, {"bookclerk-a8m-1": ("embedding", "MIT"), "parakeet-tdt-v3": ("speech", "CC-BY-4.0")})
+        self.assertEqual({spec.model_id: (spec.kind, spec.license) for spec in pins.models.values()}, {"bookclerk-a8m-1": ("embedding", "MIT"), "parakeet-tdt-v3": ("speech", "CC-BY-4.0"), "whisper-large-v3-turbo": ("speech", "MIT")})
         for spec in pins.models.values():
             for pin in spec.sources():
                 if pin.registry:
@@ -895,6 +952,178 @@ class SpeechPackTest(unittest.TestCase):
         self.assertEqual(mp.pieces_text(pieces, []), "")
 
 
+class WhisperPackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def test_a_whisper_model_lists_what_it_fetches(self) -> None:
+        spec = whisper_spec()
+        self.assertEqual(spec.kind, "speech")
+        self.assertEqual(spec.upstream, spec.encoder)
+        self.assertEqual(
+            [pin.local_name for pin in spec.sources()],
+            ["encoder_model.onnx", "encoder_model.onnx_data", "decoder_model.onnx", "decoder_with_past_model.onnx", "tokenizer.json", "generation_config.json", "en.wav", "de.wav"],
+        )
+        self.assertEqual(spec.alignment_heads, ((0, 1), (1, 0)))
+        digest = spec.sources_digest()
+        document = whisper_document()
+        document["models"]["whisp"]["tokenizer"]["sha256"] = HEX_B
+        self.assertNotEqual(mp.parse_pins(json.dumps(document)).models["whisp"].sources_digest(), digest)
+        document = whisper_document()
+        document["models"]["whisp"]["hints"] = []
+        self.assertEqual(mp.parse_pins(json.dumps(document)).models["whisp"].sources_digest(), digest)
+        # A speech model without the field is a transducer.
+        self.assertIsInstance(speech_spec(), mp.SpeechSpec)
+
+    def test_malformed_whisper_pins_are_refused(self) -> None:
+        def broken(change: Any) -> str:
+            document = whisper_document()
+            change(document["models"]["whisp"])
+            return json.dumps(document)
+
+        cases = [
+            broken(lambda m: m.update(architecture="ctc")),
+            broken(lambda m: m.update(tokenizer="x")),
+            broken(lambda m: m.pop("generation_config")),
+            broken(lambda m: m.update(encoder_data=source("onnx/other.bin"))),
+            broken(lambda m: m.update(recordings=[])),
+            broken(lambda m: m.update(max_audio_ms=0)),
+            broken(lambda m: m.update(word_times="yes")),
+            broken(lambda m: m["shape"].pop("layers")),
+            broken(lambda m: m["shape"].update(width=0)),
+            broken(lambda m: m["shape"].update(extra=1)),
+            broken(lambda m: m.update(alignment_heads=[])),
+            broken(lambda m: m.update(alignment_heads=[[1, 0], [0, 1]])),
+            broken(lambda m: m.update(alignment_heads=[[0, 1], [0, 1]])),
+            broken(lambda m: m.update(alignment_heads=[[0, 1, 2]])),
+            broken(lambda m: m.update(alignment_heads=[[0, -1]])),
+            broken(lambda m: m.update(alignment_heads=[[0, True]])),
+            broken(lambda m: m.update(hints="Ada")),
+            broken(lambda m: m.update(hints=[""])),
+        ]
+        for text in cases:
+            with self.subTest(text=text[-200:]), self.assertRaises(mp.PackError):
+                mp.parse_pins(text)
+
+    def test_byte_level_pieces_become_bytes(self) -> None:
+        table = mp.byte_level_table()
+        self.assertEqual(len(table), 256)
+        self.assertEqual(sorted(table.values()), list(range(256)))
+        self.assertEqual((table["a"], table["\u0120"], table["\u010a"], table["\u0100"], table["\u00ff"]), (0x61, 0x20, 0x0A, 0x00, 0xFF))
+        pieces = mp.whisper_pieces(whisper_tokenizer())
+        # A character may be split over two tokens: "à" is C3 A0.
+        self.assertEqual(pieces[:6], [b"a", b"b", b"ab", b" a", b"\xc3", b"\xa0"])
+        self.assertEqual(pieces[6:8], [b"<|endoftext|>", b"<|startoftranscript|>"])
+        self.assertEqual(len(pieces), 14)
+
+    def test_tokenizers_that_are_not_byte_level_are_refused(self) -> None:
+        def broken(change: Any) -> dict[str, Any]:
+            document = whisper_tokenizer()
+            change(document)
+            return document
+
+        cases = [
+            [],
+            broken(lambda d: d["model"].update(type="Unigram")),
+            broken(lambda d: d["model"].update(vocab=[])),
+            broken(lambda d: d.update(pre_tokenizer=None)),
+            broken(lambda d: d["model"]["vocab"].update({"\u2603": 14})),
+            broken(lambda d: d["model"]["vocab"].update(b=0)),
+            broken(lambda d: d["model"]["vocab"].update(b=True)),
+            broken(lambda d: d["added_tokens"].append({"id": 20, "content": "<|late|>"})),
+            broken(lambda d: d["added_tokens"].append({"id": "14", "content": "<|late|>"})),
+            broken(lambda d: d["added_tokens"].append({"id": 14, "content": None})),
+            broken(lambda d: d["added_tokens"].append({"id": 14, "content": "x" * (mp.MAX_TOKEN_BYTES + 1)})),
+        ]
+        for document in cases:
+            with self.subTest(document=str(document)[-80:]), self.assertRaises(mp.PackError):
+                mp.whisper_pieces(document)
+
+    def test_a_token_table_is_magic_count_and_length_prefixed_texts(self) -> None:
+        self.assertEqual(mp.encode_tokens([b"ab", b"", b"\xc3"]), b"BCTOKS1\0" + bytes([3, 0, 0, 0, 2]) + b"ab" + bytes([0, 1, 0xC3]))
+        self.assertEqual(mp.encode_tokens([]), b"BCTOKS1\0\0\0\0\0")
+
+    def fixture_files(self) -> dict[str, bytes]:
+        """The token table and Whisper model description the shared fixtures hold."""
+        pieces = mp.whisper_pieces(whisper_tokenizer())
+        tokens = mp.encode_tokens(pieces)
+        files = {
+            mp.ENCODER_NAME: mp.sha256_bytes(b"encoder"),
+            mp.DECODER_NAME: mp.sha256_bytes(b"decoder"),
+            mp.DECODER_WITH_PAST_NAME: mp.sha256_bytes(b"later"),
+            mp.TOKENS_NAME: mp.sha256_bytes(tokens),
+        }
+        return {"builder-tokens.bin": tokens, "builder-whisper-model.json": mp.whisper_manifest(whisper_spec(), files, whisper_generation(), len(pieces))}
+
+    def test_the_builder_writes_the_shared_whisper_fixtures(self) -> None:
+        for name, data in self.fixture_files().items():
+            if os.environ.get("UPDATE_MODEL_PACK_FIXTURES"):
+                (FIXTURES / name).write_bytes(data)
+            with self.subTest(name=name):
+                self.assertEqual((FIXTURES / name).read_bytes(), data, "run with UPDATE_MODEL_PACK_FIXTURES=1")
+
+    def test_the_description_lists_languages_and_tokens_in_order(self) -> None:
+        document = json.loads(self.fixture_files()["builder-whisper-model.json"])
+        self.assertEqual(document["languages"], ["de", "en"])
+        whisper = document["architecture"]
+        self.assertEqual(whisper["language_tokens"], [8, 9])
+        self.assertEqual((whisper["suppress"], whisper["begin_suppress"]), ([1, 5, 11], [3, 6]))
+        self.assertEqual((whisper["end_of_text"], whisper["start_of_transcript"], whisper["transcribe"], whisper["start_of_previous"], whisper["no_timestamps"], whisper["first_timestamp"]), (6, 7, 10, 11, 12, 13))
+        self.assertEqual((whisper["vocabulary"], whisper["alignment_heads"], whisper["max_tokens"]), (14, 2, 32))
+        self.assertEqual(whisper["decoder_with_past"]["file"], "decoder-with-past.onnx")
+        self.assertNotIn("features", document)
+        self.assertNotIn("vocabulary", document)
+
+    def test_decoding_settings_that_lack_a_part_are_refused(self) -> None:
+        def broken(change: Any) -> dict[str, Any]:
+            settings = whisper_generation()
+            change(settings)
+            return settings
+
+        files = {name: mp.sha256_bytes(b"x") for name in (mp.ENCODER_NAME, mp.DECODER_NAME, mp.DECODER_WITH_PAST_NAME, mp.TOKENS_NAME)}
+        cases = [
+            broken(lambda g: g.pop("eos_token_id")),
+            broken(lambda g: g.update(task_to_id={})),
+            broken(lambda g: g.update(task_to_id=None)),
+            broken(lambda g: g.update(lang_to_id=[])),
+            broken(lambda g: g.update(lang_to_id={})),
+            broken(lambda g: g.update(lang_to_id={"<|en|>": "9"})),
+            broken(lambda g: g.update(suppress_tokens=[1, True])),
+            broken(lambda g: g.update(no_timestamps_token_id="12")),
+        ]
+        for settings in cases:
+            with self.subTest(settings=str(settings)[-80:]), self.assertRaises(mp.PackError):
+                mp.whisper_manifest(whisper_spec(), files, settings, 14)
+
+    def test_greedy_writing_takes_the_likeliest_allowed_token_until_the_end(self) -> None:
+        # Tokens 0 to 3 are text, 4 ends the transcript, 5 is never allowed.
+        answers = [[0, 9, 1, 5, 3, 99], [5, 0, 0, 0, 4, 99], [0, 0, 7, 0, 6, 99], [0, 0, 0, 0, 8, 99]]
+        calls: list[list[int]] = []
+
+        def step(tokens: Sequence[int]) -> list[int]:
+            calls.append(list(tokens))
+            return answers[len(calls) - 1]
+
+        writable = [True, True, True, True, True, False]
+        # The first token written may not be token 1, so the runner-up is taken.
+        first = [True, False, True, True, True, False]
+        self.assertEqual(mp.whisper_greedy(step, [7, 8], writable, first, 4, 10), [3, 0, 2])
+        self.assertEqual(calls, [[7, 8], [3], [0], [2]])
+        calls.clear()
+        # The limit ends the writing without another step.
+        self.assertEqual(mp.whisper_greedy(step, [7], writable, writable, 4, 2), [1, 0])
+        self.assertEqual(calls, [[7], [1]])
+        calls.clear()
+        self.assertEqual(mp.whisper_greedy(step, [7], writable, writable, 4, 0), [])
+        # Nothing allowed ends the transcript.
+        self.assertEqual(mp.whisper_greedy(step, [7], [False] * 6, [False] * 6, 4, 3), [])
+
+    def test_the_attention_of_a_layer_has_the_exported_name(self) -> None:
+        self.assertEqual(mp.attention_name(3), "/model/decoder/layers.3/encoder_attn/Softmax_output_0")
+
+
 class BuiltTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -1381,7 +1610,8 @@ class CommandLineTest(unittest.TestCase):
 
     def test_sources_digest_prints_a_workflow_output(self) -> None:
         expected = mp.parse_pins(self.models.read_text(encoding="utf-8")).models["tiny"].sources_digest()
-        self.assertEqual(self.run_main("sources-digest", "--model", "tiny"), (0, f"sources_digest={expected}\n"))
+        # Two upstream files of five bytes each.
+        self.assertEqual(self.run_main("sources-digest", "--model", "tiny"), (0, f"sources_digest={expected}\nsources_bytes=10\n"))
 
     def test_pin_fails_on_a_difference_and_write_records_it(self) -> None:
         status, output = self.run_main("pin", "--model", "tiny")

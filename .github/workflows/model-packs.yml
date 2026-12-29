@@ -12,13 +12,17 @@
 # the pack's 8-bit weights allow. For a speech model every pinned recording
 # is transcribed by ONNX Runtime with the published feature graph and by the
 # plugin from the pack: the texts must agree but for a word in 25 (8-bit sums
-# differ by processor). The build must also be the pinned one: the SHA-256 of its
+# differ by processor). A Whisper pack's graphs are made here, with 8-bit
+# weights, from the published full-precision ones; its check compares the
+# plugin with ONNX Runtime driven by the builder's own features and decoding
+# loop, and the plugin's tokens for hints with the published tokenizer's. The build must also be the pinned one: the SHA-256 of its
 # `model.json` and of its OCI manifest are in models.json, so what a node
 # downloads is what this workflow built from the reviewed sources.
 #
 # The upstream files are cached under a key made of their pins, and a pack
 # main already built and checked is reused while the pins and the build
-# recipe are unchanged, skipping the converter and the build; a restored
+# recipe are unchanged, skipping the converter and the build (neither for a
+# model over 1 GiB, which is fetched and built in every run); a restored
 # file is measured against the pins before use either way. A download that
 # fails with a server error or a broken connection is tried again. The
 # check against the published model, the pin comparison and (on main) the
@@ -133,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bookclerk-a8m-1, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3, whisper-large-v3-turbo]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +146,7 @@ jobs:
       - name: The matrix lists every pinned model
         run: |
           set -euo pipefail
-          test "$(python3 scripts/model_packs.py list)" = '["bookclerk-a8m-1", "parakeet-tdt-v3"]'
+          test "$(python3 scripts/model_packs.py list)" = '["bookclerk-a8m-1", "parakeet-tdt-v3", "whisper-large-v3-turbo"]'
 
       # `embedding` or `speech`: an embedding pack needs the tokenizer
       # converter and the embedder's examples, a speech pack the
@@ -189,6 +193,24 @@ jobs:
           build-only: "false"
           save: ${{ github.event_name != 'pull_request' && matrix.model == 'bookclerk-a8m-1' }}
 
+      # The digest keys the cache of upstream files below. A model whose
+      # upstream files or pack are larger than 1 GiB is kept out of the
+      # caches: a few such entries would push the Rust build caches out of
+      # the repository's cache allowance, and downloading and building
+      # them again costs minutes (Whisper: 3.9 GB of full-precision graphs
+      # in, 1.4 GB out).
+      - name: Key the upstream files
+        id: upstream
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          set -euo pipefail
+          sources="$(python3 scripts/model_packs.py sources-digest --model "$MODEL")"
+          printf '%s\n' "$sources" | tee -a "$GITHUB_OUTPUT"
+          bytes="$(printf '%s\n' "$sources" | sed -n 's/^sources_bytes=//p')"
+          [[ "$bytes" =~ ^[0-9]+$ ]]
+          if (( bytes < 1073741824 )); then echo "cached=true"; else echo "cached=false"; fi | tee -a "$GITHUB_OUTPUT"
+
       # A pack is a function of the pins and the build recipe. When main
       # has already built this exact recipe, checked it and found it to be
       # the pinned build, that pack is restored instead of compiling the
@@ -202,6 +224,7 @@ jobs:
       # reviewed digests and run through `check`, so a cache entry can skip
       # work but cannot change what is checked or published.
       - name: Restore a pack main already built from this recipe
+        if: steps.upstream.outputs.cached == 'true'
         id: pack
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -235,24 +258,17 @@ jobs:
         if: steps.kind.outputs.kind == 'embedding'
         run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
 
-      - name: Build the transcriber's example
+      - name: Build the transcriber's examples
         if: steps.kind.outputs.kind == 'speech'
-        run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-transcriber --example transcribe
+        run: python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-transcriber --example transcribe --example hint_tokens
 
       # The upstream files are pinned by revision, size and SHA-256, so they
-      # are cached under a key made of those pins and are downloaded only
-      # when a pin changes or the cache has been evicted. A restored copy is
-      # not trusted: `fetch` measures every file and downloads any that is
-      # not the pinned one, and `build` measures them again.
-      - name: Key the upstream files
-        id: upstream
-        env:
-          MODEL: ${{ matrix.model }}
-        run: |
-          set -euo pipefail
-          python3 scripts/model_packs.py sources-digest --model "$MODEL" | tee -a "$GITHUB_OUTPUT"
-
+      # are cached under the key made of those pins above and are downloaded
+      # only when a pin changes or the cache has been evicted. A restored
+      # copy is not trusted: `fetch` measures every file and downloads any
+      # that is not the pinned one, and `build` measures them again.
       - name: Restore the pinned upstream files
+        if: steps.upstream.outputs.cached == 'true'
         id: upstream-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -272,7 +288,7 @@ jobs:
       # a pull request saves only when nothing restorable matched (its pins
       # changed, or main's copy was evicted), into its own scope.
       - name: Save the pinned upstream files
-        if: steps.upstream-cache.outputs.cache-hit != 'true'
+        if: steps.upstream.outputs.cached == 'true' && steps.upstream-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/model-packs/work/${{ matrix.model }}
@@ -305,7 +321,7 @@ jobs:
       - name: Save the checked pack for later runs of this recipe
         if: >-
           github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-          && steps.pack.outputs.cache-hit != 'true'
+          && steps.upstream.outputs.cached == 'true' && steps.pack.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -352,7 +368,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bookclerk-a8m-1, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3, whisper-large-v3-turbo]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,7 +425,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [bookclerk-a8m-1, parakeet-tdt-v3]
+        model: [bookclerk-a8m-1, parakeet-tdt-v3, whisper-large-v3-turbo]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

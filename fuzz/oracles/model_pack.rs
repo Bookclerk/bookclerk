@@ -13,9 +13,16 @@
 //!   same description. An embedding model's limits hold (rows of 1 to
 //!   [`MAX_ROW_BYTES`] bytes, room for text after the framing pieces). A
 //!   speech model's limits hold by rules restated here (languages, audio
-//!   length, feature sizes, vocabulary pieces, durations, graph names),
-//!   and it is read as one exactly when the input has `"kind": "speech"`.
-//! - anything else: a row pack whose rows have that many bytes. The
+//!   length and, for a transducer, feature sizes, vocabulary pieces,
+//!   durations and graph names; for a Whisper model its sizes, its
+//!   control, language and suppressed tokens), and it is read as one
+//!   exactly when the input has `"kind": "speech"`.
+//! - `255`: a token table (`tokens.bin` of a Whisper model). The next two
+//!   bytes are the token count the description lists, little-endian. The
+//!   verdict equals a layout check written apart from the crate's; an
+//!   accepted table gives each token exactly the bytes the layout states
+//!   and nothing past the last, and re-encodes to exactly its own bytes.
+//! - any other byte: a row pack whose rows have that many bytes. The
 //!   verdict equals a layout check written apart from the crate's; an
 //!   accepted pack places every listed token's row in exactly the block and
 //!   at the place the layout states, gives nothing for a token it does not
@@ -26,9 +33,13 @@ use std::collections::BTreeSet;
 
 use bookclerk_model_pack::{
     encode_rows, ModelDescription, PackError, PackFile, PackManifest, RowIndex, RowPlace,
-    SpeechArchitecture, SpeechManifest, MANIFEST_FILE, MAX_ROWS, MAX_ROW_BYTES,
+    SpeechArchitecture, SpeechManifest, TdtDecoderSpec, TdtEncoderSpec, TokenTable, WhisperSpec,
+    MANIFEST_FILE, MAX_ROWS, MAX_ROW_BYTES,
 };
 use sha2::Digest;
+
+/// First byte of an input read as a token table.
+pub const TOKENS_SELECTOR: u8 = 255;
 
 /// Largest input worth checking.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -93,9 +104,17 @@ fn distinct(names: &[&String]) -> bool {
 
 /// Checks an accepted speech model description.
 fn check_speech(manifest: &SpeechManifest, source: &[u8]) {
-    let SpeechArchitecture::Tdt { encoder, decoder } = &manifest.architecture;
+    let listed: Vec<&PackFile> = match &manifest.architecture {
+        SpeechArchitecture::Tdt { encoder, decoder } => vec![&encoder.model, &decoder.model],
+        SpeechArchitecture::Whisper(whisper) => vec![
+            &whisper.encoder,
+            &whisper.decoder,
+            &whisper.decoder_with_past,
+            &whisper.tokens,
+        ],
+    };
     let mut names = BTreeSet::new();
-    for file in [&encoder.model, &decoder.model] {
+    for file in &listed {
         let name = file.file.as_str();
         assert!(
             stays_inside(name),
@@ -104,7 +123,7 @@ fn check_speech(manifest: &SpeechManifest, source: &[u8]) {
         assert_ne!(name, MANIFEST_FILE, "a file takes the description's name");
         assert!(names.insert(name), "file {name:?} listed twice");
     }
-    assert_eq!(manifest.files().count(), 2, "an unlisted file");
+    assert_eq!(manifest.files().count(), listed.len(), "an unlisted file");
 
     let languages: Vec<&str> = manifest.languages.iter().map(|tag| tag.as_str()).collect();
     assert!((1..=128).contains(&languages.len()), "language count");
@@ -117,7 +136,81 @@ fn check_speech(manifest: &SpeechManifest, source: &[u8]) {
         "audio length"
     );
 
-    let features = &manifest.features;
+    match &manifest.architecture {
+        SpeechArchitecture::Tdt { encoder, decoder } => check_tdt(manifest, encoder, decoder),
+        SpeechArchitecture::Whisper(whisper) => check_whisper(manifest, whisper),
+    }
+
+    let written = manifest.to_json().expect("accepted description writes");
+    let again = SpeechManifest::parse(&written).expect("written description reads");
+    assert_eq!(&again, manifest, "description changed in a round trip");
+    // Read as a speech model exactly when the input says it is one.
+    let value: serde_json::Value = serde_json::from_slice(source).expect("accepted JSON");
+    assert_eq!(
+        value.get("kind").and_then(serde_json::Value::as_str),
+        Some("speech"),
+        "a description without the kind was read as a speech model"
+    );
+}
+
+/// Checks the Whisper part of an accepted description.
+fn check_whisper(manifest: &SpeechManifest, whisper: &WhisperSpec) {
+    assert!(
+        manifest.features.is_none() && manifest.vocabulary.is_empty(),
+        "a transducer's part in a Whisper model"
+    );
+    assert!(manifest.max_audio_ms <= 30_000, "audio over the window");
+    assert!((1..=256).contains(&whisper.mel_bins), "mel bands");
+    assert!((1..=8192).contains(&whisper.width), "width");
+    assert!((1..=32).contains(&whisper.layers), "layers");
+    assert!((1..=65_536).contains(&whisper.vocabulary), "vocabulary");
+    assert!((16..=4096).contains(&whisper.max_tokens), "context");
+    assert!(whisper.alignment_heads <= 64, "alignment heads");
+    assert!(
+        !manifest.word_times || whisper.alignment_heads > 0,
+        "word times without alignment heads"
+    );
+    // Every control token is its own, after the text and before the time
+    // marks, and the time marks are tokens.
+    let mut control = vec![
+        whisper.end_of_text,
+        whisper.start_of_transcript,
+        whisper.transcribe,
+        whisper.start_of_previous,
+        whisper.no_timestamps,
+    ];
+    control.extend(&whisper.language_tokens);
+    assert_eq!(
+        whisper.language_tokens.len(),
+        manifest.languages.len(),
+        "not one token for each language"
+    );
+    let low = whisper.end_of_text;
+    for (index, token) in control.iter().enumerate() {
+        assert!(
+            *token >= low && *token < whisper.first_timestamp,
+            "control token {token} is text or a time mark"
+        );
+        assert!(!control[..index].contains(token), "token {token} twice");
+    }
+    assert!(whisper.first_timestamp <= whisper.vocabulary, "time marks");
+    for list in [&whisper.suppress, &whisper.begin_suppress] {
+        assert!(list.len() <= 1024, "suppressed tokens");
+        let mut before = None;
+        for token in list {
+            assert!(before < Some(*token), "suppressed tokens out of order");
+            assert!(*token < whisper.vocabulary, "suppressed token unknown");
+            before = Some(*token);
+        }
+    }
+}
+
+/// Checks the transducer part of an accepted description.
+fn check_tdt(manifest: &SpeechManifest, encoder: &TdtEncoderSpec, decoder: &TdtDecoderSpec) {
+    let features = manifest
+        .features
+        .as_ref()
+        .expect("a transducer without features");
     assert!((1..=256).contains(&features.mel_bins), "mel bands");
     assert!(
         (2..=4096).contains(&features.fft_samples) && features.fft_samples.count_ones() == 1,
@@ -179,16 +272,69 @@ fn check_speech(manifest: &SpeechManifest, source: &[u8]) {
         (1..=32).contains(&decoder.max_symbols_per_frame),
         "symbols per frame"
     );
+}
 
-    let written = manifest.to_json().expect("accepted description writes");
-    let again = SpeechManifest::parse(&written).expect("written description reads");
-    assert_eq!(&again, manifest, "description changed in a round trip");
-    // Read as a speech model exactly when the input says it is one.
-    let value: serde_json::Value = serde_json::from_slice(source).expect("accepted JSON");
+/// A token table's pieces by a layout check written apart from the
+/// crate's, or `None` when `bytes` is not a table of `tokens` tokens.
+fn token_layout(bytes: &[u8], tokens: usize) -> Option<Vec<&[u8]>> {
+    if bytes.get(..8)? != b"BCTOKS1\0" {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+    if usize::try_from(count).ok()? != tokens || tokens > 65_536 {
+        return None;
+    }
+    let mut at = 12;
+    let mut pieces = Vec::new();
+    while pieces.len() < tokens {
+        let length = usize::from(*bytes.get(at)?);
+        if length > 128 {
+            return None;
+        }
+        pieces.push(bytes.get(at + 1..at + 1 + length)?);
+        at += 1 + length;
+    }
+    (at == bytes.len()).then_some(pieces)
+}
+
+/// Reads the rest of a token table seed: the listed count, then the table.
+///
+/// # Errors
+///
+/// What [`TokenTable`] refuses the table for. A seed without the two
+/// count bytes is read as an empty file listing no token.
+pub fn tokens(rest: &[u8]) -> Result<TokenTable, PackError> {
+    let (count, table) = token_seed(rest);
+    TokenTable::parse(table, count)
+}
+
+/// Splits a token table seed into the listed count and the table.
+fn token_seed(rest: &[u8]) -> (usize, &[u8]) {
+    match rest {
+        [low, high, table @ ..] => (usize::from(u16::from_le_bytes([*low, *high])), table),
+        _ => (0, &[]),
+    }
+}
+
+/// Checks the token table reader on the rest of a seed.
+fn check_tokens(rest: &[u8]) {
+    let (count, bytes) = token_seed(rest);
+    let expected = token_layout(bytes, count);
+    let Ok(table) = TokenTable::parse(bytes, count) else {
+        assert!(expected.is_none(), "a well-formed token table was refused");
+        return;
+    };
+    let pieces = expected.expect("a malformed token table was accepted");
+    assert_eq!(table.len(), pieces.len());
+    assert_eq!(table.is_empty(), pieces.is_empty());
+    for (token, piece) in pieces.iter().enumerate() {
+        assert_eq!(table.piece(token), Some(*piece), "wrong text for {token}");
+    }
+    assert_eq!(table.piece(pieces.len()), None, "text past the last token");
     assert_eq!(
-        value.get("kind").and_then(serde_json::Value::as_str),
-        Some("speech"),
-        "a description without the kind was read as a speech model"
+        TokenTable::encode(&pieces).expect("accepted table re-encodes"),
+        bytes,
+        "a table changed in a round trip"
     );
 }
 
@@ -360,6 +506,8 @@ pub fn check(data: &[u8]) {
                 }
             }
         }
+    } else if *kind == TOKENS_SELECTOR {
+        check_tokens(rest);
     } else {
         check_rows(rest, usize::from(*kind));
     }
