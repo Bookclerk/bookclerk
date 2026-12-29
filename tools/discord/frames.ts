@@ -21,8 +21,31 @@ export const MAX_BOOKS = 10;
 /** Most authors per book. */
 export const MAX_AUTHORS = 5;
 
-/** Longest title or author name accepted, in UTF-16 code units. */
+/** Most narrators per book. */
+export const MAX_NARRATORS = 5;
+
+/** Longest title, name or series accepted, in UTF-16 code units. */
 export const MAX_TEXT = 300;
+
+/** Longest cover address accepted, in UTF-16 code units. */
+export const MAX_COVER = 500;
+
+/** Longest running time accepted, in minutes. */
+export const MAX_MINUTES = 100_000;
+
+/**
+ * Where a cover may come from: the image servers of the stores and catalogs
+ * Bookclerk reads. A library can name no other picture, so a paired channel
+ * never shows one that anybody uploaded.
+ */
+export const COVER_HOSTS: readonly string[] = [
+  "assets.hardcover.app",
+  "covers.libro.fm",
+  "covers.openlibrary.org",
+  "img.chirpbooks.com",
+  "m.media-amazon.com",
+  "www.graphicaudio.net",
+];
 
 /** The library's heartbeat, answered without waking the object. */
 export const PING = '{"type":"ping"}';
@@ -36,6 +59,14 @@ export interface Book {
   readonly title: string;
   /** Author names, possibly none. */
   readonly authors: readonly string[];
+  /** Narrator names. */
+  readonly narrators?: readonly string[];
+  /** The series, with the book's place in it. */
+  readonly series?: string;
+  /** Running time in minutes. */
+  readonly minutes?: number;
+  /** Address of its cover, on one of {@link COVER_HOSTS}. */
+  readonly cover?: string;
 }
 
 /** A list of books, and how many more there are. */
@@ -249,6 +280,58 @@ function isText(value: unknown): value is string {
 }
 
 /**
+ * Whether a value is a list of names the bot may show.
+ *
+ * @param value - Candidate.
+ * @param max - Most names.
+ * @returns True for a list within bounds, also an empty one.
+ */
+function isNames(value: unknown, max: number): value is string[] {
+  return Array.isArray(value) && value.length <= max && value.every(isText);
+}
+
+/**
+ * Whether a value is the address of a cover the bot may show.
+ *
+ * @param value - Candidate.
+ * @returns True for an `https` address, spelled as a browser would, on one
+ *   of {@link COVER_HOSTS}.
+ */
+export function isCover(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_COVER || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.href === value && url.origin === `https://${url.hostname}` && COVER_HOSTS.includes(url.host)
+  );
+}
+
+/**
+ * Reads one book. What a library may leave out and gets wrong is dropped
+ * rather than refused: a post without its cover beats no post.
+ *
+ * @param value - The book.
+ * @returns The book, or undefined without a title or with bad authors.
+ */
+function parseBook(value: unknown): Book | undefined {
+  if (!isObject(value)) return undefined;
+  const { title, authors, narrators, series, minutes, cover } = value;
+  if (!isText(title) || !isNames(authors, MAX_AUTHORS)) return undefined;
+  return {
+    title,
+    authors,
+    ...(isNames(narrators, MAX_NARRATORS) && narrators.length > 0 ? { narrators } : {}),
+    ...(isText(series) ? { series } : {}),
+    ...(typeof minutes === "number" &&
+    Number.isSafeInteger(minutes) &&
+    minutes > 0 &&
+    minutes <= MAX_MINUTES
+      ? { minutes }
+      : {}),
+    ...(isCover(cover) ? { cover } : {}),
+  };
+}
+
+/**
  * Reads a list of books.
  *
  * @param json - The object with `books` and `more`.
@@ -259,12 +342,10 @@ function parseBooks(json: Record<string, unknown>): BookList | undefined {
   if (!Array.isArray(books) || books.length > MAX_BOOKS) return undefined;
   if (typeof more !== "number" || !Number.isSafeInteger(more) || more < 0) return undefined;
   const out: Book[] = [];
-  for (const book of books as unknown[]) {
-    if (!isObject(book) || !isText(book["title"])) return undefined;
-    const authors: unknown = book["authors"];
-    if (!Array.isArray(authors) || authors.length > MAX_AUTHORS || !authors.every(isText))
-      return undefined;
-    out.push({ title: book["title"], authors });
+  for (const value of books as unknown[]) {
+    const book = parseBook(value);
+    if (book === undefined) return undefined;
+    out.push(book);
   }
   return { books: out, more };
 }

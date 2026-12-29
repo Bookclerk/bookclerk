@@ -13574,7 +13574,7 @@
       "name": "LibraryEdition",
       "file": "plugin.capnp",
       "dataWords": 2,
-      "pointerCount": 6,
+      "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -13650,6 +13650,15 @@
             "kind": "text"
           },
           "offset": 5
+        },
+        {
+          "name": "coverUrl",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 6
         }
       ]
     },

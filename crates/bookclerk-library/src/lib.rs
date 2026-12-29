@@ -394,7 +394,7 @@ pub use store::{
     plugin_databases::PluginDatabaseRecord,
     plugin_fingerprints::PrintSegments,
     plugin_kv::{KvEntry, KvListPage, KvPutOutcome, KvWriteSpec, KV_LIST_DEFAULT_LIMIT},
-    plugin_library::book_summary,
+    plugin_library::{book_summary, is_public_url},
     retention::{
         RecordPruneStep, AUDIT_RETENTION_DAYS, CONFIGURATION_CHANGE_RETENTION_DAYS,
         STORAGE_SCAN_STALE_DAYS, TOKEN_HISTORY_DAYS, UPLOAD_HISTORY_DAYS,
