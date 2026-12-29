@@ -3917,6 +3917,7 @@ const DISCORD_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "webhook_url", label: "Webhook link", required: true, secret: true }],
   account_mail: false,
+  delivery_reports: [],
 };
 
 /** The email notifier, as the notifications catalog lists it. */
@@ -3928,6 +3929,7 @@ const EMAIL_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "email", label: "Email address", required: true, secret: false }],
   account_mail: true,
+  delivery_reports: [],
 };
 
 /**
