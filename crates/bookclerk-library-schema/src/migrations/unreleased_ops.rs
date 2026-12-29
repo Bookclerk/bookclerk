@@ -3926,6 +3926,23 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_patron_link_requests_token
         ON plugin_patron_link_requests(token_hash)",
     ),
+    // The codes made in the web app that a plugin can still use up: a
+    // patron's, which links the account it is typed from, or, with no
+    // `user_id`, the library's. Only the SHA-256 of a code is kept. Using one
+    // removes it, a new one replaces the one before, and expired rows go when
+    // the next one is made. Times are in Unix milliseconds.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS plugin_link_codes (
+        code_hash TEXT PRIMARY KEY,
+        plugin_key TEXT NOT NULL,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        made_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_plugin_link_codes_user ON plugin_link_codes(user_id)",
+    ),
     // When a patron last took a review back, for as long as they have not
     // written another: a plugin's older change must not bring it back.
     MigrationOp::Schema(

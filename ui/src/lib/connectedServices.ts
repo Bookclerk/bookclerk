@@ -1,8 +1,12 @@
 /**
  * Connected services: outside accounts linked to the signed-in patron for a
  * plugin (a chat bot's user, say), and what plugins lately changed for them.
+ * Also link codes, which a person reads here and types where the plugin
+ * serves them: a patron's links their account, the library's connects
+ * something for everyone.
  *
- * The routes are under `/api/me/connected-services`. A plugin hands its
+ * The routes are under `/api/me/connected-services`, and the library's codes
+ * under `/api/plugins/link-codes`. A plugin hands its
  * user a one-time address; the token follows `#`, so only this app reads it.
  */
 import { request } from "@/lib/join";
@@ -51,8 +55,30 @@ export interface PluginChange {
   changed_at: string;
 }
 
+/** A plugin that takes link codes now. */
+export interface LinkCodeOffer {
+  /** Key of the plugin. */
+  plugin_key: string;
+  /** The plugin's name. */
+  plugin_name: string;
+  /** What a code connects, such as `Discord`. */
+  name: string;
+  /** Where to type the code, in the plugin's words. */
+  hint: string;
+}
+
+/** A link code just made. */
+export interface LinkCode {
+  /** The code, as `XXXX-XXXX`. Whoever types it first uses it. */
+  code: string;
+  /** When it stops working (RFC 3339). */
+  expires_at: string;
+}
+
 /** The patron's links and recent plugin changes. */
 export interface ConnectedServices {
+  /** Plugins the patron can link an account for by a code. */
+  offers: LinkCodeOffer[];
   /** Linked outside accounts, newest first. */
   accounts: ConnectedAccount[];
   /** Recent changes, newest first. */
@@ -149,4 +175,87 @@ export function removeConnectedAccount(account: ConnectedAccount): Promise<void>
     method: "POST",
     body: { plugin_key: account.plugin_key, external_id: account.external_id },
   });
+}
+
+/**
+ * Makes a code that links an account elsewhere to the patron. It works once,
+ * for ten minutes, and ends the last one for the same plugin.
+ *
+ * @param pluginKey - The plugin, as offered.
+ * @returns The code to show.
+ */
+export function makeLinkCode(pluginKey: string): Promise<LinkCode> {
+  return request("/api/me/connected-services/code", {
+    method: "POST",
+    body: { plugin_key: pluginKey },
+  });
+}
+
+/**
+ * Lists the plugins that take a code from the library itself. For an
+ * operator or an Administrator.
+ *
+ * @returns The plugins, by their keys.
+ */
+export async function fetchLibraryLinkCodes(): Promise<LinkCodeOffer[]> {
+  const body = await request<{ offers: LinkCodeOffer[] }>("/api/plugins/link-codes");
+  return body.offers;
+}
+
+/**
+ * Makes the library's code for a plugin, as {@link makeLinkCode} does a
+ * patron's.
+ *
+ * @param pluginKey - The plugin, as offered.
+ * @returns The code to show.
+ */
+export function makeLibraryLinkCode(pluginKey: string): Promise<LinkCode> {
+  return request("/api/plugins/link-codes", { method: "POST", body: { plugin_key: pluginKey } });
+}
+
+/**
+ * The account a plugin has linked since the list was last read: a new one,
+ * or one linked again.
+ *
+ * @param before - The accounts as they were.
+ * @param after - The accounts now.
+ * @param pluginKey - The plugin whose code the patron was shown.
+ * @returns The account, or `undefined` while there is none.
+ */
+export function newlyLinked(
+  before: ConnectedAccount[],
+  after: ConnectedAccount[],
+  pluginKey: string,
+): ConnectedAccount | undefined {
+  return after.find(
+    (account) =>
+      account.plugin_key === pluginKey &&
+      !before.some(
+        (other) =>
+          other.plugin_key === pluginKey &&
+          other.external_id === account.external_id &&
+          other.linked_at === account.linked_at,
+      ),
+  );
+}
+
+/**
+ * The accounts to compare the next read with, after the row of one plugin
+ * looked. Another plugin's code may be open too, and its new account is still
+ * to be told by its own row, so what is known of the others stays.
+ *
+ * @param before - The accounts known until now.
+ * @param after - The accounts as just read.
+ * @param pluginKey - The plugin whose row looked.
+ * @returns The accounts known from now on.
+ */
+export function nowKnown(
+  before: ConnectedAccount[],
+  after: ConnectedAccount[],
+  pluginKey: string,
+): ConnectedAccount[] {
+  return [
+    ...before.filter((account) => account.plugin_key !== pluginKey),
+    ...after.filter((account) => account.plugin_key === pluginKey),
+  ];
 }

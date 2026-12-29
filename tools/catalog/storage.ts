@@ -22,6 +22,7 @@ import {
 import type { NameRequest } from "./name-request.ts";
 import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
+import { NAME_KINDS } from "./names.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
 import type { RangeReader } from "./search.ts";
@@ -384,6 +385,30 @@ async function generationRows(
   return results;
 }
 
+/** The name files of a manifest, and of its changes when it has any. */
+export type NameSource = Pick<Manifest, "names"> & {
+  /** The changes' name files. */
+  readonly changes?: Pick<Manifest, "names">;
+};
+
+/**
+ * The manifest whose titles answer an autocomplete request.
+ *
+ * @param request - The validated request.
+ * @param manifest - The live manifest.
+ * @param podcasts - The live podcast manifest, if any.
+ * @returns The podcasts' for a request for podcasts, no files when none are
+ *   published; else the live manifest.
+ */
+export function namesManifest(
+  request: NameRequest,
+  manifest: NameSource,
+  podcasts: Pick<Manifest, "names"> | undefined,
+): NameSource {
+  if (request.kind !== NAME_KINDS.podcast) return manifest;
+  return podcasts ?? { names: { names: [], sounds: [] } };
+}
+
 /**
  * Answers an autocomplete request from the live generation and its
  * changes: for each key the request reads as, reads the files the key can
@@ -392,7 +417,8 @@ async function generationRows(
  * cannot make one request read a large part of a set.
  *
  * @param request - The validated request.
- * @param manifest - The live manifest.
+ * @param manifest - The live manifest, or the podcasts' when the request is
+ *   for them (namesManifest).
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
  * @returns Matching entries in key order without duplicates, at most
@@ -400,13 +426,14 @@ async function generationRows(
  */
 export async function lookupNames(
   request: NameRequest,
-  manifest: Manifest,
+  manifest: NameSource,
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<NameEntry[]> {
   const keep = (e: NameEntry): boolean => request.kind === undefined || e.kind === request.kind;
   const found = new Map<string, NameEntry>();
-  for (const { names } of generations(manifest)) {
+  const { names: base, changes } = manifest;
+  for (const names of changes === undefined ? [base] : [base, changes.names]) {
     const files = names[request.set];
     const budget: ReadBudget = { groups: MAX_NAME_GROUPS };
     for (const key of request.keys) {

@@ -68,6 +68,9 @@ plugin. The design is in the
 | `translations.ts` | Which works are translations of which, from Wikidata's claims about their editions |
 | `librivox-feed.ts` | Sans-IO parser for pages of LibriVox's catalog feed |
 | `librivox-records.ts` | LibriVox recordings as catalog records: their works, narrators and chapters, files and manifest |
+| `podcast-export.ts` | Sans-IO checks of Podcast Index's export rows and the choice of which shows are listed |
+| `podcast-records.ts` | Podcasts as catalog records: their ids, lookup labels, titles and embedding texts |
+| `podcast-files.ts` | The podcast files, named by content, with their manifest and the state kept between runs |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
@@ -95,6 +98,7 @@ plugin. The design is in the
 | `scripts/catalog-source.ts` | The catalog generation a pack joins to: a folder, or the live one over HTTP |
 | `scripts/fetch-librivox.ts` | Downloads LibriVox's catalog feed into a folder of pages |
 | `scripts/pack-librivox.ts` | Packs those pages into LibriVox record files and their manifest |
+| `scripts/import-podcasts.ts` | Lists Podcast Index's popular shows as catalog files, writing only what changed since the last run |
 
 ## Develop
 
@@ -186,6 +190,33 @@ changes, since either can tie more recordings to their works. Give every
 pack a generation name never used before: the Worker caches files by
 their path for a year, so a changed file under an old name would not be
 read. The script refuses a generation its output folder already holds.
+
+The podcasts come from Podcast Index's weekly export. Download
+`https://public.podcastindex.org/podcastindex_feeds.db.tgz` (1.8 GB,
+5.2 GB unpacked), unpack it, and run the import with the day the export
+was made on:
+
+```bash
+node scripts/import-podcasts.ts podcastindex_feeds.db 2026-12-26 <empty out folder> <published folder>
+```
+
+The published folder holds the live `podcasts/manifest.json` and the
+`podcasts/state-….txt` file it names; leave it out the first time. The run
+takes about two minutes and writes:
+
+- `podcasts/`: the changed files and the new manifest. Upload the files
+  first and `podcasts/manifest.json` last.
+- `changes/texts.jsonl`: `{"id", "text"}` for each show to embed, one a
+  line. Embed them before the manifest is published, since the next run
+  takes them as done.
+- `changes/removed.txt`: the ids of shows taken off the list.
+- `changes/expired.txt`: files to delete from the bucket once the manifest
+  is live.
+
+`--min-score` sets the lowest popularity score listed (9 by default); shows
+that score 7 or more and publish regularly are listed too. A run that would
+change the list by more than a tenth stops; look at the export, then pass
+`--accept-change`.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

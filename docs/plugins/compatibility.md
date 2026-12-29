@@ -78,6 +78,7 @@ instead of being ignored
 | `settings`, `vars` | **Supported**: [`env.CONFIG`](#bindings) | [`a_setting_the_manifest_does_not_declare_is_not_delivered`](../../crates/bookclerk-plugin-e2e/tests/workerd_storefront_settings.rs) |
 | `databases`, `kv_namespaces`, `buckets`, `metrics`, `secrets`, `sockets`, `webhooks`, `oauth`, `work_fs`, `bindings` | See [Bindings](#bindings) | The rows there |
 | `capabilities` | **Supported**: [the network grant](capabilities.md) and host values | [`a_jailed_isolate_reaches_granted_hosts_only_through_the_host`](../../crates/bookclerk-plugin-e2e/tests/workerd_isolate_egress.rs), [`host_env_and_files_parse_into_the_bindings_view`](../../crates/bookclerk-plugin-manifest/src/types.rs) |
+| `link_codes` | **Supported** when the plugin consumes the queue it names and asks for `patrons:write` ([Link codes](abi.md#link-codes-link_codes)) | [`link_codes_are_offered_only_with_the_scope_to_use_them_up`](../../crates/bookclerkd/src/event_worker.rs) |
 | `media`, `source_ids`, `acquire`, `credentials`, `metadata`, `metadata_files`, `notifier`, `notifications`, `ingress`, `provisioning`, `observability`, `ai`, `cli`, `oidc` | **Supported**: Bookclerk's own tables, which describe an entrypoint to the host | [`fuzz_corpus_plugin_manifest_round_trips`](../../crates/bookclerk-plugin-manifest/tests/fuzz_corpus.rs), [`cli_and_oidc_tables_require_their_entrypoints`](../../crates/bookclerk-plugin-manifest/src/types.rs) |
 
 ## Entrypoints
