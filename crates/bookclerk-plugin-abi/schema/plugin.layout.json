@@ -3411,6 +3411,15 @@
             "kind": "bool"
           },
           "offset": 10
+        },
+        {
+          "name": "storeRecords",
+          "codeOrder": 15,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 11
         }
       ]
     },
@@ -10407,6 +10416,15 @@
             "kind": "bool"
           },
           "offset": 7
+        },
+        {
+          "name": "recordsOnly",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 8
         }
       ]
     },

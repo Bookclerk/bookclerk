@@ -127,6 +127,7 @@ export default class LibriVoxPlugin extends BookclerkEntrypoint {
                 personalMatch: "products",
                 wantedTitles: false,
                 openTitles: true,
+                storeRecords: false,
                 ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },
         });

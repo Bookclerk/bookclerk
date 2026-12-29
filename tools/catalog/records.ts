@@ -113,13 +113,19 @@ export const RECORD_KINDS = {
    * correct its `media` (EditionMediaData).
    */
   workEditionMedia: 36,
+  /** A podcast, keyed by its work (podcast-records.ts). */
+  podcast: 39,
+  /** A podcast's description, keyed by its work. */
+  podcastDescription: 40,
+  // 41 to 43 are kept for podcast episodes; 44 and 45 are a name kind's.
 } as const;
 
 /** A record entry's kind code. */
 export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
 
 /** Where a record entry's statement comes from. */
-export type RecordSource = "openlibrary" | "wikidata" | "wikipedia" | "librivox" | "contributed";
+export type RecordSource =
+  "openlibrary" | "wikidata" | "wikipedia" | "librivox" | "contributed" | "podcastindex";
 
 /**
  * The source of each kind of entry. An entry is one source's statement
@@ -154,6 +160,8 @@ export const RECORD_SOURCES: Readonly<Record<RecordKindCode, RecordSource>> = {
   38: "wikidata",
   30: "openlibrary",
   36: "wikidata",
+  39: "podcastindex",
+  40: "podcastindex",
 };
 
 /**
@@ -362,10 +370,41 @@ export interface WorkData {
   readonly authors: string[];
   /** Subject headings. */
   readonly subjects: string[];
+  /** What only a podcast has; its presence says the work is one. */
+  readonly podcast?: PodcastData;
+}
+
+/** How long a podcast has gone without a new episode: over 12 months, or over 24. */
+export type PodcastPause = "silent" | "abandoned";
+
+/** What a podcast holds beside what every work does. */
+export interface PodcastData {
+  /** Address of its feed. */
+  readonly feed: string;
+  /** Who makes it, as its feed says; a name, not a person of the catalog. */
+  readonly author?: string;
+  /** Its podcast GUID in lower case, as its feed claims it. */
+  readonly guid?: string;
+  /** Its Podcast Index number. */
+  readonly podcastIndex: number;
+  /** Its Apple Podcasts number. */
+  readonly apple?: number;
+  /** Address of its website. */
+  readonly site?: string;
+  /** Address of its cover image. */
+  readonly image?: string;
+  /** Three-letter language code. */
+  readonly language?: string;
+  /** Whether its feed marks it explicit. */
+  readonly explicit?: boolean;
+  /** Whether its episodes are meant to be heard in order. */
+  readonly serial?: boolean;
+  /** Set once it has gone a year without a new episode. */
+  readonly pause?: PodcastPause;
 }
 
 /** Where a description came from; the description rules choose among sources. */
-export type DescriptionSource = "openlibrary";
+export type DescriptionSource = "openlibrary" | "podcastindex";
 
 /** What a description entry holds. */
 export interface DescriptionData {
@@ -381,10 +420,14 @@ export interface DescriptionData {
  * (docs/adr/global-catalog.md#data-and-licensing).
  *
  * @param text - The description.
+ * @param source - Where it came from; Open Library by default.
  * @returns Its JSON, or undefined when it does not fit in RECORD_BYTES.
  */
-export function descriptionJson(text: string): string | undefined {
-  const json = JSON.stringify({ text, source: "openlibrary" } satisfies DescriptionData);
+export function descriptionJson(
+  text: string,
+  source: DescriptionSource = "openlibrary",
+): string | undefined {
+  const json = JSON.stringify({ text, source } satisfies DescriptionData);
   return encoder.encode(json).length <= RECORD_BYTES ? json : undefined;
 }
 
@@ -617,6 +660,8 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   38: "work",
   30: "work",
   36: "work",
+  39: "work",
+  40: "work",
 };
 
 /** A series as its record holds it. */
@@ -866,6 +911,7 @@ function plotOrder(a: PlotFact, b: PlotFact): number {
  * - what libraries' stores say becomes an edition's `contributed`, its
  *   record too when no other source has one, and its link one of its work's
  *   `editions` and, when it is audio, `audio`;
+ * - a podcast is its work's record, and its description `description`;
  * - `resolved` folds the sources' statements (resolveRecord).
  *
  * Entries may come from several sets of files (Open Library's base and
@@ -970,6 +1016,8 @@ export function recordAnswers(
       case RECORD_KINDS.workEditionMedia:
       case RECORD_KINDS.contributedEditionOf:
       case RECORD_KINDS.contributedEdition:
+      case RECORD_KINDS.podcast:
+      case RECORD_KINDS.podcastDescription:
         break;
     }
     let data: unknown;
@@ -984,6 +1032,12 @@ export function recordAnswers(
       case RECORD_KINDS.editionDescription: {
         const { text, source } = data as Partial<DescriptionData>;
         if (typeof text === "string" && source === "openlibrary")
+          draft(e.key, type).description = { text, source };
+        continue;
+      }
+      case RECORD_KINDS.podcastDescription: {
+        const { text, source } = data as Partial<DescriptionData>;
+        if (typeof text === "string" && source === "podcastindex")
           draft(e.key, type).description = { text, source };
         continue;
       }
@@ -1097,10 +1151,12 @@ export function recordAnswers(
       case RECORD_KINDS.series:
       case RECORD_KINDS.librivoxEdition:
       case RECORD_KINDS.librivoxPerson:
+      case RECORD_KINDS.podcast:
         break;
     }
     const d = draft(e.key, type);
-    if (RECORD_SOURCES[e.kind] === "librivox") d.source = "librivox";
+    const from = RECORD_SOURCES[e.kind];
+    if (from === "librivox" || from === "podcastindex") d.source = from;
     d.id = formatId({ kind: type, bytes: e.cid });
     d.data = data as EditionData | WorkData | PersonData | SeriesData;
   }
@@ -1230,7 +1286,9 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
       kind === RECORD_KINDS.workTranslationOf ||
       kind === RECORD_KINDS.workTranslation ||
       kind === RECORD_KINDS.audioEdition ||
-      kind === RECORD_KINDS.workEditionMedia)
+      kind === RECORD_KINDS.workEditionMedia ||
+      kind === RECORD_KINDS.podcast ||
+      kind === RECORD_KINDS.podcastDescription)
   );
 }
 

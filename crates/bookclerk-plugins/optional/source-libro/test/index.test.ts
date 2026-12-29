@@ -104,6 +104,7 @@ test("describe names the store, its sign-in and its catalog", async () => {
     personalMatch: "products",
     wantedTitles: false,
     openTitles: false,
+    storeRecords: false,
     ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
   });
   assert.ok(plugin.databaseMigrations("SCAN_STATE").length > 0);

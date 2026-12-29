@@ -221,9 +221,17 @@ patron's wishlist, both ways. There is nothing to set up.
 
 ### Matching to Audible's catalog
 
-After a scan, books from other stores, and
-[uploaded](uploads.md) ones, can get an Audible ASIN from Audible's public
-catalog search. This needs no Audible account.
+Books from other stores, and [uploaded](uploads.md) ones, can get an
+Audible ASIN from Audible's public catalog search. This needs no Audible
+account, and no store account at all, but it does need a
+[metadata provider](integrations.md#open-library-audnexus-and-hardcover)
+that knows ASINs, such as `audnexus`.
+
+The match runs after each scan, after each upload or drop folder import
+(for its books), and once a day. It also runs about ten minutes after
+Bookclerk starts or a metadata provider is deployed. A book that
+found no match is searched again after a week, or once another provider is
+deployed or the confidence is changed.
 
 The match is made per edition: every held edition that has no ASIN yet
 is searched in the marketplace of the store that sells it. A confident

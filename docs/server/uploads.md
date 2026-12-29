@@ -84,11 +84,26 @@ another path (by case or Unicode form) is refused.
    the stored audio (see
    [Aligning chapters to a copy](playback.md#aligning-chapters-to-a-copy)).
 
-A book stored without an ASIN is looked up in Audible's catalog after
-the next store scan, like any other book the library holds (see
-[Matching to Audible's catalog](stores.md#matching-to-audibles-catalog)). The running
-time is most of that match's score. A library with no store account never
-scans, so it never makes this match.
+When the batch is done, an `edition_match` job asks the deployed
+[metadata providers](integrations.md#open-library-audnexus-and-hardcover)
+about its books:
+
+- A book without an ASIN is looked up in Audible's catalog (see
+  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog)).
+  The running time is most of that match's score. A book that gets its ASIN
+  this way gets its chapters lined up too, as in step 9.
+- A description, subjects, cover or language the book still lacks is filled
+  in when a provider has it. A book with an ISBN is looked up by it. One
+  without is searched by title and author, and only a record with the same
+  title and one of its authors is used. A book whose files name neither is
+  not filled this way.
+
+A book a Member uploads as another recording of a title the library itself
+listed is left out: what a Member says never leads a search for such a title
+(see [Whose word counts](../adr/library-data-model.md#whose-word-counts)).
+
+This needs no store account and no scan. With no metadata provider
+running, no job is queued and the book keeps what its files say.
 
 Every file ends with one outcome:
 

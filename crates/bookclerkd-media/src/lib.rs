@@ -28,6 +28,7 @@ pub(crate) mod captions;
 pub mod chapter_align;
 pub mod destinations;
 pub(crate) mod ebooks;
+pub mod edition_match;
 pub mod file_fingerprints;
 pub mod file_probes;
 pub mod intake;

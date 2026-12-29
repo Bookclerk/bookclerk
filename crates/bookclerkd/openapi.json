@@ -72395,7 +72395,7 @@
             }
           },
           "503": {
-            "description": "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).",
+            "description": "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the file stands, broke part way, or ended a file whose earlier bytes were damaged on disk: send the file from `offset` (0 when nothing of it is kept here).",
             "content": {
               "application/json": {
                 "schema": {
@@ -86191,6 +86191,7 @@
           "passage_lookup",
           "person_lookup",
           "personal_sync",
+          "edition_match",
           "invalid"
         ]
       },

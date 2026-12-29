@@ -144,6 +144,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Matched editions to books",
     "Matching editions to books",
   ),
+  edition_match: words(
+    "Look up book details",
+    "Looking up book details",
+    "Looked up book details",
+    "Looking up book details",
+  ),
   passage_lookup: words(
     "Read plot summaries",
     "Reading plot summaries",
