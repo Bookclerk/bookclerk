@@ -64,8 +64,7 @@ up and paste it in.
    otherwise) is left out. An identifier a lookup found by the title
    would be the same wrong one in every library, since all of them run
    the same lookup, and two libraries are all the catalog asks before it
-   publishes a fingerprint under an identifier. Open Library ids always
-   come from a lookup, so none is sent.
+   publishes a fingerprint under an identifier. An Open Library id is never a store's own number, so none is sent.
 6. **On by default with the plugin.** Installing the `catalog` plugin is
    optional, and its consent screen names the fingerprints. The
    `contribute` setting turns sending off and leaves lookups as they are.

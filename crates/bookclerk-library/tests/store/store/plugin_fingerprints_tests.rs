@@ -573,6 +573,13 @@ async fn an_identifier_two_listings_give_is_named_once() {
             panic!("one copy under {profile:?}: {copies:?}");
         };
         assert_eq!(given(copy), [isbn], "under {profile:?}: {copy:?}");
+        // The store's product id as a source's own id is not one to offer.
+        assert!(
+            copy.store_identifiers
+                .iter()
+                .all(|id| matches!(id.scheme, IdentifierScheme::Isbn | IdentifierScheme::Asin)),
+            "under {profile:?}: {copy:?}"
+        );
     }
 }
 

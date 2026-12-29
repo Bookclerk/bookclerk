@@ -168,7 +168,7 @@ fn edition_listing(
 }
 
 impl LibraryStore {
-    /// The identifiers that are a store's own product id of an edition, by
+    /// The ISBNs and ASINs that are a store's own product id of an edition, by
     /// the edition and the store's plain id (the alias its plugin's accounts
     /// carry, as [`Self::sole_store_of_edition`] names stores), over the
     /// listings a store account holds and the library vouches for.
@@ -229,6 +229,9 @@ impl LibraryStore {
                 .get(&listing.edition_id)
                 .into_iter()
                 .flatten()
+                // A source's own id matches by its value alone, whichever
+                // source it is of, so it proves nothing here.
+                .filter(|id| matches!(id.scheme, WireScheme::Asin | WireScheme::Isbn))
                 .filter(|id| names_product(id, &listing.product_id))
                 .collect();
             for store in aliases.get(&listing.plugin_key).into_iter().flatten() {
