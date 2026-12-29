@@ -191,12 +191,18 @@ fn check_ogg_pages(mut file: impl BufRead) -> Result<()> {
             .filter(|count| head.starts_with(b"OggS\0") && **count > 0);
         let Some(sizes) = sizes else {
             // Not a page: the end of the file, padding, or damage.
-            file.read_to_end(&mut head)?;
-            return if head.iter().all(|byte| *byte == 0) {
-                Ok(())
-            } else {
-                Err(damaged())
-            };
+            let mut rest = head.as_slice().chain(file);
+            loop {
+                let bytes = rest.fill_buf()?;
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                if bytes.iter().any(|byte| *byte != 0) {
+                    return Err(damaged());
+                }
+                let read = bytes.len();
+                rest.consume(read);
+            }
         };
         let mut table = vec![0; usize::from(*sizes)];
         file.read_exact(&mut table).map_err(|_| damaged())?;
