@@ -590,6 +590,18 @@ export const MAX_SIGN_IN_REQUEST_BODY_BYTES = 1048576 as const;
  */
 export const MAX_SIGN_IN_RESPONSE_BODY_BYTES = 8388608 as const;
 
+/** Most fields on one `SignInForm`. */
+export const MAX_SIGN_IN_FORM_FIELDS = 16 as const;
+
+/** Most options on one `SignInField`. */
+export const MAX_SIGN_IN_FIELD_OPTIONS = 64 as const;
+
+/**
+ * Longest text on one `SignInForm` (each label, message, name and value), in
+ * bytes.
+ */
+export const MAX_SIGN_IN_FORM_TEXT_BYTES = 1024 as const;
+
 /**
  * Most request headers a `[[webhooks]]` row keeps; a delivery also carries
  * `content-type`, so it holds at most one more.
@@ -913,6 +925,16 @@ export const CLI_ARG_KINDS = ["string", "bool", "int", "path"] as const;
 
 /** Union of `CLI_ARG_KINDS` wire names. */
 export type CliArgKind = (typeof CLI_ARG_KINDS)[number];
+
+/**
+ * What a `SignInField` holds.
+ *
+ * Ordinal-ordered `SignInFieldKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const SIGN_IN_FIELD_KINDS = ["username", "password", "choice", "hidden"] as const;
+
+/** Union of `SIGN_IN_FIELD_KINDS` wire names. */
+export type SignInFieldKind = (typeof SIGN_IN_FIELD_KINDS)[number];
 
 /**
  * What family of creative work a record describes (FRBR work). Every record

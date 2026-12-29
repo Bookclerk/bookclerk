@@ -18,7 +18,7 @@ use crate::drm::{
     DecryptRequest,
 };
 use audible_rs::api::client::Client;
-use audible_rs::auth::login::{self as login_flow, LoginHandler, LoginServer};
+use audible_rs::auth::login::{self as login_flow, LoginForm, LoginHandler, LoginServer};
 use audible_rs::auth::Authenticator;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -30,8 +30,9 @@ use bookclerk_mp4::{
 };
 use bookclerk_plugin_sdk::{
     scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
-    LoginResult, OriginHeader, PlainFetch, PluginError, ScanPage, ScanParams, SignInRequest,
-    SignInResponse, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
+    LoginResult, OriginHeader, PlainFetch, PluginError, ScanPage, ScanParams, SignInField,
+    SignInFieldKind, SignInFieldOption, SignInForm, SignInRequest, SignInResponse, SourceAccount,
+    StorePage, MAX_SCAN_CURSOR_BYTES, MAX_SIGN_IN_FORM_TEXT_BYTES,
 };
 use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
 use serde_json::{json, Value};
@@ -153,7 +154,68 @@ pub async fn guest_login_request(
             .collect(),
         body: answer.body,
         finished: answer.finished,
+        form: answer.form.map(sign_in_form).into_iter().collect(),
     })
+}
+
+/// The form the library writes for the Audible sign-in: the store, the
+/// Amazon email and password, and a way to Amazon's own page (for a passkey,
+/// say).
+fn sign_in_form(form: LoginForm) -> SignInForm {
+    let field = |name: &str, label: &str, kind| SignInField {
+        name: name.into(),
+        label: label.into(),
+        kind,
+        value: None,
+        options: Vec::new(),
+    };
+    let mut fields = vec![
+        SignInField {
+            value: Some(form.marketplace),
+            options: form
+                .marketplaces
+                .into_iter()
+                .map(|(value, label)| SignInFieldOption { value, label })
+                .collect(),
+            ..field("marketplace", "Audible store", SignInFieldKind::Choice)
+        },
+        SignInField {
+            value: (!form.email.is_empty()).then(|| form_text(&form.email)),
+            ..field(
+                "email",
+                "Amazon email or phone number",
+                SignInFieldKind::Username,
+            )
+        },
+        field("password", "Amazon password", SignInFieldKind::Password),
+    ];
+    if form.restart {
+        fields.push(SignInField {
+            value: Some("1".into()),
+            ..field("restart", "", SignInFieldKind::Hidden)
+        });
+    }
+    SignInForm {
+        action: form.action,
+        note: Some("Choose the Audible store you buy from and sign in with Amazon.".into()),
+        error: form.error.as_deref().map(form_text),
+        fields,
+        submit_label: "Sign in".into(),
+        other_label: Some("Sign in on Amazon's page instead".into()),
+    }
+}
+
+/// `text` cut to what a sign-in form may show, with no control characters.
+fn form_text(text: &str) -> String {
+    let max = usize::try_from(MAX_SIGN_IN_FORM_TEXT_BYTES).unwrap_or(usize::MAX);
+    let mut out = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Exchanges the LoginServer authorization code for an audible-rs [`Authenticator`].
@@ -2197,6 +2259,13 @@ mod tests {
         assert_eq!(page.status, 200);
         let body = String::from_utf8_lossy(&page.body);
         assert!(body.contains("__start"), "{body}");
+        // The library writes the form from this, and accepts it as it is.
+        let [form] = page.form.as_slice() else {
+            panic!("no form");
+        };
+        bookclerk_plugin_abi::sign_in::check_sign_in_form(form, path).unwrap();
+        assert_eq!(form.fields[0].value.as_deref(), Some("uk"));
+        assert_eq!(form.fields[2].kind, SignInFieldKind::Password);
         let unknown = guest_login_request(SignInRequest {
             session_id: "no-such-session".into(),
             method: "GET".into(),

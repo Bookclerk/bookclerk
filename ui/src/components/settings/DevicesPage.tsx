@@ -15,7 +15,7 @@ function DeviceAlertsGroup() {
       {state === "on" || state === "off" ? (
         <SwitchRow
           label="Show alerts"
-          sub="When a book is ready or someone answers a request, while you are not looking at Bookclerk"
+          sub="When your store's books arrive or something you follow has a new title, while you are not looking at Bookclerk"
           checked={state === "on"}
           onChange={(on) => void (on ? turnOn() : turnOff())}
         />

@@ -1334,10 +1334,19 @@ impl ContentSource for SignInStub {
             ]
         };
         Ok(bookclerk_source::SignInHttpResponse {
-            status: 200,
+            status: if target.ends_with("/repeat") {
+                307
+            } else {
+                200
+            },
             headers,
             body: b"<form method=post>".to_vec(),
             finished: target.ends_with("/done"),
+            form: if target.ends_with("/form") {
+                vec![store_form(&target)]
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -1364,6 +1373,43 @@ impl ContentSource for SignInStub {
         _opts: &bookclerk_source::FetchOptions,
     ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
         Err(SourceError::api("the sign-in stub does not fetch"))
+    }
+}
+
+/// The form [`SignInStub`] asks the library to show.
+fn store_form(action: &str) -> bookclerk_plugin_abi::SignInForm {
+    use bookclerk_plugin_abi::{SignInField, SignInFieldKind, SignInFieldOption, SignInForm};
+    let field = |name: &str, kind, value: Option<&str>| SignInField {
+        name: name.into(),
+        label: format!("Store {name}"),
+        kind,
+        value: value.map(Into::into),
+        options: Vec::new(),
+    };
+    SignInForm {
+        action: action.into(),
+        note: None,
+        error: Some("Your password is <b>wrong</b>".into()),
+        fields: vec![
+            SignInField {
+                options: vec![
+                    SignInFieldOption {
+                        value: "us".into(),
+                        label: "US".into(),
+                    },
+                    SignInFieldOption {
+                        value: "uk".into(),
+                        label: "UK".into(),
+                    },
+                ],
+                ..field("region", SignInFieldKind::Choice, Some("uk"))
+            },
+            field("email", SignInFieldKind::Username, Some("a\"b@example.com")),
+            field("password", SignInFieldKind::Password, None),
+            field("again", SignInFieldKind::Hidden, Some("1")),
+        ],
+        submit_label: "Sign in".into(),
+        other_label: Some("Use the store's page".into()),
     }
 }
 
@@ -1526,6 +1572,78 @@ async fn browser_sign_in_pages_are_served_by_token() {
         assert_eq!(seen[0].body, b"email=a");
         assert!(seen[0].headers.iter().all(|(name, _)| name != "cookie"));
     }
+
+    // A form the store asks for is the library's own page, outside the
+    // sandbox, with the store's text as text.
+    let (status, headers, body) =
+        sign_in_page(&app, "POST", &format!("{page}/form"), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    assert!(policy.contains("form-action 'self' https:"), "{policy}");
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    for shown in [
+        "<p role=\"alert\"",
+        "Your password is &lt;b&gt;wrong&lt;/b&gt;",
+        "not your Bookclerk password",
+        "<option value=\"uk\" selected>UK</option>",
+        "value=\"a&quot;b@example.com\"",
+        "autocomplete=\"username\"",
+        "autocomplete=\"current-password\"",
+        "<input type=\"hidden\" name=\"again\" value=\"1\">",
+        "name=\"other\" value=\"1\" formnovalidate",
+        "name=\"username.email\"",
+        "name=\"password.password\"",
+    ] {
+        assert!(body.contains(shown), "{shown} is not in {body}");
+    }
+    seen.lock().unwrap().pop();
+
+    // What the form sends reaches the store under its own names. The second
+    // button leaves the credentials out, and a login of the library itself,
+    // or one that could not be checked, never gets there.
+    let send = |body: &'static str| {
+        let (app, target, cookie) = (app.clone(), format!("{page}/repeat"), cookie.clone());
+        async move {
+            let headers = [("cookie", cookie.as_str())];
+            sign_in_page_with(&app, "POST", &target, &headers, Body::from(body), true).await
+        }
+    };
+    let (status, _, _) =
+        send("region=uk&username.email=a%40example.com&password.password=p%26w").await;
+    // A redirect that would send the form again becomes one that does not.
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent.body, b"region=uk&email=a%40example.com&password=p%26w");
+    // A password is scrubbed from logs, as typed and as sent on.
+    assert!(!bookclerk_config::contains_registered_secret(
+        "form pa&ss 71"
+    ));
+    send("username.email=me&password.password=form+pa%26ss+71").await;
+    seen.lock().unwrap().pop().unwrap();
+    for quoted in ["form pa&ss 71", "form+pa%26ss+71"] {
+        let line = bookclerk_config::redact_str(&format!("refused {quoted}"));
+        assert!(!line.contains(quoted), "{line}");
+    }
+    send("region=uk&username.email=me&password.password=ours&other=1").await;
+    let sent = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent.body, b"region=uk&other=1");
+    let before = seen.lock().unwrap().len();
+    for (body, refused) in [
+        (
+            "username.email=me&password.password=ours",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "username.email=me&password.password=often",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        ("password.password=fault", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let (status, _, _) = send(body).await;
+        assert_eq!(status, refused, "{body}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
 
     // A store answer that redirects out of the path is not served.
     let (status, headers, _) =
@@ -1714,6 +1832,23 @@ async fn only_the_browser_that_started_a_sign_in_is_shown_its_pages() {
     assert_eq!(forwarded(), before + 1);
     let (_, _, _) = sign_in_page(&app, "GET", &step, Some(&browser)).await;
     assert_eq!(forwarded(), before + 2, "a kept answer is served once");
+
+    // When the store answers such a form with one the library writes, the
+    // browser fetches the library's page.
+    let form = format!("{page}/form");
+    let (status, headers, _) =
+        sign_in_page_with(&app, "POST", &form, &sandbox, Body::from("otp=1"), true).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], form.as_str());
+    let before = forwarded();
+    let (status, headers, body) = sign_in_page(&app, "GET", &form, Some(&browser)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("name=\"password.password\""), "{body}");
+    assert!(headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .starts_with("default-src 'none'"));
+    assert_eq!(forwarded(), before);
 
     // The last form's answer outlives the sign-in; the page that says it is
     // done is the library's own and needs no second request.
@@ -2030,6 +2165,21 @@ impl crate::portal::SignInGate for OpenGate {
     ) -> std::result::Result<Box<dyn crate::portal::CountedAttempt>, crate::portal::GateRefusal>
     {
         Ok(Box::new(Self))
+    }
+
+    async fn is_library_login(
+        &self,
+        _identity_id: i64,
+        username: Option<&str>,
+        password: &str,
+    ) -> std::result::Result<bool, crate::portal::GateRefusal> {
+        use crate::portal::GateRefusal;
+        match password {
+            "ours" => Ok(username == Some("me")),
+            "often" => Err(GateRefusal::TooMany(std::time::Duration::from_secs(9))),
+            "fault" => Err(GateRefusal::Unavailable),
+            _ => Ok(false),
+        }
     }
 }
 

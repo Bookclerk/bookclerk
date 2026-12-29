@@ -7047,13 +7047,13 @@ export const SignInRequestCodec: StructCodec<T.SignInRequest> = {
 };
 
 /**
- * Wire codec for `SignInResponse` (1 data words, 2 pointers).
+ * Wire codec for `SignInResponse` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     s.setUint16(0, v.status ?? 0);
     {
@@ -7065,6 +7065,13 @@ export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
     }
     s.setData(1, v.body ?? EMPTY_BYTES);
     s.setBool(16, v.finished ?? false);
+    {
+      const list = v.form ?? [];
+      const items = s.initStructList(2, list.length, 0, 6);
+      for (let i = 0; i < items.length; i++) {
+        SignInFormCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -7072,6 +7079,117 @@ export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
       headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
       body: s.getData(1),
       finished: s.getBool(16),
+      form: s.getStructList(2, 0, 6).map((item) => SignInFormCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `SignInForm` (0 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const SignInFormCodec: StructCodec<T.SignInForm> = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    s.setText(0, v.action ?? "");
+    if (v.note !== undefined) {
+      s.setText(1, v.note ?? "");
+    }
+    if (v.error !== undefined) {
+      s.setText(2, v.error ?? "");
+    }
+    {
+      const list = v.fields ?? [];
+      const items = s.initStructList(3, list.length, 1, 4);
+      for (let i = 0; i < items.length; i++) {
+        SignInFieldCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(4, v.submitLabel ?? "");
+    if (v.otherLabel !== undefined) {
+      s.setText(5, v.otherLabel ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.SignInForm = {
+      action: s.getText(0),
+      fields: s.getStructList(3, 1, 4).map((item) => SignInFieldCodec.read(item, caps)),
+      submitLabel: s.getText(4),
+    };
+    const noteValue = s.getText(1);
+    if (!(noteValue === "")) {
+      out.note = noteValue;
+    }
+    const errorValue = s.getText(2);
+    if (!(errorValue === "")) {
+      out.error = errorValue;
+    }
+    const otherLabelValue = s.getText(5);
+    if (!(otherLabelValue === "")) {
+      out.otherLabel = otherLabelValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `SignInField` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const SignInFieldCodec: StructCodec<T.SignInField> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    s.setText(1, v.label ?? "");
+    s.setUint16(0, ord(A.SIGN_IN_FIELD_KINDS, v.kind ?? A.SIGN_IN_FIELD_KINDS[0]!, "SignInFieldKind"));
+    if (v.value !== undefined) {
+      s.setText(2, v.value ?? "");
+    }
+    {
+      const list = v.options ?? [];
+      const items = s.initStructList(3, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        SignInFieldOptionCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    const out: T.SignInField = {
+      name: s.getText(0),
+      label: s.getText(1),
+      kind: fromOrd(A.SIGN_IN_FIELD_KINDS, s.getUint16(0), "SignInFieldKind"),
+      options: s.getStructList(3, 0, 2).map((item) => SignInFieldOptionCodec.read(item, caps)),
+    };
+    const valueValue = s.getText(2);
+    if (!(valueValue === "")) {
+      out.value = valueValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `SignInFieldOption` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const SignInFieldOptionCodec: StructCodec<T.SignInFieldOption> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.value ?? "");
+    s.setText(1, v.label ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      value: s.getText(0),
+      label: s.getText(1),
     };
   },
 };
@@ -7089,7 +7207,7 @@ export const SignInResponseReplyCodec: StructCodec<T.SignInResponseReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          SignInResponseCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+          SignInResponseCodec.write(s.initStruct(0, 1, 3), v.value, caps);
         }
         break;
       case "err":
@@ -7106,7 +7224,7 @@ export const SignInResponseReplyCodec: StructCodec<T.SignInResponseReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: SignInResponseCodec.read(s.getStruct(0, 1, 2), caps) };
+        return { kind: "ok", value: SignInResponseCodec.read(s.getStruct(0, 1, 3), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

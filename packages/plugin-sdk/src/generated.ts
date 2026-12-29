@@ -25,6 +25,7 @@ import type {
   ReadingStatus,
   PortalAuthMode,
   CliArgKind,
+  SignInFieldKind,
   WorkKind,
   ExpressionKind,
   MediaKind,
@@ -86,6 +87,7 @@ export type {
   ReadingStatus,
   PortalAuthMode,
   CliArgKind,
+  SignInFieldKind,
   WorkKind,
   ExpressionKind,
   MediaKind,
@@ -2988,7 +2990,10 @@ export interface CatalogCapabilities {
   /**
    * True when `listWantedTitles` answers: the store keeps a list of titles
    * the account holder wants to read. The host asks only stores that
-   * declare it.
+   * declare it. When the store is matched by product id and also reads and
+   * writes `readingStatus`, that status says only whether a title is on the
+   * list: the host asks for it by `ReadPersonalStateParams.titles` to send
+   * the patron's wishes, and not for the titles the account holds.
    */
   wantedTitles: boolean;
   /**
@@ -3035,7 +3040,8 @@ export interface RatingScale {
 
 /**
  * One title the host asks a store about by its identifiers
- * (`PersonalMatch.identifiers`).
+ * (`PersonalMatch.identifiers`, or a wish on a store with
+ * `CatalogCapabilities.wantedTitles`).
  */
 export interface PersonalTitleRef {
   /**
@@ -3402,6 +3408,78 @@ export interface SignInResponse {
    * page, for hosts that do not know this field.
    */
   finished: boolean;
+  /**
+   * A form for the host to show in place of `headers` and `body`: empty, or
+   * one entry. Password managers refuse to fill a sandboxed page,
+   * so a guest that asks for a store's user name and password itself
+   * describes the form here and the library writes the page, outside the
+   * sandbox. A guest still sends the form as a page in `body`, for hosts
+   * that do not know this field. An answer whose form breaks a rule below is
+   * refused with `502`.
+   */
+  form: SignInForm[];
+}
+
+/**
+ * A sign-in form the host writes for the guest (`SignInResponse.form`).
+ * Every text is plain text of at most `maxSignInFormTextBytes`, never HTML.
+ */
+export interface SignInForm {
+  /**
+   * Where the form posts, as `application/x-www-form-urlencoded`: a path
+   * under `SignInOffer.path`.
+   */
+  action: string;
+  /**
+   * What the form asks for, shown above the fields.
+   * Omitted when absent (wire zero value).
+   */
+  note?: string;
+  /**
+   * What went wrong, shown first and announced to screen readers: the
+   * store's own error, for example.
+   * Omitted when absent (wire zero value).
+   */
+  error?: string;
+  /** The fields in order, 1 to `maxSignInFormFields`, each with its own name. */
+  fields: SignInField[];
+  /** Label of the button that sends the form. */
+  submitLabel: string;
+  /**
+   * Label of a second button that sends the form without checking that its
+   * fields are filled in, to sign in another way. It adds `other=1`.
+   * Omitted when absent (wire zero value).
+   */
+  otherLabel?: string;
+}
+
+/** One field of a `SignInForm`. */
+export interface SignInField {
+  /** Form field name: ASCII letters, digits and `_`, and not `other`. */
+  name: string;
+  /** Visible label. */
+  label: string;
+  /** What the field holds. */
+  kind: SignInFieldKind;
+  /**
+   * What the field starts with, or the chosen option's `value`. Must be
+   * empty for `password`.
+   * Omitted when absent (wire zero value).
+   */
+  value?: string;
+  /**
+   * The choices of a `choice` field, 1 to `maxSignInFieldOptions`; empty for
+   * every other kind.
+   */
+  options: SignInFieldOption[];
+}
+
+/** One choice of a `SignInField`. */
+export interface SignInFieldOption {
+  /** The value the form sends. */
+  value: string;
+  /** What the person reads. */
+  label: string;
 }
 
 /** Result union of `ContentSource.loginRequest`. */
@@ -7664,7 +7742,10 @@ export interface ReadPersonalStateParams {
   /**
    * For a store matched by identifiers (`PersonalMatch.identifiers`): the
    * titles in `productIds`, in the same order, with their identifiers.
-   * Empty for a store matched by product id.
+   * Empty for a store matched by product id, except when the host asks
+   * whether wished titles are on its want-to-read list
+   * (`CatalogCapabilities.wantedTitles`): the account holds none of them,
+   * so `productIds` then holds the host's keys and not the store's ids.
    */
   titles: PersonalTitleRef[];
 }
@@ -7776,7 +7857,7 @@ export interface PersonalStateEntry {
   readingDatesChangedAtUnixMs?: number;
   /**
    * The store's own reference for the title (for example its book id), for
-   * a store matched by identifiers: the host sends it back in
+   * a title asked for by its identifiers: the host sends it back in
    * `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
    * Omitted when absent (wire zero value).
    */
