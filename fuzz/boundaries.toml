@@ -1424,3 +1424,52 @@ boundary = "One stored segment of the words of a transcript and how often each i
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.id_token]
+crate = "bookclerk-oidc"
+boundary = "A sign-in provider's discovery document, key set (JWKS) and signed ID token"
+input_from = "sign-in provider; anyone who can send a sign-in answer (the token)"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.sign_in_profile]
+crate = "bookclerk-oidc"
+boundary = "The profile a sign-in provider gives of a person: id, email and whether it is verified, picture and roles"
+input_from = "sign-in provider"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.branch_authorize]
+crate = "bookclerk-node-proto"
+boundary = "A joining install's authorization request, the /oidc/authorize query that leads to the branch approval page"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.client_address]
+crate = "bookclerk-config"
+boundary = "The Forwarded and X-Forwarded-For headers of a web request, which name the client when the peer is a trusted proxy"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.tag_fixup]
+crate = "bookclerk-codecs"
+boundary = "Downloaded books the media worker rewrites tags, cover and chapters in: MP4, MP3, FLAC, Ogg Opus and Matroska"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.storage_naming]
+crate = "bookclerk-acquire"
+boundary = "What a store says of a book (title, authors, series, chapter titles) where it names the files the book is stored in"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.package_registry]
+crate = "bookclerk-plugin-catalog"
+boundary = "What a package registry (crates.io, npm, PyPI or a static index) answers about a plugin package"
+input_from = "plugin package"
+side = "host"
+artifacts = ["bookclerk"]

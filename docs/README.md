@@ -73,6 +73,7 @@ others go deeper.
 - [Library search](internals/library-search.md): how one search box finds books by their names and by what they are about
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
+- [Training the embedding model](internals/embedding-training.md): how the model behind Discover and search by meaning was trained, and how to train the next one
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked
 - [Speech model packs](internals/speech-model-packs.md): how a speech-to-text model is stored on disk, how the optional `transcriber` plugin runs it, and how it was checked
 - [Durable job queue](internals/jobs.md): admission, leases and crash recovery

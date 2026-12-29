@@ -10,6 +10,7 @@
 //! `PICTURE` block in FLAC).
 
 use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use lofty::config::{ParseOptions, WriteOptions};
@@ -52,6 +53,9 @@ const SINGLE_KEYS: &[&str] = &[
     "ENCODER",
 ];
 
+/// Bytes of an Ogg page before its table of sizes.
+const OGG_HEAD_BYTES: usize = 27;
+
 /// Which file layout holds the comments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
@@ -73,10 +77,17 @@ enum Layout {
 /// # Errors
 ///
 /// [`MediaError::Native`] when the file is not FLAC, Ogg Opus or Ogg
-/// Vorbis, or `lofty` cannot read or write it; an I/O error when the cover
-/// cannot be read.
+/// Vorbis, when an Ogg file is damaged ([`check_ogg_pages`]), or when
+/// `lofty` cannot read or write it; an I/O error when the cover cannot be
+/// read.
 pub(crate) fn fixup_vorbis(req: &FixupRequest) -> Result<()> {
     let layout = layout_of(&req.output)?;
+    match layout {
+        Layout::Flac => {}
+        Layout::OggOpus | Layout::OggVorbis => {
+            check_ogg_pages(BufReader::new(File::open(&req.output)?))?;
+        }
+    }
     let mut tag = read_comments(&req.output, layout)?;
     let tool = tool_string(req);
     let mut set = |key: &str, value: Option<&str>| {
@@ -152,6 +163,67 @@ fn layout_of(path: &Path) -> Result<Layout> {
             "cannot write Vorbis comments into {}",
             path.display()
         ))),
+    }
+}
+
+/// Refuses an Ogg file with a page `lofty` cannot read.
+///
+/// `lofty` writes the tags and then copies the pages after them until one it
+/// cannot read, so everything a book holds after a damaged page would be
+/// gone. An empty page is allowed by the format, but `lofty` stops there too,
+/// so one is taken only when no page with data follows. Only zeros after the
+/// last page are known not to be audio.
+///
+/// # Errors
+///
+/// [`MediaError::Native`] when a page is damaged or cut short, or follows an
+/// empty one with data, or an I/O error when the file cannot be read.
+fn check_ogg_pages(mut file: impl BufRead) -> Result<()> {
+    let damaged = || {
+        MediaError::Native("the Ogg file is damaged: writing tags would drop its audio".to_owned())
+    };
+    let mut after_empty = false;
+    loop {
+        // The start of a page: its magic, version 0, and at the end how many
+        // sizes follow.
+        let mut head = Vec::with_capacity(OGG_HEAD_BYTES);
+        let wanted = u64::try_from(OGG_HEAD_BYTES).unwrap_or(u64::MAX);
+        file.by_ref().take(wanted).read_to_end(&mut head)?;
+        let sizes = head
+            .get(OGG_HEAD_BYTES - 1)
+            .filter(|_| head.starts_with(b"OggS\0"));
+        let Some(sizes) = sizes else {
+            // Not a page: the end of the file, padding, or damage.
+            let mut rest = head.as_slice().chain(file);
+            loop {
+                let bytes = rest.fill_buf()?;
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                if bytes.iter().any(|byte| *byte != 0) {
+                    return Err(damaged());
+                }
+                let read = bytes.len();
+                rest.consume(read);
+            }
+        };
+        if *sizes == 0 {
+            after_empty = true;
+            continue;
+        }
+        if after_empty {
+            return Err(MediaError::Native(
+                "the Ogg file has an empty page: writing tags would drop the audio after it"
+                    .to_owned(),
+            ));
+        }
+        let mut table = vec![0; usize::from(*sizes)];
+        file.read_exact(&mut table).map_err(|_| damaged())?;
+        let body: u64 = table.iter().map(|size| u64::from(*size)).sum();
+        let read = std::io::copy(&mut file.by_ref().take(body), &mut std::io::sink())?;
+        if read != body {
+            return Err(damaged());
+        }
     }
 }
 
@@ -385,6 +457,45 @@ mod tests {
         )
         .expect("encode");
         check_fixup(&opus);
+    }
+
+    #[test]
+    fn a_damaged_ogg_file_is_refused_instead_of_cut_short() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/media_decode");
+        let whole = std::fs::read(corpus.join("tone_2ch.ogg")).expect("read");
+        let last = whole
+            .windows(4)
+            .rposition(|at| at == b"OggS")
+            .expect("a page");
+        let mut version = whole.clone();
+        version[last + 4] = 9;
+        let mut magic = whole.clone();
+        magic[last] = b'o';
+        let cut = whole[..whole.len() - 1].to_vec();
+        let file = tempfile::NamedTempFile::new().expect("file");
+        for damaged in [version, magic, cut] {
+            std::fs::write(file.path(), &damaged).expect("write");
+            let err = fixup_vorbis(&request(file.path(), None, &[])).expect_err("refused");
+            assert!(err.to_string().contains("damaged"), "{err}");
+            assert!(
+                std::fs::read(file.path()).expect("read") == damaged,
+                "the file is as it was"
+            );
+        }
+        // An empty page is refused where audio follows it, and taken last.
+        let mut empty = whole[last..last + OGG_HEAD_BYTES].to_vec();
+        empty[OGG_HEAD_BYTES - 1] = 0;
+        let between = [&whole[..last], &empty, &whole[last..]].concat();
+        std::fs::write(file.path(), &between).expect("write");
+        let err = fixup_vorbis(&request(file.path(), None, &[])).expect_err("refused");
+        assert!(err.to_string().contains("empty page"), "{err}");
+        assert!(std::fs::read(file.path()).expect("read") == between);
+        std::fs::write(file.path(), [&whole[..], &empty].concat()).expect("write");
+        fixup_vorbis(&request(file.path(), None, &[])).expect("tagged");
+        // Padding after the last page is not audio.
+        let trailing = [&whole[..], &[0; 40]].concat();
+        std::fs::write(file.path(), trailing).expect("write");
+        fixup_vorbis(&request(file.path(), None, &[])).expect("tagged");
     }
 
     #[test]

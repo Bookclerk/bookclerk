@@ -564,12 +564,36 @@ fn moov_span(moov: &[u8]) -> AtomSpan {
     }
 }
 
-/// Reads movie timescale and duration from `mvhd` (version 0 or 1).
+/// Refuses an MP4 whose movie header says time runs at zero ticks a second.
+///
+/// The tag library divides by it, so such a book stopped the worker instead
+/// of failing the job.
+///
+/// # Errors
+///
+/// [`MediaError::Native`] when a `mvhd` has a zero timescale or is cut short,
+/// and [`MediaError::Mp4`] when `moov` cannot be read.
+pub(crate) fn check_movie_timescale(path: &Path) -> Result<()> {
+    let (_, moov) = bookclerk_mp4::read_moov(path)?;
+    for atom in iter_children(&moov, moov_span(&moov)) {
+        if atom_type(&moov, atom) == *b"mvhd" && mvhd_timing(&moov, atom)?.0 == 0 {
+            return Err(MediaError::Native("mvhd timescale is zero".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Reads movie timescale and duration from the first `mvhd`.
 fn read_mvhd_timing(moov: &[u8]) -> Result<(u32, u64)> {
     let mvhd = iter_children(moov, moov_span(moov))
         .into_iter()
         .find(|a| atom_type(moov, *a) == *b"mvhd")
         .ok_or_else(|| MediaError::Native("moov missing mvhd".into()))?;
+    mvhd_timing(moov, mvhd)
+}
+
+/// The timescale and duration of one `mvhd` (version 0 or 1).
+fn mvhd_timing(moov: &[u8], mvhd: AtomSpan) -> Result<(u32, u64)> {
     let p = mvhd.offset + mvhd.header;
     let body = &moov[p..mvhd.offset + mvhd.size];
     let timing = if body.first() == Some(&0) {

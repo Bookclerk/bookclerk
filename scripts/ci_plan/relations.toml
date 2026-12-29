@@ -649,6 +649,8 @@ paths = [
     "fuzz/oracles/cache_settings.rs",
     "fuzz/corpus/traceparent/**",
     "fuzz/oracles/traceparent.rs",
+    "fuzz/corpus/client_address/**",
+    "fuzz/oracles/client_address.rs",
     "fuzz/corpus/destination_filter/**",
     "fuzz/oracles/destination_filter.rs",
     "fuzz/corpus/intake_settings/**",
@@ -804,6 +806,8 @@ package = "bookclerk-plugin-catalog"
 paths = [
     "fuzz/corpus/artifact_url/**",
     "fuzz/oracles/artifact_url.rs",
+    "fuzz/corpus/package_registry/**",
+    "fuzz/oracles/package_registry.rs",
     "fuzz/corpus/model_fetch/**",
     "fuzz/oracles/model_fetch.rs",
     "crates/bookclerk-plugins/platform/ai-embedder/models.json",
@@ -843,10 +847,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-codecs"
-# The chapter_write oracle is shared with the replay test through `#[path]`.
+# The chapter_write and tag_fixup oracles are shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/chapter_write/**",
     "fuzz/oracles/chapter_write.rs",
+    "fuzz/oracles/mp4_audio.rs",
+    "fuzz/corpus/tag_fixup/**",
+    "fuzz/oracles/tag_fixup.rs",
 ]
 
 [[test_input]]
@@ -903,6 +910,24 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-oidc"
+# The oracles are shared with the replay tests through `#[path]`.
+paths = [
+  "fuzz/corpus/id_token/**",
+  "fuzz/oracles/id_token.rs",
+  "fuzz/corpus/sign_in_profile/**",
+  "fuzz/oracles/sign_in_profile.rs",
+]
+
+[[test_input]]
+package = "bookclerk-acquire"
+# The storage_naming oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/storage_naming/**",
+  "fuzz/oracles/storage_naming.rs",
+]
+
+[[test_input]]
 package = "bookclerk-node-proto"
 # The frame oracle is shared with the replay test through `#[path]`.
 paths = ["fuzz/corpus/node_frame/**", "fuzz/oracles/node_frame.rs"]
@@ -917,10 +942,12 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
-# The clerk authorize oracle is shared with the replay test through `#[path]`.
+# The clerk and branch authorize oracles are shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/clerk_authorize/**",
   "fuzz/oracles/clerk_authorize.rs",
+  "fuzz/corpus/branch_authorize/**",
+  "fuzz/oracles/branch_authorize.rs",
 ]
 
 [[test_input]]
