@@ -678,10 +678,13 @@ fn keep_call_number(
     if other_key == key || stored(&other) != kept {
         return (key, limited);
     }
+    // A replacement may hold a separator, so what it wrote is cleaned like
+    // any name.
     let number = bookclerk_naming::apply_path_replacements(
-        &format!(" [{call_number}]"),
+        &format!("[{call_number}]"),
         &effective_rules(rules),
     );
+    let number = format!(" {}", harden_segment(&number));
     let keep = format!("{number}{tail}{language}");
     let named = with_file_stem(&key, |stem| {
         let stem = stem.strip_suffix(&language).unwrap_or(stem);
@@ -997,6 +1000,17 @@ mod tests {
                 bookclerk_config::posix_replacement_characters(),
                 // Square brackets become round ones here.
                 bookclerk_config::s3_replacement_characters(),
+                // An operator's own rules may write separators.
+                vec![
+                    ReplacementRule {
+                        find: "[".into(),
+                        replace: "\\".into(),
+                    },
+                    ReplacementRule {
+                        find: "]".into(),
+                        replace: "/\u{7}".into(),
+                    },
+                ],
             ] {
                 let name = |id: &str| named(id, of.folder, of.file, of.chapter_file, &rules);
                 for ((book, chapters), (other, others)) in
@@ -1005,6 +1019,10 @@ mod tests {
                     assert_ne!(book, other, "{profile:?}");
                     assert_ne!(chapters, others, "{profile:?}");
                     assert!(book.contains("k7mq2x9a"), "{book}");
+                    for key in chapters.iter().chain([&book]) {
+                        assert!(key.matches('/').count() <= of.folder.split('/').count());
+                        assert!(!key.contains(['\\', '\u{7}']), "{key}");
+                    }
                     assert!(book.contains("en"), "{book}");
                 }
             }

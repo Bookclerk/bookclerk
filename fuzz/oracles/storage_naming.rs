@@ -105,11 +105,13 @@ pub fn check(data: &[u8]) -> bool {
         0 => posix_replacement_characters(),
         1 => windows_replacement_characters(),
         2 => s3_replacement_characters(),
-        // An operator's own rules, which cover no separator.
-        _ => vec![ReplacementRule {
-            find: ":".into(),
-            replace: " -".into(),
-        }],
+        // An operator's own rules, which cover no separator and write some.
+        _ => [(":", " -"), ("[", "\\"), ("]", "/")]
+            .map(|(find, replace)| ReplacementRule {
+                find: find.into(),
+                replace: replace.into(),
+            })
+            .to_vec(),
     };
     let limits = PathLimits::for_host_keys(u32::from(*limit), "library/");
 
