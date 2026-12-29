@@ -8,13 +8,20 @@
 //! library) takes a [`PersonalState`] first and publishes what differs
 //! afterwards, so an event always reports a real change.
 
-use sea_orm::EntityTrait as _;
+use std::collections::{BTreeMap, HashMap};
 
+use chrono::{TimeDelta, Utc};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+use super::event_outbox::prepare_publish_domain_event;
+use super::library_model::find_chunked_by;
 use super::playback::{EditionProgress, PlaybackMs, ProgressEvent};
+use super::write_batches::WriteBatches;
 use super::LibraryStore;
 use crate::entities::{editions, user_reviews, user_title_state};
 use crate::error::{LibraryError, Result};
 use crate::models::PublishDomainEventSpec;
+use crate::store_support::batch;
 
 /// Who made a change to a patron's reading or wishlist. A consumer that writes changes
 /// itself reads it from the payload to leave its own alone.
@@ -300,39 +307,226 @@ impl LibraryStore {
         }
     }
 
-    /// Publishes one event about a patron's reading: `fields` with
-    /// `userId`, `workId`, `origin` and `originPlugin` added. One patron's
-    /// events about one work are delivered in order.
+    /// Publishes one event about a patron's reading ([`reading_event`]).
     async fn publish_reading_event(
         &self,
         event_type: &'static str,
         user_id: i64,
         work_id: Option<&str>,
-        mut fields: serde_json::Value,
+        fields: serde_json::Value,
         origin: ChangeOrigin<'_>,
     ) {
-        let key = match work_id {
-            Some(work_id) => format!("{user_id}:{work_id}"),
-            None => format!("{user_id}:{}", fields["editionId"].as_str().unwrap_or("-")),
-        };
-        fields["userId"] = user_id.into();
-        fields["workId"] = work_id.into();
-        fields["origin"] = origin.as_str().into();
-        fields["originPlugin"] = origin.plugin_key().into();
-        let spec = PublishDomainEventSpec {
-            event_type: event_type.into(),
-            schema_version: 1,
-            correlation_id: fields["sessionId"].as_str().unwrap_or(&key).to_owned(),
-            // Each write is its own change: a book can be started, rated
-            // and finished many times.
-            dedup_key: format!("{event_type}:{key}:{}", uuid::Uuid::new_v4()),
-            payload: fields.to_string(),
-            ordering_key: key,
-            ..PublishDomainEventSpec::default()
-        };
+        let spec = reading_event(event_type, user_id, work_id, fields, origin);
         if let Err(err) = self.publish_domain_event(spec).await {
             tracing::warn!(event = event_type, error = %err, "could not publish a reading event");
         }
+    }
+
+    /// What `user_id` has recorded about each of `works`
+    /// ([`Self::personal_state`]), read together. A work without a row is
+    /// left out, which reads as the empty state.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub(super) async fn personal_states(
+        &self,
+        user_id: i64,
+        works: &[String],
+    ) -> Result<BTreeMap<String, PersonalState>> {
+        let mut reviews: HashMap<String, user_reviews::Model> =
+            find_chunked_by::<_, user_reviews::Entity, _>(self, works, 1, |part| {
+                user_reviews::Entity::find()
+                    .filter(user_reviews::Column::UserId.eq(user_id))
+                    .filter(user_reviews::Column::WorkId.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| (row.work_id.clone(), row))
+            .collect();
+        let states = find_chunked_by::<_, user_title_state::Entity, _>(self, works, 1, |part| {
+            user_title_state::Entity::find()
+                .filter(user_title_state::Column::UserId.eq(user_id))
+                .filter(user_title_state::Column::WorkId.is_in(part.iter().cloned()))
+        })
+        .await?;
+        let mut out: BTreeMap<String, PersonalState> = BTreeMap::new();
+        for state in states {
+            let work_id = state.work_id.clone();
+            let review = reviews.remove(&work_id);
+            out.insert(work_id, PersonalState::of(Some(state), review));
+        }
+        for (work_id, review) in reviews {
+            out.insert(work_id, PersonalState::of(None, Some(review)));
+        }
+        Ok(out)
+    }
+
+    /// Publishes what one write of several works and editions changed: a
+    /// progress event for each edition in `moved`, and an event for each
+    /// thing about a work of `before` that differs now. All of them go out
+    /// in shared batches. Best effort: a failure is logged.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `moved` - The editions whose position was written, each with its
+    ///   work.
+    /// * `works` - The works written.
+    /// * `before` - Their states before the write
+    ///   ([`Self::personal_states`]).
+    /// * `origin` - Who made the changes.
+    pub(super) async fn publish_pulled(
+        &self,
+        user_id: i64,
+        moved: &[(String, String)],
+        works: &[String],
+        before: &BTreeMap<String, PersonalState>,
+        origin: ChangeOrigin<'_>,
+    ) {
+        let published = async {
+            let mut events = self.moved_events(user_id, moved, origin).await?;
+            let after = self.personal_states(user_id, works).await?;
+            let empty = PersonalState::default();
+            for work_id in works {
+                let was = before.get(work_id).unwrap_or(&empty);
+                let is = after.get(work_id).unwrap_or(&empty);
+                for (event_type, fields) in was.changes(is) {
+                    events.push(reading_event(
+                        event_type,
+                        user_id,
+                        Some(work_id),
+                        fields,
+                        origin,
+                    ));
+                }
+            }
+            self.publish_reading_events(events).await
+        };
+        if let Err(err) = published.await {
+            tracing::warn!(error = %err, "could not publish what a store sync changed");
+        }
+    }
+
+    /// The `progress_updated` event of each edition in `moved` (edition and
+    /// work), with the progress now stored for it.
+    async fn moved_events(
+        &self,
+        user_id: i64,
+        moved: &[(String, String)],
+        origin: ChangeOrigin<'_>,
+    ) -> Result<Vec<PublishDomainEventSpec>> {
+        let ids: Vec<String> = moved.iter().map(|(edition, _)| edition.clone()).collect();
+        let kinds: HashMap<String, String> =
+            find_chunked_by::<_, editions::Entity, _>(self, &ids, 1, |part| {
+                editions::Entity::find()
+                    .filter(editions::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| (row.id, row.media_kind))
+            .collect();
+        let progress = self.editions_progress(user_id, &ids).await?;
+        Ok(moved
+            .iter()
+            .filter_map(|(edition_id, work_id)| {
+                let progress = progress.get(edition_id)?;
+                let fields = progress_fields(
+                    Some(progress),
+                    kinds.get(edition_id).map(String::as_str),
+                    None,
+                    fraction_of(progress),
+                );
+                Some(reading_event(
+                    ProgressEvent::Updated.as_str(),
+                    user_id,
+                    Some(work_id),
+                    fields,
+                    origin,
+                ))
+            })
+            .collect())
+    }
+
+    /// Adds `events` to the outbox in shared batches, in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first write error; the batches before it stay published.
+    async fn publish_reading_events(&self, events: Vec<PublishDomainEventSpec>) -> Result<()> {
+        let mut batches = WriteBatches::new(self.db_capabilities(), "reading event");
+        let mut full = Vec::new();
+        let trace = crate::store::current_trace_parent();
+        let mut stamp = Utc::now();
+        for event in events {
+            let event = prepare_publish_domain_event(event)?;
+            // Readers and the dispatcher order by `created_at` first, so each
+            // event is stamped after the one before it.
+            stamp = Utc::now().max(stamp + TimeDelta::nanoseconds(1));
+            let now = stamp.to_rfc3339();
+            // Its key names this change alone, so no earlier row can hold
+            // it; a batch sent twice finds its own and leaves it.
+            full.extend(batches.push(batch::exec(
+                "INSERT OR IGNORE INTO domain_events (\
+                    id, event_type, schema_version, occurred_at, account_id, source, \
+                    correlation_id, causation_id, dedup_key, payload, ordering_key, \
+                    dispatch_state, created_at, wake_pending, trace_parent\
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?)",
+                vec![
+                    batch::text(&event.id),
+                    batch::text(&event.event_type),
+                    batch::int(event.schema_version),
+                    batch::text(&now),
+                    batch::text(&event.account_id),
+                    batch::text(&event.source),
+                    batch::text(&event.correlation_id),
+                    batch::text(&event.causation_id),
+                    batch::text(&event.dedup_key),
+                    batch::text(&event.payload),
+                    batch::text(&event.ordering_key),
+                    batch::text(&now),
+                    batch::text(&trace),
+                ],
+            ))?);
+        }
+        full.extend(batches.finish());
+        for statements in full {
+            let operation_id = format!("reading-events-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// One event about a patron's reading: `fields` with `userId`, `workId`,
+/// `origin` and `originPlugin` added. One patron's events about one work are
+/// delivered in order.
+fn reading_event(
+    event_type: &'static str,
+    user_id: i64,
+    work_id: Option<&str>,
+    mut fields: serde_json::Value,
+    origin: ChangeOrigin<'_>,
+) -> PublishDomainEventSpec {
+    let key = match work_id {
+        Some(work_id) => format!("{user_id}:{work_id}"),
+        None => format!("{user_id}:{}", fields["editionId"].as_str().unwrap_or("-")),
+    };
+    fields["userId"] = user_id.into();
+    fields["workId"] = work_id.into();
+    fields["origin"] = origin.as_str().into();
+    fields["originPlugin"] = origin.plugin_key().into();
+    PublishDomainEventSpec {
+        event_type: event_type.into(),
+        schema_version: 1,
+        correlation_id: fields["sessionId"].as_str().unwrap_or(&key).to_owned(),
+        // Each write is its own change: a book can be started, rated and
+        // finished many times.
+        dedup_key: format!("{event_type}:{key}:{}", uuid::Uuid::new_v4()),
+        payload: fields.to_string(),
+        ordering_key: key,
+        ..PublishDomainEventSpec::default()
     }
 }
 

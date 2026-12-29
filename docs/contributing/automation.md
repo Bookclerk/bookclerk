@@ -1246,6 +1246,11 @@ Worker the workflows deploy:
 
 `bookclerk-catalog` also needs:
 
+- **Workers Editor for all Workers in the account**, not only for
+  Individual Workers. Its deploys create and update a Workflow, and
+  Cloudflare refused a token limited to named Workers with
+  `workflows.api.error.authentication.not_entitled` (code 10105), although
+  its API reference lists that role as enough.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
 

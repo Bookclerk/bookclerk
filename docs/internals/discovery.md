@@ -622,6 +622,12 @@ are cheap when little changed, because unchanged store calls come from the
 24-hour cache. Apart from the person who wished, someone without stored
 shelves is left to their first read.
 
+A scan writes thousands of holdings, one event each. While a job queued for
+an earlier holding still waits, a later holding needs nothing more, so its
+delivery ends at once and only notes the listing for the store's
+[catalog fill](#catalog-fill). A scan so costs one round of jobs, not one
+per book.
+
 A job that has already started may have read the data before the change,
 so a change only folds into a job that is still pending. When the job the
 consumer needs is running or has just finished (or the queue is full), the
@@ -2787,14 +2793,19 @@ holds or wishes for, through each store that can list them (see
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
    key, so the store's daily call count has one writer, and it is pinned
-   to a node that runs the instance that queued it. An event queues it a minute later, so the holdings of one
-   scan fold into one job, and every six hours the scheduler queues it for
-   each local store with due ids.
+   to a node that runs the instance that queued it. An event queues it a
+   minute later, so the holdings of one scan fold into one job, and every
+   six hours the scheduler queues it for each local store with due ids.
 3. **Listing.** The job takes the store's due ids, oldest wanted first: an
    id never listed, wanted again since its last listing, or listed more
    than 30 days ago. It lists each one in
    pages of 50, at most 10 pages, one id at a time with a second between
-   them, and records every book in the [shared listing
+   them. A fill the library queued itself runs at priority -5, and after
+   each id it parks while a job of higher priority waits, then goes on
+   where it stopped: on a server with one network worker, the shelves of a
+   person who just connected an account come first. A series or person
+   page someone opens raises a fill already queued to priority 0. Every
+   book listed is recorded in the [shared listing
    pool](#shared-listing-pool), placed in its series and under its people
    by the store's own ids. The store's first page gives the row its
    profile (name, blurb or biography, image, store page and book count)
@@ -2810,9 +2821,9 @@ holds or wishes for, through each store that can list them (see
    `catalog_fill_calls`; the job stops when the store has made
    `discovery.catalog_fill_daily_calls` calls today (500 by default; 0
    turns catalog fill off). It also stops when the store asks to slow
-   down, and after 200 ids; the next six-hourly check continues. An id the
-   store fails on is logged and stays due, and is not tried twice in one
-   run; it also moves to the back of the queue, so ids that keep failing
+   down, after 200 ids, and after 50 it could not list; the next
+   six-hourly check continues. An id the store fails on or does not list
+   stays due, and is not tried twice in one run, parked or not; it also moves to the back of the queue, so ids that keep failing
    never hold up the ones behind them. A failed listing counts every call
    it made.
 

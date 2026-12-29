@@ -116,7 +116,7 @@ pub(crate) fn read_frame(input: &mut impl Read, max: usize) -> Result<Option<Vec
 fn answer(request: Request) -> Reply {
     let id = request.id;
     match std::panic::catch_unwind(AssertUnwindSafe(|| {
-        bookclerk_cover::process(&request.cover)
+        bookclerk_cover::process(&request.cover, request.sizes)
     })) {
         Ok(Ok(set)) => Reply::Ok { id, set },
         Ok(Err(err)) => Reply::Err {
@@ -154,11 +154,13 @@ fn send(stdout: &Mutex<std::io::Stdout>, reply: &Reply) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_cover::CoverSizes;
 
     #[test]
     fn read_frame_splits_and_bounds_frames() {
         let one = wire::encode_request(&Request {
             id: 1,
+            sizes: CoverSizes::NONE,
             cover: vec![7, 8],
         })
         .expect("encode");
@@ -189,6 +191,7 @@ mod tests {
     fn answer_reports_refusals() {
         let reply = answer(Request {
             id: 4,
+            sizes: CoverSizes::all(),
             cover: b"not an image".to_vec(),
         });
         let Reply::Err { id, message } = reply else {

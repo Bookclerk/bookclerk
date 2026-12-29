@@ -1,7 +1,7 @@
 # ADR: Discord bot
 
-- **Status:** Accepted; the Worker is built and not deployed, the plugin is
-  not built yet
+- **Status:** Accepted; the Worker and the plugin are built, and the Worker
+  is not deployed
 - **Date:** 2026-12-26
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Plugin activity bindings](plugin-activity-bindings.md),
@@ -59,12 +59,14 @@ learn it, and posting it in a server must be the patron's own choice.
 6. **Several libraries.** A person may link up to 10 and choose a default.
    In a paired server, a command goes to that server's library if the person
    linked it. A server is paired with one library, and one library may pair
-   several servers.
+   up to 10, which is as many as it can post to in a minute.
 7. **Libraries send facts, the Worker writes messages.** A library sends
-   titles, authors and counts. Every such word is reduced to one line of
-   plain text with all punctuation escaped, mentions are off in every
-   message, and link previews are off. A library can post only in a channel
-   paired with it.
+   titles, names, running times and counts. Every such word is reduced to
+   one line of plain text with all punctuation escaped, mentions are off in
+   every message, and link previews are off. A new book is a card with its
+   cover, shown only from the image servers of known stores, so a library
+   can't make Discord fetch an address of its choosing. A library can post
+   only in a channel paired with it.
 8. **Nothing is held open for an answer.** An interaction gets its first
    answer at once. A question waits in the library's object with the
    interaction's token, for at most 20 seconds, and the answer is edited in.
@@ -89,10 +91,25 @@ learn it, and posting it in a server must be the patron's own choice.
     role the host fixes, and opted-in achievements arrive as general plugin
     capabilities, in all three SDKs.
 
-Built so far: the Worker with registration, sockets, linking, pairing,
-`/search`, `/recommend` and posts of recently added books. Linking by code in
-the plugin ABI, the plugin itself, joining from Discord and achievements
-follow in that order.
+13. **New books are posted together, once.** The plugin notes each acquired
+    book and makes one post per server every 15 minutes, so a large import
+    is one message. A post keeps its id until the Worker confirms it, and
+    the Worker remembers the last 100 ids of a library, so a repeat posts
+    nothing.
+14. **The library's secret is in the plugin's own database.** Bookclerk has
+    no sealed storage that a plugin can write to, and a secret the operator
+    pastes would undo decision 3. The database file is as private as the
+    library itself. Who reads it could answer as this library on Discord,
+    and nothing else. It is only written as part of its `Authorization`
+    header, a form that log redaction blanks, and the host registers the
+    credential with redaction each time a plugin opens a socket with one. A library the Worker no longer knows registers again.
+15. **It works without a server.** The commands can also be installed to a
+    person's own Discord account and used in a direct message. Connecting a
+    server stays a server command.
+
+Built so far: the Worker, linking by code in the plugin ABI, and the plugin,
+with linking, pairing, `/search`, `/recommend` and posts of recently added
+books. Joining from Discord and achievements follow in that order.
 
 ## Consequences
 

@@ -9,6 +9,10 @@ use super::super::tests::{
 };
 use super::*;
 use crate::pipeline::acquire_book;
+use bookclerk_storage::{
+    ByteRange, ListPage, LocalFsBackend, ObjectInfo, ObjectMeta, ObjectProbe, PutStreamResult,
+};
+use bytes::Bytes;
 
 /// Stores `product_id` as an M4B through a whole acquire into `root`, and
 /// returns the request that names it, the destinations and the main key.
@@ -198,4 +202,189 @@ fn scratch_extensions_are_tame() {
     assert_eq!(extension_of("a/b.dir/Book"), "bin");
     assert_eq!(extension_of("Book./../x"), "bin");
     assert_eq!(extension_of("Book.mp3?"), "mp3");
+}
+
+/// What a [`Cut`] destination says and sends when a file is read back.
+#[derive(Clone, Copy)]
+struct Body {
+    /// Size it reports, in bytes; `None` is the file's own size.
+    size: Option<u64>,
+    /// Bytes it sends at most before the body ends without an error.
+    sent: u64,
+}
+
+/// A local destination whose downloads end early, as a dropped connection
+/// can look to a client: a body that is just shorter than announced.
+struct Cut {
+    /// Where the files are.
+    inner: LocalFsBackend,
+    /// How a read goes.
+    body: Body,
+}
+
+#[async_trait::async_trait]
+impl StorageBackend for Cut {
+    fn name(&self) -> &'static str {
+        "cut"
+    }
+    fn clone_box(&self) -> Box<dyn StorageBackend> {
+        Box::new(Self {
+            inner: self.inner.clone(),
+            body: self.body,
+        })
+    }
+    async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> bookclerk_storage::Result<()> {
+        self.inner.put(key, data, meta).await
+    }
+    async fn get(&self, key: &str) -> bookclerk_storage::Result<Bytes> {
+        self.inner.get(key).await
+    }
+    async fn exists(&self, key: &str) -> bookclerk_storage::Result<bool> {
+        self.inner.exists(key).await
+    }
+    async fn list(&self, prefix: &str) -> bookclerk_storage::Result<Vec<ObjectInfo>> {
+        self.inner.list(prefix).await
+    }
+    async fn probe(&self, key: &str) -> bookclerk_storage::Result<ObjectProbe> {
+        self.inner.probe(key).await
+    }
+    async fn copy(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {
+        self.inner.copy(from, to).await
+    }
+    async fn delete(&self, key: &str) -> bookclerk_storage::Result<()> {
+        self.inner.delete(key).await
+    }
+    async fn list_page(
+        &self,
+        prefix: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> bookclerk_storage::Result<ListPage> {
+        self.inner.list_page(prefix, cursor, limit).await
+    }
+    async fn get_stream(
+        &self,
+        key: &str,
+        range: Option<ByteRange>,
+    ) -> bookclerk_storage::Result<(
+        ObjectProbe,
+        std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    )> {
+        let (mut probe, body) = self.inner.get_stream(key, range).await?;
+        probe.size = self.body.size.unwrap_or(probe.size);
+        let body = tokio::io::AsyncReadExt::take(body, self.body.sent);
+        Ok((probe, Box::pin(body)))
+    }
+    async fn put_stream(
+        &self,
+        key: &str,
+        body: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+        meta: ObjectMeta,
+    ) -> bookclerk_storage::Result<PutStreamResult> {
+        self.inner.put_stream(key, body, meta).await
+    }
+}
+
+/// A download is whole only when it is as long as the destination said and
+/// fits what is left for scratch; anything else is an error, never a short
+/// file that converts into a short book.
+#[tokio::test]
+async fn a_download_of_another_length_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let inner = LocalFsBackend::new(tmp.path().join("store")).unwrap();
+    let file = Bytes::from(vec![7u8; 100_000]);
+    inner
+        .put("book.m4b", file.clone(), ObjectMeta::default())
+        .await
+        .unwrap();
+    let path = tmp.path().join("scratch.m4b");
+    let all = u64::MAX;
+    for (size, sent, budget, want) in [
+        (None, all, 100_000, Ok(100_000)),
+        // A destination that reports no size is taken at its word.
+        (Some(0), all, 100_000, Ok(100_000)),
+        (None, 99_999, 200_000, Err("read 99999 bytes")),
+        (None, 65_536, 200_000, Err("read 65536 bytes")),
+        (None, 0, 200_000, Err("read 0 bytes")),
+        (Some(0), 0, 200_000, Err("is empty")),
+        (Some(99_999), all, 200_000, Err("which is 99999 bytes")),
+        (None, all, 99_999, Err("99999 are left for scratch")),
+        // It says less than it sends.
+        (Some(0), all, 99_999, Err("read 100000 bytes")),
+        (Some(10), all, 99_999, Err("which is 10 bytes")),
+    ] {
+        let case = format!("size {size:?}, sent {sent}, budget {budget}");
+        let backend = Cut {
+            inner: inner.clone(),
+            body: Body { size, sent },
+        };
+        let got = download_capped(&backend, "book.m4b", &path, budget).await;
+        match (got, want) {
+            (Ok(got), Ok(want)) => {
+                assert_eq!(got, want, "{case}");
+                assert_eq!(std::fs::read(&path).unwrap(), file, "{case}");
+            }
+            (Err(err), Err(want)) => {
+                assert!(err.to_string().contains(want), "{case}: {err}");
+            }
+            (got, want) => panic!("{case}: {got:?}, not {want:?}"),
+        }
+    }
+}
+
+/// A convert whose source download is cut off makes no copy: nothing is
+/// stored or recorded, the original stays, no scratch is left, and the next
+/// try over a good connection succeeds.
+#[tokio::test]
+async fn a_convert_of_a_cut_off_download_makes_no_copy() {
+    media_in_process();
+    let store = test_store().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    tokio::fs::create_dir_all(&cache).await.unwrap();
+    let root = tmp.path().join("local");
+    edition_book(&store, "B00CUT", "user-1", "Twin", None).await;
+    let (req, mut destinations, main_key) = stored_book(&store, &cache, &root, "B00CUT").await;
+    let copy = output_copy("mp3:64k-mono");
+    let before = walk(&root);
+    let whole = std::fs::metadata(root.join(&main_key)).unwrap().len();
+
+    let good = destinations.items[0].backend.clone_box();
+    destinations.items[0].backend = Box::new(Cut {
+        inner: LocalFsBackend::new(root.clone()).unwrap(),
+        body: Body {
+            size: None,
+            sent: whole - 1,
+        },
+    });
+    let err = convert_copy(&store, &destinations, req.clone(), &copy)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(&format!("read {} bytes", whole - 1)),
+        "{err}"
+    );
+    assert_eq!(walk(&root), before, "nothing was stored or removed");
+    let title = store
+        .acquire_title("audible", "user-1", "us", "B00CUT")
+        .await
+        .unwrap()
+        .expect("the title");
+    assert_eq!(title.storage_key.as_deref(), Some(main_key.as_str()));
+    let files = store.edition_audio_files(&title.edition_id).await.unwrap();
+    assert!(
+        files.iter().all(|file| file.copy.as_ref() != Some(&copy)),
+        "a copy was recorded"
+    );
+    let scratch: Vec<_> = std::fs::read_dir(cache.join("acquire"))
+        .map(|dir| dir.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default();
+    assert!(scratch.is_empty(), "scratch was left: {scratch:?}");
+
+    destinations.items[0].backend = good;
+    let made = convert_copy(&store, &destinations, req, &copy)
+        .await
+        .unwrap();
+    assert!(!made.matched_existing);
 }

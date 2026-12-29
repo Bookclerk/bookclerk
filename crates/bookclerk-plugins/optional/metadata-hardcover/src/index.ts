@@ -255,6 +255,7 @@ export class Storefront extends StorefrontEntrypoint<Env> {
       ],
       body: answer.body,
       finished: answer.finished,
+      form: [],
     };
   }
 

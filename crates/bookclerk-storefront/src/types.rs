@@ -134,6 +134,9 @@ pub struct SignInHttpResponse {
     /// True when the browser has nothing left to do: the host then serves
     /// its own finish page in place of `headers` and `body`.
     pub finished: bool,
+    /// Forms for the host to write in place of `headers` and `body`; it
+    /// accepts at most one.
+    pub form: Vec<bookclerk_plugin_abi::SignInForm>,
 }
 
 /// Progress events for interactive OAuth login (portal / CLI).

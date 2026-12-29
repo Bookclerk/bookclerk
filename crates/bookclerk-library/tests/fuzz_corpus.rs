@@ -522,6 +522,29 @@ fn fuzz_corpus_follow_request_replays() {
     assert!(refused > 0, "every follow_request seed was accepted");
 }
 
+/// The `public_url` oracle, shared with the fuzz target: an address from a
+/// store goes to a plugin only as plain `https` without a sign-in.
+#[path = "../../../fuzz/oracles/public_url.rs"]
+// An accepted address without its scheme is the test failing.
+#[allow(clippy::expect_used)]
+mod public_url_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_public_url_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("public_url") {
+        if public_url_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert_eq!((accepted, refused), (6, 13));
+}
+
 /// The `works_filters_request` oracle, shared with the fuzz target: a
 /// `filters` value is accepted exactly when it is one object of facets,
 /// each written once with a list of values it can have.

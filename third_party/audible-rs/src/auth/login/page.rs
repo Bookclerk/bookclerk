@@ -85,12 +85,22 @@ impl Page {
     /// class. Amazon's auth pages use the `a-alert` component for messages
     /// (`<div class="a-alert a-alert-warning"> … <div class="a-alert-content">`)
     /// and sprinkle hidden client-side validation templates (`aok-hidden`)
-    /// throughout — those are skipped, as are empty ones.
+    /// throughout — those are skipped, as are empty ones. So is
+    /// `auth-alert-window`, which holds every message Amazon's script may show
+    /// ("Enter your name", "Enter your password", …) and is hidden by style.
     fn alert_message(&self, modifier: &str) -> Option<String> {
         let alerts = Selector::parse(&format!("div.{modifier}")).ok()?;
         let content = selector("div.a-alert-content");
         for alert in self.html.select(&alerts) {
-            if alert.value().classes().any(|class| class == "aok-hidden") {
+            let hidden = alert
+                .value()
+                .classes()
+                .any(|class| class == "aok-hidden" || class == "auth-client-side-message-box")
+                || alert
+                    .value()
+                    .id()
+                    .is_some_and(|id| id == "auth-alert-window" || id == "auth-js-alert-box");
+            if hidden {
                 continue;
             }
             let Some(node) = alert.select(&content).next() else {
@@ -211,6 +221,24 @@ fn collapse(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Amazon's sign-in and registration pages carry every message their
+    /// script may show; none of them is an answer from Amazon.
+    #[test]
+    fn templates_for_amazons_script_are_no_message() {
+        let html = concat!(
+            r#"<div id="auth-js-alert-box" class="a-box a-alert a-alert-error auth-client-side-message-box"><div class="a-alert-content">This site requires JavaScript</div></div>"#,
+            r#"<div id="auth-alert-window" class="a-box a-alert a-alert-error"><div class="a-alert-content"><ul><li>Enter your name</li><li>Enter your password</li></ul></div></div>"#,
+        );
+        assert_eq!(Page::parse(html).error_message(), None);
+        let refused = format!(
+            r#"{html}<div class="a-box a-alert a-alert-error"><div class="a-alert-content">Your password is incorrect</div></div>"#
+        );
+        assert_eq!(
+            Page::parse(&refused).error_message().as_deref(),
+            Some("Your password is incorrect")
+        );
+    }
 
     const SIGNIN: &str = r#"
         <html><body>

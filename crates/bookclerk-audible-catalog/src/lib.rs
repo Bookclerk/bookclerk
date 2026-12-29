@@ -3,7 +3,7 @@
 //! `api.audible{tld}` catalog. No Audible login is involved there; the
 //! [`personal`] module only builds and parses the bodies of the signed
 //! personal-state calls (position, finished marks, the account holder's own
-//! ratings and review), which the guest sends itself.
+//! ratings and review, their wishlist), which the guest sends itself.
 //!
 //! The Audible storefront guest uses it for Discover search, expand and
 //! purchase hints; host enrichment (`bookclerk-enrich`) uses it to match

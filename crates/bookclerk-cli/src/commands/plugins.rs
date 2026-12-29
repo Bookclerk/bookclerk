@@ -3312,6 +3312,155 @@ mod tests {
 }
 
 #[cfg(test)]
+mod approval_tests {
+    use std::collections::BTreeSet;
+
+    use bookclerk_plugin_catalog::PluginKey;
+    use bookclerk_plugin_host::{PluginGrant, PluginManifest, TcpGrant};
+    use bookclerk_plugin_manifest::Scope;
+
+    use super::{approval_grant, kept_operator_lines, Approval};
+
+    /// What version `version` of a networked plugin asks for: `domains`, two
+    /// sockets and two optional scopes.
+    fn request(version: &str, domains: &[&str]) -> PluginGrant {
+        let hosts: Vec<String> = domains.iter().map(|d| format!("\"{d}\"")).collect();
+        let manifest = PluginManifest::parse(&format!(
+            "api_version = 3\nid = \"echo\"\nversion = \"{version}\"\nruntime = \"workerd\"\n\
+             entrypoints = [\"cli\"]\n\n[workerd]\ncompatibility_date = \"2026-08-01\"\n\
+             main_module = \"index.js\"\nmodules_dir = \"modules\"\nentrypoint = \"default\"\n\n\
+             [[modules]]\nname = \"index.js\"\npath = \"index.js\"\ntype = \"js\"\n\n\
+             [capabilities.network]\nmode = \"outbound\"\ndomains = [{}]\n\n\
+             [[events.consumers]]\ntype = \"book_acquired\"\n\n\
+             [[events.consumers]]\ntype = \"progress_updated\"\n",
+            hosts.join(", ")
+        ))
+        .unwrap();
+        let key =
+            PluginKey::parse("registry:https://example.com/index.json#community/echo").unwrap();
+        let mut grant = bookclerk_plugin_host::consent_request(&manifest, &key);
+        // Only a native plugin declares sockets and only this kind declares
+        // hosts; the approval treats both alike, so one request holds both.
+        grant.tcp = sockets(&["db.example", "cache.example"]);
+        grant.manifest_tcp = grant.tcp.clone();
+        grant
+    }
+
+    /// `plugins approve --yes`, with `--reset` and `--refuse-scope` as given.
+    fn approval(reset: bool, refuse: &[&str]) -> Approval {
+        Approval {
+            yes: true,
+            reset,
+            refuse_scopes: refuse.iter().map(|s| s.parse().unwrap()).collect(),
+        }
+    }
+
+    /// The operator's answer to `request`: a host and a socket denied, a
+    /// host added.
+    fn answered(request: &PluginGrant) -> PluginGrant {
+        let mut draft = request.clone();
+        assert!(draft.domains.remove("ads.example"));
+        draft.domains.insert("mirror.example".into());
+        draft.tcp = sockets(&["db.example"]);
+        bookclerk_plugin_host::validate_approved_grant(&draft, request).unwrap()
+    }
+
+    /// Port 5432 of each of `hosts`.
+    fn sockets(hosts: &[&str]) -> BTreeSet<TcpGrant> {
+        hosts
+            .iter()
+            .map(|host| TcpGrant {
+                host: (*host).into(),
+                ports: vec![5432],
+            })
+            .collect()
+    }
+
+    /// Owned strings of `items`.
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(ToString::to_string).collect()
+    }
+
+    /// The scope a progress consumer needs.
+    const PROGRESS: &str = "activity.progress:read";
+
+    #[test]
+    fn a_reapproval_restores_nothing_the_operator_turned_down() {
+        let before = request("1.0.0", &["api.example", "ads.example"]);
+        let progress: Scope = PROGRESS.parse().unwrap();
+        assert!(before.scopes.contains(&progress));
+        let stored = approval_grant(
+            Some(&answered(&before)),
+            &before,
+            &approval(false, &[PROGRESS]),
+        )
+        .unwrap();
+        let after = request("1.1.0", &["api.example", "ads.example", "new.example"]);
+
+        // An upgrade, and approving it a second time.
+        let once = approval_grant(Some(&stored), &after, &approval(false, &[])).unwrap();
+        let twice = approval_grant(Some(&once), &after, &approval(false, &[])).unwrap();
+        for grant in [&once, &twice] {
+            assert_eq!(
+                grant.domains,
+                set(&["api.example", "mirror.example", "new.example"])
+            );
+            assert_eq!(grant.operator_denied_domains, set(&["ads.example"]));
+            assert_eq!(grant.tcp, sockets(&["db.example"]));
+            assert_eq!(grant.operator_denied_tcp, sockets(&["cache.example"]));
+            assert!(!grant.scopes.contains(&progress));
+            assert!(grant.refused_scopes.contains(&progress));
+        }
+        // The operator reads what was kept before saying yes.
+        assert_eq!(
+            kept_operator_lines(&once),
+            [
+                "Keeping destinations you added: mirror.example".to_string(),
+                "Keeping destinations you denied: ads.example, cache.example:5432".into(),
+                format!("Refusing scopes: {PROGRESS}"),
+                "Pass --reset to approve the package's request as is.".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reapproval_leaves_the_network_off() {
+        let request = request("1.0.0", &["api.example", "ads.example"]);
+        let mut draft = request.clone();
+        draft.network_mode = "deny".into();
+        let stored = bookclerk_plugin_host::validate_approved_grant(&draft, &request).unwrap();
+        let grant = approval_grant(Some(&stored), &request, &approval(false, &[])).unwrap();
+        assert_eq!(grant.network_mode, "deny");
+    }
+
+    #[test]
+    fn only_a_reset_or_a_first_approval_takes_the_request_as_is() {
+        let request = request("1.0.0", &["api.example", "ads.example"]);
+        let stored = answered(&request);
+        for (stored, reset) in [(None, false), (Some(&stored), true)] {
+            let grant = approval_grant(stored, &request, &approval(reset, &[])).unwrap();
+            assert_eq!(grant.domains, set(&["api.example", "ads.example"]));
+            assert_eq!(grant.tcp, request.tcp);
+            assert_eq!(grant.scopes, request.scopes);
+            assert!(kept_operator_lines(&grant).is_empty());
+
+            // A scope refused in the same command stays out all the same.
+            let refused = approval_grant(stored, &request, &approval(reset, &[PROGRESS])).unwrap();
+            assert!(!refused.scopes.contains(&PROGRESS.parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_scope_the_plugin_never_asked_for_cannot_be_refused() {
+        let request = request("1.0.0", &["api.example"]);
+        let err = approval_grant(None, &request, &approval(false, &["library.books:read"]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not ask for"), "{err}");
+    }
+}
+
+#[cfg(test)]
 mod filter_tests {
     use bookclerk_config::{FilterEffect, FilterField};
     use bookclerk_control_plane::{create_plugin_instance, destination_filter};

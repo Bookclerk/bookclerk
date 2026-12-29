@@ -124,6 +124,7 @@ TYPESCRIPT_DIRS = (
     "crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel",
     "crates/bookclerk-plugins/optional/ingress-ngrok",
     "crates/bookclerk-plugins/optional/integration-audiobookshelf",
+    "crates/bookclerk-plugins/optional/integration-discord",
     "crates/bookclerk-plugins/platform/media-download",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
     "crates/bookclerk-plugins/optional/metadata-catalog",
