@@ -151,8 +151,8 @@ export async function check(credentials: Credentials, fetchFn: FetchFn): Promise
 }
 
 /**
- * Registers the commands and points Discord at the Worker. The address goes
- * last: Discord calls it with good and bad signatures before it accepts it,
+ * Sets how the bot can be added, registers the commands, which name those
+ * ways, and points Discord at the Worker. The address goes last: Discord calls it with good and bad signatures before it accepts it,
  * and from then on the bot answers people.
  *
  * @param credentials - The values.
@@ -168,7 +168,6 @@ export async function apply(
   if (!ORIGIN.test(origin)) throw new Error("The Worker's address is not an https origin");
   await check(credentials, fetchFn);
   const { id, token } = credentials;
-  await call(token, fetchFn, "PUT", `/applications/${id}/commands`, COMMANDS);
   await call(token, fetchFn, "PATCH", "/applications/@me", {
     integration_types_config: {
       "0": {
@@ -180,6 +179,9 @@ export async function apply(
       // For one person's own account, where there is nothing to permit.
       "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },
     },
+  });
+  await call(token, fetchFn, "PUT", `/applications/${id}/commands`, COMMANDS);
+  await call(token, fetchFn, "PATCH", "/applications/@me", {
     interactions_endpoint_url: `${origin}/v1/interactions`,
   });
 }

@@ -151,6 +151,13 @@ describe("interactions", () => {
       assert.equal(parsed?.kind, "command", command.name);
     }
     assert.equal(new Set(COMMANDS.map((c) => c.name)).size, COMMANDS.length);
+    // All but the server's own also work for someone who added the bot to
+    // their own account, in any conversation.
+    const servers = /^(un)?pair$/;
+    for (const { name, contexts, integration_types: installs } of COMMANDS) {
+      assert.deepEqual(contexts, servers.test(name) ? [0] : [0, 1, 2], name);
+      assert.deepEqual(installs, servers.test(name) ? [0] : [0, 1], name);
+    }
   });
 });
 

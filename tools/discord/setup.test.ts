@@ -89,14 +89,9 @@ describe("setup", () => {
     await run(["apply", "https://discord.example.org"], ENV, fetchFn);
     assert.deepEqual(
       sent.map(({ method }) => method),
-      ["GET", "PUT", "PATCH"],
+      ["GET", "PATCH", "PUT", "PATCH"],
     );
-    assert.equal(
-      sent[1]?.url,
-      `https://discord.com/api/v10/applications/${ENV.DISCORD_BOT_ID}/commands`,
-    );
-    assert.deepEqual(sent[1]?.body, JSON.parse(JSON.stringify(COMMANDS)));
-    assert.deepEqual(sent[2]?.body, {
+    assert.deepEqual(sent[1]?.body, {
       integration_types_config: {
         "0": {
           oauth2_install_params: {
@@ -106,6 +101,14 @@ describe("setup", () => {
         },
         "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },
       },
+    });
+    assert.equal(
+      sent[2]?.url,
+      `https://discord.com/api/v10/applications/${ENV.DISCORD_BOT_ID}/commands`,
+    );
+    assert.deepEqual(sent[2]?.body, JSON.parse(JSON.stringify(COMMANDS)));
+    // Discord calls the address before it accepts it, so it goes last.
+    assert.deepEqual(sent[3]?.body, {
       interactions_endpoint_url: "https://discord.example.org/v1/interactions",
     });
   });
@@ -115,7 +118,7 @@ describe("setup", () => {
     await assert.rejects(apply(readCredentials(ENV), "https://discord.example.org", fetchFn), {
       message: "PUT the slash commands: Discord answered 400",
     });
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 3);
     const offline: FetchFn = async () => {
       throw new Error(ENV.DISCORD_BOT_TOKEN);
     };

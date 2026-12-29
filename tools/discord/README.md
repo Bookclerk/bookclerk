@@ -113,10 +113,11 @@ Without any of the settings below it posts a notice and deploys nothing.
    deploy creates the D1 database.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
-5. It registers `COMMANDS` (`commands.ts`), replacing the ones Discord has.
-   It also sets that adding the bot to a server asks for View Channels and
-   Send Messages, and adding it to a person's own account for nothing more
-   than its commands.
+5. It sets that adding the bot to a server asks for View Channels and Send
+   Messages, and adding it to a person's own account for nothing more than
+   its commands. Then it registers `COMMANDS` (`commands.ts`), replacing the
+   ones Discord has. Someone who added the bot to their own account gets all
+   of them but `/pair` and `/unpair`, which need the bot in the server.
 6. It gives Discord the address. Discord calls it with good and bad
    signatures before it accepts it, and from then on the bot answers people.
 

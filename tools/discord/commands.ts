@@ -2,8 +2,17 @@
 // call takes them. Every deploy registers them (scripts/setup.ts); nothing
 // here calls Discord.
 
-/** Where a command may be used. 0: servers, 1: direct messages with the bot. */
-const ANYWHERE: readonly number[] = [0, 1];
+/**
+ * Where a command may be used. 0: servers, 1: direct messages with the bot,
+ * 2: other direct messages, for someone who added the bot to their account.
+ */
+const ANYWHERE: readonly number[] = [0, 1, 2];
+
+/** How the bot can be added. 0: to a server, 1: to a person's own account. */
+const ANY_INSTALL: readonly number[] = [0, 1];
+
+/** Only as a member of the server: these commands need the bot in its channel. */
+const SERVER_INSTALL: readonly number[] = [0];
 
 /** Servers only. */
 const SERVERS: readonly number[] = [0];
@@ -37,7 +46,7 @@ export interface CommandDefinition {
   readonly options?: readonly CommandOption[];
   /** Where it can be used. */
   readonly contexts: readonly number[];
-  /** How the bot is added: 0, to a server. */
+  /** How the bot has to be added for it. */
   readonly integration_types: readonly number[];
   /** Who sees it in a server by default. */
   readonly default_member_permissions?: string;
@@ -68,7 +77,14 @@ function command(
   description: string,
   ...options: CommandOption[]
 ): CommandDefinition {
-  return { type: 1, name, description, options, contexts: ANYWHERE, integration_types: [0] };
+  return {
+    type: 1,
+    name,
+    description,
+    options,
+    contexts: ANYWHERE,
+    integration_types: ANY_INSTALL,
+  };
 }
 
 /**
@@ -78,7 +94,12 @@ function command(
  * @returns The limited command.
  */
 function managers(definition: CommandDefinition): CommandDefinition {
-  return { ...definition, contexts: SERVERS, default_member_permissions: MANAGE_SERVER };
+  return {
+    ...definition,
+    contexts: SERVERS,
+    integration_types: SERVER_INSTALL,
+    default_member_permissions: MANAGE_SERVER,
+  };
 }
 
 /** Every command. */
