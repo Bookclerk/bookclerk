@@ -443,7 +443,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   refused. An accepted cover yields JPEGs whose markers and frame
   headers, read byte by byte rather than by the `image` crate, show 4:4:4
   sampling, the reported size for the full image, at most 2400 px, and a
-  smaller image of the same shape for exactly the sizes below it. The shared
+  smaller image of the same shape for exactly the sizes below it. One size
+  asked for alone, from the full image, is the only one made and has the same
+  dimensions. The shared
   oracle is `fuzz/oracles/cover_process.rs`, replayed from
   `bookclerk-cover`, whose replay test also regenerates the image seeds.
 - **`cover_token`**: a token opens only when an independent HMAC-SHA256

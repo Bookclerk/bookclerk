@@ -18,6 +18,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use bookclerk_cover::wire::{encode_reply, encode_request, Reply, Request};
+use bookclerk_cover::{CoverSize, CoverSizes};
 use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 
 #[path = "../../../fuzz/oracles/cover_process.rs"]
@@ -115,12 +116,17 @@ fn process_seeds() -> Vec<(&'static str, Vec<u8>)> {
 /// The generated `cover_wire` seeds: selector byte (even: request, odd:
 /// reply), then the frame body.
 fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
-    let set = bookclerk_cover::process(&encoded(&tall(), ImageFormat::Png)).expect("set");
+    let set = bookclerk_cover::process(
+        &encoded(&tall(), ImageFormat::Png),
+        CoverSizes::only(CoverSize::Full).with(CoverSize::Thumb),
+    )
+    .expect("set");
     let body = |frame: Vec<u8>| frame[4..].to_vec();
     let with = |selector: u8, body: Vec<u8>| [vec![selector], body].concat();
     let request = body(
         encode_request(&Request {
             id: 7,
+            sizes: CoverSizes::all(),
             cover: b"\xFF\xD8\xFFcover".to_vec(),
         })
         .expect("request"),
@@ -303,7 +309,7 @@ fn fuzz_corpus_cover_process_holds_invariants() {
     for path in corpus_files("cover_process") {
         let data = std::fs::read(&path).expect("read");
         cover_process_oracle::check(&data);
-        accepted += usize::from(bookclerk_cover::process(&data).is_ok());
+        accepted += usize::from(bookclerk_cover::process(&data, CoverSizes::NONE).is_ok());
     }
     // The valid images in the corpus exercise the success invariants.
     assert!(accepted >= 4, "only {accepted} seeds decoded");
