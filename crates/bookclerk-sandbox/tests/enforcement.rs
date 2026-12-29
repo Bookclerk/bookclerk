@@ -107,6 +107,8 @@ fn helper_entry_point() {
         "linux_front_door_sockets" => linux::child_front_door_sockets(&allowed, &denied),
         #[cfg(target_os = "linux")]
         "linux_filter_bypasses" => linux::child_filter_bypasses(&allowed),
+        #[cfg(target_os = "linux")]
+        "linux_gpu_grant" => linux::child_gpu_grant(&allowed),
         other => Err(format!("unknown helper role {other}")),
     };
 
@@ -768,7 +770,7 @@ mod linux {
     use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
     use std::path::Path;
 
-    use bookclerk_sandbox::{Enforcement, LayerStatus, NetPolicy, Policy};
+    use bookclerk_sandbox::{Enforcement, GpuAccess, LayerStatus, NetPolicy, Policy};
 
     use super::{backend_enforces_filesystem, run_helper};
 
@@ -969,6 +971,154 @@ mod linux {
         }
     }
 
+    /// An abstract Unix address: a NUL byte, then `name`.
+    fn abstract_address(name: &[u8]) -> (libc::sockaddr_un, libc::socklen_t) {
+        // SAFETY: all-zero bytes are a valid `sockaddr_un`.
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in address.sun_path[1..].iter_mut().zip(name) {
+            *slot = *byte as libc::c_char;
+        }
+        let length = std::mem::size_of::<libc::sa_family_t>() + 1 + name.len();
+        (address, length as libc::socklen_t)
+    }
+
+    /// The errno of `ioctl(TCGETS)` on `file`, which no device here answers.
+    fn terminal_ioctl_error(file: &std::fs::File) -> Option<i32> {
+        // SAFETY: `termios` is plain data the kernel fills in or leaves alone.
+        let rc = unsafe {
+            let mut termios: libc::termios = std::mem::zeroed();
+            libc::ioctl(file.as_raw_fd(), libc::TCGETS, &mut termios)
+        };
+        check(libc::c_long::from(rc))
+            .err()
+            .and_then(|err| err.raw_os_error())
+    }
+
+    /// A guest with a graphics card grant: the device file it was given and
+    /// the one socket a driver needs, and nothing that makes either a way
+    /// out. `/dev/zero` stands in for the card, as a device the system set
+    /// leaves read-only.
+    pub(super) fn child_gpu_grant(allowed: &Path) -> Result<(), String> {
+        let policy = guest(allowed).gpu(Some(GpuAccess {
+            devices: vec!["/dev/zero".into()],
+            listen_socket: true,
+        }));
+        let report = policy
+            .confine_current_process()
+            .map_err(|err| format!("confinement failed: {err}"))?;
+        if !matches!(report.syscall, LayerStatus::Enforced) {
+            return Err(format!("syscall layer: {:?}", report.syscall));
+        }
+
+        let both_ways = |path: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+        };
+        let card =
+            both_ways("/dev/zero").map_err(|err| format!("open the granted device: {err}"))?;
+        match both_ways("/dev/urandom") {
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {}
+            other => {
+                return Err(format!(
+                    "a device outside the grant opened for writing: {other:?}"
+                ))
+            }
+        }
+        // Landlock answers EACCES where the right is missing. ENOTTY is the
+        // device saying it has no such request, so the call reached it.
+        if terminal_ioctl_error(&card) != Some(libc::ENOTTY) {
+            return Err("ioctl did not reach the granted device".into());
+        }
+        let other = std::fs::File::open("/dev/urandom")
+            .map_err(|err| format!("read a system device: {err}"))?;
+        match terminal_ioctl_error(&other) {
+            Some(libc::EACCES) => {}
+            // Before Linux 6.10 Landlock has no ioctl right to withhold.
+            Some(libc::ENOTTY) => eprintln!("this kernel does not refuse ioctl on a device"),
+            errno => return Err(format!("ioctl outside the grant: {errno:?}")),
+        }
+
+        // The driver's socket: created, bound, listening.
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        let listener = open_socket(libc::AF_UNIX, kind)
+            .map_err(|err| format!("the driver's socket: {err}"))?;
+        let name = format!("bookclerk-gpu-test-{}", std::process::id());
+        let (address, length) = abstract_address(name.as_bytes());
+        let address = std::ptr::addr_of!(address).cast::<libc::sockaddr>();
+        // SAFETY: `address` points at `length` initialised bytes for each call.
+        unsafe {
+            check(libc::c_long::from(libc::bind(
+                listener.as_raw_fd(),
+                address,
+                length,
+            )))
+            .map_err(|err| format!("bind: {err}"))?;
+            check(libc::c_long::from(libc::listen(listener.as_raw_fd(), 8)))
+                .map_err(|err| format!("listen: {err}"))?;
+        }
+        // And nothing that would let it carry a byte.
+        let caller =
+            open_socket(libc::AF_UNIX, kind).map_err(|err| format!("second socket: {err}"))?;
+        // SAFETY: as above; `accept` and `accept4` take null for "no address".
+        unsafe {
+            expect_eperm(
+                "connect",
+                check(libc::c_long::from(libc::connect(
+                    caller.as_raw_fd(),
+                    address,
+                    length,
+                ))),
+            )?;
+            let null = std::ptr::null_mut();
+            let none = std::ptr::null_mut();
+            expect_eperm(
+                "accept",
+                check(libc::c_long::from(libc::accept(
+                    listener.as_raw_fd(),
+                    null,
+                    none,
+                ))),
+            )?;
+            expect_eperm(
+                "accept4",
+                check(libc::c_long::from(libc::accept4(
+                    listener.as_raw_fd(),
+                    null,
+                    none,
+                    0,
+                ))),
+            )?;
+            expect_eperm(
+                "a protocol of its own",
+                check(libc::c_long::from(libc::socket(libc::AF_UNIX, kind, 1))),
+            )?;
+        }
+        for family in FAMILIES {
+            for kind in [libc::SOCK_STREAM, libc::SOCK_DGRAM, libc::SOCK_RAW] {
+                expect_eperm(
+                    &format!("socket({family}, {kind})"),
+                    open_socket(family, kind),
+                )?;
+            }
+            if family != libc::AF_UNIX {
+                expect_eperm(
+                    &format!("socket({family}, seqpacket)"),
+                    open_socket(family, libc::SOCK_SEQPACKET),
+                )?;
+            }
+        }
+        // The link to the host is a connected pair, and still works.
+        let (mut near, mut far) =
+            UnixStream::pair().map_err(|err| format!("socket pair: {err}"))?;
+        std::io::Write::write_all(&mut near, b"ping").map_err(|err| format!("send: {err}"))?;
+        let mut heard = [0u8; 4];
+        std::io::Read::read_exact(&mut far, &mut heard).map_err(|err| format!("receive: {err}"))?;
+        Ok(())
+    }
+
     /// Runs `role` beside two listening host sockets and expects it to pass.
     fn run_beside_host_sockets(role: &str) {
         if !backend_enforces_filesystem() {
@@ -997,6 +1147,11 @@ mod linux {
     #[test]
     fn a_front_door_reaches_its_own_unix_sockets_only() {
         run_beside_host_sockets("linux_front_door_sockets");
+    }
+
+    #[test]
+    fn a_gpu_grant_opens_its_devices_and_one_mute_socket() {
+        run_beside_host_sockets("linux_gpu_grant");
     }
 
     #[test]

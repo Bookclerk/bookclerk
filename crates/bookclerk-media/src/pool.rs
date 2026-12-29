@@ -984,6 +984,7 @@ fn media_job_spec(job: &MediaJob, confinement: Confinement) -> Spec {
         cgroup_dir: None,
         unix_socket_dirs: None,
         file_events: false,
+        gpu: None,
     }
 }
 

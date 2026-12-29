@@ -227,6 +227,7 @@ family nobody listed (vsock, netlink, raw packets) is refused:
 | Jail | May create |
 | --- | --- |
 | Native guest, media worker | No socket |
+| Native guest with [a graphics card](#a-graphics-card-on-linux) and no network | One kind: Unix sequenced-packet, never connected |
 | Networked database adapter with no other entrypoint | Unix sockets, except datagram ones |
 | Gateway, or an isolate's front door | Unix sockets, except datagram ones |
 
@@ -243,6 +244,31 @@ The filter also refuses what would go around it:
   answers `ENOSYS`, because a filter can't read its flags; C libraries then
   use `clone`.
 
+### A graphics card on Linux
+
+A jail reaches no graphics card unless its policy carries a grant for one
+([the ADR](../adr/plugin-gpu-access.md)). The grant holds two things, both
+chosen by the host:
+
+- **Device files.** Each one may be opened for reading and writing and sent
+  `ioctl` requests, and that is all: a path that is not a character device
+  is dropped from the grant, so it can never make a file or a folder
+  writable. For NVIDIA's driver the files are `/dev/nvidiactl`, one
+  `/dev/nvidia<N>` per card and, for CUDA, `/dev/nvidia-uvm`.
+- **One socket for the driver.** NVIDIA's CUDA library creates a Unix
+  `SOCK_SEQPACKET` socket when it starts, binds an abstract name and
+  listens, and fails without it. A native guest with no network may create
+  that one kind of socket, with protocol 0. In exchange the jail loses
+  `connect`, `accept` and `accept4` for every socket, so the socket can
+  neither reach anyone nor answer anyone. A jail that has a network or a
+  socket directory needs `connect` for its own work, so it gets no such
+  socket and CUDA does not start in it. Vulkan needs no socket.
+
+> [!NOTE]
+> Another program of the same user can connect to that listening socket.
+> Nothing is answered and nothing leaks, but NVIDIA's driver thread then
+> spins on the refused `accept` and uses one core until the guest ends.
+
 ### What each kernel enforces
 
 Landlock grew over several Linux releases. `isolation = "required"` accepts
@@ -254,6 +280,7 @@ Linux 5.13 and later; use 6.12 or later where you can. The reasons are in
 | 5.13 | The file allowlist. Seccomp refuses sockets and, up to 6.2, truncating files by name |
 | 6.2 | Landlock refuses truncation itself |
 | 6.7 | Landlock refuses TCP too, as a second layer behind seccomp |
+| 6.10 | `ioctl` on a device file needs a grant of its own, which only a graphics card's files get |
 | 6.12 | No signals and no abstract Unix sockets to processes outside the jail |
 | 7.1 | No Unix socket with a path that a process outside the jail listens on |
 

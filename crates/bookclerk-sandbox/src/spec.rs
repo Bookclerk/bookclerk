@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuRate, Enforcement, NetPolicy, Policy};
+use crate::{CpuRate, Enforcement, GpuAccess, NetPolicy, Policy};
 
 /// Reserved descriptor number for a native SCM_RIGHTS side channel (fd 3).
 ///
@@ -139,6 +139,10 @@ pub struct Spec {
     /// [`Policy::file_events`]). `false` is omitted on the wire.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub file_events: bool,
+    /// What a graphics card's driver may use (see [`Policy::gpu`]). `None`,
+    /// the default, is omitted on the wire and grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuAccess>,
 }
 
 /// Default for [`Spec::system_paths`]: include system library/loader paths.
@@ -167,6 +171,7 @@ impl Spec {
             cgroup_dir: None,
             unix_socket_dirs: None,
             file_events: false,
+            gpu: None,
         }
     }
 
@@ -186,6 +191,7 @@ impl Spec {
             .unix_socket_dirs(self.unix_socket_dirs.clone())
             .cgroup_dir(self.cgroup_dir.clone())
             .file_events(self.file_events)
+            .gpu(self.gpu.clone())
     }
 }
 
@@ -212,6 +218,10 @@ mod tests {
             cgroup_dir: Some(PathBuf::from("/sys/fs/cgroup/bookclerk-session")),
             unix_socket_dirs: Some(vec![PathBuf::from("/tmp/session")]),
             file_events: true,
+            gpu: Some(GpuAccess {
+                devices: vec![PathBuf::from("/dev/nvidiactl")],
+                listen_socket: true,
+            }),
         };
         let json = serde_json::to_string(&spec).expect("encode");
         assert_eq!(

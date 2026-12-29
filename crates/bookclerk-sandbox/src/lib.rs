@@ -169,6 +169,31 @@ pub enum NetPolicy {
     LocalIpc,
 }
 
+/// What a graphics card's driver needs from a jail, beyond the path lists.
+///
+/// The host fills this in from the device files it found itself. A guest
+/// never names a device. Only the Linux backend acts on it; the others
+/// have no grant for a graphics card yet and ignore it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GpuAccess {
+    /// Character device files of the card's driver, such as `/dev/nvidiactl`.
+    /// Each may be opened for reading and writing and sent `ioctl` requests,
+    /// and nothing else: no rule covers a directory. A missing file is
+    /// skipped.
+    #[serde(default)]
+    pub devices: Vec<PathBuf>,
+    /// Whether the process may create a Unix `SOCK_SEQPACKET` socket and
+    /// bind and listen on it, which NVIDIA's CUDA library does when it
+    /// starts and cannot work without.
+    ///
+    /// Only a [`NetPolicy::Deny`] jail with no socket directory takes it up,
+    /// and that jail then loses `connect`, `accept` and `accept4` for every
+    /// socket, so the socket can neither reach nor answer anyone. Other
+    /// jails are left as they are, and CUDA does not start in them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listen_socket: bool,
+}
+
 /// A confinement request: an allowlist of paths plus a few coarse switches.
 ///
 /// Paths that do not exist when the policy is applied are skipped, because a
@@ -202,6 +227,8 @@ pub struct Policy {
     cgroup_dir: Option<PathBuf>,
     /// Whether macOS file-system change notifications are reachable.
     file_events: bool,
+    /// What a graphics card's driver may use; see [`Policy::gpu`].
+    gpu: Option<GpuAccess>,
 }
 
 /// Number of logical CPUs visible to this process (at least 1).
@@ -452,6 +479,7 @@ impl Policy {
             unix_socket_dirs: None,
             cgroup_dir: None,
             file_events: false,
+            gpu: None,
         }
     }
 
@@ -604,6 +632,37 @@ impl Policy {
     #[must_use]
     pub fn file_events_allowed(&self) -> bool {
         self.file_events
+    }
+
+    /// Let the process use a graphics card through `access` (default: none).
+    ///
+    /// This opens a kernel driver to the process, so a host grants it only
+    /// to a guest that declared the capability and was allowed it.
+    #[must_use]
+    pub fn gpu(mut self, access: Option<GpuAccess>) -> Self {
+        self.gpu = access;
+        self
+    }
+
+    /// The graphics card grant, when there is one.
+    #[must_use]
+    pub fn gpu_access(&self) -> Option<&GpuAccess> {
+        self.gpu.as_ref()
+    }
+
+    /// Device files of the graphics card grant that exist, resolved to their
+    /// physical location.
+    ///
+    /// Anything that is not a character device is left out, so the grant can
+    /// never make an ordinary file or a whole directory writable.
+    #[must_use]
+    pub fn resolved_gpu_devices(&self) -> Vec<PathBuf> {
+        let Some(access) = &self.gpu else {
+            return Vec::new();
+        };
+        let mut devices = resolve_all(access.devices.iter().map(PathBuf::as_path));
+        devices.retain(|path| is_character_device(path));
+        devices
     }
 
     /// Explicit Unix-socket directories, or `None` for the writable-path default.
@@ -763,6 +822,20 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     stripped.unwrap_or(path)
 }
 
+/// Whether `path` is a character device, which every driver's device file is.
+/// Always `false` where the platform has no such thing.
+fn is_character_device(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_char_device())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
 /// Resolve every path, dropping the ones that do not exist and collapsing
 /// entries that resolve to the same place.
 fn resolve_all<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
@@ -1043,6 +1116,26 @@ mod tests {
 
         let without = Policy::new("test").system_paths(false);
         assert!(without.resolved_writes().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gpu_grant_keeps_only_character_devices() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("plain");
+        std::fs::write(&file, b"x").expect("write");
+        let policy = Policy::new("test").gpu(Some(GpuAccess {
+            devices: vec![
+                PathBuf::from("/dev/null"),
+                file,
+                dir.path().to_path_buf(),
+                dir.path().join("missing"),
+            ],
+            listen_socket: false,
+        }));
+        assert_eq!(policy.resolved_gpu_devices(), [PathBuf::from("/dev/null")]);
+        assert!(Policy::new("test").resolved_gpu_devices().is_empty());
+        assert!(policy.gpu_access().is_some());
     }
 
     #[test]

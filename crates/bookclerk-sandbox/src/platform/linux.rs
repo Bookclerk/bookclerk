@@ -199,12 +199,13 @@ fn confine_at(policy: &Policy, abi: ABI) -> Result<Report, SandboxError> {
     // Resolve before touching the kernel so a bad path fails loudly first.
     let reads = policy.resolved_reads();
     let writes = policy.resolved_writes();
+    let devices = policy.resolved_gpu_devices();
 
     // Resource ceilings before Landlock/seccomp. Failure is NotApplicable
     // (best-effort); Required still hinges on FS/net, not on a writable cgroup.
     let resources = apply_cgroup_v2_limits(policy);
 
-    let filesystem = apply_landlock(policy, &reads, &writes, abi)?;
+    let filesystem = apply_landlock(policy, &reads, &writes, &devices, abi)?;
     let syscall = apply_seccomp(policy, abi)?;
 
     let network = network_status(policy.net_policy(), unix_sockets_allowed(policy), abi);
@@ -867,6 +868,14 @@ fn filesystem_status(ruleset: &RulesetStatus, abi: ABI) -> LayerStatus {
     }
 }
 
+/// What a jail may do with a device file of a graphics card grant.
+///
+/// Never more than a driver needs: no execute, no truncate, and nothing that
+/// only means something on a directory.
+fn device_access() -> landlock::BitFlags<AccessFs> {
+    AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev
+}
+
 /// Apply the Landlock ruleset at the lower of `kernel` and [`VETTED_ABI`].
 ///
 /// # Returns
@@ -880,6 +889,7 @@ fn apply_landlock(
     policy: &Policy,
     reads: &[std::path::PathBuf],
     writes: &[std::path::PathBuf],
+    devices: &[std::path::PathBuf],
     kernel: ABI,
 ) -> Result<LayerStatus, SandboxError> {
     // Without Landlock, ask for everything and let the crate say it got nothing.
@@ -921,6 +931,11 @@ fn apply_landlock(
             writes,
             AccessFs::from_all(abi) & !AccessFs::ResolveUnix,
         ))?;
+        // A graphics card's device files: opened both ways and sent ioctl
+        // requests, which is its own right from ABI 5. Before that the
+        // kernel has no such right and allows ioctl on any file a process
+        // may open.
+        created = created.add_rules(path_beneath_rules(devices, device_access()))?;
         created.restrict_self()
     })()
     .map_err(|err| SandboxError::backend(policy.label(), err))?;
@@ -1048,6 +1063,51 @@ fn unix_type_rules() -> Result<Vec<SeccompRule>, seccompiler::BackendError> {
         .collect()
 }
 
+/// Whether the jail gets the one socket NVIDIA's CUDA library insists on:
+/// a Unix `SOCK_SEQPACKET` socket it binds and listens on.
+///
+/// Only a jail that could otherwise create no socket at all takes it, so the
+/// calls that would make the socket useful can be refused for the whole
+/// process (see [`driver_socket_rules`]). A jail with a network, or with a
+/// socket directory, needs `connect` for its own work and gets no such
+/// socket; CUDA does not start there.
+fn driver_socket_allowed(policy: &Policy) -> bool {
+    policy.gpu_access().is_some_and(|gpu| gpu.listen_socket)
+        && policy.net_policy() == NetPolicy::Deny
+        && !unix_sockets_allowed(policy)
+}
+
+/// The filter for a jail [`driver_socket_allowed`] holds for.
+///
+/// `socket` passes for the Unix family, the sequenced-packet type and
+/// protocol 0 only. `connect`, `accept` and `accept4` are refused outright:
+/// a sequenced-packet socket carries nothing until one of them succeeds, so
+/// the socket can listen and never speak. Sending and receiving stay, because
+/// the guest's own link to its host is an inherited, connected socket. A
+/// filter cannot read the name a `bind` is given, so the process may listen
+/// under any abstract name; nobody who connects is ever answered.
+///
+/// # Errors
+///
+/// Returns when a rule cannot be built.
+fn driver_socket_rules() -> Result<SyscallRules, seccompiler::BackendError> {
+    // Refused when any of these holds: another family, another protocol, or
+    // a type that is not sequenced packets.
+    let mut socket = vec![
+        rule([(0, SeccompCmpOp::Ne, operand(libc::AF_UNIX))])?,
+        rule([(2, SeccompCmpOp::Ne, 0)])?,
+    ];
+    for kind in (0..=SOCKET_TYPE_MASK).filter(|kind| *kind != operand(libc::SOCK_SEQPACKET)) {
+        socket.push(rule([(1, SeccompCmpOp::MaskedEq(SOCKET_TYPE_MASK), kind)])?);
+    }
+    let mut rules = SyscallRules::new();
+    rules.insert(libc::SYS_socket, socket);
+    for call in [libc::SYS_connect, libc::SYS_accept, libc::SYS_accept4] {
+        rules.insert(call, Vec::new());
+    }
+    Ok(rules)
+}
+
 /// Refuses every socket outside [`allowed_families`].
 ///
 /// # Errors
@@ -1058,18 +1118,22 @@ fn socket_rules(policy: &Policy) -> Result<SyscallRules, seccompiler::BackendErr
     let Some(families) = allowed_families(policy) else {
         return Ok(rules);
     };
-    // Refused when it is none of the allowed families. With no family allowed
-    // the empty list refuses every call.
-    let mut socket = Vec::new();
-    if !families.is_empty() {
-        socket.push(rule(
-            families
-                .iter()
-                .map(|family| (0, SeccompCmpOp::Ne, operand(*family))),
-        )?);
-        socket.extend(unix_type_rules()?);
+    if driver_socket_allowed(policy) {
+        rules.extend(driver_socket_rules()?);
+    } else {
+        // Refused when it is none of the allowed families. With no family
+        // allowed the empty list refuses every call.
+        let mut socket = Vec::new();
+        if !families.is_empty() {
+            socket.push(rule(
+                families
+                    .iter()
+                    .map(|family| (0, SeccompCmpOp::Ne, operand(*family))),
+            )?);
+            socket.extend(unix_type_rules()?);
+        }
+        rules.insert(libc::SYS_socket, socket);
     }
-    rules.insert(libc::SYS_socket, socket);
 
     // Runtimes wake themselves over a connected pair, which reaches nobody
     // else, so pairs stay available to every jail.
@@ -1394,6 +1458,55 @@ mod tests {
             allowed_families(&policy(NetPolicy::LocalIpc)),
             Some(vec![libc::AF_UNIX])
         );
+    }
+
+    /// The grant with the driver's socket and no device file.
+    fn driver_socket() -> Option<crate::GpuAccess> {
+        Some(crate::GpuAccess {
+            devices: Vec::new(),
+            listen_socket: true,
+        })
+    }
+
+    #[test]
+    fn only_a_jail_with_no_other_socket_gets_the_driver_socket() {
+        let policy = |net| Policy::new("t").net(net).gpu(driver_socket());
+        assert!(driver_socket_allowed(&policy(NetPolicy::Deny)));
+        assert!(!driver_socket_allowed(&Policy::new("t")));
+        assert!(!driver_socket_allowed(
+            &Policy::new("t").gpu(Some(crate::GpuAccess::default()))
+        ));
+        for net in [NetPolicy::Outbound, NetPolicy::LocalIpc, NetPolicy::Full] {
+            assert!(!driver_socket_allowed(&policy(net)), "{net:?}");
+        }
+        let dirs = Some(vec![std::path::PathBuf::from("/tmp/ipc")]);
+        assert!(!driver_socket_allowed(
+            &policy(NetPolicy::Deny).unix_socket_dirs(dirs)
+        ));
+    }
+
+    #[test]
+    fn the_driver_socket_costs_the_jail_connect_and_accept() {
+        let with = socket_rules(&Policy::new("t").gpu(driver_socket())).expect("rules");
+        for call in [libc::SYS_connect, libc::SYS_accept, libc::SYS_accept4] {
+            assert_eq!(with.get(&call).map(Vec::len), Some(0), "syscall {call}");
+        }
+        // Family, protocol, and every type but the one.
+        assert_eq!(with.get(&libc::SYS_socket).map(Vec::len), Some(17));
+        assert!(with.contains_key(&libc::SYS_socketpair));
+
+        let without = socket_rules(&Policy::new("t")).expect("rules");
+        assert_eq!(without.get(&libc::SYS_socket).map(Vec::len), Some(0));
+        assert!(!without.contains_key(&libc::SYS_connect));
+    }
+
+    #[test]
+    fn a_device_file_gets_no_right_a_driver_does_not_need() {
+        let access = device_access();
+        assert!(access.contains(AccessFs::IoctlDev));
+        for refused in [AccessFs::Execute, AccessFs::Truncate, AccessFs::RemoveFile] {
+            assert!(!access.contains(refused), "{refused:?}");
+        }
     }
 
     #[test]
