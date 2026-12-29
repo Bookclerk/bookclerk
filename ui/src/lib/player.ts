@@ -17,6 +17,7 @@ import type {
   PlaybackSession,
   PlaybackSynced,
 } from "@/lib/playback";
+import { cueAt, parseVtt, type CaptionCue } from "@/lib/captions";
 import {
   chapterAt,
   chapterEnd,
@@ -195,6 +196,26 @@ export interface PlayerDeps {
    * @returns The stored bookmark.
    */
   editBookmark(id: string, title: string, language: string | null): Promise<Bookmark>;
+  /**
+   * Reads a track's captions.
+   *
+   * @param path - The track's same-origin `captions` path.
+   * @returns The WebVTT file. Rejects when the track has none or its
+   *   session no longer streams.
+   */
+  captions(path: string): Promise<string>;
+  /**
+   * Reads whether the listener turned captions on.
+   *
+   * @returns The stored text; `null` when none.
+   */
+  loadCaptions(): string | null;
+  /**
+   * Stores the choice of captions for the next visit.
+   *
+   * @param on - True to show them.
+   */
+  saveCaptions(on: boolean): void;
 }
 
 /** What is being played, as the caller knows it. */
@@ -277,6 +298,12 @@ export interface PlayerState {
    * `""` when that language is unknown.
    */
   movedFrom: string | null;
+  /** True when the session has captions for at least one of its tracks. */
+  captioned: boolean;
+  /** True when the listener wants captions shown. */
+  captionsOn: boolean;
+  /** The caption's lines at this place; `null` between captions and with none to show. */
+  caption: string[] | null;
   /** True once the listener reached the end in this sitting. */
   finished: boolean;
   /** What went wrong, in words for the listener. */
@@ -354,8 +381,8 @@ function volumeFrom(value: string | null): number {
  * @param kept - The speed and loudness to keep.
  * @returns The idle state.
  */
-function idle(kept: Pick<PlayerState, "speed" | "volume">): PlayerState {
-  const { speed, volume } = kept;
+function idle(kept: Pick<PlayerState, "speed" | "volume" | "captionsOn">): PlayerState {
+  const { speed, volume, captionsOn } = kept;
   return {
     status: "idle",
     target: null,
@@ -371,6 +398,9 @@ function idle(kept: Pick<PlayerState, "speed" | "volume">): PlayerState {
     language: null,
     languages: [],
     movedFrom: null,
+    captioned: false,
+    captionsOn,
+    caption: null,
     finished: false,
     error: null,
   };
@@ -445,6 +475,10 @@ export class Player {
   private durations: number[] = [];
   /** The loaded track's index. */
   private track = 0;
+  /** The loaded track's captions; `null` with none read. */
+  private cues: CaptionCue[] | null = null;
+  /** Counts reads of captions, so an answer for an earlier track is dropped. */
+  private captionReads = 0;
   /** Where to seek once the loaded track's metadata arrives. */
   private pendingSeekMs: number | null = null;
   /** True when the loaded track should play as soon as it can. */
@@ -529,6 +563,7 @@ export class Player {
     this.state = idle({
       speed: nearestSpeed(deps.loadSpeed() ?? 1),
       volume: volumeFrom(deps.loadVolume()),
+      captionsOn: deps.loadCaptions() === "on",
     });
   }
 
@@ -853,6 +888,7 @@ export class Player {
       language: session.language ?? null,
       languages: session.languages ?? [],
       movedFrom: moved && !moved.mapped ? (moved.language ?? "") : null,
+      captioned: session.tracks.some((track) => Boolean(track.captions)),
     });
     this.load(locate(durations, positionMs).index, positionMs);
   }
@@ -876,6 +912,59 @@ export class Player {
     this.pendingSeekMs = positionMs;
     audio.src = this.session?.tracks[index]?.path ?? "";
     audio.playbackRate = this.state.speed;
+    this.readCaptions();
+  }
+
+  /**
+   * Reads the loaded track's captions when the listener wants them, and
+   * puts away those of the track before. A track without captions, or
+   * whose captions cannot be read, shows none: the book plays on.
+   */
+  private readCaptions(): void {
+    this.captionReads += 1;
+    this.cues = null;
+    if (this.state.caption !== null) this.set({ caption: null });
+    const path = this.session?.tracks[this.track]?.captions;
+    if (!path || !this.state.captionsOn) return;
+    const read = this.captionReads;
+    this.deps.captions(path).then(
+      (text) => {
+        if (read !== this.captionReads) return;
+        this.cues = parseVtt(text);
+        this.showCaption();
+      },
+      () => undefined,
+    );
+  }
+
+  /**
+   * The caption at the place the audio element is at.
+   *
+   * @returns Its lines; `null` between captions, with none read, and
+   *   while the track is still being found.
+   */
+  private captionNow(): string[] | null {
+    const audio = this.audio;
+    if (!this.cues || !audio || this.pendingSeekMs !== null) return null;
+    return cueAt(this.cues, audio.currentTime * 1000)?.lines ?? null;
+  }
+
+  /** Shows the caption at this place, when it is another than the one showing. */
+  private showCaption(): void {
+    const caption = this.captionNow();
+    if (caption !== this.state.caption) this.set({ caption });
+  }
+
+  /**
+   * Shows or hides captions and remembers the choice.
+   *
+   * @param on - True to show them where the book has them.
+   */
+  setCaptions(on: boolean): void {
+    if (on === this.state.captionsOn) return;
+    this.deps.saveCaptions(on);
+    this.set({ captionsOn: on });
+    if (this.session) this.readCaptions();
   }
 
   /** The loaded track's metadata arrived: seek, then play if wanted. */
@@ -892,6 +981,7 @@ export class Player {
       this.pendingSeekMs = null;
     }
     audio.playbackRate = this.state.speed;
+    this.showCaption();
     if (this.wantPlay) this.start();
   }
 
@@ -935,7 +1025,7 @@ export class Player {
   private onTime(): void {
     if (!this.session) return;
     this.tick();
-    this.set({ positionMs: this.position() });
+    this.set({ positionMs: this.position(), caption: this.captionNow() });
     const now = this.deps.now();
     if (this.sleepIsDue(now)) {
       this.left("sleep", this.state.positionMs);
@@ -1333,7 +1423,7 @@ export class Player {
     } else {
       audio.currentTime = place.offsetMs / 1000;
     }
-    this.set({ positionMs: Math.round(position), finished: false });
+    this.set({ positionMs: Math.round(position), finished: false, caption: this.captionNow() });
     // A chapter to stop after that is already behind is no longer one.
     const { sleepChapter, chapters } = this.state;
     if (sleepChapter !== null && chapterAt(chapters, position) > sleepChapter) this.set(AWAKE);
@@ -1616,6 +1706,8 @@ export class Player {
     this.claims += 1;
     this.wantPlay = false;
     this.session = null;
+    this.cues = null;
+    this.captionReads += 1;
     this.ended = false;
     this.asleep = false;
     this.movedToEnd = false;

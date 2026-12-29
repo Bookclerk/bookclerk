@@ -1938,8 +1938,6 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         }),
     };
 
-    // The document is built from the same route groups the router serves.
-    let openapi_doc = crate::openapi::shared_document();
     let mut app: Router = Router::new();
     let mut signed_in = SignedInRoutes::default();
     for group in route_groups() {
@@ -1961,14 +1959,12 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi))
-            .with_state(openapi_doc)
             .split_for_parts()
             .0,
     );
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi_v30))
-            .with_state(crate::openapi::shared_v30_document())
             .split_for_parts()
             .0,
     );
@@ -2087,6 +2083,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             );
         }
     }
+
+    // Background jobs give way while a request is being answered. After every
+    // route and the static files, which a layer added earlier would miss.
+    app = app.layer(middleware::from_fn(count_as_foreground));
 
     // Timeout wraps API handlers. Brand empty 4xx/5xx bodies (auth, missing
     // routes, handler StatusCode). Cache-Control by response class, outside
@@ -2364,6 +2364,17 @@ pub fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParen
         return None;
     }
     single_traceparent(headers)
+}
+
+/// Counts a request as being answered until its response is ready, so that
+/// background jobs give way to it on a small server
+/// ([`bookclerk_config::foreground`]).
+///
+/// A streamed body and an upgraded socket live on after their response and
+/// are not counted: a book that plays for hours leaves the host quiet.
+async fn count_as_foreground(request: Request, next: Next) -> Response {
+    let _answering = bookclerk_config::foreground::enter();
+    next.run(request).await
 }
 
 /// Continues the caller's trace on an Accounts (portal) request whose

@@ -43,9 +43,12 @@ export function StoreTasteShelf() {
       setFinds(found);
       setUnfinished(feed.state !== "ready");
       const named = found.map(({ title }) => ({ ...title, entry_key: title.work_key }));
-      await followPrices(named, fetchPurchaseHints, isNewest, (lines) =>
+      // Not awaited: slow stores must not hold up the next read of the feed.
+      followPrices(named, fetchPurchaseHints, isNewest, (lines) =>
         setPrices((shown) => new Map([...shown, ...lines])),
-      );
+      ).catch(() => {
+        // A book without a price is shown without one.
+      });
     } catch {
       // The rest of the page does not need the stores; the shelf stays away.
     }
@@ -90,7 +93,6 @@ export function StoreTasteShelf() {
             >
               <CoverThumb
                 path={title.cover_path}
-                size={360}
                 className="h-full w-full rounded-none bg-transparent shadow-none"
               />
             </button>

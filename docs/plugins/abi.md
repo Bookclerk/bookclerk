@@ -1494,7 +1494,11 @@ Recording a store listing publishes these in the same batch as its rows:
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
-  [Chapters](../server/playback.md#chapters)).
+  [Chapters](../server/playback.md#chapters));
+- `edition_updated` (`editionId`, `fields: ["transcript"]`) when the words of
+  an edition's [transcript](../server/media.md#words-of-a-transcript) are
+  stored, or removed because the transcript is gone. The words themselves
+  are in no event.
 
 ##### Holding events
 

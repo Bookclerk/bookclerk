@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use bookclerk_plugin_sdk::canonicalize;
+
 use super::error::{DrmError, Result};
 
 /// True when `s` contains an interior NUL.
@@ -95,14 +97,14 @@ pub(crate) fn join_cache_component(cache_dir: &Path, component: &str) -> Result<
         }
     };
 
-    let root_norm = fs::canonicalize(&cache_dir).map_err(|e| {
+    let root_norm = canonicalize(&cache_dir).map_err(|e| {
         DrmError::Native(format!(
             "could not canonicalize cache root {}: {e}",
             cache_dir.display()
         ))
     })?;
     let joined = root_norm.join(name);
-    if let Ok(canon) = fs::canonicalize(&joined) {
+    if let Ok(canon) = canonicalize(&joined) {
         if !canon.starts_with(&root_norm) {
             return Err(DrmError::Native(format!(
                 "path {} escapes cache root {}",

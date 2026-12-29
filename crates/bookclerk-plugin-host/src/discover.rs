@@ -310,7 +310,8 @@ tokio::task_local! {
 /// - `$dir/<name>/plugin.toml` (one plugin per subdirectory).
 ///
 /// Duplicate [`PluginKey`] values are a hard error. Duplicate aliases from
-/// different PluginKeys are also a hard error (invalid installation state).
+/// different PluginKeys are also a hard error (invalid installation state). A
+/// `plugin.toml` this host can't read only leaves its own plugin out.
 ///
 /// # Errors
 ///
@@ -749,7 +750,10 @@ fn push_occupancy_manifest(
     seen: &mut std::collections::HashMap<String, PathBuf>,
 ) -> Result<()> {
     let text = std::fs::read_to_string(manifest_path)?;
-    let manifest = PluginManifest::parse(&text)?;
+    // `push_manifest` logged why this one can't be read.
+    let Ok(manifest) = PluginManifest::parse(&text) else {
+        return Ok(());
+    };
     if manifest.id == BOOKCLERK_SCHEMA_NAMESPACE {
         return Ok(());
     }
@@ -810,7 +814,12 @@ fn discover_in_dir(
     Ok(())
 }
 
-/// Parses a manifest, rejects duplicate keys / missing binaries, and skips newer `api_version`.
+/// Parses a manifest and rejects duplicate keys and missing binaries.
+///
+/// A manifest this host can't read, or one with a newer `api_version`, is
+/// logged and its plugin left out. A newer build that ran on this files folder
+/// leaves its platform plugins there, and they must not keep this one from
+/// starting when somebody goes back to it.
 fn push_manifest(
     manifest_path: &Path,
     root: &Path,
@@ -819,7 +828,17 @@ fn push_manifest(
     seen: &mut std::collections::HashMap<String, PathBuf>,
 ) -> Result<()> {
     let text = std::fs::read_to_string(manifest_path)?;
-    let manifest = PluginManifest::parse(&text)?;
+    let manifest = match PluginManifest::parse(&text) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            tracing::warn!(
+                path = %manifest_path.display(),
+                %err,
+                "cannot read this plugin.toml (is it from a newer Bookclerk?); skipping the plugin"
+            );
+            return Ok(());
+        }
+    };
     if manifest.id == BOOKCLERK_SCHEMA_NAMESPACE {
         return Err(PluginError::message(format!(
             "plugin `{}`: id `{BOOKCLERK_SCHEMA_NAMESPACE}` is reserved for the host schema namespace",
@@ -1005,6 +1024,40 @@ mod tests {
         #[cfg(not(unix))]
         {
             let _ = path;
+        }
+    }
+
+    #[test]
+    fn a_plugin_from_a_newer_host_does_not_stop_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_root = tmp.path().join("plugins");
+        let manifest = |id: &str, extra: &str| {
+            let dir = plugins_root.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("guest");
+            fs::write(&bin, b"#!/bin/sh\n").unwrap();
+            chmod_exec(&bin);
+            let text = format!(
+                "api_version = 3\nid = \"{id}\"\n{extra}runtime = \"native\"\n\
+                 command = \"./guest\"\nentrypoints = [\"cli\"]\n\n\
+                 [capabilities.network]\nmode = \"deny\"\n"
+            );
+            fs::write(dir.join("plugin.toml"), text).unwrap();
+        };
+        manifest("echo", "");
+        manifest("future", "a_field_from_the_future = true\n");
+        let cfg = Config {
+            paths: Some(bookclerk_config::Paths::from_files_dir(
+                tmp.path().to_path_buf(),
+            )),
+            ..Config::default()
+        };
+        for plugins in [
+            discover_plugins(&cfg).unwrap(),
+            discover_occupancy_plugins(&cfg).unwrap(),
+        ] {
+            let ids: Vec<_> = plugins.iter().map(DiscoveredPlugin::alias).collect();
+            assert_eq!(ids, ["echo"]);
         }
     }
 
@@ -1278,9 +1331,7 @@ mode = "deny"
         let plugins = tmp.path().join("plugins");
         let nested = plugins.join("echo_sql");
         write_plugin(&nested, "echo_sql", "cli");
-        fs::write(
-            nested.join("plugin.toml"),
-            r#"
+        let text = r#"
 api_version = 3
 id = "echo_sql"
 runtime = "native"
@@ -1293,16 +1344,16 @@ mode = "deny"
 
 [[databases]]
 binding = "DB"
-"#,
-        )
-        .unwrap();
+"#;
+        fs::write(nested.join("plugin.toml"), text).unwrap();
         let cfg = Config {
             paths: Some(bookclerk_config::Paths::from_files_dir(
                 tmp.path().to_path_buf(),
             )),
             ..Config::default()
         };
-        let err = discover_plugins(&cfg).unwrap_err().to_string();
+        assert!(discover_plugins(&cfg).unwrap().is_empty());
+        let err = PluginManifest::parse(text).unwrap_err().to_string();
         assert!(
             err.contains("migration_plan") || err.to_lowercase().contains("unknown"),
             "{err}"

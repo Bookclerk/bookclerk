@@ -168,18 +168,15 @@ export function TitleButton({
  * A result's cover, which opens its page for a pointer; the keyboard
  * has the title beside it.
  *
- * @param props - The result, the press, the size to load, and the frame's
- *   classes.
+ * @param props - The result, the press, and the classes that size the frame.
  */
 export function CoverButton({
   title,
   onOpen,
-  size,
   className,
 }: {
   title: CatalogTitle;
   onOpen: () => void;
-  size: 128 | 360 | "full";
   className: string;
 }) {
   return (
@@ -190,7 +187,7 @@ export function CoverButton({
       onClick={onOpen}
       aria-label={`Open details for ${title.title}`}
     >
-      <CoverThumb path={title.cover_path} size={size} className="h-full w-full" />
+      <CoverThumb path={title.cover_path} className="h-full w-full" />
     </button>
   );
 }
@@ -264,7 +261,7 @@ export function TitleCard({
   return (
     <>
       <div className="group relative">
-        <CoverButton title={title} onOpen={open} size={360} className="aspect-square w-full" />
+        <CoverButton title={title} onOpen={open} className="aspect-square w-full" />
         <div className="absolute right-2 bottom-2 flex gap-1.5 opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100 [@media(hover:none)]:hidden">
           <ResultActions title={title} {...handlers} className={overCoverClass} />
         </div>

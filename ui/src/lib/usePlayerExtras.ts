@@ -11,7 +11,7 @@ import {
   type WorkEntities,
 } from "@/lib/api";
 import { useOpenBook } from "@/lib/bookNav";
-import { pathForBook } from "@/lib/bookRoute";
+import { bookFromPath, sameBook } from "@/lib/bookRoute";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
 import {
@@ -203,10 +203,11 @@ export function usePlayerExtras(
           key: `player-next:${next.workId}`,
           title: next.title,
           authors: card?.authors ?? null,
+          narrators: card?.narrators ?? null,
+          book: { work: next.workId },
           coverPath: next.coverPath,
           sample,
           offer: {
-            narrators: card?.narrators ?? null,
             price: bestOffer(card?.purchase_hints ?? []),
             wished: next.wished,
             wish: () => wish(next),
@@ -222,14 +223,15 @@ export function usePlayerExtras(
         leavePlayer();
         openEntity({ kind, id });
       },
-      openBook: (id) => {
+      openBook: (book, seed) => {
         // Its page may be the one under the player.
-        if (window.location.pathname === pathForBook({ work: id })) {
+        const shown = bookFromPath(window.location.pathname);
+        if (shown && sameBook(shown, book)) {
           closePlayer();
           return;
         }
         leavePlayer();
-        openBook({ work: id });
+        openBook(book, seed);
       },
     };
   }, [openBook, openEntity, read]);
