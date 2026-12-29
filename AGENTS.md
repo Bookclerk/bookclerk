@@ -58,10 +58,11 @@ Types:
   function.
 - Cloudflare Worker code (`tools/site`, `tools/demo`,
   `tools/diagnostics-collector`, `tools/catalog`, `tools/link`,
-  `tools/discord`), its build scripts and its
+  `tools/discord`, `tools/search-words`), its build scripts and its
   tests are strict TypeScript too: only `.ts` modules (never new `.js` /
   `.mjs`), no build
-  step (Wrangler bundles the sources; Vitest runs the tests, the Worker's
+  step (except `tools/search-words`, whose `npm run build` compiles its Wasm
+  module from Rust; Wrangler bundles the sources; Vitest runs the tests, the Worker's
   own inside the Workers runtime through `@cloudflare/vitest-plugin`, and
   `npm run coverage` adds V8 coverage). Each Worker's `npm run typecheck` runs `tsc` on `tsconfig.json`
   (everything, Workers and Node types) and `tsconfig.worker.json` (the

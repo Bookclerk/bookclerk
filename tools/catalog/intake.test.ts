@@ -25,7 +25,7 @@ import { HASH_MICROS, printBytes } from "./prints.ts";
 import { base64Url, sessionKeyId } from "./session.ts";
 import { rng, seed } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { handle, KEYS_PATH, OFFER_PATH, PRINTS_PATH, type Deps, type Env } from "./worker.ts";
 
 /** Fixed clock: the time the seeds were signed at. */
@@ -937,6 +937,7 @@ describe("contribution routes", () => {
   const bucket = memoryBucket();
   const deps: Deps = {
     bucket,
+    readRange: memoryRanges(),
     readBlock: async () => {
       throw new Error("no block is read");
     },
