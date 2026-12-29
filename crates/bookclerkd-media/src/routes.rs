@@ -86,6 +86,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::library_chapters::get_edition_chapters))
         .routes(routes!(crate::playback::get_edition_playback))
+        .routes(routes!(crate::ebooks::get_edition_ebook))
         .routes(routes!(crate::patron_places::get_edition_patrons))
         .routes(routes!(crate::patron_places::get_sharing))
         .routes(routes!(crate::patron_places::patch_my_sharing))
@@ -104,6 +105,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::playback::post_session_sync))
         .routes(routes!(crate::playback::post_session_close))
         .routes(routes!(crate::playback::get_session_track))
+        .routes(routes!(crate::captions::get_session_track_captions))
         .routes(routes!(crate::playback::list_progress))
         .routes(routes!(
             crate::playback::put_progress,

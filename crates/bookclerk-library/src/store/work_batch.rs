@@ -22,7 +22,7 @@ use crate::entities::{
     series, series_entries, store_listings, work_tags, works,
 };
 use crate::error::Result;
-use crate::WorkKind;
+use crate::{ExpressionKind, WorkKind};
 
 /// Credit target kinds the derived rows read.
 const CREDIT_TARGET_KINDS: [&str; 3] = ["work", "expression", "edition"];
@@ -68,6 +68,9 @@ fn author_role(work: &works::Model) -> &'static str {
 struct Assembler<'a> {
     /// Editions by the top-level work they belong to, each list in id order.
     editions_of: HashMap<&'a str, Vec<&'a editions::Model>>,
+    /// The kind of each expression, by its id; one this binary does not
+    /// know is left out.
+    expression_kinds: HashMap<&'a str, ExpressionKind>,
     /// Listings by edition id, each list in id order.
     listings_of: HashMap<&'a str, Vec<&'a store_listings::Model>>,
     /// Holdings by listing id, each list in id order.
@@ -266,10 +269,18 @@ impl Assembler<'_> {
         }
 
         let collections = self.collections_of(&editions);
+        let expression_kinds = editions
+            .iter()
+            .filter_map(|e| {
+                let kind = self.expression_kinds.get(e.expression_id.as_str())?;
+                Some((e.expression_id.clone(), *kind))
+            })
+            .collect();
         WorkModel {
             inputs: WorkRowInputs {
                 work: Some(work.clone()),
                 editions,
+                expression_kinds,
                 listing_editions,
                 listings,
                 holdings,
@@ -480,6 +491,10 @@ impl LibraryStore {
 
         let mut assembler = Assembler {
             editions_of: HashMap::new(),
+            expression_kinds: expressions
+                .iter()
+                .filter_map(|x| Some((x.id.as_str(), ExpressionKind::parse(&x.kind)?)))
+                .collect(),
             listings_of: HashMap::new(),
             holdings_of: HashMap::new(),
             acquisitions_of: HashMap::new(),

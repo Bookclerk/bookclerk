@@ -334,20 +334,40 @@ fn touch_settings(subject_key: &str, now: &str) -> Vec<bookclerk_plugin_abi::Typ
 }
 
 impl LibraryStore {
-    /// Everything `subject` has said about their taste.
+    /// Only what `subject` set for the axes of their profile: what weighs a
+    /// profile for a list, which has no use for the works left out. The
+    /// other fields of the answer are as for a subject who set nothing.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn taste_choices(&self, subject: &DiscoverSubject) -> Result<TasteChoices> {
-        let key = subject.key();
+    pub async fn taste_weights(&self, subject: &DiscoverSubject) -> Result<TasteChoices> {
         let mut page = super::keyset::result_page(self);
-        let axes = super::keyset::read_keyset_pages(
+        Ok(TasteChoices {
+            axes: self.taste_axis_choices(subject, &mut page).await?,
+            excluded: std::collections::BTreeSet::new(),
+            library_prior: LibraryPrior::On,
+            changed_at: None,
+        })
+    }
+
+    /// `subject`'s axis choices in axis id order, read in pages of `page`
+    /// rows, which narrows when a reply is refused as too large.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn taste_axis_choices(
+        &self,
+        subject: &DiscoverSubject,
+        page: &mut u64,
+    ) -> Result<Vec<TasteAxisChoice>> {
+        Ok(super::keyset::read_keyset_pages(
             self,
             discover_taste_axis_choices::Entity::find()
-                .filter(discover_taste_axis_choices::Column::SubjectKey.eq(key.clone())),
+                .filter(discover_taste_axis_choices::Column::SubjectKey.eq(subject.key())),
             &[discover_taste_axis_choices::Column::AxisId],
-            &mut page,
+            page,
         )
         .await?
         .into_iter()
@@ -358,7 +378,18 @@ impl LibraryStore {
                 importance: TasteImportance::parse(&row.importance).unwrap_or_default(),
             })
         })
-        .collect();
+        .collect())
+    }
+
+    /// Everything `subject` has said about their taste.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn taste_choices(&self, subject: &DiscoverSubject) -> Result<TasteChoices> {
+        let key = subject.key();
+        let mut page = super::keyset::result_page(self);
+        let axes = self.taste_axis_choices(subject, &mut page).await?;
         let excluded = super::keyset::read_keyset_pages(
             self,
             discover_taste_exclusions::Entity::find()

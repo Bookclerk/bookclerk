@@ -4,7 +4,7 @@
 //!
 //! The input is one `POST /library/<op>` or `POST /discover/<op>` call a
 //! workerd isolate sends on the granted reverse channel: the first byte
-//! picks the path (`0` to `10` index `LIBRARY_ROUTE_PATHS`; anything else is
+//! picks the path (`0` to `11` index `LIBRARY_ROUTE_PATHS`; anything else is
 //! a path the route does not serve) and the rest is the JSON body.
 //! [`parse_library_call`] must:
 //!
@@ -132,6 +132,7 @@ fn route_body(call: &LibraryCall) -> Vec<u8> {
         LibraryCall::Shelf(params) => serde_json::to_vec(params),
         LibraryCall::Fingerprints(params) => serde_json::to_vec(params),
         LibraryCall::Fingerprint(params) => serde_json::to_vec(params),
+        LibraryCall::Listings(params) => serde_json::to_vec(params),
     };
     match encoded {
         Ok(bytes) => bytes,
@@ -178,8 +179,11 @@ pub fn check(data: &[u8]) {
         _ => "forPatron",
     };
     let patron = match path {
-        // Downloads and fingerprints are nobody's.
-        "/library/downloads" | "/library/fingerprints" | "/library/fingerprint" => None,
+        // Downloads, fingerprints and listings are nobody's.
+        "/library/downloads"
+        | "/library/fingerprints"
+        | "/library/fingerprint"
+        | "/library/listings" => None,
         _ => sent(&fields, patrons),
     };
     assert!(patron.is_none_or(patron_ok), "{path}: patron {patron:?}");
@@ -204,7 +208,9 @@ pub fn check(data: &[u8]) {
         LibraryCall::Shelf(_) => {
             sent(&fields, "shelfId").is_some_and(id_ok) && page_ok(&fields, MAX_STORE_BOOK_PAGE)
         }
-        LibraryCall::Fingerprints(_) => page_ok(&fields, MAX_ACTIVITY_PAGE),
+        LibraryCall::Fingerprints(_) | LibraryCall::Listings(_) => {
+            page_ok(&fields, MAX_ACTIVITY_PAGE)
+        }
         LibraryCall::Fingerprint(_) => sent(&fields, "digest").is_some_and(digest_ok),
     };
     assert!(ok, "{path}: accepted {call:?}");

@@ -20,6 +20,7 @@ mod patron_activity_tests;
 mod personal_events_tests;
 mod plugin_fingerprints_tests;
 mod plugin_library_tests;
+mod plugin_listings_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
@@ -81,6 +82,8 @@ pub mod store_personal;
 pub mod taste_choices;
 /// The library's `taste_rows` module, re-exported with its tests beside it.
 pub mod taste_rows;
+/// The library's `transcript_words` module, re-exported with its tests beside it.
+pub mod transcript_words;
 /// The library's `transcripts` module, re-exported with its tests beside it.
 pub mod transcripts;
 /// The library's `work_search` module, re-exported with its tests beside it.

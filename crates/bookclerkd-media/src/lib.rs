@@ -24,8 +24,10 @@
 )]
 
 pub(crate) mod bookmark_places;
+pub(crate) mod captions;
 pub mod chapter_align;
 pub mod destinations;
+pub(crate) mod ebooks;
 pub mod file_fingerprints;
 pub mod file_probes;
 pub mod intake;
@@ -43,6 +45,7 @@ pub mod stored_files;
 pub mod stream_views;
 pub mod transcribe;
 pub(crate) mod transcript_vectors;
+pub(crate) mod transcript_words;
 pub mod up_next;
 pub mod uploads;
 

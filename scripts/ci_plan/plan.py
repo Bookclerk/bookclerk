@@ -78,6 +78,7 @@ FUZZ_ORACLE_PREFIX = "fuzz/oracles/"
 # Crates documented/linted as the public plugin authoring surface.
 PUBLISH_CRATES = frozenset(
     {
+        "bookclerk-paths",
         "bookclerk-plugin-abi",
         "bookclerk-plugin-abi-sql",
         "bookclerk-plugin-abi-wire",

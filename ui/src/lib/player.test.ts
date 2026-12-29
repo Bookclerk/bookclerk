@@ -140,9 +140,15 @@ function progress(positionMs: number, finished = false): PlaybackProgress {
  * @param id - The session id, which its track addresses carry.
  * @param positionMs - Where the server says to start.
  * @param tracks - How many files the edition has.
+ * @param captioned - The indexes of the tracks that have captions.
  * @returns The session.
  */
-function session(id: string, positionMs: number, tracks = 1): PlaybackSession {
+function session(
+  id: string,
+  positionMs: number,
+  tracks = 1,
+  captioned: number[] = [],
+): PlaybackSession {
   return {
     session_id: id,
     edition_id: "ed1",
@@ -153,6 +159,9 @@ function session(id: string, positionMs: number, tracks = 1): PlaybackSession {
     tracks: Array.from({ length: tracks }, (_, index) => ({
       index,
       path: `/api/playback/sessions/${id}/tracks/${index}`,
+      ...(captioned.includes(index)
+        ? { captions: `/api/playback/sessions/${id}/tracks/${index}/captions` }
+        : {}),
       content_type: "audio/mp4",
       bitrate_kbps: null,
       lossless: false,
@@ -178,7 +187,8 @@ function session(id: string, positionMs: number, tracks = 1): PlaybackSession {
  * @param options - `tracks` and `lengths` (milliseconds per track) shape
  *   the edition; `startMs` is where the server says to start; `languages`
  *   are the readings its file holds, the first played when none is asked
- *   for; `chapters` are the edition's.
+ *   for; `chapters` are the edition's; `captioned` are the indexes of
+ *   the tracks with captions, and `captionsOn` is the stored choice.
  * @returns The player, its fakes and the requests it made.
  */
 function world(
@@ -188,6 +198,8 @@ function world(
     lengths?: number[];
     languages?: string[];
     chapters?: ChapterSpan[];
+    captioned?: number[];
+    captionsOn?: boolean;
   } = {},
 ) {
   const audio = new FakeAudio();
@@ -205,6 +217,12 @@ function world(
   const saved: number[] = [];
   const volumes: number[] = [];
   const ended: string[] = [];
+  // The captions paths read, the file each answers with, and the choices stored.
+  const captions: { read: string[]; files: Record<string, string>; stored: boolean[] } = {
+    read: [],
+    files: {},
+    stored: [],
+  };
   const failures: {
     open?: unknown;
     sync?: unknown;
@@ -214,6 +232,7 @@ function world(
     manifest?: unknown;
     probe?: unknown;
     setProgress?: unknown;
+    captions?: unknown;
   } = {};
   // Requests wait on these before they answer.
   const holds: {
@@ -225,6 +244,7 @@ function world(
     switchWait?: Promise<void>;
     add?: Promise<void>;
     edit?: Promise<void>;
+    captions?: Promise<void>;
   } = {};
   // Holds the answers of `call` back until the returned function runs.
   const hold = (call: "add" | "edit"): (() => void) => {
@@ -270,7 +290,7 @@ function world(
       asked.open.push(language ?? null);
       const id = `s${opened.length}`;
       await holds.open;
-      const opened_ = session(id, options.startMs ?? 0, options.tracks ?? 1);
+      const opened_ = session(id, options.startMs ?? 0, options.tracks ?? 1, options.captioned);
       const languages = options.languages ?? [];
       if (languages.length > 1) {
         opened_.languages = languages;
@@ -341,6 +361,15 @@ function world(
     },
     loadSpeed: () => "1.5",
     saveSpeed: (speed) => saved.push(speed),
+    captions: async (path) => {
+      if (failures.captions) throw failures.captions;
+      captions.read.push(path);
+      await holds.captions;
+      return captions.files[path] ?? "WEBVTT\n";
+    },
+    loadCaptions: () =>
+      options.captionsOn === undefined ? null : options.captionsOn ? "on" : "off",
+    saveCaptions: (on) => void captions.stored.push(on),
   };
   const player = new Player(deps);
   return {
@@ -356,6 +385,7 @@ function world(
     saved,
     volumes,
     ended,
+    captions,
     failures,
     flags,
     holds,
@@ -1881,6 +1911,99 @@ describe("Player", () => {
     expect(w.player.state.status).toBe("idle");
   });
 
+  it("shows the captions of the track it plays when the listener wants them", async () => {
+    const w = world({ startMs: 11_000, captioned: [0], captionsOn: true });
+    const path = "/api/playback/sessions/s1/tracks/0/captions";
+    w.captions.files[path] =
+      "WEBVTT\n\n00:00:10.000 --> 00:00:12.000\nIt was a truth\nwidely known\n\n" +
+      "00:00:20.000 --> 00:00:22.000\nthat a man\n";
+    expect(w.player.state.captionsOn).toBe(true);
+    await w.player.play(TARGET);
+    expect(w.player.state.captioned).toBe(true);
+    expect(w.captions.read).toEqual([path]);
+    // Read before the track is found: nothing shows until its place is known.
+    await settle();
+    expect(w.player.state.caption).toBeNull();
+    w.audio.ready(3600);
+    expect(w.player.state.caption).toEqual(["It was a truth", "widely known"]);
+    const shown = w.player.state.caption;
+    w.audio.at(11.5);
+    expect(w.player.state.caption).toBe(shown);
+    w.audio.at(15);
+    expect(w.player.state.caption).toBeNull();
+    w.player.seek(21_000);
+    expect(w.player.state.caption).toEqual(["that a man"]);
+    w.player.setCaptions(false);
+    expect(w.player.state.caption).toBeNull();
+    expect(w.player.state.captionsOn).toBe(false);
+    w.audio.at(21.5);
+    expect(w.player.state.caption).toBeNull();
+    w.player.setCaptions(false);
+    expect(w.captions.stored).toEqual([false]);
+    // Turned on again while the track plays: read anew, shown when it answers.
+    w.player.setCaptions(true);
+    expect(w.captions.read).toEqual([path, path]);
+    await settle();
+    expect(w.player.state.caption).toEqual(["that a man"]);
+    expect(w.captions.stored).toEqual([false, true]);
+    await w.player.stop();
+    expect(w.player.state.caption).toBeNull();
+    expect(w.player.state.captioned).toBe(false);
+    expect(w.player.state.captionsOn).toBe(true);
+  });
+
+  it("reads no captions until the listener wants them, and only where a track has them", async () => {
+    const w = world({ tracks: 2, lengths: [60_000, 60_000], captioned: [1] });
+    w.captions.files["/api/playback/sessions/s1/tracks/1/captions"] =
+      "WEBVTT\n\n00:00:00.000 --> 00:00:30.000\nsecond track\n";
+    expect(w.player.state.captionsOn).toBe(false);
+    await w.player.play(TARGET);
+    w.audio.ready(60);
+    expect(w.player.state.captioned).toBe(true);
+    w.player.setCaptions(true);
+    await settle();
+    // The first track has none.
+    expect(w.captions.read).toEqual([]);
+    expect(w.player.state.caption).toBeNull();
+    w.player.seek(65_000);
+    w.audio.ready(60);
+    await settle();
+    expect(w.captions.read).toEqual(["/api/playback/sessions/s1/tracks/1/captions"]);
+    expect(w.player.state.caption).toEqual(["second track"]);
+    // Back in the first track, the second one's captions are put away.
+    w.player.seek(5000);
+    expect(w.player.state.caption).toBeNull();
+    w.audio.ready(60);
+    w.audio.at(6);
+    expect(w.player.state.caption).toBeNull();
+  });
+
+  it("plays on without captions that cannot be read or answer late", async () => {
+    const w = world({ captioned: [0], captionsOn: true });
+    w.failures.captions = new ApiError(404, "no_captions", { code: "no_captions" });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    expect(w.player.state.status).toBe("playing");
+    expect(w.player.state.caption).toBeNull();
+    expect(w.player.state.error).toBeNull();
+    // An answer for captions the listener has since turned off is dropped.
+    w.failures.captions = undefined;
+    w.captions.files["/api/playback/sessions/s1/tracks/0/captions"] =
+      "WEBVTT\n\n00:00:00.000 --> 00:10:00.000\nlate\n";
+    let release = () => {};
+    w.holds.captions = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    w.player.setCaptions(false);
+    w.player.setCaptions(true);
+    w.player.setCaptions(false);
+    release();
+    await settle();
+    w.audio.at(5);
+    expect(w.player.state.caption).toBeNull();
+  });
+
   it("ignores controls with nothing loaded", async () => {
     const w = world();
     w.player.seek(5000);
@@ -1888,6 +2011,8 @@ describe("Player", () => {
     w.player.pause();
     await w.player.addBookmark("");
     await w.player.markFinished();
+    w.player.setCaptions(true);
+    expect(w.captions.read).toEqual([]);
     w.audio.emit("timeupdate");
     expect(w.player.state.status).toBe("idle");
     expect(w.opened).toHaveLength(0);

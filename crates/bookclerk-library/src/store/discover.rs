@@ -1584,6 +1584,30 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Names `subject`'s active taste without reading it: the generation
+    /// [`Self::get_discover_taste`] would answer. A generation is written
+    /// once and its id is never reused, so a reader that kept what it read
+    /// of one may use it as long as this answers the same id.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the subject has no taste.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn active_taste_generation(
+        &self,
+        subject: &DiscoverSubject,
+    ) -> Result<Option<TasteGeneration>> {
+        Ok(discover_tastes::Entity::find()
+            .filter(discover_tastes::Column::SubjectKey.eq(subject.key()))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|pointer| TasteGeneration(pointer.generation)))
+    }
+
     /// Returns one subject's active taste, when it has one, with its
     /// profile whole.
     ///

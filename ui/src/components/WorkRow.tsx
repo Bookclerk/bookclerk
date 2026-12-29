@@ -1,30 +1,35 @@
 import type { ReactNode } from "react";
 import { Download, Play } from "lucide-react";
+import { FormatMarks } from "@/components/FormatTabs";
 import { StoreLogo } from "@/components/StoreLogo";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WorkCover } from "@/components/WorkCover";
 import { Button } from "@/components/ui/button";
 import type { WorkSummary } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
+import { formatMarks, formatName, marksInWords, type TitleTraits } from "@/lib/formats";
 import { formatDuration } from "@/lib/libraryFilters";
 import { rowOffersAcquire, rowOffersPlay } from "@/lib/playTarget";
-import { workFormats, workSeries, type WorkStatus } from "@/lib/workStatus";
+import { workSeries, type WorkStatus } from "@/lib/workStatus";
 import { cn } from "@/lib/utils";
 
 /**
- * The columns of the Library's list, shared by its heading and every row:
- * cover, book, narrator, series, length, format, store, status, buttons.
- * They need the list to be wide; a narrower one keeps cover, book and
- * buttons and says the rest under the book.
+ * The columns of the Library's list, shared by its heading and every row,
+ * from `listColumns`. They need the list to be wide; a narrower one
+ * keeps cover, title and buttons and says the rest under the title.
  */
 export const listColumnsClass =
-  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[3rem_minmax(0,2.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_4.5rem_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.7fr)_7rem]";
+  "grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 @4xl:grid-cols-[var(--list-columns)]";
 
 /** A cell only a wide list has a column for. */
 export const wideCellClass = "hidden min-w-0 truncate text-sm text-ink/75 @4xl:block";
 
-/** The names of the list's columns, over a wide list. */
-export function WorkListHeading() {
+/**
+ * The names of the list's columns, over a wide list.
+ *
+ * @param props - What the titles have to tell, and what one is called.
+ */
+export function WorkListHeading({ traits, noun }: { traits: TitleTraits; noun: string }) {
   return (
     <div
       aria-hidden
@@ -33,10 +38,10 @@ export function WorkListHeading() {
         "hidden border-b border-ink/15 px-2 py-2 text-xs font-semibold text-ink/70 @4xl:grid",
       )}
     >
-      <span className="col-span-2">Book</span>
-      <span>Narrator</span>
-      <span>Series</span>
-      <span className="text-right">Length</span>
+      <span className="col-span-2 first-letter:uppercase">{noun}</span>
+      {traits.narrated ? <span>Narrator</span> : null}
+      {traits.inSeries ? <span>Series</span> : null}
+      {traits.narrated ? <span className="text-right">Length</span> : null}
       <span>Format</span>
       <span>Store</span>
       <span>Status</span>
@@ -75,7 +80,8 @@ function StatusLine({ status }: { status: WorkStatus }) {
  *   `onPlay`, a work whose audio is acquired shows a play button; with
  *   `onAcquire`, one with something left to acquire shows Acquire; `note`
  *   is a last line under the people (such as the other libraries that
- *   hold the work too).
+ *   hold the work too); `marked` shows a narrow list's formats too, which a
+ *   wide one has a column for; `traits` are the columns there are.
  */
 export function WorkRow({
   work,
@@ -84,6 +90,8 @@ export function WorkRow({
   onOpen,
   onPlay,
   busy,
+  marked,
+  traits,
   note,
 }: {
   work: WorkSummary;
@@ -92,12 +100,14 @@ export function WorkRow({
   onOpen: (work: WorkSummary) => void;
   onPlay?: (work: WorkSummary) => void;
   busy: boolean;
+  marked: boolean;
+  traits: TitleTraits;
   note?: ReactNode;
 }) {
   const match = <TasteMatch match={work.taste_match} progress={work.listening} />;
   const series = workSeries(work);
-  const formats = workFormats(work);
-  const editions = work.edition_count > 1 ? `${work.edition_count} editions` : null;
+  const marks = formatMarks(work);
+  const only = marks.length === 1 ? formatName(marks[0]!.format) : null;
   const narrators = work.narrators?.join(", ");
   const length = work.length_minutes ? formatDuration(work.length_minutes) : null;
   const stores = work.stores ?? [];
@@ -131,25 +141,38 @@ export function WorkRow({
           </button>
         </h2>
         {work.authors ? <p className="truncate text-sm text-ink/70">{work.authors}</p> : null}
-        <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">
-          {[series, formats === "Audio" ? null : formats, editions].filter(Boolean).join(" · ")}
-        </p>
+        <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">{series}</p>
+        {marked ? <FormatMarks work={work} className="mt-1 @4xl:hidden" /> : null}
         <span className="mt-0.5 flex items-center gap-3 text-sm @4xl:hidden">
           <StatusLine status={status} />
           {match}
         </span>
         {note}
       </div>
-      <span className={wideCellClass} title={narrators}>
-        {narrators}
-      </span>
-      <span className={wideCellClass} title={series ?? undefined}>
-        {series}
-      </span>
-      <span className={cn(wideCellClass, "text-right tabular-nums")}>{length}</span>
+      {traits.narrated ? (
+        <span className={wideCellClass} title={narrators}>
+          {narrators}
+        </span>
+      ) : null}
+      {traits.inSeries ? (
+        <span className={wideCellClass} title={series ?? undefined}>
+          {series}
+        </span>
+      ) : null}
+      {traits.narrated ? (
+        <span className={cn(wideCellClass, "text-right tabular-nums")}>{length}</span>
+      ) : null}
       <span className={wideCellClass}>
-        {formats}
-        {editions ? <span className="block truncate text-xs text-ink/70">{editions}</span> : null}
+        {only ?? (
+          <button
+            type="button"
+            className="rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal"
+            onClick={() => onOpen(work)}
+            aria-label={`Formats and versions of ${work.title}: ${marksInWords(marks)}`}
+          >
+            <FormatMarks work={work} />
+          </button>
+        )}
       </span>
       <span className={wideCellClass}>
         {stores.map((store) => (

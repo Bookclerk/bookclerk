@@ -57,7 +57,7 @@ pub async fn enrollment_blocks(
     if enrollment_exempt(path) {
         return false;
     }
-    let Ok(Some(user)) = library.get_user(user_id).await else {
+    let Ok(Some(user)) = crate::auth::request_user(library, user_id).await else {
         return false;
     };
     if user.totp_enabled {

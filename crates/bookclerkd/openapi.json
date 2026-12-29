@@ -2219,6 +2219,17 @@
         "responses": {
           "200": {
             "description": "Who the caller is (operator, portal user, or impersonation).",
+            "headers": {
+              "bookclerk-live-marks": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Where each topic of the caller's live socket stands, as `topic=mark` pairs between commas. The socket's first frame carries the same marks, so a page can tell what changed since this answer."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -42366,38 +42377,26 @@
             }
           },
           {
-            "name": "media_kind",
+            "name": "format",
             "in": "query",
-            "description": "Only works with an edition on this carrier.",
+            "description": "Only works the library has in this format: one tab of the Library.",
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Carrier of an edition (`editions.media_kind`).",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
               "enum": [
-                "audio",
+                "audiobook",
+                "podcast",
                 "ebook",
+                "comic",
                 "print"
-              ]
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "description": "Only works of this kind.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "Book or podcast (`works.kind`).",
-              "enum": [
-                "book",
-                "podcast"
               ]
             }
           },
           {
             "name": "status",
             "in": "query",
-            "description": "Only works whose furthest acquire state is this one.",
+            "description": "Only works whose furthest acquire state is this one; with `format`,\nthat of their editions in it.",
             "required": false,
             "schema": {
               "type": "string",
@@ -42440,8 +42439,7 @@
                 "collection",
                 "progress",
                 "status",
-                "media_kind",
-                "kind"
+                "format"
               ]
             }
           },
@@ -47207,6 +47205,23 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
+            }
           }
         ],
         "responses": {
@@ -47381,6 +47396,23 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
+            }
           }
         ],
         "responses": {
@@ -47554,6 +47586,23 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
             }
           }
         ],
@@ -47985,8 +48034,7 @@
                 "collection",
                 "progress",
                 "status",
-                "media_kind",
-                "kind"
+                "format"
               ]
             }
           },
@@ -48524,6 +48572,247 @@
                       "error": "session_check_unavailable",
                       "message": "Your sign-in could not be checked yet. Try again in a moment.",
                       "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/library/editions/{id}/ebook": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "The edition as an EPUB made from its transcript.",
+        "operationId": "get_edition_ebook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id (an `id` in a work's `editions`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language to describe, one of the manifest's `languages`; one\nthe copy does not hold reads as left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "es"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "The `ETag` of an ebook the caller already holds.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ebook: an EPUB 3 file of the chapters the edition plays, with `Content-Disposition: attachment`.",
+            "content": {
+              "application/epub+zip": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The ebook the caller holds is current."
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user, or the Download member control is off for the caller (`downloads_off`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "downloads_off": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "downloads_off"
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition, or it has no ebook (`no_ebook`): the caller may not play it here, a file of the copy was not transcribed whole, or the language asked for is not the one transcribed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no_ebook"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read, or the ebook could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage is unavailable, or a transcript file could not be read; retry (`unavailable`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  },
+                  "unavailable": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "unavailable"
                     }
                   }
                 }
@@ -52068,6 +52357,264 @@
           },
           "503": {
             "description": "Storage is unavailable; retry (`unavailable`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  },
+                  "unavailable": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "unavailable"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/playback/sessions/{id}/tracks/{index}/captions": {
+      "get": {
+        "tags": [
+          "Playback"
+        ],
+        "summary": "Captions of one track of a play session, as WebVTT.",
+        "operationId": "get_session_track_captions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session id from `POST /api/playback/sessions`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "description": "The track's `index` in the session's `tracks`.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "The `ETag` of captions the caller already holds.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The track's captions: WebVTT cues of at most two lines, timed from the start of the track.",
+            "content": {
+              "text/vtt": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "WEBVTT\n\n00:00:01.200 --> 00:00:04.900\nIt is a truth universally acknowledged,\nthat a single man in possession\n"
+              }
+            }
+          },
+          "304": {
+            "description": "The captions the caller holds are current."
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no library user. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ErrorMessage"
+                            },
+                            {
+                              "$ref": "#/components/schemas/ErrorJson"
+                            }
+                          ]
+                        },
+                        {
+                          "$ref": "#/components/schemas/ErrorJson"
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "this session has no library user to keep listening state for"
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session of the caller's (`unknown_session`), the index names no track of it (`unknown_track`), or the track has no captions (`no_captions`): its file was not transcribed whole, or it plays another language of the file than the one transcribed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no_captions"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session no longer streams (`session_ended`); open a new session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "session_ended"
+                }
+              }
+            }
+          },
+          "421": {
+            "description": "Another node opened this session (`misdirected`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "misdirected"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage is unavailable, or the transcript file could not be read; retry (`unavailable`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -81737,7 +82284,9 @@
           "expression_kind",
           "abridgement",
           "media_kind",
+          "format",
           "title",
+          "narrators",
           "acquire_status",
           "listings",
           "identifiers",
@@ -81779,6 +82328,10 @@
             "$ref": "#/components/schemas/MediaKindJson",
             "description": "Carrier of the edition."
           },
+          "format": {
+            "$ref": "#/components/schemas/WorkFormatJson",
+            "description": "What the edition is read or listened to as."
+          },
           "title": {
             "type": "string",
             "description": "The edition's title.",
@@ -81808,6 +82361,24 @@
             "format": "int64",
             "description": "Running time in minutes, for audio.",
             "example": 682
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who reads it, in billing order; empty when no source says, and for\nan edition nobody reads aloud.",
+            "example": [
+              "George Guidall"
+            ]
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who published it, when known.",
+            "example": "Recorded Books"
           },
           "cover_path": {
             "type": [
@@ -104486,6 +105057,14 @@
             "description": "Path to stream it from, on this origin; only in a session's answer.",
             "example": "/api/playback/sessions/7c9e6679-7425-40de-944b-e07fc1f90ae7/tracks/0"
           },
+          "captions": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the track's captions (WebVTT), on this origin; only in a\nsession's answer, and only when the track has a transcript of the\nwhole file.",
+            "example": "/api/playback/sessions/7c9e6679-7425-40de-944b-e07fc1f90ae7/tracks/0/captions"
+          },
           "content_type": {
             "type": "string",
             "description": "Media type the stream states, such as `audio/mp4`.",
@@ -106230,6 +106809,17 @@
           }
         }
       },
+      "WorkFormatJson": {
+        "type": "string",
+        "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+        "enum": [
+          "audiobook",
+          "podcast",
+          "ebook",
+          "comic",
+          "print"
+        ]
+      },
       "WorkGenreJson": {
         "type": "object",
         "description": "One genre vocabulary concept of a title.",
@@ -106555,7 +107145,8 @@
           "id",
           "kind",
           "title",
-          "media_kinds",
+          "formats",
+          "held_formats",
           "acquire_status",
           "edition_count",
           "holding_count",
@@ -106619,16 +107210,23 @@
             "description": "Same-origin path of that cover, when it has one.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
           },
-          "media_kinds": {
+          "formats": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MediaKindJson"
+              "$ref": "#/components/schemas/WorkFormatJson"
             },
-            "description": "Carriers of the work's editions."
+            "description": "The formats the work exists in, as far as the library knows, in the\norder of the Library's tabs."
+          },
+          "held_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFormatJson"
+            },
+            "description": "Those of `formats` the library has: someone holds an edition in it,\nor one was acquired."
           },
           "acquire_status": {
             "$ref": "#/components/schemas/AcquireStatus",
-            "description": "The furthest acquire state any edition reached."
+            "description": "The furthest acquire state any edition reached. A list asked for one\n`format` answers this, `acquirable_editions` and `length_minutes` for\nthe editions in it alone."
           },
           "edition_count": {
             "type": "integer",

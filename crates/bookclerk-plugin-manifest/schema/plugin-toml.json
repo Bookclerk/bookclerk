@@ -720,7 +720,8 @@
               "allOf": [{ "$ref": "#/$defs/IdentityBindingRow" }],
               "properties": { "access": { "items": { "const": "read" } } }
             },
-            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" }
+            "fingerprints": { "$ref": "#/$defs/LookupBindingRow" },
+            "listings": { "$ref": "#/$defs/LookupBindingRow" }
           }
         },
         "activity": {

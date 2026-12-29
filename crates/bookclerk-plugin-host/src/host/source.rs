@@ -1055,6 +1055,136 @@ impl GuestRefresh {
     }
 }
 
+/// What a storefront's manifest and `describe` answer say about it: the
+/// values the host reads without calling the guest.
+pub(crate) struct SourceFacts {
+    /// Operator-facing name.
+    pub(crate) display_name: String,
+    /// UI brand, or a neutral one.
+    pub(crate) brand: SourceBrand,
+    /// How an account connects.
+    pub(crate) auth_mode: PortalAuthMode,
+    /// Extra storefront ids, the manifest id included.
+    pub(crate) aliases: &'static [&'static str],
+    /// Registry sort order.
+    pub(crate) sort_key: u32,
+    /// Whether catalog detail answers ISBN lookups.
+    pub(crate) detail_by_isbn: bool,
+    /// Whether catalog detail answers the store's own product ids.
+    pub(crate) detail_by_product_id: bool,
+    /// Whether purchase hints price by exact ISBN.
+    pub(crate) price_by_isbn: bool,
+    /// Whether purchase hints price by exact ASIN.
+    pub(crate) price_by_asin: bool,
+    /// Whether the store answers quality offers.
+    pub(crate) quality_offers: bool,
+    /// Whether the store lists series by its own series ids.
+    pub(crate) series_listing: bool,
+    /// Whether the store lists contributors by its own ids for them.
+    pub(crate) contributor_listing: bool,
+    /// Whether the store answers a product's related list.
+    pub(crate) related_listing: bool,
+    /// Whether the store's titles are free to download with no sign-in.
+    pub(crate) open_titles: bool,
+    /// Whether the store answers a request for a title's records alone.
+    pub(crate) store_records: bool,
+    /// Whether the store publishes ranked feeds.
+    pub(crate) feeds: bool,
+    /// Which parts of an account holder's own state the store reads and
+    /// writes.
+    pub(crate) personal_state: bookclerk_source::PersonalStateSupport,
+    /// The declared `[acquire]` pace.
+    pub(crate) acquire_pace: bookclerk_library::pacing::AcquirePace,
+}
+
+impl SourceFacts {
+    /// Reads the facts of one storefront.
+    ///
+    /// # Arguments
+    ///
+    /// * `manifest` - the installed manifest.
+    /// * `describe` - what the guest answered, now or before the host last
+    ///   stopped.
+    pub(crate) fn derive(
+        manifest: &bookclerk_plugin_manifest::PluginManifest,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+    ) -> Self {
+        let display_name = describe
+            .display_name
+            .clone()
+            .or_else(|| manifest.name.clone())
+            .unwrap_or_else(|| manifest.id.clone());
+        let brand = brand_from_abi(describe.brand.as_ref(), &manifest.id, &display_name);
+        let auth_mode = match describe.portal_auth_mode {
+            bookclerk_plugin_sdk::PortalAuthMode::Oauth => PortalAuthMode::Oauth,
+            bookclerk_plugin_sdk::PortalAuthMode::Password
+            | bookclerk_plugin_sdk::PortalAuthMode::Unspecified => PortalAuthMode::Password,
+            bookclerk_plugin_sdk::PortalAuthMode::None => PortalAuthMode::None,
+        };
+        let mut alias_list = describe.aliases.clone();
+        if !alias_list
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&manifest.id))
+        {
+            alias_list.push(manifest.id.clone());
+        }
+        let aliases = leak_str_slice(&alias_list, &[]);
+        let sort_key = if describe.sort_key == 0 {
+            DEFAULT_EXTERNAL_SORT_KEY
+        } else {
+            describe.sort_key
+        };
+        let detail_by_isbn = describe.catalog.detail_by_isbn;
+        let detail_by_product_id = describe.catalog.detail_by_product_id;
+        let price_by_isbn = describe.catalog.price_by_isbn;
+        let price_by_asin = describe.catalog.price_by_asin;
+        let quality_offers = describe.catalog.quality_offers;
+        let series_listing = describe.catalog.series_listing;
+        let contributor_listing = describe.catalog.contributor_listing;
+        let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&manifest.id, auth_mode, &describe.catalog);
+        let store_records = describe.catalog.store_records;
+        let feeds = describe.catalog.feeds;
+        let personal_state = bookclerk_source::PersonalStateSupport {
+            reads: describe.catalog.personal_reads.clone(),
+            writes: describe.catalog.personal_writes.clone(),
+            matching: describe.catalog.personal_match,
+            wanted_titles: describe.catalog.wanted_titles,
+            rating_scale: describe.catalog.rating_scale.clone(),
+        };
+        let acquire_pace = manifest.acquire.as_ref().map_or_else(
+            bookclerk_library::pacing::AcquirePace::default,
+            |declared| {
+                bookclerk_library::pacing::AcquirePace::from_declared(
+                    declared.downloads_per_day,
+                    declared.min_gap_seconds,
+                    declared.cooldown_seconds,
+                )
+            },
+        );
+        Self {
+            display_name,
+            brand,
+            auth_mode,
+            aliases,
+            sort_key,
+            detail_by_isbn,
+            detail_by_product_id,
+            price_by_isbn,
+            price_by_asin,
+            quality_offers,
+            series_listing,
+            contributor_listing,
+            related_listing,
+            open_titles,
+            store_records,
+            feeds,
+            personal_state,
+            acquire_pace,
+        }
+    }
+}
+
 impl ExternalSource {
     /// Spawn with bindings already resolved for one plugin instance.
     ///
@@ -1090,60 +1220,26 @@ impl ExternalSource {
             .await?,
         );
         let source_config = prepared.granted_config;
-        let describe = session.describe_snapshot();
-        let display_name = describe
-            .display_name
-            .clone()
-            .or_else(|| plugin.manifest.name.clone())
-            .unwrap_or_else(|| plugin.manifest.id.clone());
-        let brand = brand_from_abi(describe.brand.as_ref(), &plugin.manifest.id, &display_name);
-        let auth_mode = match describe.portal_auth_mode {
-            bookclerk_plugin_sdk::PortalAuthMode::Oauth => PortalAuthMode::Oauth,
-            bookclerk_plugin_sdk::PortalAuthMode::Password
-            | bookclerk_plugin_sdk::PortalAuthMode::Unspecified => PortalAuthMode::Password,
-            bookclerk_plugin_sdk::PortalAuthMode::None => PortalAuthMode::None,
-        };
-        let mut alias_list = describe.aliases.clone();
-        if !alias_list
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(&plugin.manifest.id))
-        {
-            alias_list.push(plugin.manifest.id.clone());
-        }
-        let aliases = leak_str_slice(&alias_list, &[]);
-        let sort_key = if describe.sort_key == 0 {
-            DEFAULT_EXTERNAL_SORT_KEY
-        } else {
-            describe.sort_key
-        };
-        let detail_by_isbn = describe.catalog.detail_by_isbn;
-        let detail_by_product_id = describe.catalog.detail_by_product_id;
-        let price_by_isbn = describe.catalog.price_by_isbn;
-        let price_by_asin = describe.catalog.price_by_asin;
-        let quality_offers = describe.catalog.quality_offers;
-        let series_listing = describe.catalog.series_listing;
-        let contributor_listing = describe.catalog.contributor_listing;
-        let related_listing = describe.catalog.related_listing;
-        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
-        let store_records = describe.catalog.store_records;
-        let feeds = describe.catalog.feeds;
-        let personal_state = bookclerk_source::PersonalStateSupport {
-            reads: describe.catalog.personal_reads.clone(),
-            writes: describe.catalog.personal_writes.clone(),
-            matching: describe.catalog.personal_match,
-            wanted_titles: describe.catalog.wanted_titles,
-            rating_scale: describe.catalog.rating_scale.clone(),
-        };
-        let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
-            bookclerk_library::pacing::AcquirePace::default,
-            |declared| {
-                bookclerk_library::pacing::AcquirePace::from_declared(
-                    declared.downloads_per_day,
-                    declared.min_gap_seconds,
-                    declared.cooldown_seconds,
-                )
-            },
-        );
+        let SourceFacts {
+            display_name,
+            brand,
+            auth_mode,
+            aliases,
+            sort_key,
+            detail_by_isbn,
+            detail_by_product_id,
+            price_by_isbn,
+            price_by_asin,
+            quality_offers,
+            series_listing,
+            contributor_listing,
+            related_listing,
+            open_titles,
+            store_records,
+            feeds,
+            personal_state,
+            acquire_pace,
+        } = SourceFacts::derive(&plugin.manifest, session.describe_snapshot());
         let plugin_data_dir = plugin_data_dir(config, plugin)?;
         session.open(prepared.bindings).await?;
         Ok(Self {

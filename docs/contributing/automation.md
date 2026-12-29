@@ -1152,7 +1152,7 @@ building it twice:
    images), or when verification fails, the deploy builds the demo image
    from the deployed commit with `packaging/demo/docker-bake.hcl`, the build
    `images-publish.yml` runs, and deploys it the same way. This takes about
-   15 minutes.
+   an hour, and up to 100 minutes.
 
 It runs when the demo changes on `main`, when a release is published, after
 every `Publish images` run on `main` (the nightly publish, which is how crate

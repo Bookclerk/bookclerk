@@ -270,6 +270,31 @@ function movedWords(state: Pick<PlayerState, "movedFrom" | "language">): string 
 }
 
 /**
+ * What is being said, where the book has captions and the listener wants
+ * them. It keeps room for two lines, so the controls stay where they are
+ * as captions come and go. It is not announced: it says what the audio
+ * says.
+ *
+ * @param props - The caption's `lines`, `null` between captions; `short`
+ *   on a screen where it stands under the controls.
+ */
+function Caption({ lines, short }: { lines: string[] | null; short: boolean }) {
+  return (
+    <p
+      data-captions=""
+      className={cn(
+        "flex min-h-13 flex-col items-center justify-center text-center text-[1.0625rem] leading-6 text-balance",
+        short && "order-last col-span-2",
+      )}
+    >
+      {(lines ?? []).map((line, at) => (
+        <span key={at}>{line}</span>
+      ))}
+    </p>
+  );
+}
+
+/**
  * The full player with a book.
  *
  * @param props - What it is drawn from.
@@ -473,6 +498,9 @@ export function FullPlayer(props: FullPlayerProps) {
             <p className="text-[1.0625rem] text-player-dim">{target.authors}</p>
           ) : null}
         </Heading>
+        {state.captionsOn && state.captioned ? (
+          <Caption lines={state.caption} short={short} />
+        ) : null}
         <div className="flex min-w-0 flex-col gap-1">
           <PlayerTimeline
             player={player}

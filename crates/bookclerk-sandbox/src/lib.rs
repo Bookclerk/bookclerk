@@ -81,6 +81,7 @@ pub use session::start_in_new_session;
 #[cfg(target_os = "linux")]
 pub use platform::{create_session_cgroup, destroy_session_cgroup};
 
+pub use bookclerk_paths::canonicalize;
 /// Host-owned Windows Job that holds both sibling `bookclerk-jail` processes.
 #[cfg(windows)]
 pub use platform::windows_launch::SessionJob;
@@ -95,7 +96,7 @@ pub use spawn_diag::{
     SPAWN_DIAG_TOTAL_BYTES,
 };
 pub use spawn_path::{
-    canonicalize, create_process_path, current_host_exe, helper_search_dirs, packaged_runtime_dirs,
+    create_process_path, current_host_exe, helper_search_dirs, packaged_runtime_dirs,
     require_absolute_or_name, require_absolute_spawn_path, require_existing_regular_file,
     require_helper_beside_or_absolute, require_spawn_executable, require_under_root,
     SpawnPathError, DESKTOP_RUNTIME_DIR,

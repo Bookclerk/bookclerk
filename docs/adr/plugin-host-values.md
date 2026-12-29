@@ -91,7 +91,8 @@ one are refused, and the host checks the resolved path again with every
 symlink followed on each read, so neither the path nor a link inside an
 approved folder can reach one. Path settings the host hands a plugin,
 such as the local destination's output root, go through the same check
-and may also not hold a protected folder.
+and may also not hold a protected folder. One may be inside the files
+directory wherever that is, since a server keeps it under `/var/lib`.
 
 An operator who wants a requested path read from somewhere else points
 it there on the consent form, typing an absolute path or, in the desktop

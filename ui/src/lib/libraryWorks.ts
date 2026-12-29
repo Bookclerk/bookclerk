@@ -234,11 +234,12 @@ export function keepUnchanged(loaded: WorkSummary[], read: WorkSummary[]): WorkS
   return same ? loaded : rows;
 }
 
-/** The Library's filter lists, in the order the Filters panel shows them. */
+/**
+ * The Library's filter lists, in the order the Filters panel shows them. The
+ * format is not one: the Library's tabs choose it (see `lib/formats.ts`).
+ */
 export const FILTER_LISTS: readonly { facet: WorkFacet; label: string }[] = [
   { facet: "status", label: "Status" },
-  { facet: "media_kind", label: "Format" },
-  { facet: "kind", label: "Type" },
   { facet: "genre", label: "Genre" },
   { facet: "author", label: "Author" },
   { facet: "narrator", label: "Narrator" },
@@ -288,15 +289,6 @@ export const NAMED_VALUES: Partial<Record<WorkFacet, readonly NamedValue[]>> = {
     { value: "downloading", label: "Downloading" },
     { value: "acquired", label: "Acquired" },
     { value: "error", label: "Did not download" },
-  ],
-  media_kind: [
-    { value: "audio", label: "Audio" },
-    { value: "ebook", label: "Ebook" },
-    { value: "print", label: "Print" },
-  ],
-  kind: [
-    { value: "book", label: "Books" },
-    { value: "podcast", label: "Podcasts" },
   ],
   progress: [
     { value: "listening", label: "Listening" },

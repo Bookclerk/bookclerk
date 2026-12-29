@@ -454,6 +454,14 @@ pub(crate) struct TrackJson {
     #[schema(example = "/api/playback/sessions/7c9e6679-7425-40de-944b-e07fc1f90ae7/tracks/0")]
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
+    /// Path to the track's captions (WebVTT), on this origin; only in a
+    /// session's answer, and only when the track has a transcript of the
+    /// whole file.
+    #[schema(
+        example = "/api/playback/sessions/7c9e6679-7425-40de-944b-e07fc1f90ae7/tracks/0/captions"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    captions: Option<String>,
     /// Media type the stream states, such as `audio/mp4`.
     #[schema(example = "audio/mp4")]
     content_type: String,
@@ -466,14 +474,22 @@ pub(crate) struct TrackJson {
 }
 
 /// The wire form of `tracks`, with stream paths when `session_id` is
-/// given.
-fn tracks_json(tracks: &[PlaybackTrack], session_id: Option<&str>) -> Vec<TrackJson> {
+/// given, and a captions path for each track `captioned` holds the place
+/// of.
+fn tracks_json(
+    tracks: &[PlaybackTrack],
+    session_id: Option<&str>,
+    captioned: &[usize],
+) -> Vec<TrackJson> {
     tracks
         .iter()
         .enumerate()
         .map(|(index, track)| TrackJson {
             index,
             path: session_id.map(|id| format!("/api/playback/sessions/{id}/tracks/{index}")),
+            captions: session_id
+                .filter(|_| captioned.contains(&index))
+                .map(|id| format!("/api/playback/sessions/{id}/tracks/{index}/captions")),
             content_type: track_content_type(track)
                 .to_str()
                 .unwrap_or("application/octet-stream")
@@ -544,7 +560,7 @@ pub struct ManifestQuery {
     /// The language to describe, one of the manifest's `languages`; one
     /// the copy does not hold reads as left out.
     #[param(example = "es")]
-    language: Option<String>,
+    pub(crate) language: Option<String>,
 }
 
 /// The listener's progress as the copy on `destination` times it
@@ -810,7 +826,7 @@ pub(crate) async fn played_in(
         .and_then(|(plan, destination, _)| {
             let (tracks, _) = plan.playing_in(&destination, language.as_deref())?;
             let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
-            Some((tracks_json(tracks, None), Some((destination, keys))))
+            Some((tracks_json(tracks, None, &[]), Some((destination, keys))))
         })
         .unwrap_or_default();
     let cut = match &copy {
@@ -1120,8 +1136,25 @@ pub(crate) async fn post_session(
                 .and_then(PlaybackMs::new)
         })
         .or(edition.runtime);
+    // A track has captions when its file was transcribed whole and plays
+    // the stream that was transcribed (see `crate::captions`).
+    let captioned =
+        crate::captions::captioned_keys(&library, &edition.edition_id, &session.destination)
+            .await
+            .map_err(|err| read_failed(ROUTE, &err))?;
+    let captioned: Vec<usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(index, track)| {
+            captioned.contains(&track.key)
+                && languages
+                    .stream_for(*index, language.as_deref())
+                    .is_none_or(|stream| stream.is_default)
+        })
+        .map(|(index, _)| index)
+        .collect();
     Ok(Json(SessionJson {
-        tracks: tracks_json(tracks, Some(&session.id)),
+        tracks: tracks_json(tracks, Some(&session.id), &captioned),
         session_id: session.id,
         edition_id: edition.edition_id,
         work_id: edition.work_id,
@@ -1276,6 +1309,93 @@ pub(crate) async fn post_session_close(
     report(&state, &headers, &id, body, true, ROUTE).await
 }
 
+/// A track of a play session that may be streamed to the caller now.
+pub(crate) struct StreamingTrack {
+    /// The session.
+    pub(crate) session: PlaybackSession,
+    /// The session's tracks in play order.
+    pub(crate) tracks: Vec<PlaybackTrack>,
+    /// Which of `tracks` was asked for; always one of them.
+    pub(crate) index: usize,
+    /// The destination that holds the tracks' files.
+    pub(crate) destination: OwnerDestination,
+    /// The node's files directory.
+    pub(crate) files_dir: std::path::PathBuf,
+}
+
+/// Checks that the caller may stream track `index` of session `id` now:
+/// the session is theirs, open, recently reported and of this node, they
+/// may still play the edition, and its files are the ones the session
+/// listed. The track's audio and its captions are served behind this one
+/// check.
+///
+/// # Errors
+///
+/// The answers `GET /api/playback/sessions/{id}/tracks/{index}` lists:
+/// 403, 404 (`unknown_session`, `unknown_track`), 409 (`session_ended`),
+/// 421 (`misdirected`), 500 and 503 (`unavailable`).
+pub(crate) async fn streaming_track(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    id: &str,
+    index: &str,
+    route: &str,
+) -> Result<StreamingTrack, PlaybackError> {
+    let user_id = listener(state, headers).await?;
+    let path = parse_track_path(id, index)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "unknown_track"))?;
+    let session = own_session(library, user_id, &path.session_id, route).await?;
+    let ended = || refuse(StatusCode::CONFLICT, "session_ended");
+    let unavailable = || refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    let idle = chrono::Utc::now().signed_duration_since(session.updated_at);
+    if session.closed_at.is_some() || idle.num_seconds() > STREAM_IDLE_SECS {
+        return Err(ended());
+    }
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let this_node = load_or_create_node_identity(&files_dir)
+        .ok()
+        .map(|identity| identity.node_id);
+    if this_node.as_deref() != Some(session.serving_node_id.as_str()) {
+        return Err(refuse(StatusCode::MISDIRECTED_REQUEST, "misdirected"));
+    }
+    // The person's scope and right to the edition, read afresh.
+    match edition_in_scope(state, library, headers, &session.edition_id, route).await {
+        Ok(_) => {}
+        Err((StatusCode::NOT_FOUND, _)) => return Err(ended()),
+        Err(other) => return Err(other),
+    }
+    let tracks = authorize_playback(
+        library,
+        user_id,
+        &session.edition_id,
+        &session.destination,
+        &session.files_digest,
+    )
+    .await
+    .map_err(|err| read_failed(route, &err))?
+    .ok_or_else(ended)?;
+    if path.index >= tracks.len() {
+        return Err(refuse(StatusCode::NOT_FOUND, "unknown_track"));
+    }
+    let destination = owner_destinations(state)
+        .await
+        .map_err(|err| {
+            tracing::warn!(session_id = %session.id, error = %err, "no output destination to play from");
+            unavailable()
+        })?
+        .into_iter()
+        .find(|destination| destination.id == session.destination)
+        .ok_or_else(unavailable)?;
+    Ok(StreamingTrack {
+        session,
+        tracks,
+        index: path.index,
+        destination,
+        files_dir,
+    })
+}
+
 /// Streams one track of a play session.
 #[utoipa::path(
     get,
@@ -1324,59 +1444,26 @@ pub(crate) async fn get_session_track(
 ) -> Result<Response, PlaybackError> {
     const ROUTE: &str = "GET /api/playback/sessions/{id}/tracks/{index}";
     let headers = request.headers();
-    let user_id = listener(&state, headers).await?;
-    let path = parse_track_path(&id, &index)
-        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "unknown_track"))?;
     let library = state.library_snapshot().await;
-    let session = own_session(&library, user_id, &path.session_id, ROUTE).await?;
-    let ended = || refuse(StatusCode::CONFLICT, "session_ended");
-    let unavailable = || refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
-    let idle = chrono::Utc::now().signed_duration_since(session.updated_at);
-    if session.closed_at.is_some() || idle.num_seconds() > STREAM_IDLE_SECS {
-        return Err(ended());
-    }
-    let files_dir = state.config.read().await.paths().files_dir.clone();
-    let this_node = load_or_create_node_identity(&files_dir)
-        .ok()
-        .map(|identity| identity.node_id);
-    if this_node.as_deref() != Some(session.serving_node_id.as_str()) {
-        return Err(refuse(StatusCode::MISDIRECTED_REQUEST, "misdirected"));
-    }
-    // The person's scope and right to the edition, read afresh.
-    match edition_in_scope(&state, &library, headers, &session.edition_id, ROUTE).await {
-        Ok(_) => {}
-        Err((StatusCode::NOT_FOUND, _)) => return Err(ended()),
-        Err(other) => return Err(other),
-    }
-    let tracks = authorize_playback(
-        &library,
-        user_id,
-        &session.edition_id,
-        &session.destination,
-        &session.files_digest,
-    )
-    .await
-    .map_err(|err| read_failed(ROUTE, &err))?
-    .ok_or_else(ended)?;
-    let track = tracks
-        .get(path.index)
-        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "unknown_track"))?;
-    let destination = owner_destinations(&state)
-        .await
-        .map_err(|err| {
-            tracing::warn!(session_id = %session.id, error = %err, "no output destination to play from");
-            unavailable()
-        })?
-        .into_iter()
-        .find(|destination| destination.id == session.destination)
-        .ok_or_else(unavailable)?;
+    let streaming = streaming_track(&state, &library, headers, &id, &index, ROUTE).await?;
+    let StreamingTrack {
+        session,
+        tracks,
+        index,
+        destination,
+        files_dir,
+    } = &streaming;
+    let Some(track) = tracks.get(*index) else {
+        return Err(refuse(StatusCode::NOT_FOUND, "unknown_track"));
+    };
+    let path_index = *index;
     let content_type = track_content_type(track);
     let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
     let languages = CopyLanguages::read(&library, &session.edition_id, &session.destination, &keys)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let view = languages
-        .stream_for(path.index, session.language.as_deref())
+        .stream_for(path_index, session.language.as_deref())
         .filter(|_| content_type == "audio/mp4");
     if let Some(stream) = view {
         let key = crate::stream_views::ViewKey {
@@ -1385,7 +1472,7 @@ pub(crate) async fn get_session_track(
             files_digest: &session.files_digest,
             track: stream.track_ref,
         };
-        return Ok(serve_stream(&files_dir, &destination, key, headers, content_type).await);
+        return Ok(serve_stream(files_dir, destination, key, headers, content_type).await);
     }
     Ok(serve_file(
         destination.backend.as_ref(),

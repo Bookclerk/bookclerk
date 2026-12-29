@@ -173,6 +173,16 @@ fn one_write(rows: &[transcripts::Model]) -> bool {
         .all(|pair| pair[0].write_id == pair[1].write_id)
 }
 
+/// The write id of every transcript that stands: a subquery what was made
+/// of a transcript is told from what was left by one that is gone with.
+pub(super) fn standing_writes() -> sea_orm::sea_query::SelectStatement {
+    Query::select()
+        .column(transcripts::Column::WriteId)
+        .from(transcripts::Entity)
+        .and_where(transcripts::Column::Complete.eq(1))
+        .to_owned()
+}
+
 /// The subquery that a complete transcript row names the edition in
 /// `edition` (a column of the outer query), of `mode` when one is given.
 fn has_transcript(
@@ -352,6 +362,40 @@ impl LibraryStore {
         after: Option<&str>,
         limit: u64,
     ) -> Result<Vec<String>> {
+        let embedded = Query::select()
+            .column(embeddings::Column::TextHash)
+            .from(embeddings::Entity)
+            .and_where(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+            .and_where(embeddings::Column::Model.eq(space.model.as_str()))
+            .and_where(embeddings::Column::Revision.eq(space.revision.as_str()))
+            .to_owned();
+        self.transcripts_outside(destinations, embedded, after, limit)
+            .await
+    }
+
+    /// One page of the editions whose transcript on `destinations` holds
+    /// text and whose write id `made` does not select, in id order after
+    /// `after`: the transcripts something was not made of yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `destinations` - Destination ids whose files the caller can read.
+    /// * `made` - Selects the write ids that are done.
+    /// * `after` - The last edition id of the previous page; `None` to
+    ///   start.
+    /// * `limit` - Most ids to return, further capped at the database's
+    ///   result-row limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub(super) async fn transcripts_outside(
+        &self,
+        destinations: &[String],
+        made: sea_orm::sea_query::SelectStatement,
+        after: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<String>> {
         if destinations.is_empty() {
             return Ok(Vec::new());
         }
@@ -363,17 +407,7 @@ impl LibraryStore {
             .filter(transcripts::Column::Status.eq("ok"))
             .filter(transcripts::Column::Words.gt(0))
             .filter(transcripts::Column::Destination.is_in(destinations.iter().cloned()))
-            .filter(
-                transcripts::Column::WriteId.not_in_subquery(
-                    Query::select()
-                        .column(embeddings::Column::TextHash)
-                        .from(embeddings::Entity)
-                        .and_where(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
-                        .and_where(embeddings::Column::Model.eq(space.model.as_str()))
-                        .and_where(embeddings::Column::Revision.eq(space.revision.as_str()))
-                        .to_owned(),
-                ),
-            )
+            .filter(transcripts::Column::WriteId.not_in_subquery(made))
             .order_by_asc(transcripts::Column::EditionId)
             .limit(limit.max(1).min(self.result_row_cap()));
         if let Some(after) = after {
@@ -399,15 +433,7 @@ impl LibraryStore {
                 embeddings::Column::TargetKind
                     .is_in([VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_SECTION]),
             )
-            .filter(
-                embeddings::Column::TextHash.not_in_subquery(
-                    Query::select()
-                        .column(transcripts::Column::WriteId)
-                        .from(transcripts::Entity)
-                        .and_where(transcripts::Column::Complete.eq(1))
-                        .to_owned(),
-                ),
-            )
+            .filter(embeddings::Column::TextHash.not_in_subquery(standing_writes()))
             .exec(self.db())
             .await
             .map_err(LibraryError::Orm)?
@@ -546,7 +572,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns an error when the batch fails.
-    async fn transcript_batch(
+    pub(super) async fn transcript_batch(
         &self,
         edition_id: &str,
         req: bookclerk_plugin_abi::ExecuteRequest,
@@ -813,6 +839,66 @@ impl LibraryStore {
         Ok(rows
             .into_iter()
             .map(|row| (row.storage_key, row.written_at))
+            .collect())
+    }
+
+    /// The authors of the work `edition_id` is an edition of, by name in
+    /// the order they are credited: who an ebook made from the edition's
+    /// transcript is by.
+    ///
+    /// # Returns
+    ///
+    /// At most 32 names; empty for an unknown edition and for a work with
+    /// no author credited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn edition_authors(&self, edition_id: &str) -> Result<Vec<String>> {
+        let Some(edition) = editions::Entity::find_by_id(edition_id.to_owned())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(work_id) = expressions::Entity::find_by_id(edition.expression_id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|expression| expression.work_id)
+        else {
+            return Ok(Vec::new());
+        };
+        let credited: Vec<String> = credits::Entity::find()
+            .select_only()
+            .column(credits::Column::ContributorId)
+            .filter(credits::Column::TargetKind.eq("work"))
+            .filter(credits::Column::TargetId.eq(work_id.as_str()))
+            .filter(credits::Column::Role.eq("author"))
+            .order_by_asc(credits::Column::Position)
+            .order_by_asc(credits::Column::ContributorId)
+            .limit(MAX_NAMES_OF_A_KIND)
+            .into_column(credits::Column::ContributorId)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        if credited.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = contributors::Entity::find()
+            .filter(contributors::Column::Id.is_in(credited.iter().cloned()))
+            .order_by_asc(contributors::Column::Id)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(credited
+            .iter()
+            .filter_map(|id| {
+                rows.iter()
+                    .find(|row| &row.id == id)
+                    .map(|row| row.name.clone())
+            })
             .collect())
     }
 

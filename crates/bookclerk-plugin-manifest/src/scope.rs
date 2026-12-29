@@ -47,6 +47,8 @@ pub enum ScopeArea {
     LibraryHoldings,
     /// `library.fingerprints`: what the stored audio sounds like.
     LibraryFingerprints,
+    /// `library.listings`: what the stores say about the editions held.
+    LibraryListings,
     /// `activity.wishlist`: wishes.
     ActivityWishlist,
     /// `activity.follows`: followed series, authors and narrators.
@@ -169,6 +171,7 @@ impl ScopeArea {
             // one patron's.
             Self::LibraryBooks
             | Self::LibraryFingerprints
+            | Self::LibraryListings
             | Self::DiscoverSearch
             | Self::DiscoverShelves
             | Self::Patrons => false,
@@ -197,6 +200,7 @@ impl ScopeArea {
             | Self::LibraryDownloads
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
+            | Self::LibraryListings
             | Self::DiscoverSearch
             | Self::DiscoverShelves
             | Self::Patrons
@@ -258,6 +262,7 @@ impl ScopeArea {
             | Self::LibraryBooks
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
+            | Self::LibraryListings
             | Self::DiscoverSearch
             | Self::DiscoverShelves => false,
         }
@@ -272,6 +277,7 @@ impl ScopeArea {
             Self::LibraryDownloads => "library.downloads".into(),
             Self::LibraryHoldings => "library.holdings".into(),
             Self::LibraryFingerprints => "library.fingerprints".into(),
+            Self::LibraryListings => "library.listings".into(),
             Self::ActivityWishlist => "activity.wishlist".into(),
             Self::ActivityFollows => "activity.follows".into(),
             Self::ActivityProgress => "activity.progress".into(),
@@ -292,6 +298,7 @@ impl ScopeArea {
             | Self::LibraryDownloads
             | Self::LibraryHoldings
             | Self::LibraryFingerprints
+            | Self::LibraryListings
             | Self::ActivityWishlist
             | Self::ActivityFollows
             | Self::ActivityProgress
@@ -316,6 +323,7 @@ impl ScopeArea {
             "library.downloads" => Self::LibraryDownloads,
             "library.holdings" => Self::LibraryHoldings,
             "library.fingerprints" => Self::LibraryFingerprints,
+            "library.listings" => Self::LibraryListings,
             "activity.wishlist" => Self::ActivityWishlist,
             "activity.follows" => Self::ActivityFollows,
             "activity.progress" => Self::ActivityProgress,
@@ -480,6 +488,7 @@ impl Scope {
                 }
                 ScopeArea::LibraryBooks
                 | ScopeArea::LibraryFingerprints
+                | ScopeArea::LibraryListings
                 | ScopeArea::ActivityWishlist
                 | ScopeArea::ActivityFollows
                 | ScopeArea::ActivityProgress
@@ -503,6 +512,12 @@ impl Scope {
             (ScopeArea::LibraryFingerprints, _) => {
                 "Read audio fingerprints of the books stored here, which say what a \
                  recording sounds like but cannot be played"
+                    .into()
+            }
+            (ScopeArea::LibraryListings, _) => {
+                "Read what the stores say about the books your store accounts hold: \
+                 titles, people, series, publishers, dates and languages, but not who \
+                 holds them"
                     .into()
             }
             (ScopeArea::LibraryHoldings, _) => {
@@ -867,6 +882,7 @@ mod tests {
             "library.downloads:write",
             "library.holdings:read",
             "library.fingerprints:read",
+            "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
             "activity.wishlist.identity:read",
@@ -904,7 +920,9 @@ mod tests {
             "library.books:write",
             "library.holdings:write",
             "library.fingerprints:write",
+            "library.listings:write",
             "library.fingerprints.identity:read",
+            "library.listings.identity:read",
             "library.downloads.identity:write",
             "discover:read",
             "discover.search:write",

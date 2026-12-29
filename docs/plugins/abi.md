@@ -1494,7 +1494,11 @@ Recording a store listing publishes these in the same batch as its rows:
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
-  [Chapters](../server/playback.md#chapters)).
+  [Chapters](../server/playback.md#chapters));
+- `edition_updated` (`editionId`, `fields: ["transcript"]`) when the words of
+  an edition's [transcript](../server/media.md#words-of-a-transcript) are
+  stored, or removed because the transcript is gone. The words themselves
+  are in no event.
 
 ##### Holding events
 
@@ -3233,6 +3237,7 @@ if (book) {
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
 | `fingerprints` | `list`, `get` | |
+| `listings` | `list` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3280,6 +3285,25 @@ the whole: a byte with the algorithm's number, then every 32-bit hash,
 big-endian. Together they hash to `digest`. One the library no longer
 stores is `not_found`.
 
+**Listings.** `listings.list` walks what each store says about each edition
+of the books its accounts here hold, as the store wrote it: `title`,
+`subtitle`, `authors`, `narrators`, `series`, `publisher`, `publishedAt`,
+`lengthMinutes`, `language`, `abridgement` and `mediaKind`. An edition two
+stores sell has a listing of each. `sourcePackage` is the published package
+the store's plugin comes from, and is absent for a plugin installed from a
+folder or a registry of your own. No account or patron is named.
+
+`identifiers` are only those the store itself gives. The library keeps one
+set of identifiers for an edition, whoever found them, so one that may come
+from another store or from a lookup by title is left out:
+
+- The store's own product id stays, as an ASIN, an ISBN or a
+  [source id](#source-ids).
+- The edition's ISBNs stay too, unless another store sells the edition as
+  well.
+- A store whose product ids are not among the edition's identifiers keeps
+  the ISBN only when the edition has exactly one.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3289,8 +3313,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
-and `fingerprint`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`,
+`fingerprint` and `listings`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 

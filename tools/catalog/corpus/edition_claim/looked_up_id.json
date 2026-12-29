@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "bookclerk/bookclerk-plugin-source-libro",
+      "ids": [["olid", "OL32091245M"]],
+      "data": {
+        "title": "Holes"
+      }
+    }
+  ]
+}

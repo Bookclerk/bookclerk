@@ -50,6 +50,8 @@ book may listen to it.
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
 | `GET /api/playback/sessions/{id}/tracks/{index}`    | One track's bytes, whole or by `Range`                                                                       |
+| `GET /api/playback/sessions/{id}/tracks/{index}/captions` | The track's captions as WebVTT, when it has a transcript (see [Captions and an ebook](#captions-and-an-ebook)) |
+| `GET /api/library/editions/{id}/ebook`              | The edition as an EPUB made from its transcript                                                              |
 | `GET /api/playback/progress`                        | The caller's progress, most recent first                                                                     |
 | `PUT`, `DELETE /api/playback/progress/{edition_id}` | Set or forget the caller's progress                                                                          |
 | `GET`, `POST /api/library/editions/{id}/bookmarks`  | List or add the caller's bookmarks in an edition                                                             |
@@ -77,6 +79,47 @@ in the language the listener's position is in, else the edition's own. See
 
 Positions are milliseconds on the edition's whole timeline, across all
 of its tracks.
+
+## Captions and an ebook
+
+A book with a [transcript](media.md#transcripts) of the whole recording
+can be read as well as heard. Both forms are made from the transcript
+files when they are asked for; nothing more is stored.
+
+- **Captions.** A track of a session has a `captions` path beside its
+  `path` when its file was transcribed whole. The route answers WebVTT
+  (`text/vtt`) timed from the start of that track, which a browser's
+  `<track kind="captions">` element shows. It runs the same checks as
+  the track's audio, so a session that no longer streams shows no text
+  either. A cue holds at most two lines of 42 characters and stays up
+  seven seconds at most; a new cue starts at a pause.
+  A transcript stored while the book plays changes the copy's files, so
+  the session ends (`409 session_ended`) and the one the player opens in
+  its place lists the captions. The web player reads the file itself and
+  shows the lines in its full view when the listener
+  [turns captions on](../guide/listening.md#captions); it asks for no
+  captions until then.
+- **Ebook.** `GET /api/library/editions/{id}/ebook` answers an EPUB 3
+  file (`application/epub+zip`) of the copy a session would play: one
+  chapter for each chapter the audiobook plays, holding what is said in
+  it as paragraphs, with the edition's title and its work's authors. It
+  holds text alone, no audio and no cover. The caller must be able to
+  play the edition here, and the **Download**
+  [control](../guide/sharing.md#limit-what-a-patron-may-do) must be on
+  for them (`403 downloads_off` otherwise), because the file is a copy to
+  keep.
+
+Both answer `404` (`no_captions`, `no_ebook`) for a book that was only
+sampled, and for a session or request in another language of a file
+than its default one: the transcript is of the default reading. Both
+send an `ETag` that changes when the transcript is made again (the
+ebook's also when its chapters, title or authors change) and answer `304`
+to `If-None-Match`.
+
+> [!NOTE]
+> The text is what a speech model heard. Names are sometimes spelled
+> wrong and there is no formatting beyond paragraphs; it is a reading
+> aid, not the published text.
 
 ## Books in several languages
 

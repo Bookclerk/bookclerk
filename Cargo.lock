@@ -2201,6 +2201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-paths"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "bookclerk-player-api"
 version = "0.1.0"
 dependencies = [
@@ -2552,6 +2560,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bookclerk-paths",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-manifest",
  "brotli-decompressor 6.4.2",
@@ -2648,6 +2657,7 @@ dependencies = [
 name = "bookclerk-sandbox"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-paths",
  "landlock",
  "libc",
  "notify",
@@ -2751,6 +2761,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-paths",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
  "bookclerk-storage",
@@ -2819,6 +2830,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -2987,6 +2999,7 @@ dependencies = [
  "windows-sys 0.101.0",
  "wiremock",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

@@ -86,6 +86,21 @@ minutes** puts it off. If you change the language and its chapters differ, the t
 goes on with the time it had left. If you fell asleep before it stopped the book, look
 in **History** for an earlier place.
 
+### Captions
+
+A book your library has [transcribed](../server/media.md#transcripts) in
+full can show what is being said. Open the full player's menu (**…**) and
+tick **Captions**; the lines appear under the title and follow the book as
+it plays, at any speed. Bookclerk remembers the choice in this browser, so
+every book that has captions shows them until you untick it.
+
+The menu has no **Captions** row for a book without a full transcript, or
+while you listen in another language than the one that was transcribed.
+
+> [!NOTE]
+> Captions are what a speech model heard. Names are sometimes spelled
+> wrong.
+
 ## Up next
 
 **Up next** is your own list of books to play. Press **Play next** on a
