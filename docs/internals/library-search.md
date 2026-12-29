@@ -144,9 +144,9 @@ nearer to every query than either of the two, which would again put the books
 nobody listened to behind the others. Similar books, tastes and Discover
 read the book's own vector alone.
 
-A node keeps these vectors in memory. It looks at most every five seconds
-whether a transcript's vector was stored, or a transcript made again or
-forgotten, and then reads them again.
+A node keeps these vectors in memory. At most every five seconds, and less
+often where reading them is slow, a search looks whether a transcript's vector
+was stored, or a transcript made again or forgotten, and reads them again.
 
 Only the start of a long text is embedded, up to 1,600 characters, about
 what the model reads at once.

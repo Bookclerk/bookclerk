@@ -13,7 +13,7 @@
 //! The matrix is rebuilt from the table when the space's row count or its
 //! newest write changed, or a transcript came or went
 //! ([`WorkVectors::current`] looks at most every
-//! `REVALIDATE_EVERY`; the `discover_embed` job of this node asks for a
+//! `REVALIDATE_EVERY`, and less often where a rebuild is slow; the `discover_embed` job of this node asks for a
 //! look at once when it ends). The Library's search and "more like this" in
 //! `crate::library_works` read it. See `docs/internals/discovery.md`,
 //! *Searching by meaning*, and `docs/internals/library-search.md`.
@@ -35,6 +35,23 @@ use tokio::sync::Mutex;
 /// Least time between two looks at the table for a change, so a burst of
 /// searches costs one small read.
 const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
+
+/// How many times the length of the last rebuild passes before the table is
+/// looked at again. While a library is embedded its table changes all the
+/// time, and each change found reads every vector again: rebuilding then
+/// takes at most about a twentieth of the node's time, however slow it is.
+const REVALIDATE_REBUILDS: u32 = 20;
+
+/// Most time between two looks at the table, however long a rebuild takes.
+const REVALIDATE_AT_MOST: Duration = Duration::from_secs(60);
+
+/// How long the matrix is used before the table is looked at again, given
+/// how long its last rebuild took.
+fn revalidate_after(rebuilt_in: Duration) -> Duration {
+    rebuilt_in
+        .saturating_mul(REVALIDATE_REBUILDS)
+        .clamp(REVALIDATE_EVERY, REVALIDATE_AT_MOST)
+}
 
 /// Query vectors kept, so the pages of one search embed its text once.
 const QUERY_CACHE_ENTRIES: usize = 32;
@@ -553,6 +570,8 @@ struct Held {
     matrix: Option<(Arc<WorkMatrix>, Stamp, LibraryStore)>,
     /// When the table was last looked at for a change.
     looked: Option<Instant>,
+    /// How long the last rebuild took, reading included; zero when it failed.
+    rebuilt_in: Duration,
     /// Query vectors by `(space, text)`, oldest first.
     queries: VecDeque<(VectorSpace, String, Arc<Vec<f32>>)>,
 }
@@ -644,6 +663,8 @@ impl WorkVectors {
         space: &VectorSpace,
     ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
         let read = Self::read(Arc::clone(&self.held), library.clone(), space.clone());
+        // Searches wait for the lock the read holds, whoever started it.
+        let read = bookclerk_config::foreground::shared(read);
         match bookclerk_config::task::spawn(read).await {
             Ok(matrix) => matrix,
             Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
@@ -675,7 +696,7 @@ impl WorkVectors {
                 .map(|(matrix, built_at, _)| (Arc::clone(matrix), built_at.clone()))
         };
         if let (Some((matrix, _)), Some(looked)) = (fits(&held), held.looked) {
-            if looked.elapsed() < REVALIDATE_EVERY {
+            if looked.elapsed() < revalidate_after(held.rebuilt_in) {
                 return Ok(matrix);
             }
         }
@@ -698,26 +719,56 @@ impl WorkVectors {
                 },
             );
         held.looked = Some(Instant::now());
-        let works = match fits(&held) {
+        let kept = match fits(&held) {
             Some((matrix, built_at)) if built_at == stamp => return Ok(matrix),
             // Only a transcript came or went: the works' own vectors stay.
             Some((matrix, built_at))
                 if (built_at.works, built_at.newest) == (stamp.works, stamp.newest) =>
             {
-                matrix
+                Some(matrix)
             }
-            _ => Arc::new(WorkMatrix::build(
-                space.clone(),
-                library.work_vectors_in(space).await?,
-            )),
+            Some(_) | None => None,
         };
-        let matrix = if transcripts.0 > 0 {
-            Arc::new(works.with_transcripts(library.transcript_vectors_in(space).await?))
-        } else if works.heard.is_empty() {
-            works
+        // Until this rebuild succeeds, the table is looked at as often as on
+        // a fast host: a failed one is tried again soon.
+        held.rebuilt_in = Duration::ZERO;
+        let started = Instant::now();
+        let stored = match &kept {
+            Some(_) => Vec::new(),
+            None => library.work_vectors_in(space).await?,
+        };
+        let said = if transcripts.0 > 0 {
+            library.transcript_vectors_in(space).await?
         } else {
-            Arc::new(works.with_transcripts(Vec::new()))
+            Vec::new()
         };
+        // Scaling and stamping every vector is work for a processor, not
+        // for the threads that answer requests.
+        let built = {
+            let space = space.clone();
+            bookclerk_config::task::spawn_blocking(move || {
+                let works = kept.unwrap_or_else(|| Arc::new(WorkMatrix::build(space, stored)));
+                if said.is_empty() && works.heard.is_empty() {
+                    works
+                } else {
+                    Arc::new(works.with_transcripts(said))
+                }
+            })
+            .await
+        };
+        let matrix = match built {
+            Ok(matrix) => matrix,
+            Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
+            Err(stopped) => {
+                return Err(bookclerk_library::LibraryError::Io(std::io::Error::other(
+                    format!("the work vector index was not built: {stopped}"),
+                )))
+            }
+        };
+        held.rebuilt_in = started.elapsed();
+        // The table is looked at again this long after the rebuild ended,
+        // not after it began.
+        held.looked = Some(Instant::now());
         tracing::debug!(
             model = %space.model,
             works = matrix.len(),
@@ -1030,6 +1081,15 @@ mod tests {
         assert!(cache.get("too big").is_none());
         assert!(cache.get("second half").is_some());
         assert!(cache.bytes <= RANKING_CACHE_BYTES);
+    }
+
+    #[test]
+    fn a_slow_rebuild_is_repeated_less_often() {
+        let every = |ms| revalidate_after(Duration::from_millis(ms));
+        assert_eq!(every(0), REVALIDATE_EVERY);
+        assert_eq!(every(200), REVALIDATE_EVERY);
+        assert_eq!(every(1_500), Duration::from_secs(30));
+        assert_eq!(every(3_600_000), REVALIDATE_AT_MOST);
     }
 
     #[test]

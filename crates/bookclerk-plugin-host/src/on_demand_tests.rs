@@ -173,6 +173,10 @@ impl super::ExternalUserPoll for FakeGuest {
     ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::ProvidedOidcClient>> {
         Integration::provided_oidc_clients(self).await
     }
+
+    fn exports_oidc(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]

@@ -3,7 +3,8 @@ import { Bell, BellOff, BellRing, CheckCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDeviceAlerts } from "@/components/useDeviceAlerts";
 import { fetchInbox, markInboxRead, type AppView } from "@/lib/api";
-import { useLiveRefresh } from "@/lib/live";
+import { useLatest, useLoad } from "@/lib/hooks";
+import { backoffDelay, useLiveRefresh } from "@/lib/live";
 import { AlertTracker, safeLinkPath, showAlert, type InboxEntryView } from "@/lib/notifications";
 import { viewFromPath } from "@/lib/routes";
 import { cn } from "@/lib/utils";
@@ -37,7 +38,8 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<InboxEntryView[]>([]);
   const [unread, setUnread] = useState(0);
-  const [failed, setFailed] = useState(false);
+  // Reads of the inbox that failed in a row; 0 after an answer.
+  const [failures, setFailures] = useState(0);
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const tracker = useRef(new AlertTracker());
@@ -61,13 +63,16 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
     };
   }, []);
 
+  // Pages pass a new callback on every render; the inbox must not be read
+  // again for it.
+  const navigate = useLatest(onNavigate);
   const follow = useCallback(
     (entry: InboxEntryView) => {
       const path = safeLinkPath(entry.link_path);
       const view = path ? viewFromPath(path) : null;
-      if (view) onNavigate(view);
+      if (view) navigate.current(view);
     },
-    [onNavigate],
+    [navigate],
   );
 
   const refresh = useCallback(async () => {
@@ -79,7 +84,7 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
       if (current()) {
         setEntries(page.entries);
         setUnread(page.unread);
-        setFailed(false);
+        setFailures(0);
       }
       const fresh = tracker.current.observe(page.entries);
       // The bell is enough while the person is looking at the app.
@@ -87,11 +92,19 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
         for (const entry of fresh) void showAlert(sink, entry, follow);
       }
     } catch {
-      if (current()) setFailed(true);
+      if (current()) setFailures((n) => n + 1);
     }
   }, [sink, follow]);
 
+  useLoad(refresh);
   useLiveRefresh(["notifications"], refresh, { pollMs: POLL_MS });
+  // With the socket open nothing polls, so a read that failed is retried
+  // here, ever more slowly, until one is answered.
+  useEffect(() => {
+    if (failures === 0) return;
+    const timer = setTimeout(() => void refresh(), backoffDelay(failures - 1, Math.random()));
+    return () => clearTimeout(timer);
+  }, [failures, refresh]);
 
   useEffect(() => {
     if (!open) return;
@@ -160,7 +173,7 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
             ) : null}
           </div>
           <ul className="flex-1 overflow-y-auto">
-            {failed && entries.length === 0 ? (
+            {failures > 0 && entries.length === 0 ? (
               <li className="px-4 py-6 text-center text-sm text-ink/70">
                 Notifications could not be loaded. They will load again shortly.
               </li>

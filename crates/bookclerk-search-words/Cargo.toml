@@ -1,0 +1,27 @@
+[package]
+name = "bookclerk-search-words"
+description = "Turns search words into a model's vector inside the search-words Worker (tools/search-words), built to Wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bookclerk-model-pack.workspace = true
+bookclerk-text-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+bookclerk-sentencepiece.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

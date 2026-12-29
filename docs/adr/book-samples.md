@@ -121,16 +121,22 @@ next store's.
   length, and an exact frame count), so the answer carries
   `Content-Length` and takes `Range` from its first byte, and a seek is
   answered as soon as its bytes are encoded. A source that states no
-  duration gives an answer with no length that ignores `Range` until the
-  sample is kept. The player never probes or guesses a length itself.
+  duration is sampled in MP3, and gives an answer with no length that
+  ignores `Range` until the sample is kept. The player never probes or guesses a length itself.
 - The listener picks the sample's format as a picture's `srcset` lets the
-  browser pick: the title-sample answer lists Opus (Ogg), AAC (ADTS) and
-  MP3, best first, and the player asks for the first its audio element
+  browser pick: the title-sample answer lists Opus, AAC and MP3, best
+  first, and the player asks for the first its audio element
   can play (`?format=`). Each format is re-encoded by the jailed worker at
   a constant bit rate, which keeps the length exact and never passes a
   store's bytes to the browser, and keeps the source's channels and about
   its bit rate instead of folding to 64 kbit/s mono. Each format is cut
   and kept on its own.
+- Opus and AAC samples are MP4 files whose index comes before the audio.
+  A browser learns how long an Ogg or ADTS file runs by reading its last
+  part before it plays the first, and the last part of a sample exists
+  only once the whole cut is encoded. An MP4's index states the length,
+  and it can be written before any audio because every frame has one size
+  (amended 2026-12-27; they were Ogg and ADTS before).
 - A store sample is streamed from the `mediaDownload` plugin into the
   worker as it downloads, so the cut starts with the first bytes; the
   worker waits only for the ranges it reads. An M4A may keep its index

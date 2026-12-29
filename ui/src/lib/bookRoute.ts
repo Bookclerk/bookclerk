@@ -36,6 +36,26 @@ export interface BookSeed {
   format?: WorkFormat;
 }
 
+/**
+ * What a book's page passes on to a link back to it, such as the one in a
+ * sample's player: what the page was opened with, else the title it read
+ * itself, in the format it shows now.
+ *
+ * @param seed - What the page was opened with, when it was opened from a list.
+ * @param read - The title the page read, once it has.
+ * @param format - The format the page shows, when it is known.
+ * @returns The seed, or `undefined` while nothing is known of the book.
+ */
+export function seedOfPage(
+  seed: BookSeed | null,
+  read: CatalogTitle | null,
+  format: WorkFormat | null,
+): BookSeed | undefined {
+  const title = seed?.title ?? read;
+  if (!title) return undefined;
+  return { ...seed, title, format: format ?? seed?.format };
+}
+
 /** Longest part of a book address, in characters; no store's ids come near it. */
 const MAX_PART = 256;
 

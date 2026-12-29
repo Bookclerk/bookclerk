@@ -4,6 +4,7 @@ import { CoverThumb } from "@/components/CoverThumb";
 import { TasteMatch } from "@/components/TasteMatch";
 import { useReached, useTitlePrices } from "@/components/titlePrices";
 import type { Recommendation, TitleMetaQuery, WorkListening } from "@/lib/api";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { catalogTitleFromRec, type CatalogTitle } from "@/lib/catalogTitle";
 import { storeNote } from "@/lib/entityText";
 import { findSample, sampleSourceKey, storeSampleFallback } from "@/lib/sample";
@@ -57,7 +58,6 @@ export function EntityBookCard({
       >
         <CoverThumb
           path={coverPath}
-          size={360}
           className="min-h-24 w-24 self-stretch rounded-none bg-fold shadow-none @[26rem]:min-h-29 @[26rem]:w-29"
         />
         <span className="flex min-w-0 flex-1 flex-col gap-1 py-3 pr-4">
@@ -181,15 +181,21 @@ export function WishIconButton({
  * Plays a store's sample of a book in the player bar. A store is asked for
  * it only when this is pressed, as a page lists many books.
  *
- * @param props - The book as title-meta sees it, its cover, and `onNote`,
- *   told why nothing plays.
+ * @param props - The book as title-meta sees it, who reads it, its page
+ *   and what that page starts from, its cover, and `onNote`, told why nothing plays.
  */
 export function SampleIconButton({
   query,
+  narrators,
+  book,
+  seed,
   coverPath,
   onNote,
 }: {
   query: TitleMetaQuery;
+  narrators?: string | null;
+  book: BookRoute | null;
+  seed?: BookSeed;
   coverPath?: string | null;
   onNote: (note: string) => void;
 }) {
@@ -220,6 +226,9 @@ export function SampleIconButton({
         key: sampleKey,
         title: query.title,
         authors: query.authors?.trim() || null,
+        narrators: narrators?.trim() || null,
+        book,
+        seed,
         coverPath: coverPath ?? null,
         sample,
         fallback: () => storeSampleFallback(query),

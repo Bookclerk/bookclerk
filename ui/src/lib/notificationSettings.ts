@@ -5,6 +5,7 @@
  */
 
 import { parseJson } from "@/lib/api";
+import { liveFetch as fetch } from "@/lib/liveFetch";
 import type { NotificationSeverity } from "@/lib/notifications";
 
 /** The built-in target that puts an operational notification in the staff's bells. */

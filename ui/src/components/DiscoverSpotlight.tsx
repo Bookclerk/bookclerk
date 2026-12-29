@@ -108,7 +108,6 @@ export function DiscoverSpotlight({
         <CoverButton
           title={title}
           onOpen={() => onOpen(title)}
-          size="full"
           className="relative z-1 aspect-square w-(--spotlight-cover) rounded-xl shadow-2xl max-md:portrait:order-first max-md:portrait:w-49 max-md:portrait:self-center [@media(height<32.5rem)]:w-47"
         />
       ) : null}

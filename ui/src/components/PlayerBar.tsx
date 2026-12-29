@@ -72,7 +72,13 @@ export function PlayerBar() {
   const onList = useCallback((list: PlayerList | null) => openPlayer(list ?? undefined), []);
 
   if (sampleState.target) {
-    const shared = { sample, state: sampleState, skipSeconds: settings.skipSeconds, layout };
+    const shared = {
+      sample,
+      state: sampleState,
+      skipSeconds: settings.skipSeconds,
+      layout,
+      onBook: actions.openBook,
+    };
     return (
       <>
         <MiniSample {...shared} onOpen={() => openPlayer()} />

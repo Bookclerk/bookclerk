@@ -5,6 +5,7 @@
  * @module
  */
 import { parseJson } from "@/lib/api";
+import { liveFetch as fetch } from "@/lib/liveFetch";
 
 /** One thing patrons may see of each other. */
 export type SharingKind = "places" | "stats" | "reviews";

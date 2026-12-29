@@ -111,6 +111,10 @@ const CANCEL_POLL: Duration = Duration::from_secs(10);
 /// How long the model may take over one stretch.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Longest a stretch waits for the requests a small server is answering
+/// (`bookclerk_config::foreground`); about what the model takes for one.
+const STRETCH_WAIT: Duration = Duration::from_secs(5);
+
 /// Claim priority of a walk: below the default of 0, so anything else
 /// waiting is claimed first.
 const PRIORITY: i64 = -10;
@@ -561,6 +565,7 @@ impl Speech {
                 },
             },
         };
+        bookclerk_config::foreground::give_way(STRETCH_WAIT).await;
         let reply = self
             .router
             .run(None, params, RUN_TIMEOUT)

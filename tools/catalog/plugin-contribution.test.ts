@@ -97,6 +97,7 @@ function send(url: string, init: RequestInit): Promise<Response> {
   const deps = {
     bucket: memoryBucket(objects),
     readBlock: () => assert.fail("no route here reads a block"),
+    readRange: () => assert.fail("no route here reads a range"),
     now: () => Math.floor(clock / 1000),
   } satisfies Deps;
   return handle(new Request(url, init), env, deps);

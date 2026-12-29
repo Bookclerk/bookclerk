@@ -159,6 +159,7 @@ impl AacStream {
     /// # Errors
     ///
     /// [`MediaError::Native`] when FDK AAC fails.
+    #[cfg(test)]
     pub(crate) fn finish(mut self) -> Result<Vec<Vec<u8>>> {
         let mut frames = Vec::new();
         if !self.pending.is_empty() {
