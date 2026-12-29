@@ -60,7 +60,10 @@ text from an unlicensed source.
 genre first for at least 55% of books, no more than 2 points under Bekko
 on any other score, and the pack builder's unchanged checks. 109 of the
 transcribed books, sharing no author or series with the trained ones, are
-a test set that no run ever trains on.
+a test set that no run ever trains on. For this model, 23 translated titles
+and descriptions by those books' authors did slip into the last step;
+repeating it without them changed no test book's result
+([Limits](../internals/embedding-training.md#limits)).
 
 **The weights are MIT**, as Bekko's are, and Bekko's notice travels with
 them. The 32-bit graph the pack is built from is published in the project's

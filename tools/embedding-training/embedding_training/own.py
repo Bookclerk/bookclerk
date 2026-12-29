@@ -25,6 +25,7 @@ from .export import Groups
 from .files import read_lines, write_json
 from .scoring import shared, spread, unit
 from .settings import Environment, Recipe
+from .testsets import owned_authors
 from .texts import body, book_text
 
 if TYPE_CHECKING:
@@ -240,7 +241,12 @@ def tune(environment: Environment, recipe: Recipe, start: str, name: str) -> str
     pairs: dict[str, list[dict[str, Any]]] = {"title": [], "desc": []}
     for row in read_lines(environment.file("data", "pairs.jsonl")):
         pairs[row["kind"]].append(row)
-    catalog = [row["text"] for row in read_lines(environment.file("data", "train.jsonl"), 20_000)]
+    owned = owned_authors(environment)
+    catalog = [
+        row["text"]
+        for row in read_lines(environment.file("data", "train.jsonl"), 20_000)
+        if owned.isdisjoint(row["authors"])
+    ]
 
     student = load(environment, recipe.base, weights=environment.file("models", f"{start}.pt"))
     parameters = freeze_tokens(student)

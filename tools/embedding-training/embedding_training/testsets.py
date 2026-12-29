@@ -52,6 +52,18 @@ class LeftOut:
             or not self.authors.isdisjoint(authors)
         )
 
+    def and_authors(self, authors: frozenset[str]) -> LeftOut:
+        """Leaves out more authors.
+
+        Args:
+            authors: Their printed ids.
+
+        Returns:
+            A copy that also covers every work with one of them among its
+            authors, first or not.
+        """
+        return dataclasses.replace(self, authors=self.authors | authors)
+
 
 def left_out(environment: Environment) -> LeftOut:
     """Gathers the works, titles and authors of every test.
@@ -87,8 +99,8 @@ def left_out(environment: Environment) -> LeftOut:
 def owned_authors(environment: Environment) -> frozenset[str]:
     """Reads the authors of the owned audiobooks.
 
-    Their books take no part in the first stage, so that those audiobooks
-    test it fairly.
+    Their other books take no part in either stage, so that the held-out
+    audiobooks test both fairly.
 
     Args:
         environment: Where the work folder is.

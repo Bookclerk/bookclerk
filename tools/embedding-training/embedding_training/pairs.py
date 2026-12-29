@@ -207,7 +207,7 @@ def translations(environment: Environment, recipe: Recipe) -> str:
     from .models import load
 
     chance = random.Random(3)
-    tests = left_out(environment)
+    tests = left_out(environment).and_authors(owned_authors(environment))
     rows = [row for work in by_language(environment, tests) for row in candidates(work, chance)]
     chance.shuffle(rows)
     rows = [

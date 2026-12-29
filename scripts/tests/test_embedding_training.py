@@ -279,6 +279,17 @@ class DataTests(unittest.TestCase):
         self.assertEqual(len({groups.find(name) for name in "abcd"}), 1)
         self.assertNotEqual(groups.find("e"), groups.find("a"))
 
+    def test_an_owned_author_is_left_out_whether_named_first_or_not(self) -> None:
+        tests = testsets.LeftOut(frozenset({"Ptest"}), frozenset({"Wtest"}), frozenset({"a test"}))
+        both = tests.and_authors(frozenset({"Powned"}))
+        for authors in (["Powned", "Pother"], ["Pother", "Powned"]):
+            self.assertFalse(tests.covers("W1", "Any", authors))
+            self.assertTrue(both.covers("W1", "Any", authors))
+        self.assertFalse(both.covers("W1", "Any", ["Pother"]))
+        self.assertTrue(both.covers("W1", "Any", ["Ptest"]))
+        self.assertTrue(both.covers("Wtest", "Any", []))
+        self.assertTrue(both.covers("W1", "A Test", []))
+
     def test_the_series_test_needs_two_books_of_a_series(self) -> None:
         rows = [
             {"text": t, "authors": [], "series": s}
@@ -414,6 +425,14 @@ class TranscriptTests(unittest.TestCase):
     def parts(self, *lengths: float) -> list[transcribe.Part]:
         starts = [sum(lengths[:i]) for i in range(len(lengths))]
         return [transcribe.Part(Path("x"), s, d) for s, d in zip(starts, lengths, strict=True)]
+
+    def test_the_speech_model_runs_on_the_card_that_is_named(self) -> None:
+        self.assertEqual(transcribe.split_device("cpu"), ("cpu", 0))
+        self.assertEqual(transcribe.split_device("cuda"), ("cuda", 0))
+        self.assertEqual(transcribe.split_device("cuda:1"), ("cuda", 1))
+        for name in ("cuda:", "cuda:x", "cuda:-1"):
+            with self.assertRaises(settings.SettingsError):
+                transcribe.split_device(name)
 
     def test_windows_stay_inside_one_file_and_out_of_the_credits(self) -> None:
         parts = self.parts(1800, 9000, 7200)

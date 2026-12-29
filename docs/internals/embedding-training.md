@@ -98,7 +98,9 @@ Some data is never used:
 
 Every test's books and authors are left out of training. The lists are in
 `tools/embedding-training/test-sets/`, with ids, titles and labels and
-without descriptions.
+without descriptions. The owned audiobooks' authors are matched by name and
+listed only in the work folder. `bookclerk-a8m-1` itself has
+[one exception](#limits).
 
 | Test | What is asked |
 | --- | --- |
@@ -301,6 +303,14 @@ audiobooks for several weights of a spoken word. It gave the figures in
   books of the same genre, and the test's labels are genres.
 - **The owned audiobooks are one library**, in English. With 109 held-out
   books, a score is only known to within about 7 points either way.
+- **A few translations by held-out authors were trained on.** When
+  `bookclerk-a8m-1` was made, the last step did not leave the owned
+  audiobooks' authors out of the translation pairs. Of its 21,600 draws, 42
+  (23 different pairs) were by authors of the 109 held-out books, and 15 of
+  those books have such an author. The first stage used none of these pairs.
+  The last step was repeated with other pairs in their place, on three
+  seeds: every held-out book got the same result, so the scores above
+  stand. `pairs` now leaves these authors out.
 - **Rounding has little to spare**: the agreement is 0.993 against a bar of
   0.99, and the layers left in 32 bits were picked on the same check texts.
 - **The phrases of the test and of the training share a writer**, so part

@@ -267,6 +267,26 @@ def decode(window: Window) -> np.ndarray:
     return np.frombuffer(reply.stdout, np.float32)
 
 
+def split_device(name: str) -> tuple[str, int]:
+    """Splits a device's name as PyTorch writes it.
+
+    The speech library takes the kind and the number apart.
+
+    Args:
+        name: ``cpu``, ``cuda`` or, for one card of several, ``cuda:1``.
+
+    Returns:
+        The kind and the number; 0 when the name has none.
+
+    Raises:
+        SettingsError: What follows the colon is not a number.
+    """
+    kind, colon, number = name.partition(":")
+    if colon and not (number.isascii() and number.isdigit()):
+        raise SettingsError(f"device.train: {name!r} is not a device")
+    return kind, int(number or 0)
+
+
 def transcribe(environment: Environment) -> str:
     """Writes ``own/transcripts.jsonl``.
 
@@ -286,9 +306,11 @@ def transcribe(environment: Environment) -> str:
     from faster_whisper import BatchedInferencePipeline, WhisperModel
 
     speech, device = environment.speech, environment.device
+    kind, index = split_device(device.train)
     network = WhisperModel(
         speech.model,
-        device=device.train.partition(":")[0],
+        device=kind,
+        device_index=index,
         compute_type=speech.compute_type,
         cpu_threads=device.threads,
     )
