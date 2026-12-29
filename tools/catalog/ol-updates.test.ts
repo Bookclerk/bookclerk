@@ -20,6 +20,7 @@ import type { NameEntry } from "./name-runs.ts";
 import { nameForms } from "./names.ts";
 import { changedSince } from "./ol-dump.ts";
 import {
+  generationDay,
   checkGenerationStep,
   claimPath,
   earlierAttempts,
@@ -33,7 +34,6 @@ import {
 import {
   ATTEMPTS,
   datedDump,
-  generationDay,
   planImport,
   startOpenLibrary,
   type ImportStarter,
@@ -400,6 +400,23 @@ describe("an import of changes", () => {
       /not live any more/,
     );
     assert.equal(live(store).changes?.generation, "ol-2026-12-31-changes");
+  });
+
+  it("refuses to replace what a later dump gave", async () => {
+    const store = new MemoryStore();
+    const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
+    const publish = (generation: string, base?: string): Promise<void> =>
+      publishStep(store, generation, sizes, undefined, undefined, base);
+    await publish("ol-2026-11-30");
+    await publish("ol-2027-01-31-changes", "ol-2026-11-30");
+    // An import that was delayed, of changes and of everything.
+    await assert.rejects(publish("ol-2026-12-31-changes", "ol-2026-11-30"), /later dump/);
+    await assert.rejects(publish("ol-2026-12-31"), /later dump/);
+    assert.equal(manifestVersion(live(store)), "ol-2026-11-30+ol-2027-01-31-changes");
+    // The same dump again, and a later one.
+    await publish("ol-2027-01-31-changes-try2", "ol-2026-11-30");
+    await publish("ol-2027-02-28");
+    assert.equal(manifestVersion(live(store)), "ol-2027-02-28");
   });
 });
 

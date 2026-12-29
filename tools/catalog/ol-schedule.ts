@@ -8,7 +8,7 @@
 // so nothing starts until every file answers. The answers come from outside
 // and are parsed here, sans-IO; the import checks its parameters again.
 
-import { isDay, type ImportParams } from "./ol-import.ts";
+import { generationDay, isDay, type ImportParams } from "./ol-import.ts";
 import { manifestVersion, type Manifest } from "./storage.ts";
 
 /** Days after its dump at which the base is built anew instead of adding to its changes. */
@@ -61,17 +61,6 @@ export function dumpDay(location: string | null): string | undefined {
  */
 export function datedDump(kind: DumpKind, day: string): string {
   return `https://archive.org/download/ol_dump_${day}/ol_dump_${kind}_${day}.txt.gz`;
-}
-
-/**
- * The day of the dump a generation was built from.
- *
- * @param generation - Its name, such as `ol-2026-11-30` or `ol-2026-11-30-b`.
- * @returns The day, or undefined when the name holds none.
- */
-export function generationDay(generation: string): string | undefined {
-  const day = /^ol-(\d{4}-\d{2}-\d{2})(?:-|$)/.exec(generation)?.[1];
-  return day !== undefined && isDay(day) ? day : undefined;
 }
 
 /**

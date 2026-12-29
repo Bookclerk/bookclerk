@@ -918,7 +918,8 @@ The Workflow instance is named after its generation, so a dump is imported
 once. A failed import is tried again the next day under a new name, three
 times in all, and is then left to a person, with an error in the Worker's
 log. An import of changes refuses to publish when its base is no longer
-live.
+live, and every import refuses when what is live comes from a later dump, so
+a delayed one never takes the catalog back.
 
 The manifest lists replaced generations with the time they were replaced.
 The first import that ends two weeks later deletes their files and those of

@@ -440,6 +440,17 @@ export function isDay(text: string): boolean {
 }
 
 /**
+ * The day of the dump a generation was built from.
+ *
+ * @param generation - Its name, such as `ol-2026-11-30` or `ol-2026-11-30-b`.
+ * @returns The day, or undefined when the name holds none.
+ */
+export function generationDay(generation: string): string | undefined {
+  const day = /^ol-(\d{4}-\d{2}-\d{2})(?:-|$)/.exec(generation)?.[1];
+  return day !== undefined && isDay(day) ? day : undefined;
+}
+
+/**
  * Whether a value is a URL a dump may be fetched from: HTTPS on an allowed
  * host, no port, query or user, and not a `latest` link.
  *
@@ -1131,8 +1142,8 @@ export async function partitionStep(
  *   when left out.
  * @param now - The time, in seconds since the epoch.
  * @throws RangeError when there is not one size per shard.
- * @throws Error when the base is no longer live, or another run is changing
- *   the manifest.
+ * @throws Error when the base is no longer live, what is live comes from a
+ *   later dump, or another run is changing the manifest.
  */
 export async function publishStep(
   store: Store,
@@ -1158,7 +1169,8 @@ export async function publishStep(
  * @param base - The generation the changes are relative to; undefined for a
  *   full import.
  * @param now - The time, in seconds since the epoch.
- * @throws Error when the base is no longer live.
+ * @throws Error when the base is no longer live, or what is live comes from
+ *   a later dump.
  */
 async function publishFiles(
   store: Store,
@@ -1168,6 +1180,10 @@ async function publishFiles(
 ): Promise<void> {
   const { generation } = files;
   const live = await liveFiles(store);
+  const newest = live?.changes?.generation ?? live?.generation;
+  // Two imports can overlap, and a delayed one must not take the catalog back.
+  if (newest !== undefined && (generationDay(newest) ?? "") > (generationDay(generation) ?? "~"))
+    throw new Error(`${newest} is live, from a later dump than ${generation}`);
   let next: Manifest = files;
   const replaced: string[] = [];
   if (base !== undefined) {
