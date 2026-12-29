@@ -213,13 +213,31 @@ export async function run(
   throw new Error("usage: setup.ts check | setup.ts apply https://<host>");
 }
 
-// import.meta.main needs Node 24.2; the tool supports Node 22.18. Inside the
-// Workers test runtime there is no file name, and nothing runs.
-if (import.meta.filename !== undefined && process.argv[1] === import.meta.filename) {
+/**
+ * Runs the script and prints its outcome.
+ *
+ * @param args - The command line, as {@link run} takes it.
+ * @param env - The environment.
+ * @param fetchFn - Sends the requests.
+ * @param output - Where to print.
+ * @returns The exit code: 0, or 1 when a step failed.
+ */
+export async function main(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  fetchFn: FetchFn,
+  output: Pick<Console, "log" | "error">,
+): Promise<number> {
   try {
-    console.log(await run(process.argv.slice(2), process.env, fetch));
+    output.log(await run(args, env, fetchFn));
+    return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "setup failed");
-    process.exitCode = 1;
+    output.error(error instanceof Error ? error.message : "setup failed");
+    return 1;
   }
 }
+
+// import.meta.main needs Node 24.2; the tool supports Node 22.18. Inside the
+// Workers test runtime there is no file name, and nothing runs.
+if (import.meta.filename !== undefined && process.argv[1] === import.meta.filename)
+  process.exitCode = await main(process.argv.slice(2), process.env, fetch, console);

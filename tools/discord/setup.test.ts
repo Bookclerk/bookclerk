@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { COMMANDS } from "./commands.ts";
-import { apply, check, type FetchFn, readCredentials, run } from "./scripts/setup.ts";
+import { main, apply, check, type FetchFn, readCredentials, run } from "./scripts/setup.ts";
 
 /** The application's values, as the environment holds them. */
 const ENV = {
@@ -139,5 +139,20 @@ describe("setup", () => {
     ])
       await assert.rejects(run(["apply", origin], ENV, fetchFn), /not an https origin/);
     assert.equal(sent.length, 0);
+  });
+
+  it("prints the outcome and tells it by the exit code", async () => {
+    const log: unknown[] = [];
+    const errors: unknown[] = [];
+    const output = {
+      log: (text: unknown) => log.push(text),
+      error: (text: unknown) => errors.push(text),
+    };
+    assert.equal(await main(["check"], ENV, discord().fetchFn, output), 0);
+    assert.deepEqual(log, ["The Discord id, public key and token belong together"]);
+    assert.deepEqual(errors, []);
+    assert.equal(await main(["check"], ENV, discord("GET").fetchFn, output), 1);
+    assert.deepEqual(errors, ["GET the application: Discord answered 400"]);
+    assert.equal(log.length, 1);
   });
 });
