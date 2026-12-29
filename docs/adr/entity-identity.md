@@ -119,6 +119,11 @@ and their titles, subtitles included, name one book; the
 Works with more titles than a join can check in one statement of any database,
 about a hundred, stay apart.
 
+Only works and listings the library vouches for count, both as evidence and as
+books to join ([whose word counts](library-data-model.md#whose-word-counts)).
+Otherwise a Member's branch could report one made-up book that makes two
+people of one name one, or that keeps the library's own copies apart.
+
 Each join is one atomic batch that records the retired id in
 `entity_merges`. The hourly pass renews its lease at most every 30 seconds
 while it goes on, and stops at the first renewal that finds the lease lost to

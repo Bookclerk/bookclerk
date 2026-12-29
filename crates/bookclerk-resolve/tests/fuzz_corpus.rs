@@ -40,6 +40,9 @@ fn library_resolve_corpus_keeps_every_invariant() {
         if let Err(broken) = bookclerk_resolve::fuzzing::run_case(&data) {
             panic!("{}: {broken}", path.display());
         }
+        if let Err(broken) = bookclerk_resolve::fuzzing::run_reporters_case(&data) {
+            panic!("{}: {broken}", path.display());
+        }
     }
 }
 

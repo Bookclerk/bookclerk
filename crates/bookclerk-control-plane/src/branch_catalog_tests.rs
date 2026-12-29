@@ -1450,6 +1450,7 @@ async fn a_title_shared_again_is_delivered_again_and_its_files_kept_while_held()
         .scope(PLUGIN, "audible")
         .upsert_book(&NewBook {
             plugin_key: PLUGIN.into(),
+            authors: Some("Author".into()),
             ..NewBook::minimal("p1", "same-store", "us", "Title p1")
         })
         .await

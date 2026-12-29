@@ -57,6 +57,9 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::work_tags::get_work_tags,
             crate::work_tags::put_work_tags
         ))
+        // Where stored copies came from: the handler admits only the
+        // operator, an Owner or an Administrator.
+        .routes(routes!(crate::work_copies::get_work_copies))
         .routes(routes!(
             crate::collections::get_collections,
             crate::collections::put_collections

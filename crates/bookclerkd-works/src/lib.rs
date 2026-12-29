@@ -50,6 +50,7 @@ pub mod taste_match;
 pub mod taste_radar;
 pub mod wish_intake;
 pub mod wished_works;
+pub mod work_copies;
 pub mod work_tags;
 
 #[cfg(any(test, feature = "test-support"))]

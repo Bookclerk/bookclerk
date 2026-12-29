@@ -327,6 +327,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // library's baked vectors, in the visitor's own container.
   ["GET", "/api/library/works/meaning", "allow"],
   ["GET", "/api/library/works/{id}", "allow"],
+  // Which branch sent each stored copy; a demo stores only seeded ones.
+  ["GET", "/api/library/works/{id}/copies", "allow"],
   ["GET", "/api/library/works/{id}/similar", "allow"],
   ["PUT", "/api/library/works/{id}/state", "allow"],
   ["GET", "/api/library/works/{id}/tags", "allow"],

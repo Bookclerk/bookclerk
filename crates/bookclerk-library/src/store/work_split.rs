@@ -388,9 +388,9 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
             &format!(
                 "INSERT INTO works \
                  (id, kind, title, match_key, parent_work_id, description, subjects, categories, \
-                  cover_url, text_version, created_at, updated_at) \
+                  cover_url, text_version, vouched, created_at, updated_at) \
                  SELECT ?, kind, title, match_key, parent_work_id, description, subjects, \
-                  categories, cover_url, text_version, ?, ? FROM works \
+                  categories, cover_url, text_version, vouched, ?, ? FROM works \
                  WHERE id = ? \
                    AND (SELECT COUNT(*) FROM expressions WHERE work_id = ? AND id IN ({list})) = ? \
                    AND EXISTS (SELECT 1 FROM expressions WHERE work_id = ? AND id NOT IN ({list}))"
