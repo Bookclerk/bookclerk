@@ -1,7 +1,8 @@
 # ADR: Store sign-in from an app goes through the system browser
 
-- **Status:** Accepted; who may open a sign-in's pages, and what the page of
-  point 7 says about the person, are decided in
+- **Status:** Accepted. Amended 2026-12-27: the library writes the form
+  that asks for a store's password (decision 8). Who may open a sign-in's
+  pages, and what the page of point 7 says about the person, are decided in
   [Sign-ins finish where they started](sign-ins-finish-where-they-started.md)
 - **Date:** 2026-12-22
 
@@ -72,10 +73,44 @@ We considered three ways for an app to sign in to a store:
    the alternative, but stores refuse to run inside one. The pages keep
    their sandbox and may still load from and post to any `https` address,
    because a store's own sign-in does.
+8. **The library writes the form that asks for a store's password**
+   (2026-12-27). Password managers don't fill a sandboxed page, because its
+   origin is opaque, so Amazon's proxied page could not be filled. A plugin
+   may now describe a form (`SignInResponse.form`: labelled user name,
+   password, choice and hidden fields, in plain text), and the library
+   writes the page on its own origin with no script. We considered letting
+   a plugin mark its own page as free of scripts and serving that outside
+   the sandbox. We decided against it: browsers fill a saved Bookclerk
+   login into any password field on the library's address, so a plugin's
+   page could hold a field the person never sees and collect it with one
+   click. On the library's page every field but plain values is shown and
+   labelled. That alone doesn't stop a click on a form the browser already
+   filled, so the library compares each password with its own before the
+   plugin gets it: the operator token, the password of the person signing
+   in, and that of the user the form names. A match is refused and never
+   leaves the library. The second button sends no user name or password at
+   all, and a plugin's redirect can't make the browser send the form
+   again. The store's own pages stay in the sandbox and follow when the
+   store asks for more than a password.
 
 ## Consequences
 
 - Every sign-in to a store takes one more click.
+- A store password typed into the library's form passes through the library
+  and the plugin on its way to the store, as it already did on the proxied
+  page. Neither logs or keeps it, and the library redacts it from logs while
+  the request runs and for a minute after.
+- The library's form stands on the library's address, so a password manager
+  offers the Bookclerk login there first. The form says not to use it, and
+  the person picks the store's login by searching for it.
+- Someone who uses one password for Bookclerk and the store has to sign in
+  on the store's own page.
+- A login that another system checks (an integration's user name and
+  password) can't be compared, so for those only the form's warning
+  stands.
+- Passwords sent to stores are counted for each person, so the comparison
+  can't be used to guess one. Too many in a row have to wait, as at the
+  library's own sign-in.
 - A clerk connects a store without opening a port and without its person
   finding the library's address.
 - The person keeps their browser's address bar, saved passwords and

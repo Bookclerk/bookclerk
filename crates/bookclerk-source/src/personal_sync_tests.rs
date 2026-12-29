@@ -57,6 +57,8 @@ struct StoreState {
     refuse_reviews: bool,
     /// Fail reads with this many rate limits first.
     fail_reads: bool,
+    /// Fail every read from the one with this index on (0 is the first).
+    fail_reads_from: Option<usize>,
     /// Every read query.
     reads: Vec<PersonalStateQuery>,
     /// Every write batch.
@@ -159,7 +161,10 @@ impl ContentSource for Scripted {
                 refreshed_credentials: None,
             }));
         }
-        if state.fail_reads {
+        let failing = state
+            .fail_reads_from
+            .is_some_and(|at| state.reads.len() > at);
+        if state.fail_reads || failing {
             return Err(SourceError::Other(anyhow::anyhow!("store unavailable")));
         }
         let asked: Vec<PersonalStateEntry> = state
@@ -1559,4 +1564,82 @@ async fn a_failed_want_to_read_page_removes_nothing() {
         .unwrap();
     assert!(off.skipped.is_some());
     assert_eq!(state.lock().unwrap().wanted_reads.len(), before);
+}
+
+/// A large account's titles are read and written a part at a time: what the
+/// store answered before a failed read is here and is not read as new again,
+/// and the failure is on the account.
+#[tokio::test]
+async fn a_failed_read_keeps_the_parts_before_it() {
+    let asins: Vec<String> = (0..70).map(|n| format!("B0PART{n:04}")).collect();
+    let (library, user, _) = library(&asins.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let (source, state) = scripted(full_support());
+    {
+        let mut state = state.lock().unwrap();
+        state.entries = asins.iter().map(|asin| store_entry(asin)).collect();
+        state.fail_reads_from = Some(1);
+    }
+    let scope = scope(&library, &source);
+    let finished = |titles: Vec<bookclerk_library::PersonalTitle>| {
+        titles
+            .iter()
+            .filter(|title| title.local.finished.value == Some(true) && title.baseline.is_some())
+            .count()
+    };
+    assert!(
+        sync_personal_state(&library, &source, &scope, "riley-acct", None)
+            .await
+            .is_err()
+    );
+    let titles = library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    assert_eq!(finished(titles), 50);
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.last_error.is_some() && status.pulled_at.is_none());
+
+    state.lock().unwrap().fail_reads_from = None;
+    let rest = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .unwrap();
+    assert_eq!((rest.titles, rest.pulled), (70, 20));
+}
+
+/// A store that keeps no shelf but its want-to-read list, and knows its
+/// titles by product id, has no title's reading status read or written: a
+/// book off its list would lose the shelf its patron gave it here.
+#[tokio::test]
+async fn a_want_to_read_list_is_no_titles_shelf() {
+    let (library, user, works) = library(&["B0PS000020"]).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        wanted_titles: true,
+        ..full_support()
+    });
+    state.lock().unwrap().entries = vec![store_entry("B0PS000020")];
+    library
+        .edit_user_title_state(
+            user,
+            &works[0],
+            &UserStateEdit {
+                reading_status: FieldEdit::Set(ReadingShelf::Reading),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = scope(&library, &source);
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .unwrap();
+    let state = state.lock().unwrap();
+    assert!(state.reads.iter().all(|read| !read.fields.reading_status));
+    assert!(state
+        .writes
+        .iter()
+        .flatten()
+        .all(|change| !change.fields.reading_status));
 }

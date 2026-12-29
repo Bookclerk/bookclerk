@@ -1,5 +1,5 @@
-//! Replays the checked-in `audible_decrypt`, `audible_library_item` and
-//! `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
+//! Replays the checked-in `audible_decrypt`, `audible_library_item`,
+//! `audible_sign_in` and `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
 //! fuzz targets.
 
 // Test code: a broken invariant panics.
@@ -13,8 +13,39 @@ mod oracle;
 #[path = "../../../../../fuzz/oracles/audible_library_item.rs"]
 mod library_item;
 
+#[path = "../../../../../fuzz/oracles/audible_sign_in.rs"]
+mod sign_in;
+
 #[path = "../../../../../fuzz/oracles/widevine_device.rs"]
 mod widevine_device;
+
+#[test]
+fn fuzz_corpus_audible_sign_in_holds_its_invariants() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../fuzz/corpus/audible_sign_in")
+        .canonicalize()
+        .expect("canonicalize fuzz corpus");
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let bytes = std::fs::read(entry.expect("entry").path()).expect("read");
+        assert!(
+            bytes.len() <= sign_in::MAX_INPUT_BYTES,
+            "a seed the fuzz target skips"
+        );
+        seen.insert(sign_in::check(&bytes));
+    }
+    // The seeds reach every way a form and a page can be read.
+    for outcome in [
+        sign_in::Outcome::TypedHere,
+        sign_in::Outcome::OnAmazon,
+        sign_in::Outcome::Filled,
+        sign_in::Outcome::EmailOnly,
+        sign_in::Outcome::Refused,
+        sign_in::Outcome::HandedOn,
+    ] {
+        assert!(seen.contains(&outcome), "no seed reached {outcome:?}");
+    }
+}
 
 #[test]
 fn fuzz_corpus_audible_library_item_holds_its_invariants() {

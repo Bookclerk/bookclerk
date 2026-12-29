@@ -12,8 +12,8 @@ use bookclerk_library::{
     LibraryError, LibraryStore, LinkedWish, SourceScope, WantedLink, WantedTitleOutcome,
 };
 use bookclerk_plugin_abi::{
-    PersonalFields, PersonalMatch, PersonalStateChange, PersonalStateEntry, PersonalTitleRef,
-    PersonalWriteStatus, ReadingStatus, WantedTitle, MAX_PERSONAL_STATE_BATCH,
+    PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalTitleRef, PersonalWriteStatus,
+    ReadingStatus, WantedTitle, MAX_PERSONAL_STATE_BATCH,
 };
 
 use super::{
@@ -63,11 +63,11 @@ struct Asked<'a> {
 }
 
 /// Whether the store can be asked and told which shelf a title is on, which
-/// is how a wish reaches its want-to-read list.
+/// is how a wish reaches its want-to-read list. A store matched by product
+/// id is asked with the titles' identifiers too: a wish is for a work the
+/// account does not hold, so no scan gave it a product id.
 fn can_list(support: &PersonalStateSupport) -> bool {
-    support.matching == PersonalMatch::Identifiers
-        && support.reads.reading_status
-        && support.writes.reading_status
+    support.reads.reading_status && support.writes.reading_status
 }
 
 impl WantedSync<'_> {
@@ -290,8 +290,7 @@ impl WantedSync<'_> {
         seen: &BTreeSet<String>,
         summary: &mut PersonalSyncSummary,
     ) -> Result<bool> {
-        let support = self.source.personal_state_support();
-        let asks = support.matching == PersonalMatch::Identifiers && support.reads.reading_status;
+        let asks = self.source.personal_state_support().reads.reading_status;
         for part in gone.chunks(MAX_PERSONAL_STATE_BATCH) {
             let shelves = if asks {
                 let asked: Vec<Asked<'_>> = part.iter().map(|r| known(r)).collect();

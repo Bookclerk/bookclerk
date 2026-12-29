@@ -493,7 +493,7 @@ artifacts = ["bookclerk"]
 
 [targets.sign_in_answer]
 crate = "bookclerk-plugin-abi"
-boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse and the URLs it sends the browser to"
+boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse, the form it asks for, the form as the browser submits it and the URLs it sends the browser to"
 input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1198,6 +1198,13 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_sign_in]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The Audible sign-in form as a browser submits it to the guest, and Amazon's pages the email and password are filled into and answered with"
+input_from = "store; anyone who can reach the library (requests)"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.widevine_device]
 crate = "bookclerk-plugin-source-audible"
 boundary = "A Widevine device file (.wvd) as the provisioning service answers it, which is sealed with the account and used for its later Widevine downloads; and the base64 text of an operator's own file in the plugin's widevine_device setting"
@@ -1216,9 +1223,9 @@ artifacts = ["bookclerk"]
 
 [targets.audible_personal]
 crate = "bookclerk-audible-catalog"
-boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, their own review and a review save's answer"
+boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, the wishlist and its state token, their own review and a review save's answer, and the wishlist cursor that carries Audible's token back"
 input_from = "store"
-# Only the audible guest's readPersonalState and writePersonalState parse it.
+# Only the audible guest's readPersonalState, writePersonalState and listWantedTitles parse it.
 side = "guest"
 artifacts = ["bookclerk"]
 
