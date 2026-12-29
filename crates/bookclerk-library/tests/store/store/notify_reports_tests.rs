@@ -700,7 +700,11 @@ async fn a_report_about_a_voided_link_keeps_the_new_one_coming_under_every_profi
             assert_eq!(
                 fx.report(INSTANCE, &report(tag, &first, NotifyReportKind::Delivered),)
                     .await,
-                ReportEffect::Recorded,
+                if settles {
+                    ReportEffect::Recorded
+                } else {
+                    ReportEffect::Ignored
+                },
                 "{name} {tag}"
             );
             let expected = if settles {
@@ -719,6 +723,18 @@ async fn a_report_about_a_voided_link_keeps_the_new_one_coming_under_every_profi
                 .await
                 .unwrap();
             assert_eq!(state().await, Some(DeliveryState::Ambiguous), "{name}");
+            // That an earlier copy arrived says nothing of the last link.
+            assert_eq!(
+                fx.report(
+                    INSTANCE,
+                    &report("old", &first, NotifyReportKind::Delivered)
+                )
+                .await,
+                ReportEffect::Ignored,
+                "{name}"
+            );
+            let row = fx.store.account_mail(&mail).await.unwrap().unwrap();
+            assert_eq!(row.report, None, "{name}");
             fx.report(INSTANCE, &report("late", &first, NotifyReportKind::Bounced))
                 .await;
             assert_eq!(state().await, Some(DeliveryState::Ambiguous), "{name}");
@@ -739,6 +755,28 @@ async fn a_report_about_a_voided_link_keeps_the_new_one_coming_under_every_profi
             )
             .await;
             assert_eq!(state().await, Some(DeliveryState::Accepted), "{name}");
+
+            // The last link's own delivery is kept.
+            let mail = fx
+                .store
+                .queue_account_mail(kind, user, "kim@example.com", INSTANCE, LIMITS)
+                .await
+                .unwrap();
+            fx.store
+                .record_account_mail_sent(&mail, &whole(WholeState::Accepted, "only"), None)
+                .await
+                .unwrap();
+            fx.report(
+                INSTANCE,
+                &report("only", "only", NotifyReportKind::Delivered),
+            )
+            .await;
+            let row = fx.store.account_mail(&mail).await.unwrap().unwrap();
+            assert_eq!(
+                row.report.map(|report| report.kind),
+                Some(NotifyReportKind::Delivered),
+                "{name}"
+            );
         }
     }
 }

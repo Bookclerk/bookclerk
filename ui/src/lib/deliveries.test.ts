@@ -55,6 +55,13 @@ describe("outcomeWords", () => {
     expect(outcomeWords(row("accepted", { report: report("complaint") })).tone).toBe("bad");
   });
 
+  it("shows a retry before the report on an earlier attempt", () => {
+    for (const kind of ["delivered", "delayed", "bounced", "complaint"] as const) {
+      const words = outcomeWords(row("pending", { reason: "unavailable", report: report(kind) }));
+      expect(words).toEqual({ label: "Trying again", detail: "unavailable", tone: "plain" });
+    }
+  });
+
   it("tells a first wait from a retry", () => {
     expect(outcomeWords(row("pending", { attempts: 0 })).label).toBe("Waiting to be sent");
     expect(outcomeWords(row("pending", { reason: "unavailable" }))).toEqual({

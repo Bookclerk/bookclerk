@@ -121,13 +121,14 @@ function reportWords(report: DeliveryReportView): OutcomeWords {
 
 /**
  * Says how a message fared: what the service reported last, or else what
- * sending it came to.
+ * sending it came to. A message still to be sent, whole or to some of its
+ * recipients, says so whatever was reported about an earlier attempt.
  *
  * @param message - The log row.
  * @returns The outcome in words.
  */
 export function outcomeWords(message: DeliveryOutcomeView): OutcomeWords {
-  if (message.report) return reportWords(message.report);
+  if (message.report && message.state !== "pending") return reportWords(message.report);
   switch (message.state) {
     case "pending":
       return message.attempts > 0

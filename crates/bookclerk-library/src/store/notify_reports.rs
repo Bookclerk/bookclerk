@@ -834,7 +834,8 @@ impl LibraryStore {
     /// no recipient, on an attempt that was for some of them only, is kept
     /// with those and not with the delivery. Account mail is
     /// never held back by a report: it is how a person gets back in, so the
-    /// report is only shown where the address can be corrected.
+    /// report is only shown where the address can be corrected. A delivery or
+    /// a delay of a copy whose link a later attempt voids is not kept.
     ///
     /// # Arguments
     ///
@@ -1059,7 +1060,25 @@ impl LibraryStore {
                 }
             }
             Subject::AccountMail { id, last } => {
-                statements.push(said("id = ?", "account_mail", vec![batch::text(id)]));
+                // Each attempt at a message with a link voids the link before
+                // it, so that an earlier copy arrived, or is still on its
+                // way, is not news of this message. A bounce or a complaint
+                // is: it says the address is bad, whichever copy it was.
+                let only = match (last, report.kind) {
+                    (Some(_), NotifyReportKind::Bounced | NotifyReportKind::Complaint)
+                    | (None, _) => None,
+                    (Some(attempt), NotifyReportKind::Delivered | NotifyReportKind::Delayed) => {
+                        Some(*attempt)
+                    }
+                };
+                statements.push(match only {
+                    Some(attempt) => said(
+                        "id = ? AND state <> 'pending' AND attempts = ?",
+                        "account_mail",
+                        vec![batch::text(id), batch::int(attempt)],
+                    ),
+                    None => said("id = ?", "account_mail", vec![batch::text(id)]),
+                });
                 let mut parameters = vec![batch::text(&written), batch::text(id)];
                 // A pending message with a link is always sent again: the
                 // next attempt may have voided the link that arrived.

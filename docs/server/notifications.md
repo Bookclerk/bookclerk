@@ -643,7 +643,7 @@ user was deleted or disabled, whose address changed before it went out
 longer opts into account mail, or that has no public address to link to
 is dropped. Each attempt at a message with a link makes a new link and
 voids the last one, so a report that an earlier copy arrived doesn't stop
-the next. Records of sent account mail, without their links, are kept for
+the next and isn't shown. Records of sent account mail, without their links, are kept for
 30 days.
 
 The web API:
@@ -832,6 +832,8 @@ A notifier whose service calls back can add a `report` afterwards:
 may arrive twice or out of order: each counts once, and an older or milder
 one never replaces a worse one. A report about a message whose answer was
 lost shows that it was sent after all, so the message becomes `accepted`.
+While a message is still `pending`, the log shows that rather than a report
+about an earlier attempt.
 A report about only some recipients of a message to several is shown with
 those recipients, not as the outcome of the whole message.
 
