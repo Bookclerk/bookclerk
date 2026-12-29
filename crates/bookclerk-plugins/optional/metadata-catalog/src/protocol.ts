@@ -759,6 +759,12 @@ function resolvedValue(value: unknown): unknown {
 }
 
 /**
+ * A language tag as the service takes it from libraries: a code of two or
+ * three letters and what narrows it, such as `pt-br`.
+ */
+const LANGUAGE_TAG = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/;
+
+/**
  * Reads one record.
  *
  * The service folds its sources into `resolved` (what libraries contribute
@@ -838,7 +844,7 @@ export function parseRecord(value: unknown): CatalogRecord | undefined {
         .length > 0,
     genres: genres.length > 0 ? genres : list(data.subjects, label),
     languages: [...new Set([...stated(resolved.language), ...list(data.languages, label)])].filter(
-      (l) => /^[a-z]{2,3}$/.test(l),
+      (l) => LANGUAGE_TAG.test(l),
     ),
     covers: list(data.covers, (c) =>
       typeof c === "number" && Number.isSafeInteger(c) && c > 0 ? c : undefined,

@@ -161,7 +161,7 @@ test("what libraries state leads, and an author the catalog knows keeps their id
                       title: said("Hail Mary"),
                       subtitle: said("Unabridged"),
                       publisher: said("Audible Studios"),
-                      language: said("en"),
+                      language: said("en-us"),
                       authors: [said("ANDY WEIR"), said("Someone Else")],
                       series: [said({ name: "Stated", place: "2" })],
                     },
@@ -175,7 +175,7 @@ test("what libraries state leads, and an author the catalog knows keeps their id
   assert.equal(record?.title, "Hail Mary");
   assert.equal(record?.subtitle, "Unabridged");
   assert.equal(record?.publisher, "Audible Studios");
-  assert.equal(record?.language, "en");
+  assert.equal(record?.language, "en-us");
   assert.deepEqual(record?.seriesEntries, [{ name: "Stated", position: "2" }]);
   assert.deepEqual(
     record?.credits.map(({ name }) => name),
