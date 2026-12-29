@@ -61,6 +61,14 @@ invocation_logs = false
 # service = "bookclerk-search-words"
 # entrypoint = "SearchWords"
 
+# Turns new episodes' texts into vectors in the hourly podcast run
+# (episode-embed.ts); left out for the same reason. Until it is bound, the
+# changes wait in the bucket.
+# [[services]]
+# binding = "TEXT_VECTORS"
+# service = "bookclerk-search-words"
+# entrypoint = "TextVectors"
+
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
 name = "LIMIT_BASIC"
@@ -88,6 +96,13 @@ name = "bookclerk-catalog-ol-import"
 binding = "OL_IMPORT"
 class_name = "OpenLibraryImport"
 
+# The hourly podcast feed checks (feed-runs.ts): an instance an hour, which
+# starts one for each part of the shows that has been seeded.
+[[workflows]]
+name = "bookclerk-catalog-podcast-feeds"
+binding = "PODCAST_FEEDS"
+class_name = "PodcastFeeds"
+
 # The Wikidata import (wikidata-import.ts): a Container that streams the
 # dump and packs the facts files, run by the WikidataImport object, which
 # copies the files into the bucket itself. The first cron starts a run at
@@ -99,9 +114,14 @@ class_name = "OpenLibraryImport"
 # at 47 past; worker.ts tells the crons apart by their text. The folds do
 # nothing until the intake database is bound. The third merges the
 # layers the fold publishes (fingerprint-merge.ts), a few shards a run,
-# every ten minutes from 2 past; the fold's own run merges too.
+# every ten minutes from 2 past; the fold's own run merges too. The fifth
+# starts the podcast feed checks at 5 past every hour, when
+# SCHEDULED_IMPORTS names `podcast-feeds`. The sixth looks at 03:20 UTC for
+# a new Podcast Index export, when SCHEDULED_IMPORTS names `podcast-index`.
+# The seventh builds the podcasts' search sets at 04:40 UTC, with
+# `podcast-feeds` too.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "5 * * * *", "20 3 * * *", "40 4 * * *"]
 
 [[containers]]
 class_name = "WikidataImport"
@@ -118,6 +138,36 @@ rollout_active_grace_period = 604_800
 name = "WIKIDATA_IMPORT"
 class_name = "WikidataImport"
 
+# The weekly Podcast Index import (podcast-import.ts): the same image, whose
+# object starts scripts/podcast-job.ts in it. The unpacked export takes 5.2 GB
+# of the disk.
+[[containers]]
+class_name = "PodcastImport"
+image = "./Dockerfile"
+image_build_context = "."
+instance_type = { vcpu = 1, memory_mib = 4096, disk_mb = 12000 }
+max_instances = 1
+rollout_active_grace_period = 86_400
+
+[[durable_objects.bindings]]
+name = "PODCAST_IMPORT"
+class_name = "PodcastImport"
+
+# The daily build of the podcasts' search sets (episode-import.ts):
+# the same image again, whose object starts scripts/episode-job.ts in it. A
+# month of episodes is held in memory while their words are counted.
+[[containers]]
+class_name = "EpisodeSearch"
+image = "./Dockerfile"
+image_build_context = "."
+instance_type = { vcpu = 4, memory_mib = 12288, disk_mb = 20000 }
+max_instances = 1
+rollout_active_grace_period = 86_400
+
+[[durable_objects.bindings]]
+name = "EPISODE_SEARCH"
+class_name = "EpisodeSearch"
+
 [[migrations]]
 tag = "v1-wikidata-import"
 new_sqlite_classes = ["WikidataImport"]
@@ -126,3 +176,11 @@ new_sqlite_classes = ["WikidataImport"]
 [[migrations]]
 tag = "v2-catalog-claims"
 new_sqlite_classes = ["CatalogClaims"]
+
+[[migrations]]
+tag = "v3-podcast-import"
+new_sqlite_classes = ["PodcastImport"]
+
+[[migrations]]
+tag = "v4-episode-search"
+new_sqlite_classes = ["EpisodeSearch"]

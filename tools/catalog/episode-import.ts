@@ -1,0 +1,68 @@
+// The Durable Object that builds the podcasts' search sets in its Container
+// once a day: the running month's episodes, and the shows when any changed (docs/adr/global-catalog.md#podcast-search).
+//
+// The Worker's scheduled handler calls check(). The Container starts only
+// when there is something new; it reads the rows through the Worker and
+// holds no bucket credentials.
+
+import { CATALOG_HOST, serveFound } from "./catalog-outbound.ts";
+import {
+  EPISODE_POLL_SECONDS,
+  episodeTick,
+  monthBuilt,
+  publishedSets,
+  setsDue,
+  type EpisodeStart,
+  type EpisodeState,
+} from "./episode-job.ts";
+import { foundPrefix } from "./episode-embed.ts";
+import { SHOWS_SET } from "./episode-sets.ts";
+import { listKeys } from "./feed-parts.ts";
+import { ImportObject, outboundBucket } from "./import-object.ts";
+import type { Env } from "./worker.ts";
+
+/** What a daily check came to. */
+export type BuildOutcome = "nothing new" | "started";
+
+/** The episode search's Container and its run. */
+export class EpisodeSearch extends ImportObject<unknown> {
+  /** The image runs the Wikidata job unless told otherwise. */
+  override entrypoint = ["node", "scripts/episode-job.ts"];
+
+  protected override get source(): string {
+    return "episode-search";
+  }
+
+  protected override get poll(): number {
+    return EPISODE_POLL_SECONDS;
+  }
+
+  /**
+   * Starts the day's build unless it is done or under way.
+   *
+   * @param day - The day, `YYYY-MM-DD`.
+   * @returns What it came to.
+   */
+  async check(day: string): Promise<BuildOutcome> {
+    const bucket = this.catalogBucket();
+    const month = monthBuilt(day);
+    const [live, episodes, shows] = await Promise.all([
+      publishedSets(bucket),
+      bucket.list(foundPrefix(month)),
+      listKeys(bucket, foundPrefix(SHOWS_SET)),
+    ]);
+    const sets = setsDue(day, live, episodes.keys, shows);
+    if (sets.length === 0) return "nothing new";
+    await this.beginRun({ generation: day, sets } satisfies EpisodeStart);
+    return "started";
+  }
+
+  protected override step(state: EpisodeState): Promise<EpisodeState> {
+    return episodeTick(state, { get: (path) => this.askJob(path), bucket: this.catalogBucket() });
+  }
+}
+
+// Assigned rather than declared, as in wikidata-import.ts.
+EpisodeSearch.outboundByHost = {
+  [CATALOG_HOST]: (request: Request, env: Env) => serveFound(request, outboundBucket(env)),
+};

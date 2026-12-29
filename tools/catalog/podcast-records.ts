@@ -62,18 +62,30 @@ export function podcastWorkId(id: number): Promise<CatalogId> {
 }
 
 /**
- * The one spelling a feed's address is looked up by: without its scheme,
+ * The one spelling a feed's address is compared by: without its scheme,
  * its fragment, a default port and slashes at the end of its path, with the
- * host in lower case. An address over MAX_FEED_ID bytes is `sha256:` and
- * the hash of that spelling, in hex.
+ * host in lower case.
+ *
+ * @param address - A web address.
+ * @returns The spelling in ASCII, or undefined when it is no http or https address.
+ */
+export function feedSpelling(address: string): string | undefined {
+  const url = URL.parse(address);
+  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:")) return undefined;
+  return `${url.host}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+}
+
+/**
+ * The identifier a feed's address is looked up by: its feedSpelling, or
+ * `sha256:` and the hash of that spelling in hex when it is over
+ * MAX_FEED_ID bytes.
  *
  * @param address - A web address.
  * @returns The identifier, or undefined when it is no http or https address.
  */
 export async function feedIdentifier(address: string): Promise<Identifier | undefined> {
-  const url = URL.parse(address);
-  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:")) return undefined;
-  const text = `${url.host}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+  const text = feedSpelling(address);
+  if (text === undefined) return undefined;
   // URL.parse leaves ASCII only, so characters are bytes.
   let value = text;
   if (text.length > MAX_FEED_ID) {

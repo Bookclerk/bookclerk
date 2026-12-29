@@ -10,9 +10,9 @@
 // file is new.
 //
 // Under <out folder> it writes the changed files and the new manifest at
-// their object keys, changes/texts.jsonl ({"id", "text"} for each show
-// whose text is new or changed), changes/removed.txt (ids of shows taken
-// off) and changes/expired.txt (object keys to delete). Copy the files to
+// their object keys, changes/texts.jsonl ({"id", "show", "title",
+// "text"} for each show whose text is new or changed), changes/removed.txt
+// (`<id> <number>` of each show taken off) and changes/expired.txt (object keys to delete). Copy the files to
 // the bucket first and the manifest last. A run stops without writing the
 // manifest when the list changed by more than a tenth, unless told
 // --accept-change.
@@ -32,6 +32,7 @@ import {
 } from "../podcast-export.ts";
 import {
   contentName,
+  feedListPath,
   listChangeProblem,
   livePaths,
   nextManifest,
@@ -45,6 +46,7 @@ import {
   type PodcastManifest,
   type ShowState,
 } from "../podcast-files.ts";
+import { FEED_PARTS, feedListText, partOf } from "../feed-state.ts";
 import { podcastWorkId, sharedGuids, showEntries, type ShowEntries } from "../podcast-records.ts";
 import { recordKey } from "../records.ts";
 
@@ -142,12 +144,12 @@ for (let at = 0; at < listed.length; at += BATCH) {
       const claimed = show.guid !== undefined && shared.has(show.guid);
       const entry = await showEntries(show, today, claimed);
       const text = await contentName(new TextEncoder().encode(entry.text ?? ""));
-      return { id: show.id, failing, entry, text };
+      return { id: show.id, title: show.title, failing, entry, text };
     }),
   );
-  for (const { id, failing, entry, text } of made) {
+  for (const { id, title, failing, entry, text } of made) {
     if (entry.text !== undefined && held.get(id)?.text !== text)
-      changed.push(JSON.stringify({ id: entry.key, text: entry.text }) + "\n");
+      changed.push(JSON.stringify({ id: entry.key, show: id, title, text: entry.text }) + "\n");
     state.set(id, { text, ...(failing === undefined ? {} : { failing }) });
     // The text is not needed again, and all of them together are large.
     entries.push({ ...entry, text: undefined });
@@ -155,7 +157,7 @@ for (let at = 0; at < listed.length; at += BATCH) {
 }
 const removed: string[] = [];
 for (const id of held.keys())
-  if (!state.has(id)) removed.push(`${recordKey((await podcastWorkId(id)).bytes)}\n`);
+  if (!state.has(id)) removed.push(`${recordKey((await podcastWorkId(id)).bytes)} ${id}\n`);
 
 const published = new Set(livePaths(before));
 const files: Omit<BuiltFile, "bytes">[] = [];
@@ -170,8 +172,17 @@ for await (const { bytes, ...file } of podcastFiles(entries)) {
 const stateBytes = new TextEncoder().encode(stateText(state));
 const statePath = `podcasts/state-${await contentName(stateBytes)}.txt`;
 if (!published.has(statePath)) put(statePath, stateBytes);
+const parts = Array.from({ length: FEED_PARTS }, (): [number, string][] => []);
+for (const { show } of listed) parts[partOf(show.id)]?.push([show.id, show.feed]);
+const feeds: string[] = [];
+for (const [part, own] of parts.entries()) {
+  const bytes = new TextEncoder().encode(feedListText(own));
+  const path = await feedListPath(part, bytes);
+  feeds.push(path);
+  if (!published.has(path)) put(path, bytes);
+}
 const { manifest, expired } = nextManifest(
-  { export: day, shows: listed.length, state: statePath, files },
+  { export: day, shows: listed.length, state: statePath, feeds, files },
   before,
   Math.floor(Date.now() / 1000),
 );

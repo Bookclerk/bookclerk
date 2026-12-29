@@ -47,7 +47,27 @@ import {
   type SearchVector,
 } from "./search.ts";
 import { parseSearchManifest, SEARCH_MANIFEST_KEY, type SearchManifest } from "./search-files.ts";
-import { checkSearch, MAX_SEARCH_BODY, parseSearchRequest } from "./search-request.ts";
+import {
+  checkSearch,
+  MAX_SEARCH_BODY,
+  parseSearchRequest,
+  type SearchRequest,
+} from "./search-request.ts";
+import { MalformedSets, publishedSets } from "./episode-job.ts";
+import {
+  searchEpisodes,
+  searchPodcasts,
+  SetCache,
+  type FoundEpisodes,
+  type FoundPodcasts,
+} from "./episode-search.ts";
+import { SHOWS_SET, type EpisodeSet, type EpisodeSets } from "./episode-sets.ts";
+import {
+  episodesPage,
+  MAX_EPISODES_BODY,
+  parseEpisodesRequest,
+  readShowEpisodes,
+} from "./show-episodes.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
 import {
@@ -76,6 +96,8 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import { changedAfter, parseChangedRequest } from "./feed-parts.ts";
+import { startFeedRun, type FeedRun } from "./feed-runs.ts";
 import { importEnabled } from "./import-switch.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
@@ -106,6 +128,8 @@ import {
 import { lookupPrints, matchClip } from "./fingerprint-match.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
+import type { EpisodeSearch } from "./episode-import.ts";
+import type { PodcastImport } from "./podcast-import.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
 import {
   FooterCache,
@@ -133,6 +157,18 @@ export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
 
 /** Path of autocomplete requests. */
 export const NAMES_PATH = `${BASE_PATH}/v1/names`;
+
+/** Path of the lists of podcasts that changed. */
+export const CHANGED_PATH = `${BASE_PATH}/v1/podcasts/changed`;
+
+/** Path of a podcast's episodes. */
+export const EPISODES_PATH = `${BASE_PATH}/v1/podcasts/episodes`;
+
+/** Path of the search over podcast episodes. */
+export const EPISODE_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/episodes/search`;
+
+/** Path of the search over podcasts. */
+export const PODCAST_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/search`;
 
 /** Path of the records route. */
 export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
@@ -182,6 +218,15 @@ export const CLAIM_CRON = "47 * * * *";
  */
 export const MERGE_CRON = "2-52/10 * * * *";
 
+/** The daily cron that looks for a new Podcast Index export (podcast-import.ts), as wrangler.toml writes it. */
+export const PODCAST_CRON = "20 3 * * *";
+
+/** The daily cron that builds the month's episode search (episode-import.ts), as wrangler.toml writes it. */
+export const EPISODE_CRON = "40 4 * * *";
+
+/** The cron that starts an hour's podcast feed checks (feed-runs.ts), as wrangler.toml writes it. */
+export const FEED_CRON = "5 * * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -216,6 +261,10 @@ export interface Env extends BucketEnv {
   readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /** The Podcast Index import's object, bound where the import is deployed. */
+  readonly PODCAST_IMPORT?: DurableObjectNamespace<PodcastImport>;
+  /** The daily build of the episode search, bound where Containers are deployed. */
+  readonly EPISODE_SEARCH?: DurableObjectNamespace<EpisodeSearch>;
   /**
    * The sources whose scheduled import may start, separated by commas
    * (import-switch.ts). Unset or empty, none does.
@@ -226,6 +275,8 @@ export interface Env extends BucketEnv {
    * taken. Without it the contribution routes answer 503.
    */
   readonly INTAKE?: D1Database;
+  /** The podcast feed checks, bound where they are deployed. */
+  readonly PODCAST_FEEDS?: Workflow<FeedRun>;
   /** The claims object, which also keeps the fold's lease; bound where imports or the fold run. */
   readonly CLAIMS?: DurableObjectNamespace<CatalogClaims>;
 }
@@ -830,6 +881,78 @@ async function search(request: Request, env: Env, deps: Deps): Promise<Response>
   return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
 }
 
+/** What this isolate keeps of the episodes' sets. */
+const episodeCache = new SetCache();
+
+/** What this isolate keeps of the shows' set. */
+const showCache = new SetCache();
+
+/** The manifest of the episodes' sets last read, and when. */
+let setsCache: { sets: EpisodeSets | undefined; at: number } | undefined;
+
+/**
+ * The live sets of episodes, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveEpisodeSets(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<EpisodeSets | undefined> {
+  if (setsCache !== undefined && now - setsCache.at < MANIFEST_TTL) return setsCache.sets;
+  const sets = await publishedSets(bucket).catch((error: unknown) => {
+    // A malformed manifest is no search; a bucket that failed is an error.
+    if (error instanceof SyntaxError || error instanceof MalformedSets) return undefined;
+    throw error;
+  });
+  setsCache = { sets, at: now };
+  return sets;
+}
+
+/**
+ * Makes the handler of a search over podcasts or their episodes. What was
+ * searched for is never logged.
+ *
+ * @param find - Searches the live sets; undefined when none of them is what
+ *   it searches.
+ * @returns The handler: it answers what was found, best first, or 503.
+ */
+function podcastSearch(
+  find: (
+    { text, limit }: SearchRequest,
+    vector: Promise<SearchVector | undefined>,
+    sets: readonly EpisodeSet[],
+    readRange: RangeReader,
+  ) => Promise<FoundEpisodes | FoundPodcasts> | undefined,
+): (request: Request, env: Env, deps: Deps) => Promise<Response> {
+  return async (request, env, deps) => {
+    const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+    if (body instanceof Response) return body;
+    const parsed = parseSearchRequest(body);
+    if (!parsed.ok) return json({ error: parsed.reason }, 400);
+    const live = await liveEpisodeSets(deps.bucket, deps.now());
+    const vector = searchVector(parsed.request.text, env.SEARCH_WORDS);
+    const found = await find(parsed.request, vector, live?.sets ?? [], deps.readRange);
+    return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
+  };
+}
+
+/** Answers a search over podcast episodes. */
+const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
+  const episodes = sets.filter(({ name }) => name !== SHOWS_SET);
+  if (episodes.length === 0) return undefined;
+  return searchEpisodes(text, limit, vector, episodes, readRange, episodeCache);
+});
+
+/** Answers a search over podcasts. */
+const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
+  const set = sets.find(({ name }) => name === SHOWS_SET);
+  if (set === undefined) return undefined;
+  return searchPodcasts(text, limit, vector, set, readRange, showCache);
+});
+
 /**
  * Checks a POST's token and counts it against the token's rate limit.
  *
@@ -880,6 +1003,49 @@ async function jsonBody(request: Request, cap: number): Promise<string | Respons
   const body = await readCapped(request, cap);
   if (body === undefined) return reply("body too large\n", 413);
   return body;
+}
+
+/** Longest body of a request for changed podcasts, in bytes. */
+const MAX_CHANGED_BODY = 64;
+
+/**
+ * Answers which podcasts changed in the first hour after the one a library
+ * has read up to. The answer is the same for every library, so it says
+ * nothing of what one follows.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Bucket and clock.
+ * @returns The list, or the refusal.
+ */
+async function changedPodcasts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_CHANGED_BODY);
+  if (body instanceof Response) return body;
+  const after = parseChangedRequest(body);
+  if (after === undefined) return json({ error: 'expected {"after": <hour>}' }, 400);
+  const changed = await changedAfter(deps.bucket, after);
+  return changed === undefined ? reply("no podcast was checked yet\n", 503) : json(changed, 200);
+}
+
+/**
+ * Answers a page of a podcast's episodes. Which show was asked for is never
+ * logged.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Bucket and clock.
+ * @returns The response; 404 for a show whose feed the catalog has not read.
+ */
+async function podcastEpisodes(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_EPISODES_BODY);
+  if (body instanceof Response) return body;
+  const asked = parseEpisodesRequest(body);
+  if (asked === undefined)
+    return json({ error: 'expected {"show": <number>, "after"?: <id>, "limit"?: 1 to 200}' }, 400);
+  const held = await readShowEpisodes(deps.bucket, asked.show);
+  return held === undefined
+    ? json({ error: "no episodes of this show" }, 404)
+    : json(episodesPage(held, asked), 200);
 }
 
 /**
@@ -1354,6 +1520,10 @@ const POST_ROUTES: ReadonlyMap<
   [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
+  [CHANGED_PATH, changedPodcasts],
+  [EPISODES_PATH, podcastEpisodes],
+  [EPISODE_SEARCH_PATH, episodeSearch],
+  [PODCAST_SEARCH_PATH, showSearch],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
   [FACTS_PATH, facts],
@@ -1488,6 +1658,30 @@ export default {
       await runMerge(env, deps, crypto.randomUUID());
       return;
     }
+    if (controller.cron === FEED_CRON) {
+      if (env.PODCAST_FEEDS !== undefined && importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds"))
+        await startFeedRun({ PODCAST_FEEDS: env.PODCAST_FEEDS }, controller.scheduledTime);
+      return;
+    }
+    if (controller.cron === PODCAST_CRON) {
+      if (env.PODCAST_IMPORT === undefined) return;
+      const outcome = importEnabled(env.SCHEDULED_IMPORTS, "podcast-index")
+        ? await env.PODCAST_IMPORT.getByName("podcast-index").check()
+        : "off";
+      console.log(JSON.stringify({ import: "podcast-index", outcome }));
+      return;
+    }
+    if (controller.cron === EPISODE_CRON) {
+      // The feed checks find the episodes, so one switch turns both on.
+      if (env.EPISODE_SEARCH === undefined) return;
+      const outcome = importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds")
+        ? await env.EPISODE_SEARCH.getByName("episode-search").check(
+            new Date(controller.scheduledTime).toISOString().slice(0, 10),
+          )
+        : "off";
+      console.log(JSON.stringify({ import: "episode-search", outcome }));
+      return;
+    }
     if (env.WIKIDATA_IMPORT === undefined) return;
     if (!importEnabled(env.SCHEDULED_IMPORTS, "wikidata")) {
       console.log(JSON.stringify({ import: "wikidata", started: false }));
@@ -1598,8 +1792,11 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
   }
 }
 
+export { EpisodeSearch } from "./episode-import.ts";
+export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
+export { PodcastImport } from "./podcast-import.ts";
 export { WikidataImport } from "./wikidata-import.ts";
 // Answers what the import's Container asks of catalog-outbound.ts's host.
 export { ContainerProxy } from "@cloudflare/containers";
