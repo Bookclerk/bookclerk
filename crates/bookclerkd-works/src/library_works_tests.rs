@@ -150,8 +150,7 @@ async fn works_page_by_cursor_in_title_order() {
         &state,
         WorksQuery {
             sort: Some(WorkSortParam::Author),
-            media_kind: Some(MediaKindJson::Audio),
-            kind: Some(WorkKindJson::Book),
+            format: Some(WorkFormatJson::Audiobook),
             status: Some(AcquireStatus::NotAcquired),
             account: Some("acct".into()),
             ..WorksQuery::default()
@@ -161,7 +160,8 @@ async fn works_page_by_cursor_in_title_order() {
     let first = &page.works[0];
     assert_eq!(first.title, "Dune", "Herbert sorts before Stephenson");
     assert_eq!(first.kind, WorkKindJson::Book);
-    assert_eq!(first.media_kinds, [MediaKindJson::Audio]);
+    assert_eq!(first.formats, [WorkFormatJson::Audiobook]);
+    assert_eq!(first.held_formats, [WorkFormatJson::Audiobook]);
     assert_eq!(first.holding_count, 1);
     assert!(first.cover_path.is_none(), "a scanned edition has no cover");
     assert!(page.next_cursor.is_none());
@@ -169,7 +169,7 @@ async fn works_page_by_cursor_in_title_order() {
     let none = list(
         &state,
         WorksQuery {
-            kind: Some(WorkKindJson::Podcast),
+            format: Some(WorkFormatJson::Podcast),
             ..WorksQuery::default()
         },
     )
@@ -285,7 +285,7 @@ async fn a_search_pages_its_matches_and_applies_the_filters() {
         &state,
         WorksQuery {
             q: Some("dune".into()),
-            kind: Some(WorkKindJson::Podcast),
+            format: Some(WorkFormatJson::Podcast),
             ..WorksQuery::default()
         },
     )
@@ -516,6 +516,7 @@ async fn a_work_reads_with_its_editions_or_is_a_404() {
     assert!(detail.state.is_none(), "the operator has no own state");
     let edition = &detail.editions[0];
     assert_eq!(edition.media_kind, MediaKindJson::Audio);
+    assert_eq!(edition.format, WorkFormatJson::Audiobook);
     assert_eq!(edition.listings[0].product_id, "B001");
     assert!(matches!(
         &edition.listings[0].holdings[0].holder,
@@ -607,6 +608,9 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
             language: Some("en".into()),
             abridgement: Abridgement::Unknown,
             media_kind: MediaKind::Audio,
+            format: WorkFormat::Podcast,
+            narrators: vec!["Host".into()],
+            publisher: Some("Network".into()),
             title: "Episode 1".into(),
             subtitle: None,
             published_at: None,
@@ -693,6 +697,9 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     let edition = &json["editions"][0];
     assert_eq!(edition["expression_kind"], "original_audio");
     assert_eq!(edition["abridgement"], "unknown");
+    assert_eq!(edition["format"], "podcast");
+    assert_eq!(edition["narrators"], serde_json::json!(["Host"]));
+    assert_eq!(edition["publisher"], "Network");
     assert_eq!(edition["acquire_status"], "acquired");
     assert_eq!(
         edition["languages"],
@@ -728,10 +735,17 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
 #[test]
 fn wire_enums_round_trip_every_stored_value() {
     for kind in WorkKind::ALL {
-        assert_eq!(WorkKind::from(WorkKindJson::from(*kind)), *kind);
+        let json = serde_json::to_value(WorkKindJson::from(*kind)).expect("json");
+        assert_eq!(json, kind.as_str());
     }
     for kind in MediaKind::ALL {
-        assert_eq!(MediaKind::from(MediaKindJson::from(*kind)), *kind);
+        let json = serde_json::to_value(MediaKindJson::from(*kind)).expect("json");
+        assert_eq!(json, kind.as_str());
+    }
+    for format in WorkFormat::ALL {
+        let json = serde_json::to_value(WorkFormatJson::from(*format)).expect("json");
+        assert_eq!(json, format.as_str());
+        assert_eq!(WorkFormat::from(WorkFormatJson::from(*format)), *format);
     }
     for kind in ExpressionKind::ALL {
         let json = serde_json::to_value(ExpressionKindJson::from(*kind)).expect("json");
@@ -1058,9 +1072,9 @@ async fn several_filters_apply_together_and_the_first_page_counts_what_passes() 
     let one = list(
         &state,
         WorksQuery {
-            facet: Some(WorkFacetParam::Kind),
-            value: Some("book".into()),
-            filters: Some(r#"{"author":["frank herbert"],"media_kind":["audio"]}"#.into()),
+            facet: Some(WorkFacetParam::Format),
+            value: Some("audiobook".into()),
+            filters: Some(r#"{"author":["frank herbert"],"format":["audiobook"]}"#.into()),
             ..WorksQuery::default()
         },
     )
@@ -1091,8 +1105,7 @@ async fn several_filters_apply_together_and_the_first_page_counts_what_passes() 
     }
     for facet in [
         WorkFacetParam::Status,
-        WorkFacetParam::MediaKind,
-        WorkFacetParam::Kind,
+        WorkFacetParam::Format,
         WorkFacetParam::Progress,
     ] {
         assert!(
@@ -1112,13 +1125,12 @@ async fn several_filters_apply_together_and_the_first_page_counts_what_passes() 
 }
 
 #[tokio::test]
-async fn statuses_formats_and_kinds_list_how_many_works_have_each() {
+async fn statuses_and_formats_list_how_many_works_have_each() {
     let files = tempfile::tempdir().expect("tempdir");
     let (state, _library, _ids) = library_with_three_works(&files).await;
     for (facet, value) in [
         (WorkFacetParam::Status, "not_acquired"),
-        (WorkFacetParam::MediaKind, "audio"),
-        (WorkFacetParam::Kind, "book"),
+        (WorkFacetParam::Format, "audiobook"),
     ] {
         let page = facet_values(&state, facet, FacetValuesQuery::default())
             .await

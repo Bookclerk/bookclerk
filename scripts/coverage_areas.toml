@@ -74,7 +74,7 @@ test_results = "catalog/junit.xml"
 root = "tools/catalog"
 paths = ["tools/catalog/"]
 suffixes = [".ts"]
-floor = 97
+floor = 98
 
 [areas.link]
 report = "link/lcov.info"

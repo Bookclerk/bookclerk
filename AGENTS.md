@@ -178,8 +178,8 @@ pull request as the behavior they describe:
 ### Licensing
 
 The project is AGPL-3.0-or-later; the plugin SDKs (TS, Python and the Rust
-`bookclerk-plugin-sdk`, `bookclerk-plugin-abi`, `bookclerk-plugin-manifest`)
-are MIT OR Apache-2.0; `examples/` is MIT; code ported from GPL-3.0 projects keeps
+`bookclerk-plugin-sdk`, `bookclerk-plugin-abi`, `bookclerk-plugin-manifest`,
+`bookclerk-paths`) are MIT OR Apache-2.0; `examples/` is MIT; code ported from GPL-3.0 projects keeps
 GPL-3.0-only. Keep `LICENSE` the verbatim AGPL text. A new crate inherits the
 workspace license unless plugins link it; a port of someone else's code sets
 the upstream license in `Cargo.toml` and names its source in the module docs.

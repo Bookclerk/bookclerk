@@ -544,7 +544,7 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   same order, and `scripts/pack-vectors.ts` packs them into files of up
   to 60,000 rows and prints the model's manifest entry.
 - The vector set has its own manifest, `vectors/manifest.json` (each
-  model's dimensions and files), because work ids are stable: a
+  model's dimensions, `text_format`, `revision` and files), because work ids are stable: a
   re-import does not invalidate vectors, so they are packed on their own
   schedule rather than with each import generation.
 - A node reads vectors with `POST /catalog/v1/vectors`, naming one model
@@ -553,6 +553,13 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   so as with records the Worker learns a bucket of works, not which one.
   Each prefix reads at most two row groups of its own; `truncated` lists
   any prefix cut short.
+- The answer also gives the model's `text_format` and `revision`, each
+  null when the manifest does not state it. A library may use a vector
+  when the model's id and the text format are its own: an id names one
+  vector space for good, and `EMBED_TEXT_FORMAT` says how the text was put
+  together. The revision says which build of the model made the vectors. It
+  is not compared with the library's own, which also changes with the
+  languages the library has loaded.
 - A bge-m3 vector is 1,024 bytes, so about 30 million works take about
   31 GB, around $0.15 a month in B2 beyond its free 10 GB; the node models (bekko, Harrier)
   are smaller.
@@ -1455,6 +1462,9 @@ pages are unpacked by the Worker's own Snappy decoder (`snappy.ts`),
 which checks every length in a stream: the Parquet library's decoder
 does not, and a damaged page of a few hundred bytes kept it busy for
 seconds.
+Every other Parquet file the Worker reads back (the identifier
+index, name and record files, vectors) has its pages unpacked the same
+way, and a page that claims more than 16 MiB is refused.
 
 Silence is left out of the postings. Chromaprint gives it one hash
 (627964279), which was 0.13 percent of all postings over 993 measured

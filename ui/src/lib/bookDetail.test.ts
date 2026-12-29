@@ -63,6 +63,7 @@ function work(held = true): WorkDetail {
       {
         id: "e1",
         media_kind: "audio",
+        format: "audiobook",
         acquire_status: "acquired",
         cover_path: "/api/covers/library",
         identifiers: [{ scheme: "asin", value: "B01" }],

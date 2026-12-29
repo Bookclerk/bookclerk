@@ -167,7 +167,7 @@ impl ProfileCache {
                 kept.subject == subject
                     && kept.weighing.as_deref() == weighing
                     && kept.profile.revision == revision
-                    && Arc::ptr_eq(&kept.matrix, matrix)
+                    && kept.matrix.generation() == matrix.generation()
             })
             .cloned()
     }

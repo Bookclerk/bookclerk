@@ -179,7 +179,7 @@ enum Commands {
         version: Option<String>,
     },
     /// Write a package's license files: `LICENSE`, `TRADEMARK.md` and the
-    /// generated `THIRD-PARTY-NOTICES.txt`.
+    /// generated `THIRD-PARTY-NOTICES.txt` and `SBOM.cdx.json`.
     ///
     /// The other `package-*` commands do this themselves. Needs `ui/dist`.
     PackageNotices {

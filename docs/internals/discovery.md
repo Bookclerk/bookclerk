@@ -745,8 +745,9 @@ A row is one of five kinds:
   keyed by the edition's id, and `section`: the vector of one two-minute
   window of it, keyed by `<edition id>:<write id>:<start in milliseconds>`. The
   `transcribe` job writes both (see
-  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript));
-  no ranking reads them yet.
+  [Vectors of a transcript](../server/media.md#vectors-of-a-transcript)).
+  The Library's search reads the first
+  ([Library search](library-search.md#meaning)); no ranking reads either.
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -1541,6 +1542,11 @@ reads and moves the same rows.
 | `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
 | `*catalog` | A work vector stored or made again, an edition's metadata filled in | By readers of the taste |
 
+The same table holds `*transcripts`, which moves when the vector of a book's
+transcript is stored or made again. No taste reads those vectors. It tells the
+[Library's search](library-search.md) on every node to read them again,
+whatever the clock of the node that wrote them says.
+
 A builder reads the five before it reads anything else, so whatever it
 then reads is at least that new. The generation records the five it was
 activated at (`input_fence`), and a ranking takes a stored taste as
@@ -1766,6 +1772,10 @@ durable copy:
   newest write with what the matrix was built from, and rebuilds it when
   they differ. The node that ran `discover_embed` looks at once.
 - A library of 10,000 works at 384 numbers takes about 15 MB.
+- Beside the matrix lie the vectors of the works' transcripts, 1.5 KB for
+  each work that has one, which only a search reads. When one comes or
+  goes, the matrix of the works' own vectors stays as it is and only the
+  cached rankings go.
 
 **Which space is read.** Both read the space that
 [serves](#which-space-serves). A scan adds works without vectors, which

@@ -50,6 +50,7 @@ mod paths;
 mod pipeline_opts;
 mod placement;
 mod platform;
+mod plugin_folders;
 mod plugins;
 mod private_file;
 mod redact;
@@ -161,6 +162,7 @@ pub use placement::{
     FilterRule, PlacementFacts, PlacementMediaKind, MAX_FILTER_RULES, MAX_FILTER_VALUE_BYTES,
 };
 pub use platform::{detect_distro, host_name, node_limits, NodeLimits};
+pub use plugin_folders::{FolderRefusal, FolderRules};
 pub use plugins::{
     host_cpu_rate_max, node_logical_cpus, IntegrationsConfig, PluginRegistryEntry, PluginsConfig,
     PluginsJailConfig, SessionCgroups, WebhooksExposure,

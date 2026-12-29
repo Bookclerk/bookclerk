@@ -51,7 +51,7 @@ env:
   # hold the new dependencies until the next manifest change. Each cache
   # step lists its own; test_ci_contract.py fails until they match the
   # planner (docs/contributing/ci.md#caches).
-  CI_BUILD_PLAN_LINT: "1e82035ea6a37935"
+  CI_BUILD_PLAN_LINT: "a9885bbc58ce6b86"
   CI_BUILD_PLAN_DEBUG: "3d117c041ee67ebf"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
@@ -270,6 +270,8 @@ jobs:
           "$PY" scripts/tests/test_summary_comment.py
           "$PY" scripts/tests/test_release_baseline.py
           "$PY" scripts/tests/test_image_release_tags.py
+          "$PY" scripts/tests/test_release_assets.py
+          "$PY" scripts/tests/test_packaging_docs.py
           "$PY" scripts/tests/test_pyodide_bundle.py
           "$PY" scripts/tests/test_demo_image.py
           "$PY" scripts/tests/test_demo_inputs.py

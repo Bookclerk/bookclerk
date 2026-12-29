@@ -138,6 +138,7 @@ boundary extends it.
 | `cookie_write` | Whether a state-changing request may use a session cookie: its method, path and `Cookie`, `Origin`, `Referer` and `Host` headers | `bookclerk-config::CookieWrite::allowed` |
 | `output_copies`              | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-config::OutputCopy`, `validate_copies`                                                                                                                                                                                                                                                                                                                                                           |
 | `output_languages`           | The languages a library keeps from a delivery with several audio streams: the `languages` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) and the `output.languages` setting                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-config::OutputLanguage`, `validate_output_languages`, `parse_output_languages`                                                                                                                                                                                                                                                                                                                   |
+| `folder_rules` | Which folders an operator may let a plugin read or write (a storage plugin's root, a requested host file): the resolved path against the protected folders, their holes and the files directory | `bookclerk-config::FolderRules` |
 | `destination_id`             | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::DestinationId::new`                                                                                                                                                                                                                                                                                                                                                                      |
 | `cache_settings`             | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-config::parse_cache_setting`                                                                                                                                                                                                                                                                                                                                                                     |
 | `traceparent`                | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::trace_context::TraceParent::parse`                                                                                                                                                                                                                                                                                                                                                       |
@@ -191,6 +192,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
+| `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` or `/scan`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
 | `collections_request`        | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-library::config_documents::parse_collections_request`                                                                                                                                                                                                                                                                                                                                            |
@@ -522,6 +524,15 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   survives a JSON round trip and a round trip through its text form. The
   shared oracle is `fuzz/oracles/output_languages.rs`, replayed from
   `bookclerk-config`.
+- **`folder_rules`**: one rule or question per line, a letter and a path:
+  `s` a system folder, `h` a hole in one, `a` an always-protected folder,
+  `f` the files directory, anything else a path to judge. Reading is refused
+  exactly in an always-protected folder, or in a system folder outside every
+  hole. Handing a folder over is refused exactly for that too, except that a
+  files directory holding no system folder counts as a hole, and for a
+  folder that holds a protected one. The oracle compares lists of path
+  parts, and checks the folder each refusal names. The shared oracle is
+  `fuzz/oracles/folder_rules.rs`, replayed from `bookclerk-config`.
 - **`destination_id`**: the input is the id as received, read as UTF-8
   lossily. It is accepted exactly when it is 1 to 64 bytes, each a
   lowercase ASCII letter, a digit, `_` or `-`, checked byte by byte, so no
@@ -2067,7 +2078,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   key by key. It is accepted exactly when every key is a facet, written
   once, naming a list of strings: for a text facet at most 256 bytes once
   the white space around them is dropped (and empty only under `series`),
-  for `progress`, `status`, `media_kind`, `kind` and `match` one of the
+  for `progress`, `status`, `format` and `match` one of the
   names each has, and at most 40 in all once repeats are dropped, where each `,`,
   `;`, `|` and `>` inside a `genre` value counts as one more (a store's
   label can name several genres). The same text is read as a store
@@ -2158,6 +2169,17 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   one paragraph and in order, no empty paragraph, no control character,
   and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
+- **`transcript_words`**: reading never panics, and a refused segment
+  leaves no word behind. An accepted one holds words of 1 to 160 bytes,
+  each once, in byte order and said at least once; written again they
+  read back the same and are no longer than the input, unless that is so
+  near the size limit that they take a second segment, whose first word
+  is then spelled in full. The input read as ASCII text gives the counts
+  a plain split at everything but letters, digits, apostrophes and
+  hyphens gives, once initials and grouped digits are put together and
+  only the first 131,072 different words are kept. The oracle is
+  `fuzz/oracles/transcript_words.rs`, replayed from
+  `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once
   and no other, a string of 1 to 32,768 bytes once trimmed, its CRLF line
@@ -3292,10 +3314,11 @@ The tests and corpora live in `tools/catalog/` (see the
     with rising digests and 1 to 256 subjects, and postings whose hashes
     do not fall and stay inside the shard, of prints the layer has.
 - **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
-  of a published fingerprint file. The Parquet library's own decoder
-  trusts the lengths in a stream, and a damaged one keeps it looping for
-  seconds, so the fingerprint readers use this one, whose work is bounded
-  by the page's two sizes.
+  of a published Parquet file (fingerprints, the identifier index, names,
+  records and vectors). The Parquet library's own decoder trusts the
+  lengths in a stream, and a damaged one keeps it looping for seconds, so
+  every reader uses this one, whose work is bounded by the page's two
+  sizes (`parquet-pages.test.ts` holds each reader to it).
   - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
     the test compresses with the Parquet writer's compressor).
   - Oracle: the seeds decode to their plain bytes. A damaged stream is
@@ -3391,8 +3414,10 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
   - Oracle: an independent validator (version 1, a generation and at most
     eight model names of lowercase letters, digits and dashes, whole
-    dimensions from 16 to 4,096, and files named `ppp-fff.parquet` under
-    the model's folder with non-falling first keys and positive sizes)
+    dimensions from 16 to 4,096, a whole text format from 1 to 65,535 and
+    a revision of 32 hex digits where stated, and files named
+    `ppp-fff.parquet` under the model's folder with non-falling first keys
+    and positive sizes)
     accepts exactly the same documents and yields the same models and
     files.
 - **Embedding-job output** (`parseVectorLine` in `vector-pack.ts`). It

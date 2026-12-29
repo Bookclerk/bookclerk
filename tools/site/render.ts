@@ -139,6 +139,7 @@ export const NAV: NavSpec[] = [
     title: "Run a server",
     pages: [
       "server/README",
+      "server/install",
       "server/operations",
       "server/configuration",
       "server/security",
@@ -291,6 +292,7 @@ export const NAV: NavSpec[] = [
       "adr/sealed-report-lifetimes",
       "adr/diagnostics-mcp",
       "adr/entity-identity",
+      "adr/work-formats",
       "adr/observability-destinations",
       "adr/store-personal-state",
       "adr/storefront-feeds",
