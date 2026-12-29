@@ -1402,6 +1402,55 @@ mod tests {
     use super::*;
     use crate::normalize_storage_prefix;
 
+    /// `BOOKCLERK_DAEMON_AUTH_REQUIRE_SECOND_FACTOR` turns the second
+    /// factor on and off over `config.toml`; a value that is neither, such
+    /// as a typo, leaves what the file says instead of turning it off.
+    #[test]
+    fn the_environment_sets_the_required_second_factor() {
+        const NAME: &str = "BOOKCLERK_DAEMON_AUTH_REQUIRE_SECOND_FACTOR";
+        let _env = ProcessEnvGuard::enter();
+        let before = std::env::var_os(NAME);
+        let dir = tempfile::tempdir().unwrap();
+        let mut wrong = Vec::new();
+        for (value, answer) in [
+            (Some("true"), Some(true)),
+            (Some(" ON "), Some(true)),
+            (Some("1"), Some(true)),
+            (Some("yes"), Some(true)),
+            (Some("false"), Some(false)),
+            (Some("0"), Some(false)),
+            (Some("treu"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            match value {
+                Some(value) => std::env::set_var(NAME, value),
+                None => std::env::remove_var(NAME),
+            }
+            for file in [true, false] {
+                let path = dir.path().join("config.toml");
+                std::fs::write(
+                    &path,
+                    format!("[daemon.auth]\nrequire_second_factor = {file}\n"),
+                )
+                .unwrap();
+                let got = Config::load(Some(dir.path().to_path_buf()), Some(path))
+                    .unwrap()
+                    .daemon
+                    .auth
+                    .require_second_factor;
+                if got != answer.unwrap_or(file) {
+                    wrong.push(format!("{value:?} over {file} gave {got}"));
+                }
+            }
+        }
+        match before {
+            Some(before) => std::env::set_var(NAME, before),
+            None => std::env::remove_var(NAME),
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     #[test]
     fn node_api_table_parses_and_validates() {
         let text = r#"

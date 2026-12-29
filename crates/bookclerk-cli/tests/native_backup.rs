@@ -1,6 +1,8 @@
 //! `bookclerk export native` and `import native` through the real binary and
 //! the jailed sqlite guest: the archive's `library.db` is a whole copy of a
-//! library whose latest writes are still in its write-ahead log.
+//! library whose latest writes are still in its write-ahead log. Also
+//! `bookclerk db restore`, which puts a recovery point back over the library
+//! and the plugin databases captured with it.
 
 // Test code: unwrap/expect are fine here.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -164,5 +166,138 @@ fn an_export_to_stdout_is_only_the_archive() {
             .unwrap();
         assert!(whole.status.success(), "{}", stderr(&whole));
         assert!(whole.stderr.is_empty(), "{}", stderr(&whole));
+    }
+}
+
+/// The JSON `bookclerk --format json` prints for `args`, which must succeed.
+fn run_json(files: &Path, args: &[&str]) -> serde_json::Value {
+    let mut all = vec!["--format", "json"];
+    all.extend_from_slice(args);
+    let output = run_bookclerk(files, &all, &[]);
+    assert!(
+        output.status.success(),
+        "bookclerk {args:?}: {}",
+        stderr(&output)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// The folders archives were unpacked into and that are still there.
+fn unpacked(files: &Path) -> Vec<String> {
+    fs::read_dir(files.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".unpack-"))
+        .collect()
+}
+
+/// Creates the database of a plugin's binding at `path`, holding the table
+/// `ddl` creates, as the database plugin does for the plugin's first use.
+#[tokio::main(flavor = "current_thread")]
+async fn plugin_database(path: &Path, ddl: &str) {
+    use sea_orm::ConnectionTrait;
+
+    let db = bookclerk_plugin_database_sqlite::sqlite::open(path)
+        .await
+        .unwrap();
+    bookclerk_library::apply_binding_bootstrap(&db)
+        .await
+        .unwrap();
+    db.execute_unprepared(ddl).await.unwrap();
+    // The record of the table that backups read its definition from.
+    for record in bookclerk_plugin_abi::catalog_companions(ddl) {
+        db.execute_unprepared(&record).await.unwrap();
+    }
+    db.close().await.unwrap();
+}
+
+/// `db restore` takes a recovery point by id, by the time it was made or as
+/// an archive, and puts back the library and the plugin databases captured
+/// with it. What is no recovery point changes nothing.
+#[test]
+fn a_restore_puts_back_the_library_and_its_plugin_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    fs::create_dir(&files).unwrap();
+    write_config(&files);
+    stage_sqlite_plugin(&files);
+    run(&files, &["plugins", "approve", "sqlite", "--yes"]);
+    let set = |days: &str| run(&files, &["config", "set", "events.retention_days", days]);
+    // The value is the first line; where it is stored follows.
+    let days = || retention(&files).lines().next().unwrap().to_owned();
+    set("41");
+
+    // A plugin's own database, registered as its binding.
+    let notes = files
+        .join("plugin-databases")
+        .join("notes")
+        .join("NOTES.db");
+    fs::create_dir_all(notes.parent().unwrap()).unwrap();
+    plugin_database(&notes, "CREATE TABLE notes (body TEXT NOT NULL)");
+    let write_note = |text: &str| {
+        let db = rusqlite::Connection::open(&notes).unwrap();
+        db.execute("DELETE FROM notes", []).unwrap();
+        db.execute("INSERT INTO notes (body) VALUES (?1)", [text])
+            .unwrap();
+    };
+    let note = || -> String {
+        rusqlite::Connection::open(&notes)
+            .unwrap()
+            .query_row("SELECT body FROM notes", [], |row| row.get(0))
+            .unwrap()
+    };
+    write_note("before");
+    let adapter =
+        bookclerk_plugin_catalog::PluginKey::platform("bookclerk-plugin-database-sqlite", "sqlite")
+            .unwrap();
+    rusqlite::Connection::open(files.join("library.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO plugin_databases
+                 (plugin_id, binding, adapter_plugin_key, backend_kind, unit_ref, created_at)
+             VALUES ('notes', 'NOTES', ?1, 'sqlite', ?2, '2026-01-01T00:00:00Z')",
+            [adapter.canonical(), notes.to_str().unwrap()],
+        )
+        .unwrap();
+
+    let archive = dir.path().join("point.tar.gz");
+    let made = run_json(
+        &files,
+        &[
+            "db",
+            "backup",
+            "create",
+            "--include-plugin-databases",
+            "--path",
+            archive.to_str().unwrap(),
+        ],
+    );
+    let id = made["id"].as_str().unwrap().to_owned();
+    let listed = run_json(&files, &["db", "backup", "list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    let created_at = listed[0]["created_at"].as_str().unwrap().to_owned();
+
+    for from in [id.as_str(), created_at.as_str(), archive.to_str().unwrap()] {
+        set("77");
+        write_note("after");
+        let restored = run_json(&files, &["db", "restore", "--from", from]);
+        assert_eq!(restored["recovery_point"], id.as_str(), "{restored}");
+        assert_eq!(restored["units"], 2, "the library and NOTES: {restored}");
+        assert_eq!(days(), "41", "restored from {from}");
+        assert_eq!(note(), "before", "restored from {from}");
+        assert_eq!(unpacked(&files), Vec::<String>::new());
+    }
+
+    // Nothing to restore, and an archive cut short.
+    set("77");
+    write_note("after");
+    let short = dir.path().join("short.tar.gz");
+    let whole = fs::read(&archive).unwrap();
+    fs::write(&short, &whole[..whole.len() / 2]).unwrap();
+    for from in ["2001-01-01", short.to_str().unwrap()] {
+        let output = run_bookclerk(&files, &["db", "restore", "--from", from], &[]);
+        assert!(!output.status.success(), "{from} was restored");
+        assert_eq!(days(), "77", "{from}");
+        assert_eq!(note(), "after", "{from}");
     }
 }
