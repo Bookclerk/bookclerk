@@ -82,7 +82,7 @@ fn stated(data: &[u8]) -> Stated {
 
 /// The price a number and its label state together.
 fn price(cents: Option<i64>, label: Option<&String>) -> Option<i64> {
-    let free = label.is_some_and(|label| label.trim().to_ascii_lowercase() == "free");
+    let free = label.is_some_and(|label| label.trim().eq_ignore_ascii_case("free"));
     match cents {
         Some(cents) => Some(cents),
         None if free => Some(0),
@@ -123,11 +123,13 @@ fn check_end(kept: Option<DateTime<Utc>>, text: Option<&String>) {
         );
         return;
     };
-    let text = text.expect("a sale end nobody stated");
-    let offset = DateTime::parse_from_rfc3339(text)
-        .expect("a sale end that is no time")
-        .timezone();
-    let shown = at.with_timezone(&offset).to_rfc3339();
+    let Some(text) = text else {
+        panic!("a sale end nobody stated: {at}");
+    };
+    let Ok(read) = DateTime::parse_from_rfc3339(text) else {
+        panic!("a sale end that is no time: {text:?}");
+    };
+    let shown = at.with_timezone(&read.timezone()).to_rfc3339();
     assert_eq!(shown.get(..10), text.get(..10), "another day");
     assert_eq!(shown.get(11..19), text.get(11..19), "another time of day");
 }
