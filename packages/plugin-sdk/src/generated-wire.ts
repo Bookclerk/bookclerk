@@ -7697,70 +7697,49 @@ export const ScanReplyCodec: StructCodec<T.ScanReply> = {
 };
 
 /**
- * Wire codec for `FetchOptions` (1 data words, 4 pointers).
+ * Wire codec for `FetchOptions` (1 data words, 2 pointers).
  *
  * @internal
  */
 export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
   dataWords: 1,
-  pointerCount: 4,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
-    s.setBool(0, v.widevine ?? false);
-    s.setBool(1, v.xheAac ?? false);
-    if (v.widevineCdmPath !== undefined) {
-      s.setText(0, v.widevineCdmPath ?? "");
-    }
-    if (v.widevineCdmProvider !== undefined) {
-      s.setText(1, v.widevineCdmProvider ?? "");
-    }
-    s.setBool(2, v.downloadCover ?? false);
-    s.setBool(3, v.downloadPdf ?? false);
-    s.setText(2, v.coverSize ?? "");
-    s.setText(3, v.chapterLayout ?? "");
-    s.setBool(4, v.stripAudibleBrandAudio ?? false);
-    s.setBool(5, v.downloadClipsBookmarks ?? false);
-    s.setBool(6, v.retainAaxFile ?? false);
+    s.setBool(0, v.downloadCover ?? false);
+    s.setBool(1, v.downloadPdf ?? false);
+    s.setText(0, v.coverSize ?? "");
+    s.setText(1, v.chapterLayout ?? "");
+    s.setBool(2, v.downloadClipsBookmarks ?? false);
+    s.setBool(3, v.retainAaxFile ?? false);
     s.setUint32(1, v.downloadSpeedLimitKbps ?? 0);
-    s.setBool(7, v.saveMetadataJson ?? false);
-    s.setBool(8, v.recordsOnly ?? false);
+    s.setBool(4, v.saveMetadataJson ?? false);
+    s.setBool(5, v.recordsOnly ?? false);
   },
   read(s, caps) {
     void caps;
-    const out: T.FetchOptions = {
-      widevine: s.getBool(0),
-      xheAac: s.getBool(1),
-      downloadCover: s.getBool(2),
-      downloadPdf: s.getBool(3),
-      coverSize: s.getText(2),
-      chapterLayout: s.getText(3),
-      stripAudibleBrandAudio: s.getBool(4),
-      downloadClipsBookmarks: s.getBool(5),
-      retainAaxFile: s.getBool(6),
+    return {
+      downloadCover: s.getBool(0),
+      downloadPdf: s.getBool(1),
+      coverSize: s.getText(0),
+      chapterLayout: s.getText(1),
+      downloadClipsBookmarks: s.getBool(2),
+      retainAaxFile: s.getBool(3),
       downloadSpeedLimitKbps: s.getUint32(1),
-      saveMetadataJson: s.getBool(7),
-      recordsOnly: s.getBool(8),
+      saveMetadataJson: s.getBool(4),
+      recordsOnly: s.getBool(5),
     };
-    const widevineCdmPathValue = s.getText(0);
-    if (!(widevineCdmPathValue === "")) {
-      out.widevineCdmPath = widevineCdmPathValue;
-    }
-    const widevineCdmProviderValue = s.getText(1);
-    if (!(widevineCdmProviderValue === "")) {
-      out.widevineCdmProvider = widevineCdmProviderValue;
-    }
-    return out;
   },
 };
 
 /**
- * Wire codec for `FetchTitleParams` (1 data words, 7 pointers).
+ * Wire codec for `FetchTitleParams` (1 data words, 8 pointers).
  *
  * @internal
  */
 export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
   dataWords: 1,
-  pointerCount: 7,
+  pointerCount: 8,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
@@ -7772,7 +7751,7 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
       ExtensibleConfigCodec.write(s.initStruct(4, 1, 2), v.sourceConfig, caps);
     }
     if (v.fetch != null) {
-      FetchOptionsCodec.write(s.initStruct(5, 1, 4), v.fetch, caps);
+      FetchOptionsCodec.write(s.initStruct(5, 1, 2), v.fetch, caps);
     }
     s.setBool(0, v.refreshKeptElsewhere ?? false);
     {
@@ -7782,6 +7761,13 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
         FetchResumeCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    {
+      const list = v.accountPermissions ?? [];
+      const items = s.initStructList(7, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        AccountPermissionGrantCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.FetchTitleParams = {
@@ -7789,15 +7775,38 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
       accountId: s.getText(1),
       titleId: s.getText(2),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(4, 1, 2), caps),
-      fetch: FetchOptionsCodec.read(s.getStruct(5, 1, 4), caps),
+      fetch: FetchOptionsCodec.read(s.getStruct(5, 1, 2), caps),
       refreshKeptElsewhere: s.getBool(0),
       resume: s.getStructList(6, 1, 2).map((item) => FetchResumeCodec.read(item, caps)),
+      accountPermissions: s.getStructList(7, 0, 2).map((item) => AccountPermissionGrantCodec.read(item, caps)),
     };
     const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
     }
     return out;
+  },
+};
+
+/**
+ * Wire codec for `AccountPermissionGrant` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const AccountPermissionGrantCodec: StructCodec<T.AccountPermissionGrant> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.permission ?? "");
+    s.setText(1, v.service ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      permission: s.getText(0),
+      service: s.getText(1),
+    };
   },
 };
 
@@ -9276,7 +9285,7 @@ export const QualityOffersParamsCodec: StructCodec<T.QualityOffersParams> = {
     }
     s.setTextList(3, v.titleIds ?? []);
     if (v.fetch != null) {
-      FetchOptionsCodec.write(s.initStruct(4, 1, 4), v.fetch, caps);
+      FetchOptionsCodec.write(s.initStruct(4, 1, 2), v.fetch, caps);
     }
     s.setBool(0, v.refreshKeptElsewhere ?? false);
   },
@@ -9285,7 +9294,7 @@ export const QualityOffersParamsCodec: StructCodec<T.QualityOffersParams> = {
       accountId: s.getText(0),
       sourceConfig: ExtensibleConfigCodec.read(s.getStruct(2, 1, 2), caps),
       titleIds: s.getTextList(3),
-      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 4), caps),
+      fetch: FetchOptionsCodec.read(s.getStruct(4, 1, 2), caps),
       refreshKeptElsewhere: s.getBool(0),
     };
     const credentialsValue = s.getData(1);
@@ -23203,12 +23212,12 @@ export const ContentSourceFetchTitleParamsCodec: StructCodec<ContentSourceFetchT
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 8), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps),
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 8), caps),
     };
   },
 };

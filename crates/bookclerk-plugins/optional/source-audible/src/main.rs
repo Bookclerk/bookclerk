@@ -17,7 +17,7 @@ use bookclerk_plugin_sdk::{
     WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
-use bookclerk_plugin_source_audible::OwnDevice;
+use bookclerk_plugin_source_audible::{DeviceService, DownloadOptions, OwnDevice, ServiceAddress};
 use bookclerk_storefront::abi::{credentials_from_bytes, expand_seed_from_params};
 use bookclerk_storefront::{CatalogSearchOpts, PurchaseHintOpts};
 use serde_json::Value;
@@ -89,6 +89,7 @@ impl PluginWorker for AudibleRoot {
         Ok(Entrypoints {
             storefront: Some(Box::new(AudibleContentSource {
                 own_device: OwnDevice::from_secrets(&secrets),
+                service_address: ServiceAddress::from_secrets(&secrets),
             })),
             ..Entrypoints::default()
         })
@@ -100,6 +101,9 @@ struct AudibleContentSource {
     /// The operator's own Widevine device file, from the instance's sealed
     /// settings.
     own_device: Option<OwnDevice>,
+    /// Address of the device file service the operator chose instead of
+    /// AudibleCdm, from the instance's sealed settings.
+    service_address: Option<ServiceAddress>,
 }
 
 fn internal(err: impl std::fmt::Display) -> PluginError {
@@ -115,11 +119,10 @@ fn fetch_error(err: bookclerk_plugin_source_audible::AudibleError) -> PluginErro
         PluginError::rate_limited(err.to_string(), None)
     } else if err.is_refresh_kept_elsewhere() {
         PluginError::refresh_kept_elsewhere(err.to_string())
-    } else if matches!(
-        err,
-        bookclerk_plugin_source_audible::AudibleError::CdmServiceNotAllowed
-    ) {
-        PluginError::cdm_service_not_allowed(err.to_string())
+    } else if let bookclerk_plugin_source_audible::AudibleError::DeviceServiceNotAllowed(needed) =
+        &err
+    {
+        PluginError::account_permission_needed(err.to_string(), needed)
     } else {
         internal(err)
     }
@@ -175,13 +178,21 @@ impl ContentSourceRole for AudibleContentSource {
         let creds = credentials_from_bytes(creds)
             .map_err(|e| PluginError::invalid_params(e.to_string()))?;
         let source_config = params.source_config.json_value().unwrap_or(Value::Null);
+        let options = DownloadOptions {
+            own_device: self.own_device.clone(),
+            device_service: DeviceService::choose(
+                &source_config,
+                self.service_address.as_ref(),
+                &params.account_permissions,
+            ),
+            ..DownloadOptions::from_host(&params.fetch, &source_config)
+        };
         bookclerk_plugin_source_audible::guest_fetch_title(
             &creds,
             &params.title_id,
             &scratch,
-            &source_config,
-            &params.fetch,
-            self.own_device.as_ref(),
+            &options,
+            params.fetch.records_only,
             params.refresh_kept_elsewhere,
         )
         .await

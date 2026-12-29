@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `account_permission`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -1673,6 +1673,29 @@ fn entity_listing_seeds_are_current() {
             path.display()
         );
     }
+}
+
+#[path = "../../../fuzz/oracles/account_permission.rs"]
+mod account_permission_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/account_permission.rs` with the shared oracle:
+/// a seed is refused exactly when its name says so.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_account_permission_holds_invariants() {
+    let (mut read, mut refused) = (0, 0);
+    for path in corpus_files("account_permission") {
+        let ok = account_permission_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert_eq!(ok, !name.starts_with("refused_"), "{name}");
+        if ok {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
 }
 
 #[path = "../../../fuzz/oracles/quality_offers.rs"]

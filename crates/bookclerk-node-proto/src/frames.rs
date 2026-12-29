@@ -243,6 +243,11 @@ pub enum Body {
         /// Operator-facing message (never a secret).
         #[serde(default)]
         message: String,
+        /// For [`ACCOUNT_PERMISSION_NEEDED`]: the outside service the
+        /// guest needed and the handed account it needed it for. The owner
+        /// checks it before it asks anybody.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_permission: Option<AccountPermissionGrant>,
     },
     /// Host → owner: give a job back unrun (its operator no longer
     /// consents to the job's plugin, or its claim timed out before the
@@ -1091,13 +1096,13 @@ pub struct WorkJob {
     /// it. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refresh_kept_elsewhere: Vec<String>,
-    /// The Widevine device service each handed account's owner allowed, so
-    /// the host's guest may ask it for a device file. A guest that needs one
-    /// for an account that is not listed sends nothing, and the job fails
-    /// with [`CDM_SERVICE_NOT_ALLOWED`] so the owner's library asks them.
+    /// The outside services each handed account's owner allows, so the
+    /// host's guest may use them. A guest that needs one that is not listed
+    /// for the account sends nothing, and the job fails with
+    /// [`ACCOUNT_PERMISSION_NEEDED`] so the owner's library asks them.
     /// Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cdm_services: Vec<CdmServiceGrant>,
+    pub account_permissions: Vec<AccountPermissionGrant>,
     /// W3C `traceparent` of the code on the owner that queued the job, so
     /// the host's run of it joins the same trace. Absent when the job was
     /// queued outside any trace; the host starts a new trace for a missing
@@ -1110,32 +1115,27 @@ pub struct WorkJob {
 /// sign-in it was told not to refresh ([`WorkJob::refresh_kept_elsewhere`]).
 pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
 
-/// [`Body::Fail`] error kind of a handed job whose guest needed a Widevine
-/// device service the account's owner has not allowed
-/// ([`WorkJob::cdm_services`]).
-pub const CDM_SERVICE_NOT_ALLOWED: &str = "cdm_service_not_allowed";
+/// [`Body::Fail`] error kind of a handed job whose guest needed an outside
+/// service the account's owner has not allowed
+/// ([`WorkJob::account_permissions`]).
+pub const ACCOUNT_PERMISSION_NEEDED: &str = "account_permission_needed";
 
 /// [`Body::Fail`] error kind of a handed job whose store turned down the
 /// account's saved sign-in, so the owner's library says that somebody has to
 /// sign in again rather than only that the job failed.
 pub const STORE_SIGN_IN_REFUSED: &str = "store_sign_in_refused";
 
-/// The Widevine device service one handed account's owner allowed.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CdmServiceGrant {
+/// One outside service, for one handed account: what its owner allows
+/// ([`WorkJob::account_permissions`]), or what a guest needed
+/// ([`Body::Fail`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPermissionGrant {
     /// The store account.
     pub account_id: String,
-    /// `default` for the service the plugin knows, or the service's URL.
+    /// Key of the plugin's `[[account_permissions]]` entry.
+    pub permission: String,
+    /// The service as the account's owner is shown it, never a URL.
     pub service: String,
-}
-
-impl std::fmt::Debug for CdmServiceGrant {
-    /// Leaves the service out: its URL may hold a key.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CdmServiceGrant")
-            .field("account_id", &self.account_id)
-            .finish_non_exhaustive()
-    }
 }
 
 /// The sync token an owner holds for one account a host scan covers.
@@ -2159,6 +2159,11 @@ mod tests {
                     fence: 2,
                     error_kind: "k".into(),
                     message: "m".into(),
+                    account_permission: Some(AccountPermissionGrant {
+                        account_id: "a".into(),
+                        permission: "device".into(),
+                        service: "one.example".into(),
+                    }),
                 },
                 "fail",
             ),
@@ -2180,9 +2185,10 @@ mod tests {
                             sync_token: "t".into(),
                         }],
                         refresh_kept_elsewhere: vec!["a".into()],
-                        cdm_services: vec![CdmServiceGrant {
+                        account_permissions: vec![AccountPermissionGrant {
                             account_id: "a".into(),
-                            service: "default".into(),
+                            permission: "device".into(),
+                            service: "one.example".into(),
                         }],
                         trace_parent: Some(
                             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),

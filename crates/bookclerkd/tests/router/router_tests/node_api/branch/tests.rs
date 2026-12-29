@@ -1300,6 +1300,7 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
                 fence: 1,
                 error_kind: bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE.into(),
                 message: "expired".into(),
+                account_permission: None,
             },
         ),
     )
@@ -1317,44 +1318,51 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     super::super::work::ask_keepers_for(&store, &state, "other-node", &handed).await;
     assert_eq!(wanted().await, [kept]);
 
-    // A host's guest needed a Widevine device service: the library asks the
+    // A host's guest needed an outside service: the library asks the
     // account's owner, and names the service to hosts once they allow it.
-    assert!(super::super::work::cdm_services(&store, &state, &handed)
-        .await
-        .is_empty());
-    super::super::work::ask_cdm_consents(&store, &state, &handed[1..]).await;
-    assert!(super::super::work::cdm_services(&store, &state, &handed)
-        .await
-        .is_empty());
-    let asked = store
-        .cdm_consent(&plugin_key, "here@example.com")
-        .await
-        .unwrap()
-        .expect("asked");
-    assert_eq!(asked.service, bookclerk_library::CdmService::Default);
+    use super::super::work::{account_permissions, ask_account_permission};
+    assert!(account_permissions(&store, &handed).await.is_empty());
+    let needs = |account: &str, service: &str| bookclerk_node_proto::AccountPermissionGrant {
+        account_id: account.into(),
+        permission: "device".into(),
+        service: service.into(),
+    };
+    // Nobody is asked about an account the host was not handed, or about a
+    // service that is not a plain name.
+    for refused in [
+        needs("other@example.com", "one.example"),
+        needs("here@example.com", "https://one.example/?key=1"),
+    ] {
+        ask_account_permission(&store, &handed, &refused).await;
+    }
+    let questions = || async {
+        store
+            .account_permissions(&plugin_key, "here@example.com")
+            .await
+            .unwrap()
+    };
+    assert!(questions().await.is_empty());
+    let needed = needs("here@example.com", "one.example");
+    ask_account_permission(&store, &handed, &needed).await;
+    assert!(account_permissions(&store, &handed).await.is_empty());
+    let asked = questions().await.remove(0);
     let identity = store
         .ensure_local_portal_identity(member, None)
         .await
         .unwrap()
         .id;
     assert!(store
-        .answer_cdm_consent(
+        .answer_account_permission(
             identity,
             &plugin_key,
             "here@example.com",
-            &asked.question,
+            &asked.about.permission,
+            &asked.id,
             true
         )
         .await
         .unwrap());
-    let grants = super::super::work::cdm_services(&store, &state, &handed).await;
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].account_id, "here@example.com");
-    assert_eq!(grants[0].service, "default");
-    state.config.write().await.output.widevine_cdm_provider = Some("off".into());
-    assert!(super::super::work::cdm_services(&store, &state, &handed)
-        .await
-        .is_empty());
+    assert_eq!(account_permissions(&store, &handed).await, [needed]);
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with

@@ -7,6 +7,11 @@
 # another route: a shared crate that grew an `aes` dependency, or a plugin
 # promoted from optional to required, would take the option away without
 # breaking any test. Hence this check.
+#
+# The core's sources are checked too: Widevine, its device files and the
+# choices that go with them are the Audible plugin's settings and account
+# permission, so nothing in the core may name them
+# (docs/adr/plugin-account-permissions.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -150,5 +155,34 @@ for host in bookclerk-cli bookclerkd; do
 
   [[ $status -eq 0 ]] && echo "ok: $host (default) links no store and no cipher outside passkeys"
 done
+
+# Names that belong to the Audible plugin alone. "xHE-AAC" in prose is a codec
+# profile the audio crates read, so only its setting's spellings count.
+STORE_DRM_NAMES='widevine|(^|[^[:alnum:]])(l3)?cdm([^[:alnum:]]|$)|xhe_aac|xheaac|audiblecdm|strip_?(audible_?)?brand_?audio|\.wvd'
+
+# Everything a build without the Audible plugin is made of. The exceptions:
+# - optional plugins, where the Audible plugin keeps these names;
+# - redact.rs, which hides fields with these names in any log or report;
+# - migrate's settings.rs, which reads classic Libation's own setting names;
+# - the formatter corpus, a copy of every first-party plugin.toml;
+# - an audio fixture named after its codec.
+drm_names="$(git grep --untracked -nIiE "$STORE_DRM_NAMES" -- \
+  crates packages ui/src config \
+  ':!crates/bookclerk-plugins/optional' \
+  ':!crates/bookclerk-config/src/redact.rs' \
+  ':!crates/bookclerk-migrate/src/settings.rs' \
+  ':!crates/bookclerk-plugin-abi/fixtures/tools/fmt-corpus' \
+  ':!crates/bookclerk-tags/tests/fuzz_corpus.rs')" && found=0 || found=$?
+if [[ $found -eq 0 ]]; then
+  echo "FAIL: the core names Widevine or its device files:" >&2
+  cut -c1-200 <<<"$drm_names" | sed 's/^/  /' >&2
+  echo "  They are the Audible plugin's settings and account permission." >&2
+  status=1
+elif [[ $found -eq 1 ]]; then
+  echo "ok: the core names no Widevine setting or device file"
+else
+  echo "FAIL: could not search the core for Widevine names (git grep exited $found)." >&2
+  exit 2
+fi
 
 exit "$status"

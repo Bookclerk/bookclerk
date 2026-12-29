@@ -18,6 +18,7 @@
 //! every module here at the same path. This crate depends on no other
 //! Bookclerk crate.
 
+pub mod account_permission;
 pub mod error;
 pub mod extensible_config;
 pub mod generated;
@@ -65,8 +66,9 @@ pub mod plugin_host_capnp {
     include!(concat!(env!("OUT_DIR"), "/plugin_host_capnp.rs"));
 }
 
+pub use account_permission::{AccountPermission, PermissionKey, ServiceName};
 pub use error::{
-    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    LimitExceeded, PluginError, PluginErrorCode, Result, ACCOUNT_PERMISSION_NEEDED,
     REFRESH_KEPT_ELSEWHERE,
 };
 pub use extensible_config::{ExtensibleConfig, JSON_MEDIA_TYPE};

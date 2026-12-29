@@ -49,6 +49,9 @@ pub async fn fetch_wvd(
     let mut response = crate::HttpClient::builder()
         .connect_timeout(crate::api::client::CONNECT_TIMEOUT)
         .read_timeout(crate::api::client::READ_TIMEOUT)
+        // The signed request goes to the endpoint the caller named and to no
+        // other server (Bookclerk patch).
+        .redirect(bookclerk_plugin_sdk::http::redirect::Policy::none())
         .build()?
         .post(endpoint)
         .json(&body)

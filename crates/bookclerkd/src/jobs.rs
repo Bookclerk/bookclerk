@@ -2951,7 +2951,6 @@ mod tests {
         let opts = bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: tmp.path().join("cache"),
-            files_dir: tmp.path().join("files"),
             budget: None,
             cancel: None,
             resume_dir: None,

@@ -267,6 +267,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "account_permission"
+path = "fuzz_targets/account_permission.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quality_offers"
 path = "fuzz_targets/quality_offers.rs"
 test = false

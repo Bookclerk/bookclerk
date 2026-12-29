@@ -1848,7 +1848,6 @@ async fn fetch_title_enforcing_quota(
     let opts = FetchOptions {
         download: req.options.clone(),
         cache_dir: work_dir.to_path_buf(),
-        files_dir: req.files_dir.clone(),
         budget: drained
             .clone()
             .map(|lease| Arc::new(lease) as Arc<dyn ScratchBudget>),
@@ -2910,7 +2909,6 @@ async fn ask_store_records(
             ..req.options.clone()
         },
         cache_dir: work_dir.to_path_buf(),
-        files_dir: req.files_dir.clone(),
         budget: Some(Arc::new(bookclerk_source::FixedScratch(room))),
         cancel: Some(cancel.clone()),
         resume_dir: None,
@@ -6425,7 +6423,6 @@ async fn overlay_audible_chapters_for_plain(
         req.options.combine_nested_chapter_titles,
         req.options.merge_opening_and_end_credits,
         req.options.strip_unabridged,
-        req.options.strip_audible_brand_audio,
         plain_audio_duration_ms,
     );
     if chapters.is_empty() {

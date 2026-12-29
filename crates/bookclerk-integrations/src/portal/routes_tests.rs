@@ -42,6 +42,16 @@ const LOGIN_URL: &str = "https://login.example/oauth?state=stub";
 /// The id of the [`StubSource`] whose titles are free to take.
 const OPEN_STORE: &str = "openbooks";
 
+/// What the `libro` [`StubSource`] may ask an account's owner for.
+static COVERS_PERMISSION: std::sync::LazyLock<[bookclerk_source::DeclaredAccountPermission; 1]> =
+    std::sync::LazyLock::new(|| {
+        [bookclerk_source::DeclaredAccountPermission {
+            key: bookclerk_plugin_abi::PermissionKey::parse("covers").unwrap(),
+            title: "Look up covers".into(),
+            description: "Sends the book's title.".into(),
+        }]
+    });
+
 /// A source that signs in however the test says, without a store.
 struct StubSource {
     /// Display id and alias target (`libro`, `audible`).
@@ -78,6 +88,13 @@ impl ContentSource for StubSource {
 
     fn portal_brand(&self) -> SourceBrand {
         BRAND
+    }
+
+    fn account_permissions(&self) -> &[bookclerk_source::DeclaredAccountPermission] {
+        match self.id {
+            "libro" => &COVERS_PERMISSION[..],
+            _ => &[],
+        }
     }
 
     async fn login(
@@ -1112,14 +1129,14 @@ async fn the_sync_switch_refuses_a_store_with_nothing_to_sync_before_writing() {
     assert!(stored.enabled, "the refused request changed nothing");
 }
 
-/// The device-service question appears once a download asked it, its owner
-/// answers it, and signing the account out forgets the answer.
+/// A question about an outside service appears once a download asked it, its
+/// owner answers it, and signing the account out forgets the answer.
 #[tokio::test]
-async fn only_the_owner_answers_the_widevine_device_question() {
+async fn only_the_owner_answers_a_permission_the_plugin_declares() {
     const KEY: &str = "test:source-libro";
     const ACCOUNT: &str = "reader@example.com";
     let (app, library, cookie) = harness(stores()).await;
-    let route = "/sources/libro/connections/reader@example.com/widevine-device";
+    let route = "/sources/libro/connections/reader@example.com/permissions/covers";
     let unasked = format!("{route}?question=none");
     let allow = || Some(json!({"enabled": true}));
     let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
@@ -1133,49 +1150,67 @@ async fn only_the_owner_answers_the_widevine_device_question() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _, body) = call(&app, "POST", &unasked, Some(&cookie), allow()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "nothing was asked: {body}");
-
-    let service = bookclerk_library::CdmService::Url("https://u:key@cdm.example/x?k=1".into());
-    library
-        .ask_cdm_consent(KEY, ACCOUNT, &service)
-        .await
-        .unwrap();
     let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
-    let question = library
-        .cdm_consent(KEY, ACCOUNT)
-        .await
-        .unwrap()
-        .unwrap()
-        .question
-        .as_str()
-        .to_owned();
+    assert_eq!(body["connections"][0]["permissions"], json!([]));
+
+    let wants = |permission: &str| {
+        bookclerk_plugin_abi::AccountPermission::parse(permission, "covers.example:8443").unwrap()
+    };
+    let covers = wants("covers");
+    // One the plugin does not declare is neither shown nor answered.
+    for needed in [&covers, &wants("contacts")] {
+        library
+            .ask_account_permission(KEY, ACCOUNT, needed)
+            .await
+            .unwrap();
+    }
+    let stored = library.account_permissions(KEY, ACCOUNT).await.unwrap();
+    let id_of = |permission: &str| {
+        let found = stored
+            .iter()
+            .find(|q| q.about.permission.as_str() == permission);
+        found.unwrap().id.as_str().to_owned()
+    };
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
     assert_eq!(
-        body["connections"][0]["widevine_device"],
-        json!({"question": question, "answer": "asked", "service_host": "cdm.example"})
+        body["connections"][0]["permissions"],
+        json!([{
+            "permission": "covers",
+            "title": "Look up covers",
+            "description": "Sends the book's title.",
+            "service": "covers.example:8443",
+            "question": id_of("covers"),
+            "answer": "asked",
+        }])
     );
-    let shown = format!("{route}?question={question}");
+    let shown = format!("{route}?question={}", id_of("covers"));
     let (status, _, _) = call(&app, "POST", &shown, None, allow()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // A page that showed another question answers nothing.
-    for stale in [route.to_owned(), format!("{route}?question=old")] {
-        let (status, _, body) = call(&app, "POST", &stale, Some(&cookie), allow()).await;
+    for refused in [
+        route.to_owned(),
+        format!("{route}?question=old"),
+        format!(
+            "/sources/libro/connections/reader@example.com/permissions/contacts?question={}",
+            id_of("contacts")
+        ),
+    ] {
+        let (status, _, body) = call(&app, "POST", &refused, Some(&cookie), allow()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(!library
-            .cdm_service_allowed(KEY, ACCOUNT, &service)
-            .await
-            .unwrap());
+        let allowed = library.allowed_account_permissions(KEY, ACCOUNT).await;
+        assert_eq!(allowed.unwrap(), []);
     }
     let (status, _, body) = call(&app, "POST", &shown, Some(&cookie), allow()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["answer"], "allowed");
-    assert!(library
-        .cdm_service_allowed(KEY, ACCOUNT, &service)
-        .await
-        .unwrap());
+    let allowed = library.allowed_account_permissions(KEY, ACCOUNT).await;
+    assert_eq!(allowed.unwrap(), [covers]);
 
     let revoke = "/sources/libro/connections/reader@example.com/revoke";
     let (status, _, body) = call(&app, "POST", revoke, Some(&cookie), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(library.cdm_consent(KEY, ACCOUNT).await.unwrap().is_none());
+    let left = library.account_permissions(KEY, ACCOUNT).await.unwrap();
+    assert!(left.is_empty());
 }
 
 /// A person turns the checks of their own account off and on; a stranger's

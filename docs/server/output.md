@@ -1418,8 +1418,9 @@ starts and the last ends with the audio. A file that already carries
 chapters keeps them, unless Bookclerk overlays Audible's chapter list on a
 book from another store.
 
-Audible's own options (Widevine, xHE-AAC, brand trim) are on the
-[Stores](stores.md#audible) page.
+Audible's own options (Widevine, xHE-AAC, trimming its intro and outro)
+are settings of the Audible plugin: see
+[Other Audible options](stores.md#other-audible-options).
 
 ## Next steps
 

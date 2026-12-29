@@ -464,6 +464,78 @@
       "error": "plugin.toml: `[acquire].cooldown_seconds` must be between 1 and 604800"
     },
     {
+      "name": "storefront with account permissions",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"other_service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": null
+    },
+    {
+      "name": "account permissions without a storefront entrypoint",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "tables": "[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: `[[account_permissions]]` needs the `storefront` entrypoint"
+    },
+    {
+      "name": "nine account permissions",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"k0\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k1\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k2\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k3\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k4\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k5\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k6\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k7\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"k8\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: at most 8 [[account_permissions]] rows"
+    },
+    {
+      "name": "account permission key with a dash",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device-service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[0].key must be `[a-z][a-z0-9_]*` and at most 64 chars"
+    },
+    {
+      "name": "account permission key too long",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[0].key must be `[a-z][a-z0-9_]*` and at most 64 chars"
+    },
+    {
+      "name": "account permission key ending in a newline",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"key\\n\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[0].key must be `[a-z][a-z0-9_]*` and at most 64 chars"
+    },
+    {
+      "name": "account permission key twice",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[1].key repeats an earlier row"
+    },
+    {
+      "name": "account permission with a blank title",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \" \"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[0].title must be one line of 1 to 120 characters"
+    },
+    {
+      "name": "account permission with a title too long",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: account_permissions[0].title must be one line of 1 to 120 characters"
+    },
+    {
+      "name": "account permission with two lines of description",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"a\\nb\"\n",
+      "error": "plugin.toml: account_permissions[0].description must be one line of 1 to 600 characters"
+    },
+    {
+      "name": "account permission with a description at the limit",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[[account_permissions]]\nkey = \"device_service\"\ntitle = \"Device file\"\ndescription = \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\n",
+      "error": null
+    },
+    {
+      "name": "two rules: acquire pace before account permissions",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[acquire]\ndownloads_per_day = 0\n[[account_permissions]]\nkey = \"X\"\ntitle = \"Device file\"\ndescription = \"Sends a token.\"\n",
+      "error": "plugin.toml: `[acquire].downloads_per_day` must be between 1 and 10000"
+    },
+    {
       "name": "storefront with media",
       "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
       "tables": "[media]\nworks = [\"book\", \"podcast\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n",

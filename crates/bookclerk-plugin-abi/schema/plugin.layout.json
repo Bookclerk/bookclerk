@@ -43,6 +43,34 @@
         }
       ]
     },
+    "AccountPermissionGrant": {
+      "name": "AccountPermissionGrant",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "permission",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "service",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "Activity.change$Params": {
       "name": "Activity.change$Params",
       "file": "plugin.capnp",
@@ -10296,12 +10324,12 @@
       "name": "FetchOptions",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 4,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
         {
-          "name": "widevine",
+          "name": "downloadCover",
           "codeOrder": 0,
           "discriminantValue": null,
           "type": {
@@ -10310,7 +10338,7 @@
           "offset": 0
         },
         {
-          "name": "xheAac",
+          "name": "downloadPdf",
           "codeOrder": 1,
           "discriminantValue": null,
           "type": {
@@ -10319,7 +10347,7 @@
           "offset": 1
         },
         {
-          "name": "widevineCdmPath",
+          "name": "coverSize",
           "codeOrder": 2,
           "discriminantValue": null,
           "type": {
@@ -10328,7 +10356,7 @@
           "offset": 0
         },
         {
-          "name": "widevineCdmProvider",
+          "name": "chapterLayout",
           "codeOrder": 3,
           "discriminantValue": null,
           "type": {
@@ -10337,7 +10365,7 @@
           "offset": 1
         },
         {
-          "name": "downloadCover",
+          "name": "downloadClipsBookmarks",
           "codeOrder": 4,
           "discriminantValue": null,
           "type": {
@@ -10346,7 +10374,7 @@
           "offset": 2
         },
         {
-          "name": "downloadPdf",
+          "name": "retainAaxFile",
           "codeOrder": 5,
           "discriminantValue": null,
           "type": {
@@ -10355,53 +10383,8 @@
           "offset": 3
         },
         {
-          "name": "coverSize",
-          "codeOrder": 6,
-          "discriminantValue": null,
-          "type": {
-            "kind": "text"
-          },
-          "offset": 2
-        },
-        {
-          "name": "chapterLayout",
-          "codeOrder": 7,
-          "discriminantValue": null,
-          "type": {
-            "kind": "text"
-          },
-          "offset": 3
-        },
-        {
-          "name": "stripAudibleBrandAudio",
-          "codeOrder": 8,
-          "discriminantValue": null,
-          "type": {
-            "kind": "bool"
-          },
-          "offset": 4
-        },
-        {
-          "name": "downloadClipsBookmarks",
-          "codeOrder": 9,
-          "discriminantValue": null,
-          "type": {
-            "kind": "bool"
-          },
-          "offset": 5
-        },
-        {
-          "name": "retainAaxFile",
-          "codeOrder": 10,
-          "discriminantValue": null,
-          "type": {
-            "kind": "bool"
-          },
-          "offset": 6
-        },
-        {
           "name": "downloadSpeedLimitKbps",
-          "codeOrder": 11,
+          "codeOrder": 6,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -10410,21 +10393,21 @@
         },
         {
           "name": "saveMetadataJson",
-          "codeOrder": 12,
+          "codeOrder": 7,
           "discriminantValue": null,
           "type": {
             "kind": "bool"
           },
-          "offset": 7
+          "offset": 4
         },
         {
           "name": "recordsOnly",
-          "codeOrder": 13,
+          "codeOrder": 8,
           "discriminantValue": null,
           "type": {
             "kind": "bool"
           },
-          "offset": 8
+          "offset": 5
         }
       ]
     },
@@ -10469,7 +10452,7 @@
       "name": "FetchTitleParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 7,
+      "pointerCount": 8,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -10550,6 +10533,19 @@
             }
           },
           "offset": 6
+        },
+        {
+          "name": "accountPermissions",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "AccountPermissionGrant"
+            }
+          },
+          "offset": 7
         }
       ]
     },

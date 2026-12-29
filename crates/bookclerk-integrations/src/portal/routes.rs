@@ -155,7 +155,7 @@ pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
         .routes(routes!(revoke_connection))
         .routes(routes!(set_connection_pace))
         .routes(routes!(set_connection_personal_sync))
-        .routes(routes!(set_connection_widevine_device))
+        .routes(routes!(set_connection_permission))
         .routes(routes!(set_connection_scan))
         // Browser sign-ins the library serves for storefronts.
         .routes(routes!(
@@ -1352,8 +1352,18 @@ async fn connections(
             }
             None => None,
         };
-        let widevine_device =
-            widevine_device_view(&library, &link.plugin_key, &link.account_id).await?;
+        let permissions = match content.as_ref() {
+            Some(content) => {
+                permission_views(
+                    &library,
+                    content.as_ref(),
+                    &link.plugin_key,
+                    &link.account_id,
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
         let pace = pace_view(
             &library,
             &link.plugin_key,
@@ -1379,7 +1389,7 @@ async fn connections(
             }),
             pace,
             personal_sync,
-            widevine_device,
+            permissions,
         });
     }
     Ok(Json(ConnectionsResponse {
@@ -1673,97 +1683,113 @@ async fn set_connection_personal_sync(
     .ok_or_else(|| PortalError::bad("this store syncs no personal state"))
 }
 
-/// Whether an outside service may be asked for a Widevine device file with
-/// one store account's sign-in
-/// (`docs/server/stores.md#the-widevine-cdm`).
+/// Whether a store's plugin may use one outside service with one store
+/// account (`docs/server/stores.md#outside-services`).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-struct WidevineDeviceView {
+struct ConnectionPermissionView {
+    /// Key of the permission in the plugin's manifest; names it in the route
+    /// that answers it.
+    #[schema(example = "cover_lookup")]
+    permission: String,
+    /// The plugin's own short name for what it asks for.
+    #[schema(example = "Look up covers elsewhere")]
+    title: String,
+    /// The plugin's own account of what the service gets and why.
+    #[schema(example = "Sends the book's title to the service.")]
+    description: String,
+    /// The outside service, as a plain name or a host name with an optional
+    /// port; never a URL.
+    #[schema(example = "covers.example.com")]
+    service: String,
     /// Id of this question, to send back with the answer; new whenever the
     /// service changes.
     #[schema(example = "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a")]
     question: String,
     /// `asked` while the owner has not answered, then `allowed` or
-    /// `refused`. Nothing is sent to the service unless it is `allowed`.
+    /// `refused`. The plugin may use the service only while it is `allowed`.
     #[schema(example = "asked")]
     answer: &'static str,
-    /// Host name of the service when the library's administrator chose
-    /// another one; absent for the store plugin's own (AudibleCdm).
-    #[schema(example = "cdm.example.com")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    service_host: Option<String>,
 }
 
-/// The device-service question of one account, or `None` when no download
-/// has needed the service.
+/// The questions one account's owner is asked, for the permissions its
+/// plugin declares, in the plugin's order. A stored question about a
+/// permission the plugin no longer declares is left out.
 ///
 /// # Errors
 ///
 /// Returns the library error.
-async fn widevine_device_view(
+async fn permission_views(
     library: &bookclerk_library::LibraryStore,
+    content: &dyn ContentSource,
     plugin_key: &str,
     account_id: &str,
-) -> Result<Option<WidevineDeviceView>, PortalError> {
-    let consent = library.cdm_consent(plugin_key, account_id).await?;
-    Ok(consent.map(|consent| WidevineDeviceView {
-        question: consent.question.as_str().to_owned(),
-        answer: consent.answer.as_str(),
-        service_host: match &consent.service {
-            bookclerk_library::CdmService::Default => None,
-            // Never the URL itself, which may hold a key.
-            service @ bookclerk_library::CdmService::Url(_) => Some(
-                service
-                    .host()
-                    .unwrap_or_else(|| "an unnamed service".into()),
-            ),
-        },
-    }))
+) -> Result<Vec<ConnectionPermissionView>, PortalError> {
+    let declared = content.account_permissions();
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked = library.account_permissions(plugin_key, account_id).await?;
+    Ok(declared
+        .iter()
+        .filter_map(|declared| {
+            let question = asked
+                .iter()
+                .find(|question| question.about.permission == declared.key)?;
+            Some(ConnectionPermissionView {
+                permission: declared.key.as_str().to_owned(),
+                title: declared.title.clone(),
+                description: declared.description.clone(),
+                service: question.about.service.as_str().to_owned(),
+                question: question.id.as_str().to_owned(),
+                answer: question.answer.as_str(),
+            })
+        })
+        .collect())
 }
 
-/// Query of the Widevine device route.
+/// Query of the permission route.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-struct WidevineDeviceQuery {
+struct PermissionQuery {
     /// The `question` the owner was shown. The answer is refused when the
     /// account is asked another one by now.
     question: String,
 }
 
-/// Largest body `set_connection_widevine_device` reads, in bytes.
-const MAX_WIDEVINE_DEVICE_BODY_BYTES: usize = 256;
+/// Largest body `set_connection_permission` reads, in bytes.
+const MAX_PERMISSION_BODY_BYTES: usize = 256;
 
-/// Body of the Widevine device route.
+/// Body of the permission route.
 // Describes the body for the API document; the route reads it with
-// `bookclerk_library::parse_widevine_device_request`.
+// `bookclerk_library::parse_account_permission_request`.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct WidevineDeviceRequestBody {
-    /// Whether the service may be asked for a device file.
+struct PermissionRequestBody {
+    /// Whether the store's plugin may use the service with this account.
     #[schema(example = true)]
     enabled: bool,
 }
 
-/// Answers whether an outside service may be asked for a Widevine device
-/// file with one of the caller's own store accounts.
+/// Answers whether a store's plugin may use an outside service with one of
+/// the caller's own store accounts.
 ///
-/// Asking sends the service one request signed with the account's sign-in.
-/// The answer covers the service shown on the account only. A file the
-/// account already has stays in use after a refusal.
+/// The answer covers the permission and the service shown on the account
+/// only: another service is asked about again.
 #[utoipa::path(
-    operation_id = "portal_set_connection_widevine_device",
+    operation_id = "portal_set_connection_permission",
     post,
-    path = "/sources/{source}/connections/{account_id}/widevine-device",
-    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id."), WidevineDeviceQuery),
-    request_body(content = WidevineDeviceRequestBody, content_type = "application/json"),
+    path = "/sources/{source}/connections/{account_id}/permissions/{permission}",
+    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id."), ("permission" = String, Path, description = "Key of the permission, as the account lists it."), PermissionQuery),
+    request_body(content = PermissionRequestBody, content_type = "application/json"),
     security(("portalSession" = [])),
     responses(
-        (status = 200, description = "The answer was stored; the question as it now stands.", body = WidevineDeviceView),
-        (status = 400, description = "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.", body = PortalErrorBody, examples(
-            ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
+        (status = 200, description = "The answer was stored; the question as it now stands.", body = ConnectionPermissionView),
+        (status = 400, description = "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the permission, or the question is now about another service.", body = PortalErrorBody, examples(
+            ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: permission body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
             ("not_linked" = (summary = "No link between this identity and the account.", value = json!({"error": "account not linked to this identity"}))),
-            ("not_asked" = (summary = "Nothing to answer.", value = json!({"error": "no download from this account has needed a Widevine device file"}))),
-            ("service_changed" = (summary = "The library's administrator chose another service since.", value = json!({"error": "the device service changed since the page was loaded; reload it and answer again"}))),
+            ("not_asked" = (summary = "Nothing to answer.", value = json!({"error": "no download from this account has asked for this permission"}))),
+            ("service_changed" = (summary = "The plugin asks about another service since.", value = json!({"error": "the service changed since the page was loaded; reload it and answer again"}))),
         )),
         (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
@@ -1775,16 +1801,16 @@ struct WidevineDeviceRequestBody {
         )),
     ),
 )]
-async fn set_connection_widevine_device(
+async fn set_connection_permission(
     State(state): State<PortalState>,
     headers: HeaderMap,
-    Path((source, account_id)): Path<(String, String)>,
-    Query(query): Query<WidevineDeviceQuery>,
+    Path((source, account_id, permission)): Path<(String, String, String)>,
+    Query(query): Query<PermissionQuery>,
     body: axum::body::Body,
-) -> Result<Json<WidevineDeviceView>, PortalError> {
+) -> Result<Json<ConnectionPermissionView>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let body = read_json_body(&headers, body, MAX_WIDEVINE_DEVICE_BODY_BYTES).await?;
-    let allowed = bookclerk_library::parse_widevine_device_request(&body)
+    let body = read_json_body(&headers, body, MAX_PERMISSION_BODY_BYTES).await?;
+    let allowed = bookclerk_library::parse_account_permission_request(&body)
         .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
     let library = state.library_snapshot().await;
     let links = library.list_account_links(identity.id).await?;
@@ -1795,34 +1821,50 @@ async fn set_connection_widevine_device(
         return Err(PortalError::bad("account not linked to this identity"));
     };
     let not_asked =
-        || PortalError::bad("no download from this account has needed a Widevine device file");
-    if library
-        .cdm_consent(&link.plugin_key, &link.account_id)
-        .await?
-        .is_none()
-    {
-        return Err(not_asked());
-    }
+        || PortalError::bad("no download from this account has asked for this permission");
+    // Only a permission the plugin declares is shown to its owner, so only
+    // such a one is answered.
+    let content = find_source(&state, &link.plugin_key)
+        .await
+        .ok_or_else(not_asked)?;
+    let key = content
+        .account_permissions()
+        .iter()
+        .find(|declared| declared.key.as_str() == permission)
+        .map(|declared| declared.key.clone())
+        .ok_or_else(not_asked)?;
+    let view = || async {
+        let views = permission_views(
+            &library,
+            content.as_ref(),
+            &link.plugin_key,
+            &link.account_id,
+        )
+        .await?;
+        views
+            .into_iter()
+            .find(|view| view.permission == key.as_str())
+            .ok_or_else(not_asked)
+    };
+    view().await?;
     // The answer is about the service the owner saw, never one that took its
     // place while the page was open.
     if !library
-        .answer_cdm_consent(
+        .answer_account_permission(
             identity.id,
             &link.plugin_key,
             &link.account_id,
-            &bookclerk_library::CdmQuestionId::from_client(query.question),
+            &key,
+            &bookclerk_library::PermissionQuestionId::from_client(query.question),
             allowed,
         )
         .await?
     {
         return Err(PortalError::bad(
-            "the device service changed since the page was loaded; reload it and answer again",
+            "the service changed since the page was loaded; reload it and answer again",
         ));
     }
-    widevine_device_view(&library, &link.plugin_key, &link.account_id)
-        .await?
-        .map(Json)
-        .ok_or_else(not_asked)
+    view().await.map(Json)
 }
 
 /// How fast Bookclerk downloads from one store account when it starts the
@@ -2077,10 +2119,10 @@ struct ConnectionInfo {
     /// its store syncs none or its plugin is not deployed here.
     #[serde(skip_serializing_if = "Option::is_none")]
     personal_sync: Option<PersonalSyncView>,
-    /// The question whether an outside service may be asked for a Widevine
-    /// device file; absent until a download from the account needed one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    widevine_device: Option<WidevineDeviceView>,
+    /// The outside services a download from this account needed, each with
+    /// its owner's answer; empty until a download needed one, and while the
+    /// store's plugin is not deployed here.
+    permissions: Vec<ConnectionPermissionView>,
 }
 
 /// Marks a store account revoked, signs it out, deletes its stored credentials, then unlinks it.

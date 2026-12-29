@@ -5,8 +5,10 @@
 //!
 //! 1. the operator's own file (the `widevine_device` secret setting);
 //! 2. the one kept in the account's sealed credentials (`widevine_b64`);
-//! 3. a new one from classic Libation's AudibleCdm service, unless
-//!    `output.widevine_cdm_provider` is `off`.
+//! 3. a new one from an outside service ([`DeviceService`]): classic
+//!    Libation's AudibleCdm, or the one the operator chose. It is asked only
+//!    once the account's owner allows it, and never with the
+//!    `device_service` setting off.
 //!
 //! A provisioned device goes back to the host inside the account's
 //! credentials ([`AccountCdm::provisioned`]), which seals it, so an account
@@ -21,8 +23,10 @@ use audible_rs::auth::Authenticator;
 use audible_rs::widevine::{provider, Cdm, Device};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use bookclerk_plugin_sdk::{AccountPermission, AccountPermissionGrant, PermissionKey, ServiceName};
 use serde_json::Value;
 use tokio::sync::OnceCell;
+use url::Url;
 
 use crate::error::{AudibleError, Result};
 use crate::guest::authenticator_from_credentials;
@@ -32,8 +36,21 @@ const ANDROID_DEVICE_TYPE: &str = "A10KISP2GWF0E4";
 
 /// Classic Libation's AudibleCdm endpoint, which answers a signed account
 /// request with an L3 `.wvd` for that account.
-pub const DEFAULT_WIDEVINE_CDM_PROVIDER: &str =
+const AUDIBLE_CDM_URL: &str =
     "https://ollj0gz40d.execute-api.us-west-2.amazonaws.com/default/AudibleCdm";
+
+/// The name an account's owner is asked about for [`AUDIBLE_CDM_URL`].
+const AUDIBLE_CDM_NAME: &str = "AudibleCdm";
+
+/// Key of the manifest's `[[account_permissions]]` entry for the device file
+/// service.
+pub const DEVICE_SERVICE_PERMISSION: &str = "device_service";
+
+/// The on/off setting that lets the plugin ask a service at all.
+const DEVICE_SERVICE_SETTING: &str = "device_service";
+
+/// The secret setting that holds the address of another service.
+const SERVICE_ADDRESS_SETTING: &str = "device_service_url";
 
 /// Largest device file accepted, in bytes. Real ones are a few KiB, and the
 /// file must fit in the account's credentials (64 KiB) in base64 beside the
@@ -107,6 +124,153 @@ impl OwnDevice {
 impl std::fmt::Debug for OwnDevice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "OwnDevice({} bytes)", self.0.len())
+    }
+}
+
+/// Address of the device file service the operator chose, as the
+/// `device_service_url` setting holds it. It may carry a key, so its `Debug`
+/// shows only the length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ServiceAddress(String);
+
+impl ServiceAddress {
+    /// Reads the setting from the instance's `SECRETS` object.
+    ///
+    /// # Arguments
+    ///
+    /// * `secrets` - The `SECRETS` binding as JSON; `Null` when the plugin
+    ///   was given none.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the setting is unset. Text that is no address is kept, so
+    /// a mistake fails the fetch instead of asking AudibleCdm.
+    #[must_use]
+    pub fn from_secrets(secrets: &Value) -> Option<Self> {
+        let text = secrets.get(SERVICE_ADDRESS_SETTING)?.as_str()?;
+        Some(Self(text.trim().to_owned()))
+    }
+
+    /// The address as a URL, and the host (with a port other than the
+    /// scheme's) an account's owner is shown for it.
+    ///
+    /// # Returns
+    ///
+    /// `None` when it is not an `http` or `https` URL whose host can be
+    /// named.
+    fn parse(&self) -> Option<(Url, ServiceName)> {
+        let url = Url::parse(&self.0).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = url.host_str()?;
+        let name = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        Some((url, ServiceName::parse(&name)?))
+    }
+}
+
+impl std::fmt::Debug for ServiceAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ServiceAddress({} bytes)", self.0.len())
+    }
+}
+
+/// The outside service one fetch may get a device file from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DeviceService {
+    /// The operator turned the service off.
+    Off,
+    /// The operator's address for another service is not one.
+    BadAddress,
+    /// The account's owner has not allowed it: nothing is sent.
+    NotAllowed(AccountPermission),
+    /// The account's owner allows it.
+    Allowed {
+        /// Where to send the signed request.
+        endpoint: Url,
+        /// The name the owner allowed.
+        name: ServiceName,
+    },
+}
+
+impl DeviceService {
+    /// Works out the service of one fetch.
+    ///
+    /// # Arguments
+    ///
+    /// * `source_config` - The instance's settings document; may be `null`.
+    /// * `address` - The operator's own service, when the setting holds one.
+    /// * `granted` - What the account's owner allows, as the host sent it
+    ///   with the call.
+    #[must_use]
+    pub fn choose(
+        source_config: &Value,
+        address: Option<&ServiceAddress>,
+        granted: &[AccountPermissionGrant],
+    ) -> Self {
+        if !crate::options::switch(source_config, DEVICE_SERVICE_SETTING, true) {
+            return Self::Off;
+        }
+        let service = match address {
+            Some(address) => address.parse(),
+            None => Url::parse(AUDIBLE_CDM_URL)
+                .ok()
+                .zip(ServiceName::parse(AUDIBLE_CDM_NAME)),
+        };
+        let Some(((endpoint, name), permission)) =
+            service.zip(PermissionKey::parse(DEVICE_SERVICE_PERMISSION))
+        else {
+            return Self::BadAddress;
+        };
+        let needed = AccountPermission {
+            permission,
+            service: name,
+        };
+        if needed.is_granted(granted) {
+            Self::Allowed {
+                endpoint,
+                name: needed.service,
+            }
+        } else {
+            Self::NotAllowed(needed)
+        }
+    }
+
+    /// The endpoint to ask for a device file, and its name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudibleError::DeviceServiceNotAllowed`] until the account's
+    /// owner allows it, and [`AudibleError::Widevine`] when the operator
+    /// turned the service off or its address cannot be used (never quoting
+    /// the address).
+    fn endpoint(&self) -> Result<(&Url, &ServiceName)> {
+        match self {
+            Self::Off => Err(AudibleError::Widevine(format!(
+                "this account has no Widevine device file, and the Audible plugin's \
+                 `{DEVICE_SERVICE_SETTING}` setting is off; turn it on, or save your own file as \
+                 its `{OWN_DEVICE_SETTING}` setting"
+            ))),
+            Self::BadAddress => Err(AudibleError::Widevine(format!(
+                "the Audible plugin's `{SERVICE_ADDRESS_SETTING}` setting is not a web address"
+            ))),
+            Self::NotAllowed(needed) => Err(AudibleError::DeviceServiceNotAllowed(needed.clone())),
+            Self::Allowed { endpoint, name } => Ok((endpoint, name)),
+        }
+    }
+}
+
+impl std::fmt::Debug for DeviceService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("Off"),
+            Self::BadAddress => f.write_str("BadAddress"),
+            Self::NotAllowed(needed) => write!(f, "NotAllowed({})", needed.service),
+            Self::Allowed { name, .. } => write!(f, "Allowed({name})"),
+        }
     }
 }
 
@@ -209,31 +373,6 @@ struct ProvisionKey {
 static PROVISIONED: LazyLock<Mutex<HashMap<ProvisionKey, Arc<OnceCell<Wvd>>>>> =
     LazyLock::new(Mutex::default);
 
-/// The endpoint to ask for a device file.
-///
-/// # Arguments
-///
-/// * `allowed` - `FetchOptions.widevineCdmProvider`: `default` or a URL once
-///   the account's owner allowed that service; `None` before.
-///
-/// # Errors
-///
-/// Returns [`AudibleError::CdmServiceNotAllowed`] for `None` and
-/// [`AudibleError::Widevine`] when the operator turned the service off.
-pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
-    match allowed.map(str::trim) {
-        None | Some("") => Err(AudibleError::CdmServiceNotAllowed),
-        Some("off") => Err(AudibleError::Widevine(
-            "this account has no Widevine CDM (.wvd) and output.widevine_cdm_provider is off; \
-             save your own file as the Audible plugin's widevine_device setting, or turn the \
-             provider on in Settings → Files and names"
-                .into(),
-        )),
-        Some("default") => Ok(DEFAULT_WIDEVINE_CDM_PROVIDER),
-        Some(url) => Ok(url),
-    }
-}
-
 /// Finds the CDM for a Widevine fetch, provisioning one when the account has
 /// none (see the [module docs](self) for the order).
 ///
@@ -244,7 +383,7 @@ pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
 ///
 /// * `own` - The operator's own device file, when the setting holds one.
 /// * `account` - The account's credentials; remembers a provisioned device.
-/// * `provider_url` - The service the owner allowed ([`cdm_endpoint`]).
+/// * `service` - The service that may be asked for a new one.
 ///
 /// # Returns
 ///
@@ -254,12 +393,12 @@ pub fn cdm_endpoint(allowed: Option<&str>) -> Result<&str> {
 ///
 /// Returns [`AudibleError::Widevine`] when the operator's own file does not
 /// load, or when the account has no usable device and provisioning is off or
-/// fails, and [`AudibleError::CdmServiceNotAllowed`] when the owner has not
+/// fails, and [`AudibleError::DeviceServiceNotAllowed`] when the owner has not
 /// allowed it.
 pub(crate) async fn ensure_widevine_cdm(
     own: Option<&OwnDevice>,
     account: &AccountCdm<'_>,
-    provider_url: Option<&str>,
+    service: &DeviceService,
 ) -> Result<(WidevineCdm, CdmOrigin)> {
     if let Some(own) = own {
         return Ok((own.load()?, CdmOrigin::Configured));
@@ -267,8 +406,8 @@ pub(crate) async fn ensure_widevine_cdm(
     if let Some(cdm) = account.stored() {
         return Ok((cdm, CdmOrigin::Account));
     }
-    let endpoint = cdm_endpoint(provider_url)?;
-    let wvd = provisioned_wvd(account.credentials, endpoint).await?;
+    let (endpoint, name) = service.endpoint()?;
+    let wvd = provisioned_wvd(account.credentials, endpoint, name).await?;
     let cdm = load_wvd(&wvd.0)?;
     *account
         .provisioned
@@ -285,7 +424,7 @@ pub(crate) async fn ensure_widevine_cdm(
 ///
 /// Returns an error when the credentials do not decode or provisioning
 /// fails.
-async fn provisioned_wvd(credentials: &Value, endpoint: &str) -> Result<Wvd> {
+async fn provisioned_wvd(credentials: &Value, endpoint: &Url, name: &ServiceName) -> Result<Wvd> {
     let auth = authenticator_from_credentials(credentials)?;
     let device_serial = auth.device_serial().ok_or_else(reconnect_needed)?;
     let key = ProvisionKey {
@@ -299,12 +438,13 @@ async fn provisioned_wvd(credentials: &Value, endpoint: &str) -> Result<Wvd> {
             .entry(key)
             .or_default(),
     );
-    cell.get_or_try_init(|| provision(&auth, endpoint))
+    cell.get_or_try_init(|| provision(&auth, endpoint, name))
         .await
         .cloned()
 }
 
-/// Asks the provisioning service at `endpoint` for a new L3 device.
+/// Asks the provisioning service at `endpoint` for a new L3 device. Logs
+/// and errors call it `name`: its address may hold a key.
 ///
 /// The service proves the account by replaying a request this signs: one
 /// `GET /1.0/account/information`. It gets that signed request with
@@ -316,7 +456,7 @@ async fn provisioned_wvd(credentials: &Value, endpoint: &str) -> Result<Wvd> {
 /// Returns [`AudibleError::Widevine`] when the account is not registered as
 /// an Android device, has no signing key, or the service fails or answers
 /// something that is not a device file.
-async fn provision(auth: &Authenticator, endpoint: &str) -> Result<Wvd> {
+async fn provision(auth: &Authenticator, endpoint: &Url, name: &ServiceName) -> Result<Wvd> {
     /// The request the service replays.
     const ACCOUNT_PATH: &str = "/1.0/account/information";
 
@@ -333,10 +473,12 @@ async fn provision(auth: &Authenticator, endpoint: &str) -> Result<Wvd> {
         .await
         .map_err(|err| AudibleError::Widevine(format!("CDM sign task failed: {err}")))?;
 
-    tracing::info!(endpoint, "provisioning a Widevine L3 CDM");
-    let bytes = provider::fetch_wvd(endpoint, &api_url, &signed)
+    tracing::info!(service = %name, "provisioning a Widevine L3 CDM");
+    let bytes = provider::fetch_wvd(endpoint.as_str(), &api_url, &signed)
         .await
-        .map_err(|err| AudibleError::Widevine(err.to_string()))?;
+        .map_err(|err| {
+            AudibleError::Widevine(err.to_string().replace(endpoint.as_str(), name.as_str()))
+        })?;
     check_wvd(&bytes)?;
     tracing::info!(bytes = bytes.len(), "Widevine L3 CDM provisioned");
     Ok(Wvd(bytes.into()))
@@ -451,10 +593,27 @@ pub(crate) mod tests {
         server
     }
 
+    /// The service at `url`, chosen by the operator and allowed by the
+    /// account's owner.
+    pub(crate) fn allowed(url: &str) -> DeviceService {
+        let address = address(url);
+        let DeviceService::NotAllowed(needed) =
+            DeviceService::choose(&Value::Null, Some(&address), &[])
+        else {
+            panic!("nothing is allowed yet");
+        };
+        DeviceService::choose(&Value::Null, Some(&address), &[needed.into()])
+    }
+
+    /// The `device_service_url` setting holding `url`.
+    fn address(url: &str) -> ServiceAddress {
+        ServiceAddress::from_secrets(&json!({ SERVICE_ADDRESS_SETTING: url })).unwrap()
+    }
+
     /// The error text of a refused [`ensure_widevine_cdm`].
-    async fn refusal(own: Option<&OwnDevice>, creds: &Value, provider: &str) -> String {
+    async fn refusal(own: Option<&OwnDevice>, creds: &Value, service: &DeviceService) -> String {
         let account = AccountCdm::new(creds);
-        let err = ensure_widevine_cdm(own, &account, Some(provider))
+        let err = ensure_widevine_cdm(own, &account, service)
             .await
             .err()
             .expect("no CDM");
@@ -468,11 +627,11 @@ pub(crate) mod tests {
         let server =
             provider_answering(ResponseTemplate::new(200).set_body_bytes(DEVICE_FILE), 1).await;
         let creds = credentials("SERIAL-ONCE");
-        let uri = server.uri();
+        let service = allowed(&server.uri());
         let (one, two) = (AccountCdm::new(&creds), AccountCdm::new(&creds));
         let (a, b) = tokio::join!(
-            ensure_widevine_cdm(None, &one, Some(&uri)),
-            ensure_widevine_cdm(None, &two, Some(&uri)),
+            ensure_widevine_cdm(None, &one, &service),
+            ensure_widevine_cdm(None, &two, &service),
         );
         assert_eq!(a.unwrap().1, CdmOrigin::Provisioned);
         assert_eq!(b.unwrap().1, CdmOrigin::Provisioned);
@@ -505,11 +664,9 @@ pub(crate) mod tests {
         let mut creds = credentials("SERIAL-KEPT");
         creds[WIDEVINE_FIELD] = json!(STANDARD.encode(DEVICE_FILE));
         // Also with provisioning off: `off` stops asking, not using.
-        for provider in [server.uri().as_str(), "off"] {
+        for service in [allowed(&server.uri()), DeviceService::Off] {
             let account = AccountCdm::new(&creds);
-            let (_, origin) = ensure_widevine_cdm(None, &account, Some(provider))
-                .await
-                .unwrap();
+            let (_, origin) = ensure_widevine_cdm(None, &account, &service).await.unwrap();
             assert_eq!(origin, CdmOrigin::Account);
             assert!(account.provisioned().is_none());
         }
@@ -523,7 +680,7 @@ pub(crate) mod tests {
             let mut creds = credentials(serial);
             creds[WIDEVINE_FIELD] = json!(kept);
             let account = AccountCdm::new(&creds);
-            let (_, origin) = ensure_widevine_cdm(None, &account, Some(&server.uri()))
+            let (_, origin) = ensure_widevine_cdm(None, &account, &allowed(&server.uri()))
                 .await
                 .unwrap();
             assert_eq!(origin, CdmOrigin::Provisioned);
@@ -537,10 +694,10 @@ pub(crate) mod tests {
         let creds = credentials("SERIAL-OWN");
         let own = |text: &str| OwnDevice::from_secrets(&json!({ OWN_DEVICE_SETTING: text }));
 
-        let blank = refusal(own(" \n").as_ref(), &creds, &server.uri()).await;
+        let blank = refusal(own(" \n").as_ref(), &creds, &allowed(&server.uri())).await;
         assert!(blank.contains(OWN_DEVICE_SETTING), "{blank}");
         for broken in ["own.wvd", &STANDARD.encode(b"WVD")] {
-            let err = refusal(own(broken).as_ref(), &creds, &server.uri()).await;
+            let err = refusal(own(broken).as_ref(), &creds, &allowed(&server.uri())).await;
             assert!(err.contains(OWN_DEVICE_SETTING), "{err}");
             assert!(!err.contains(broken), "{err}");
         }
@@ -552,8 +709,8 @@ pub(crate) mod tests {
             let own = own(&text);
             let account = AccountCdm::new(&creds);
             // Neither the service nor the owner is asked, whatever is allowed.
-            for provider in [Some(server.uri()), None] {
-                let (_, origin) = ensure_widevine_cdm(own.as_ref(), &account, provider.as_deref())
+            for service in [allowed(&server.uri()), DeviceService::Off] {
+                let (_, origin) = ensure_widevine_cdm(own.as_ref(), &account, &service)
                     .await
                     .unwrap();
                 assert_eq!(origin, CdmOrigin::Configured);
@@ -575,17 +732,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn provisioning_is_refused_when_off_or_the_sign_in_cannot_prove_itself() {
-        let off = refusal(None, &credentials("SERIAL-OFF"), "off").await;
-        assert!(off.contains("output.widevine_cdm_provider is off"), "{off}");
+        let off = refusal(None, &credentials("SERIAL-OFF"), &DeviceService::Off).await;
+        assert!(off.contains("`device_service` setting is off"), "{off}");
+        let bad = refusal(None, &credentials("SERIAL-BAD"), &DeviceService::BadAddress).await;
+        assert!(bad.contains(SERVICE_ADDRESS_SETTING), "{bad}");
 
         let server = provider_answering(ResponseTemplate::new(500), 0).await;
         let ios = credentials_of("SERIAL-IOS", "A2CZJZGLK2JJVM");
-        let err = refusal(None, &ios, &server.uri()).await;
+        let err = refusal(None, &ios, &allowed(&server.uri())).await;
         assert!(err.contains("Android-registered"), "{err}");
 
         let bare = Authenticator::from_value(json!({"country_code": "us"})).unwrap();
         let bare = crate::guest::credentials_json_from_auth(&bare, None).unwrap();
-        let err = refusal(None, &bare, &server.uri()).await;
+        let err = refusal(None, &bare, &allowed(&server.uri())).await;
         assert!(err.contains("re-connect Audible"), "{err}");
     }
 
@@ -605,7 +764,7 @@ pub(crate) mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let err = refusal(None, &creds, &server.uri()).await;
+            let err = refusal(None, &creds, &allowed(&server.uri())).await;
             assert!(!err.contains("synthetic-adp"), "{err}");
         }
         Mock::given(method("POST"))
@@ -614,7 +773,7 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let account = AccountCdm::new(&creds);
-        ensure_widevine_cdm(None, &account, Some(&server.uri()))
+        ensure_widevine_cdm(None, &account, &allowed(&server.uri()))
             .await
             .unwrap();
         assert!(account.provisioned().is_some());
@@ -630,31 +789,82 @@ pub(crate) mod tests {
     }
 
     /// Without the owner's permission nothing is sent, whatever else is
-    /// set up.
+    /// set up, and the error says what to ask them.
     #[tokio::test]
     async fn an_account_whose_owner_allowed_nothing_sends_nothing() {
+        let server = provider_answering(ResponseTemplate::new(500), 0).await;
         let creds = credentials("SERIAL-ASK");
-        for unsaid in [None, Some(""), Some(" ")] {
+        let other = AccountPermission::parse(DEVICE_SERVICE_PERMISSION, "AudibleCdm").unwrap();
+        for granted in [vec![], vec![other.into()]] {
+            let service =
+                DeviceService::choose(&Value::Null, Some(&address(&server.uri())), &granted);
             let account = AccountCdm::new(&creds);
-            let refused = ensure_widevine_cdm(None, &account, unsaid).await;
-            assert!(matches!(refused, Err(AudibleError::CdmServiceNotAllowed)));
+            let refused = ensure_widevine_cdm(None, &account, &service).await;
+            let Err(AudibleError::DeviceServiceNotAllowed(needed)) = refused else {
+                panic!("the owner is asked first");
+            };
+            assert_eq!(needed.permission.as_str(), DEVICE_SERVICE_PERMISSION);
+            assert_eq!(format!("http://{}", needed.service), server.uri());
             assert!(account.provisioned().is_none());
         }
     }
 
+    /// The signed request stays with the service the owner allowed.
+    #[tokio::test]
+    async fn a_redirect_to_another_server_is_not_followed() {
+        let other = provider_answering(ResponseTemplate::new(200), 0).await;
+        let moved = ResponseTemplate::new(307).insert_header("location", other.uri());
+        let server = provider_answering(moved, 1).await;
+        let creds = credentials("SERIAL-MOVED");
+        refusal(None, &creds, &allowed(&server.uri())).await;
+    }
+
+    /// An address may hold a key: neither a failure nor `Debug` shows it.
+    #[tokio::test]
+    async fn the_address_of_the_service_is_never_quoted() {
+        const SECRET: &str = "http://reader:hunter2@127.0.0.1:1/cdm?key=hunter2";
+        let service = allowed(SECRET);
+        assert_eq!(format!("{service:?}"), "Allowed(127.0.0.1:1)");
+        assert!(!format!("{:?}", address(SECRET)).contains("hunter2"));
+        let err = refusal(None, &credentials("SERIAL-SECRET"), &service).await;
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
     #[test]
-    fn the_allowed_service_names_the_endpoint() {
+    fn the_settings_choose_the_service_and_its_name() {
+        let named = |address: Option<&str>| {
+            let address = address.map(self::address);
+            match DeviceService::choose(&Value::Null, address.as_ref(), &[]) {
+                DeviceService::NotAllowed(needed) => Some(needed.service.as_str().to_owned()),
+                DeviceService::BadAddress => None,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(named(None).as_deref(), Some("AudibleCdm"));
+        for (url, name) in [
+            ("https://CDM.example/x?k=1", Some("cdm.example")),
+            (" https://cdm.example:443 ", Some("cdm.example")),
+            ("http://127.0.0.1:9000/cdm", Some("127.0.0.1:9000")),
+            ("https://[::1]/cdm", Some("[::1]")),
+            // Never AudibleCdm in place of a mistake.
+            ("", None),
+            ("cdm.example", None),
+            ("file:///etc/passwd", None),
+        ] {
+            assert_eq!(named(Some(url)).as_deref(), name, "{url}");
+        }
+
+        let off = json!({ DEVICE_SERVICE_SETTING: false });
+        let grant = AccountPermission::parse(DEVICE_SERVICE_PERMISSION, "AudibleCdm").unwrap();
+        let grants = [grant.into()];
         assert_eq!(
-            cdm_endpoint(Some("default")).unwrap(),
-            DEFAULT_WIDEVINE_CDM_PROVIDER
-        );
-        assert_eq!(
-            cdm_endpoint(Some("https://example.test/cdm")).unwrap(),
-            "https://example.test/cdm"
+            DeviceService::choose(&off, None, &grants),
+            DeviceService::Off
         );
         assert!(matches!(
-            cdm_endpoint(Some("off")),
-            Err(AudibleError::Widevine(_))
+            DeviceService::choose(&Value::Null, None, &grants),
+            DeviceService::Allowed { endpoint, .. } if endpoint.as_str() == AUDIBLE_CDM_URL
         ));
+        assert!(ServiceAddress::from_secrets(&Value::Null).is_none());
     }
 }

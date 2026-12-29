@@ -144,4 +144,7 @@ pub fn account_refresh_lock(
         Err(_) => std::sync::Arc::new(tokio::sync::Mutex::new(())),
     }
 }
-pub use traits::{revoke_credentials_default, source_scope, ContentSource, PortalAuthMode};
+pub use traits::{
+    revoke_credentials_default, source_scope, ContentSource, DeclaredAccountPermission,
+    PortalAuthMode,
+};

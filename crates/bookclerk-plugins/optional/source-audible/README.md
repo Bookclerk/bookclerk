@@ -84,7 +84,7 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
   title got a new file version). Going back to the start saves a position
   of 0, which Audible keeps; Audible has no way to clear a position.
 - Audible's positions count from the start of the full recording. With
-  `output.strip_audible_brand_audio` on, the fetch reports the brand intro
+  the `strip_brand_audio` setting on, the fetch reports the brand intro
   and outro it cut (`leadInCutMs`, `tailCutMs`), and the host shifts
   positions by the intro when it syncs, so a trimmed copy and Audible
   stay on the same spot. The outro counts as cut only when the audio
@@ -117,9 +117,9 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 `fetchTitle` (`guest_fetch_title`):
 
 1. **Adrm** (default): `request_license` → `.aaxc` + voucher key/iv
-2. On **000307** (no aaxc) or `widevine=true`: Widevine via native L3 CDM
+2. On **000307** (no aaxc) or with the `widevine` setting on: Widevine via native L3 CDM
    - Audible returns a DASH MPD → one CENC **fragmented MP4** (AAC-LC and/or xHE-AAC)
-   - optional **xHE-AAC** codec preference (`xhe_aac=true`)
+   - optional **xHE-AAC** codec preference (the `xhe_aac` setting)
    - Mpeg fallback (plain mp3) when the server has no Widevine asset
 3. Spatial/Atmos (Widevine **L1**, `ec+3`) is not available on desktop — acquire never requests it
 
@@ -129,11 +129,15 @@ CDM resolution (`src/cdm.rs`):
    (base64). If it does not load, the fetch fails rather than asking the
    provider.
 2. `widevine_b64` in the account's credentials.
-3. A new L3 `.wvd` from the provider the host named
-   (`fetch.widevineCdmProvider`). The host names one only once the account's
-   owner allowed it; until then the fetch sends nothing and fails with
-   `cdm_service_not_allowed`, and the host asks the owner. The guest signs one `GET /1.0/account/information`, which the
-   provider replays, and hands the file back as `widevine_b64` in the
+3. A new L3 `.wvd` from a device file service: AudibleCdm, or the one whose
+   address the `device_service_url` secret setting holds. The
+   `device_service` setting turns this step off. The service is asked only
+   when `accountPermissions` grants `device_service` for it by name
+   (`AudibleCdm`, or the address's host and port); until then the fetch
+   sends nothing and fails with `account_permission_needed`, and the host
+   asks the account's owner. The guest signs one
+   `GET /1.0/account/information`, which the provider replays, follows no
+   redirect, and hands the file back as `widevine_b64` in the
    reply's `refreshedCredentials`. The host seals it with the account.
 
 The guest process also remembers what it provisioned, per device

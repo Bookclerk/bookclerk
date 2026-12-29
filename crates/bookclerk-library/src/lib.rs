@@ -283,13 +283,13 @@ pub use store::work_tags::{
 };
 pub use store::RecoveryCodeIssue;
 pub use store::{
+    account_permissions::{PermissionAnswer, PermissionQuestion, PermissionQuestionId},
     apply_user_states,
     catalog_intake::{IntakeItem, IntakeKind, Repointed},
     catalog_listings::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
     },
-    cdm_consent::{CdmAnswer, CdmConsent, CdmQuestionId, CdmService},
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
@@ -362,8 +362,8 @@ pub use store::{
         RefusedValues, Review, Scale, StoreTerms, TitlePlan, TitleSides,
     },
     personal_request::{
-        parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-        parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+        parse_account_permission_request, parse_account_scan_request, parse_personal_sync_request,
+        parse_review_request, parse_work_state_ratings, parse_work_state_reading,
         parse_work_state_review, CheckedRatings, CheckedReading, CheckedReview, CheckedReviewEdit,
         RatingsRequest, ReadingRequest, ReviewEdit, ReviewRequest, SettledReading,
     },

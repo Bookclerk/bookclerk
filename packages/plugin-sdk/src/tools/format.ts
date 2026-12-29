@@ -684,6 +684,16 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         : undefined,
     ],
     [
+      "account_permissions",
+      nonEmptyTables(m, "account_permissions", (row) =>
+        table([
+          ["key", str(row, "key")],
+          ["title", str(row, "title")],
+          ["description", str(row, "description")],
+        ]),
+      ),
+    ],
+    [
       "metadata_files",
       metadataFiles
         ? table([
