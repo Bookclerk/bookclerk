@@ -5,6 +5,7 @@
 //   Open Library id or ASIN belongs to.
 // - `search_names`: titles, people and series whose name starts with some
 //   text, by spelling or by sound.
+// - `search_books`: works that fit a theme, by words and by meaning.
 // - `get_records`: records by catalog id.
 // - `identify_audio`: the audiobook files a clip of audio is from, by the
 //   clip's fingerprint.
@@ -24,6 +25,8 @@ import { parseId, type CatalogId } from "./ids.ts";
 import { MAX_NAME_RESULTS, MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameRequest } from "./name-request.ts";
 import { MIN_CLIP_HASHES } from "./prints.ts";
+import { MAX_FOUND, MAX_SEARCH } from "./search.ts";
+import { checkSearch, type SearchRequest } from "./search-request.ts";
 
 /**
  * Most hashes a clip may hold in an identify_audio call: about 74 seconds
@@ -92,6 +95,22 @@ export const TOOLS: readonly ToolSpec[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "search_books",
+    title: "Search books by theme",
+    description:
+      "Finds works that fit a theme, mood, subject or plot described in any words, such as a lighthouse keeper's grief. It compares both the words and the meaning with each work's title, authors, genres and description; only works with a description are searched. Returns each work's catalog id, title, authors and a score from 0 to 1, best first. meaning false says only the words were compared. To look a book up by its name, use search_names.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", maxLength: MAX_SEARCH },
+        limit: { type: "integer", minimum: 1, maximum: MAX_FOUND },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "get_records",
     title: "Get records",
     description:
@@ -137,6 +156,7 @@ export const TOOLS: readonly ToolSpec[] = [
 export type ToolCall =
   | { readonly tool: "lookup_identifier"; readonly identifier: Identifier }
   | { readonly tool: "search_names"; readonly request: NameRequest }
+  | { readonly tool: "search_books"; readonly request: SearchRequest }
   | { readonly tool: "get_records"; readonly ids: readonly CatalogId[] }
   | { readonly tool: "identify_audio"; readonly clip: Uint32Array };
 
@@ -183,6 +203,18 @@ export function checkToolCall(
       if (!parsed.ok)
         return { error: `Invalid ${parsed.reason === "prefix" ? "text" : parsed.reason}.` };
       return { tool: "search_names", request: parsed.request };
+    }
+    case "search_books": {
+      if (extra(["text", "limit"])) return { error: "Only text and limit are accepted." };
+      const checked = checkSearch(args["text"], args["limit"]);
+      if (!checked.ok)
+        return {
+          error:
+            checked.reason === "limit"
+              ? `limit must be a whole number from 1 to ${MAX_FOUND}.`
+              : `text must hold a word and at most ${MAX_SEARCH} characters.`,
+        };
+      return { tool: "search_books", request: checked.request };
     }
     case "get_records": {
       if (extra(["ids"])) return { error: "Only ids is accepted." };

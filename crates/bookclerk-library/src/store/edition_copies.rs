@@ -19,18 +19,20 @@
 //! existed, or before its filter took the edition, is copied there by the
 //! next acquire run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use bookclerk_config::{CopyFormat, CopyQuality, OutputCopy};
 use chrono::{DateTime, SecondsFormat, Utc};
-use sea_orm::sea_query::OnConflict;
+use sea_orm::sea_query::{OnConflict, Query};
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
+use super::edition_files::{CopySupplier, FileOrigin};
+use super::keyset::read_keyset;
 use super::personal_merge::CopyTimelineCut;
 use super::playback::{rebase_probe, rebase_progress, RebasedPositions};
 use super::LibraryStore;
-use crate::entities::{edition_copies, edition_files};
+use crate::entities::{edition_copies, edition_files, editions, expressions, works};
 use crate::error::{LibraryError, Result};
 use crate::store_support::{batch, bump_if_any, LiveTopic};
 use crate::FileRole;
@@ -240,6 +242,24 @@ impl EditionCopy {
     }
 }
 
+/// A copy a destination holds, with what its primary audio's row says of
+/// it ([`LibraryStore::stored_copies_of_work`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCopy {
+    /// The copy.
+    pub copy: EditionCopy,
+    /// When its primary audio was last written (RFC 3339); `None` when the
+    /// file has no row.
+    pub written_at: Option<String>,
+    /// Plain id of the store the audio was downloaded from, when known.
+    pub source_store: Option<String>,
+    /// Average audio bitrate in kilobits per second, once probed.
+    pub bitrate_kbps: Option<u32>,
+    /// The branch that sent the copy, or the copy it was made from; `None`
+    /// for one downloaded here.
+    pub supplier: Option<CopySupplier>,
+}
+
 /// The delay before the next background attempt of a copy that has now
 /// failed `attempts` times (1 for the first failure):
 /// [`COPY_RETRY_BASE_DELAY`] doubled per earlier failure, capped at
@@ -330,7 +350,7 @@ impl LibraryStore {
     /// this copy's.
     ///
     /// The copy takes the timeline cut its file was written with
-    /// ([`Self::set_written_file_cut`]); a key with no recorded file keeps
+    /// ([`Self::set_written_file_origin`]); a key with no recorded file keeps
     /// the cut the copy had. When the copy here had another known cut, every
     /// listener's position measured with that cut moves onto the new
     /// timeline in the same batch, and the runtime a player reported for
@@ -753,6 +773,84 @@ impl LibraryStore {
         .filter_map(EditionCopy::from_row)
         .collect();
         Ok(copies)
+    }
+
+    /// Every copy some destination holds of the editions of `work_id`, with
+    /// where each came from, in the order of edition, destination and
+    /// format.
+    ///
+    /// # Returns
+    ///
+    /// `None` when there is no such work.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn stored_copies_of_work(&self, work_id: &str) -> Result<Option<Vec<StoredCopy>>> {
+        if works::Entity::find_by_id(work_id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let in_work = Query::select()
+            .column(expressions::Column::Id)
+            .from(expressions::Entity)
+            .and_where(expressions::Column::WorkId.eq(work_id))
+            .to_owned();
+        let edition_ids: Vec<String> = read_keyset(
+            self,
+            editions::Entity::find().filter(editions::Column::ExpressionId.in_subquery(in_work)),
+            &[editions::Column::Id],
+        )
+        .await?
+        .into_iter()
+        .map(|edition| edition.id)
+        .collect();
+        let copies = self.copies_of_editions(&edition_ids).await?;
+        let mut files: HashMap<(String, String), edition_files::Model> =
+            super::library_model::find_chunked_paged::<edition_files::Entity, _>(
+                self,
+                &edition_ids,
+                &[
+                    edition_files::Column::Destination,
+                    edition_files::Column::StorageKey,
+                ],
+                |part| {
+                    edition_files::Entity::find()
+                        .filter(edition_files::Column::OwnerKind.eq("edition"))
+                        .filter(edition_files::Column::OwnerId.is_in(part.iter().cloned()))
+                        .filter(edition_files::Column::Role.eq(FileRole::Audio.as_str()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|file| ((file.destination.clone(), file.storage_key.clone()), file))
+            .collect();
+        Ok(Some(
+            copies
+                .into_iter()
+                .filter(|copy| copy.state == CopyState::Stored)
+                .map(|copy| {
+                    let file = copy
+                        .storage_key
+                        .clone()
+                        .and_then(|key| files.remove(&(copy.destination.clone(), key)));
+                    StoredCopy {
+                        written_at: file.as_ref().map(|file| file.written_at.clone()),
+                        source_store: file.as_ref().and_then(|file| file.source_store.clone()),
+                        bitrate_kbps: file
+                            .as_ref()
+                            .and_then(|file| file.bitrate_kbps)
+                            .and_then(|kbps| u32::try_from(kbps).ok()),
+                        supplier: file.and_then(|file| FileOrigin::of_row(file).supplier),
+                        copy,
+                    }
+                })
+                .collect(),
+        ))
     }
 
     /// Up to `limit` editions with a pending copy on one of `destinations`

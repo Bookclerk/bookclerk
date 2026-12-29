@@ -4,8 +4,9 @@
 //!
 //! The answer names no account, patron, entitlement or date of purchase, and
 //! leaves out what a store wrote itself, such as its description. An edition
-//! only an upload or a branch holds is not listed: the library has no store
-//! of its own that says anything about it.
+//! only an upload or a branch holds is not listed, nor is a listing only a
+//! patron or their own branch reported for an account: the library has no
+//! store of its own that says anything about it.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -277,6 +278,7 @@ impl LibraryStore {
     ) -> Result<ListingPage> {
         use store_listings::Column as C;
         let select = store_listings::Entity::find()
+            .filter(C::Vouched.ne(0))
             .filter(C::Id.in_subquery(held_by_an_account()))
             .filter(C::EditionId.in_subquery(editions_of_books()));
         let (rows, cursor) = self
@@ -306,7 +308,9 @@ impl LibraryStore {
         let mut stores: HashMap<String, BTreeSet<String>> = HashMap::new();
         for listing in
             find_chunked_paged::<store_listings::Entity, _>(self, &edition_ids, &[C::Id], |part| {
-                store_listings::Entity::find().filter(C::EditionId.is_in(part.iter().cloned()))
+                store_listings::Entity::find()
+                    .filter(C::EditionId.is_in(part.iter().cloned()))
+                    .filter(C::Vouched.ne(0))
             })
             .await?
         {

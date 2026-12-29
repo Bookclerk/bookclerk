@@ -383,7 +383,8 @@ impl LibraryStore {
 
     /// Each edition's own identifiers as plugins name them, in the order of
     /// their schemes and values. A stored scheme this build does not know is
-    /// left out.
+    /// left out, and so is an identifier only outside word gave: a plugin
+    /// passes these on as the library's.
     pub(super) async fn wire_identifiers_of(
         &self,
         edition_ids: &[String],
@@ -394,7 +395,9 @@ impl LibraryStore {
             edition_ids,
             &[C::EditionId, C::Scheme, C::Value, C::Marketplace],
             |part| {
-                edition_identifiers::Entity::find().filter(C::EditionId.is_in(part.iter().cloned()))
+                edition_identifiers::Entity::find()
+                    .filter(C::EditionId.is_in(part.iter().cloned()))
+                    .filter(C::Vouched.ne(0))
             },
         )
         .await?;

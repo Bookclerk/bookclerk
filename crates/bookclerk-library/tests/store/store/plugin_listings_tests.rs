@@ -12,7 +12,7 @@ use sea_orm::{
 
 use crate::entities::{edition_identifiers, editions, holdings, store_listings, works};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{AcquireTitle, LibraryStore, NewBook};
+use crate::{AcquireTitle, LibraryStore, NewBook, Reporter};
 
 /// The package the tests give the store's plugin.
 fn package_of(plugin_key: &str) -> Option<String> {
@@ -150,6 +150,7 @@ async fn name_edition(store: &LibraryStore, edition: &str, scheme: &str, value: 
         marketplace: Set(if scheme == "asin" { "us" } else { "" }.into()),
         strength: Set("strong".into()),
         strong_key: Set(Some(format!("test:{scheme}:{value}"))),
+        vouched: Set(1),
         created_at: Set("2026-12-01T00:00:00Z".into()),
     }
     .insert(store.db())
@@ -331,6 +332,57 @@ async fn only_books_an_account_holds_are_listed_under_every_profile() {
                 .collect();
             assert_eq!(titles, ["Book 3", "Book 4"], "{profile:?} by {limit}");
         }
+    }
+}
+
+/// What a patron's own branch says of an account's books is not what a store
+/// said, so plugins are told of it only once the library's scan says it too.
+#[tokio::test]
+async fn what_only_outside_word_says_is_not_listed_under_every_profile() {
+    for profile in Profile::ALL {
+        let store = library(profile).await;
+        let own = store
+            .upsert_book(&NewBook::minimal("B0OWNED001", "acct", "us", "Owned"))
+            .await
+            .unwrap();
+        let told = NewBook::minimal("B0TOLD0001", "acct", "us", "Told");
+        store
+            .upsert_reported_title(&told.clone().into(), Reporter::Outside)
+            .await
+            .unwrap();
+        // An identifier outside word gave the library's own edition.
+        let edition = store.edition_of_holding(&own.holding_id).await.unwrap();
+        let edition = edition.unwrap();
+        name_edition(&store, &edition, "isbn", "9780306406157").await;
+        edition_identifiers::Entity::update_many()
+            .col_expr(
+                edition_identifiers::Column::Vouched,
+                sea_orm::sea_query::Expr::value(0),
+            )
+            .filter(edition_identifiers::Column::Value.eq("9780306406157"))
+            .exec(store.db())
+            .await
+            .unwrap();
+        for limit in [1, 10] {
+            let listings = listed(&store, limit).await;
+            let [listing] = listings.as_slice() else {
+                panic!("one listing under {profile:?} by {limit}: {listings:?}");
+            };
+            assert_eq!(listing.title, "Owned");
+            let ids: Vec<&str> = listing
+                .identifiers
+                .iter()
+                .map(|id| id.value.as_str())
+                .collect();
+            assert_eq!(ids, ["B0OWNED001"], "{profile:?}");
+        }
+        store.upsert_book(&told).await.unwrap();
+        let titles: Vec<String> = listed(&store, 10)
+            .await
+            .into_iter()
+            .map(|listing| listing.title)
+            .collect();
+        assert_eq!(titles, ["Owned", "Told"], "{profile:?}");
     }
 }
 

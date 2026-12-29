@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_library::FileRole;
 use bookclerk_resolve::{
-    Abridgement, CreditRole, ExpressionKind, IdentifierScheme, ListingDraft, MediaKind, WorkKind,
+    Abridgement, CreditRole, ExpressionKind, IdentifierScheme, ListingDraft, MediaKind, Reporter,
+    WorkKind,
 };
 use bookclerk_tags::{TagField, TagRecord};
 
@@ -585,7 +586,11 @@ pub(crate) fn evidence(
 
 /// The import listing for a book: product id `product_id`, the evidence's
 /// identifiers and credits, an audio narration of a book.
-pub(crate) fn listing_draft(evidence: &Evidence, product_id: &str) -> ListingDraft {
+pub(crate) fn listing_draft(
+    evidence: &Evidence,
+    product_id: &str,
+    reported_by: Reporter,
+) -> ListingDraft {
     let mut identifiers = Vec::new();
     if let Some(asin) = &evidence.asin {
         identifiers.push((IdentifierScheme::Asin, asin.clone(), None));
@@ -607,6 +612,7 @@ pub(crate) fn listing_draft(evidence: &Evidence, product_id: &str) -> ListingDra
             .map(|name| (name.clone(), CreditRole::Narrator, None)),
     );
     ListingDraft {
+        reported_by,
         plugin_key: IMPORT_PLUGIN_KEY.to_string(),
         marketplace: None,
         product_id: product_id.to_string(),
@@ -894,7 +900,7 @@ mod tests {
         assert_eq!(found.authors, vec!["J. R. R. Tolkien"]);
         assert_eq!(found.narrators, vec!["Andy Serkis"]);
         assert_eq!(found.published_at.as_deref(), Some("2020-09-24T00:00:00Z"));
-        let draft = listing_draft(&found, "p1");
+        let draft = listing_draft(&found, "p1", Reporter::Library);
         assert_eq!(draft.plugin_key, IMPORT_PLUGIN_KEY);
         assert_eq!(draft.identifiers.len(), 1);
         assert!(bookclerk_resolve::Listing::from_draft(&draft).is_ok());

@@ -18,16 +18,29 @@
 //!   and never announces a holding or its own new link;
 //! - resolving the same input twice changes nothing.
 //!
-//! The fuzz target and the replay test in `tests/fuzz_corpus.rs` both call
-//! [`run_case`], so a corpus file replays exactly what the fuzzer ran.
+//! [`run_reporters_case`] replays the same bytes with some listings as
+//! outside word ([`Reporter::Outside`]) and checks that:
+//!
+//! - outside word changes no work, identifier, credit or series the library
+//!   vouches for;
+//! - two of the library's own listings only share a vouched work when what
+//!   the library itself said ties them (one product, a shared identifier,
+//!   or the same title and authors).
+//!
+//! The fuzz target and the replay test in `tests/fuzz_corpus.rs` call both
+//! functions, so a corpus file replays exactly what the fuzzer ran.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::kinds::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
     MediaKind, Strength, WorkKind,
 };
-use crate::listing::{DraftStoreId, Holder, HoldingDraft, Listing, ListingDraft, StoreEntityKind};
+use crate::listing::{
+    DraftStoreId, Holder, HoldingDraft, Listing, ListingDraft, Reporter, StoreEntityKind,
+};
 use crate::memory::MemoryCatalog;
-use crate::model::{Conflict, LinkReason, Plan, WorkReason};
+use crate::model::{Conflict, LinkReason, ListingRow, Plan, WorkReason, WorkRow};
 
 /// Most listings decoded from one input.
 const MAX_LISTINGS: usize = 64;
@@ -182,6 +195,7 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
         store_ids.push(DraftStoreId { kind, name, value });
     }
     let draft = ListingDraft {
+        reported_by: Reporter::Library,
         plugin_key: if flags & 1 == 0 { "audible" } else { "libro" }.to_string(),
         marketplace: Some(if flags & 0b10 == 0 { "us" } else { "uk" }.to_string()),
         product_id: cursor.pick(PRODUCTS).to_string(),
@@ -556,6 +570,216 @@ pub fn run_case(data: &[u8]) -> Result<usize, String> {
                 link.listing.key
             ));
         }
+    }
+    Ok(recorded)
+}
+
+/// The rows of a [`MemoryCatalog`] the library vouches for, compared before
+/// and after outside word is recorded.
+#[derive(Debug, PartialEq)]
+struct VouchedRows {
+    /// Vouched works, by id.
+    works: Vec<WorkRow>,
+    /// Vouched listings.
+    listings: Vec<ListingRow>,
+    /// The editions, expressions, identifiers, credits and series of the
+    /// vouched works, as text, for the rows that were there before.
+    parts: BTreeSet<String>,
+}
+
+/// Reads [`VouchedRows`], with the parts of the works in `works` only.
+fn vouched_rows(catalog: &MemoryCatalog) -> VouchedRows {
+    let works: Vec<WorkRow> = catalog
+        .works
+        .values()
+        .filter(|w| w.vouched)
+        .cloned()
+        .collect();
+    let of_works = |id: &str| works.iter().any(|w| w.id == id);
+    let expression = |id: &str| {
+        catalog
+            .expressions
+            .get(id)
+            .is_some_and(|x| of_works(&x.work_id))
+    };
+    let edition = |id: &str| {
+        catalog
+            .editions
+            .get(id)
+            .is_some_and(|e| expression(&e.expression_id))
+    };
+    let mut parts = BTreeSet::new();
+    parts.extend(
+        catalog
+            .edition_identifiers
+            .iter()
+            .filter(|r| edition(&r.edition_id))
+            .map(|r| format!("{r:?}")),
+    );
+    parts.extend(
+        catalog
+            .work_identifiers
+            .iter()
+            .filter(|(_, w)| of_works(w))
+            .map(|r| format!("{r:?}")),
+    );
+    parts.extend(
+        catalog
+            .credits
+            .iter()
+            .filter(|(level, target, _, _)| match level {
+                Level::Work => of_works(target),
+                Level::Expression => expression(target),
+                Level::Edition => edition(target),
+            })
+            .map(|r| format!("{r:?}")),
+    );
+    parts.extend(
+        catalog
+            .series
+            .iter()
+            .filter(|write| of_works(&write.work_id))
+            .map(|r| format!("{r:?}")),
+    );
+    VouchedRows {
+        works,
+        listings: catalog
+            .listings
+            .values()
+            .filter(|l| l.vouched)
+            .cloned()
+            .collect(),
+        parts,
+    }
+}
+
+/// Whether what the library itself said about `a` and `b` ties them: one
+/// product, a shared identifier, or the same title and authors.
+fn tied(a: &Listing, b: &Listing) -> bool {
+    a.key == b.key
+        || a.identifiers.iter().any(|key| b.identifiers.contains(key))
+        || (a.work_kind == b.work_kind
+            && !a.work_match_key().is_empty()
+            && a.work_match_key() == b.work_match_key())
+}
+
+/// Checks that no two of the library's own listings share a confirmed work
+/// only because outside word said so.
+///
+/// `said` is every listing the library reported; the oracle joins them by
+/// [`tied`] alone, so it never looks at a stored row outside word wrote.
+fn check_vouched(catalog: &MemoryCatalog, said: &[Listing]) -> Result<(), String> {
+    let mut group: Vec<usize> = (0..said.len()).collect();
+    for i in 0..said.len() {
+        for j in 0..i {
+            if tied(&said[i], &said[j]) && group[i] != group[j] {
+                let (from, to) = (group[i], group[j]);
+                for g in &mut group {
+                    if *g == from {
+                        *g = to;
+                    }
+                }
+            }
+        }
+    }
+    let mut work_group: BTreeMap<String, usize> = BTreeMap::new();
+    for row in catalog.listings.values().filter(|l| l.vouched) {
+        let Some(work) = catalog
+            .editions
+            .get(&row.edition_id)
+            .and_then(|e| catalog.expressions.get(&e.expression_id))
+            .and_then(|x| catalog.works.get(&x.work_id))
+            .filter(|w| w.vouched)
+        else {
+            continue;
+        };
+        let Some(index) = said.iter().position(|l| l.key == row.key) else {
+            return Err(format!("{:?} is vouched but was never said", row.key));
+        };
+        if *work_group.entry(work.id.clone()).or_insert(group[index]) != group[index] {
+            return Err(format!(
+                "outside word put {:?} on the library's work {}",
+                row.key, work.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The listings `data` decodes to, some of them as outside word: every byte
+/// before a listing also says who reports it. The store's own tests replay
+/// them, so its SQL is held to what the resolver does in memory.
+///
+/// # Arguments
+///
+/// * `data` - Arbitrary bytes: a fuzz input or a corpus file.
+///
+/// # Returns
+///
+/// Each listing with its holding, `None` for a catalog listing.
+#[must_use]
+pub fn reported_listings(data: &[u8]) -> Vec<(Listing, Option<HoldingDraft>)> {
+    let mut cursor = Cursor { rest: data };
+    let mut out = Vec::new();
+    while !cursor.rest.is_empty() && out.len() < MAX_LISTINGS {
+        let outside = cursor
+            .rest
+            .first()
+            .is_some_and(|byte| byte.count_ones() % 2 == 1);
+        let (mut draft, holding, as_catalog) = decode(&mut cursor);
+        if outside {
+            draft.reported_by = Reporter::Outside;
+        }
+        if let Ok(listing) = Listing::from_draft(&draft) {
+            out.push((listing, (!as_catalog).then_some(holding)));
+        }
+    }
+    out
+}
+
+/// Resolves the listings `data` decodes to, some of them as outside word,
+/// and checks that outside word never decides what the library believes.
+///
+/// # Arguments
+///
+/// * `data` - Arbitrary bytes, read by [`reported_listings`].
+///
+/// # Returns
+///
+/// The number of listings recorded.
+///
+/// # Errors
+///
+/// Returns a description of the first broken invariant.
+pub fn run_reporters_case(data: &[u8]) -> Result<usize, String> {
+    let mut catalog = MemoryCatalog::default();
+    let mut said = Vec::new();
+    let mut recorded = 0usize;
+    for (listing, holding) in reported_listings(data) {
+        let outside = listing.reported_by == Reporter::Outside;
+        let before = outside.then(|| vouched_rows(&catalog));
+        let plan = match &holding {
+            Some(holding) => catalog.record(&listing, holding),
+            None => catalog.record_catalog(&listing),
+        }
+        .map_err(|err| err.to_string())?;
+        if let Some(before) = before {
+            let after = vouched_rows(&catalog);
+            if after != before {
+                return Err(format!(
+                    "outside word for {:?} changed {before:?} into {after:?}",
+                    listing.key
+                ));
+            }
+        } else {
+            said.push(listing.clone());
+            if !plan.listing.vouched {
+                return Err(format!("the library's {:?} is not vouched", listing.key));
+            }
+        }
+        check_identifiers(&catalog)?;
+        check_vouched(&catalog, &said)?;
+        recorded += 1;
     }
     Ok(recorded)
 }
