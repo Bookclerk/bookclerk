@@ -446,7 +446,7 @@ async fn follow_checked(
     ),
     responses(
         (status = 204, description = "The follow is gone."),
-        (status = 400, description = "A `kind` that is not `series` or `person`, refused as plain text.", body = String, content_type = "text/plain", example = json!("Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`")),
+        (status = 400, description = "A `kind` that is not `series` or `person`, refused as plain text.", body = String, content_type = "text/plain", example = json!("Invalid URL: unknown variant `editor`, expected `series` or `person`")),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "The caller does not follow it.", body = ErrorMessage, example = json!({"error": "not following"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),

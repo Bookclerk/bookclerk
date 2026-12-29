@@ -2925,8 +2925,9 @@ pub(crate) struct FollowedListing {
 }
 
 /// The pool listings of the works the subject's follows name that the
-/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. Best
-/// effort: a failed read brings none (`None`), and the fetch goes on.
+/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. A follow
+/// whose name the subject's scope hides brings none, as a card would name
+/// it. Best effort: a failed read brings none (`None`), and the fetch goes on.
 async fn followed_listings(
     library: &LibraryStore,
     subject: &DiscoverSubject,
@@ -2934,7 +2935,14 @@ async fn followed_listings(
     let read = async {
         let mut origin_of: HashMap<String, String> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
+        let scope = bookclerk_control_plane::work_scope_for_subject(library, subject).await?;
         for follow in library.list_follows(subject).await? {
+            if scope
+                .as_ref()
+                .is_some_and(|scope| scope.hides_followed(follow.kind, &follow.name))
+            {
+                continue;
+            }
             let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
                 continue;
             };
@@ -2960,7 +2968,7 @@ async fn followed_listings(
             .flat_map(|(work, ids)| ids.iter().map(move |id| (id.clone(), work.clone())))
             .collect();
         let listings = library.catalog_listings(&ids).await?;
-        Ok::<_, bookclerk_library::LibraryError>(
+        anyhow::Ok(
             listings
                 .into_iter()
                 .filter_map(|listing| {
@@ -9962,6 +9970,89 @@ mod tests {
                 role == PersonRole::Author
             );
         }
+    }
+
+    /// A follow of somebody the patron's scope hides in one role brings
+    /// nothing in the other, where a card would name them.
+    #[tokio::test]
+    async fn a_followed_person_the_scope_hides_brings_no_listing() {
+        use bookclerk_control_plane::{
+            set_patron_scope, ExplicitContent, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        use bookclerk_library::{FollowChoice, FollowKind, PersonRole};
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "P1".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book One".into(),
+            credits: vec![
+                ("Ann Author".into(), resolve::CreditRole::Author, None),
+                ("Ned Reader".into(), resolve::CreditRole::Narrator, None),
+            ],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let product = bookclerk_library::ListedProduct::new("rel", "us", "P1");
+        let pooled = library.pooled_products(&[product]).await.unwrap();
+        let listing = pooled.into_values().next().unwrap();
+        let listing = library
+            .catalog_listings(&[listing.id])
+            .await
+            .unwrap()
+            .remove(0);
+        let patron = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(patron.id);
+        let person = library
+            .people_of_works(&[listing.work_id.unwrap()], PersonRole::Narrator)
+            .await
+            .unwrap();
+        let choice = FollowChoice {
+            kind: FollowKind::Person,
+            id: &person[0].entity.id,
+            notify: Some(true),
+            wish_track: None,
+        };
+        library
+            .set_follow(
+                &subject,
+                None,
+                &choice,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            followed_listings(&library, &subject).await.unwrap().len(),
+            1
+        );
+        let scope = PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Ned Reader".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            explicit: ExplicitContent::default(),
+        };
+        set_patron_scope(&library, patron.id, Some(scope))
+            .await
+            .unwrap();
+        assert!(followed_listings(&library, &subject)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     /// Only a followed series or author speaks for a children's book, whoever

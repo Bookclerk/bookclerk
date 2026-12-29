@@ -223,7 +223,8 @@ pub const MAX_BROWSE_CURSOR_FIELD_BYTES: usize = 1024;
 #[serde(deny_unknown_fields)]
 pub struct EntityBrowseCursor {
     /// `name_key` of the last row read; absent when it is too long for a
-    /// token, and then read again from the row `id` names.
+    /// token or hidden from the caller, and then read again from the row
+    /// `id` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_key: Option<String>,
     /// Its id.
@@ -569,7 +570,12 @@ impl LibraryStore {
         let credited = find_chunked_paged(
             self,
             &one,
-            &[credits::Column::TargetKind, credits::Column::TargetId],
+            // The role too: somebody may have written and read one work.
+            &[
+                credits::Column::TargetKind,
+                credits::Column::TargetId,
+                credits::Column::Role,
+            ],
             |chunk| {
                 credits::Entity::find()
                     .filter(credits::Column::ContributorId.is_in(chunk.iter().cloned()))
@@ -1315,10 +1321,25 @@ impl LibraryStore {
         let fetched = u64::try_from(entities.len()).unwrap_or(u64::MAX);
         let more = fetched > limit || (probe == limit && fetched == limit);
         entities.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        // The caller leaves out a row whose name the scope hides, so its
+        // cursor does not spell the name either.
+        let hidden = |name: &str| {
+            scope.is_some_and(|scope| match kind {
+                BrowseKind::Series => scope.hides_series(name),
+                BrowseKind::Person(_) => scope.hides_person(name),
+            })
+        };
         let next = more.then(|| {
-            entities
-                .last()
-                .map(|(id, _, key)| EntityBrowseCursor::after(key, id))
+            entities.last().map(|(id, name, key)| {
+                if hidden(name) {
+                    EntityBrowseCursor {
+                        name_key: None,
+                        id: id.clone(),
+                    }
+                } else {
+                    EntityBrowseCursor::after(key, id)
+                }
+            })
         });
         let ids: Vec<String> = entities.iter().map(|(id, _, _)| id.clone()).collect();
         let held = self

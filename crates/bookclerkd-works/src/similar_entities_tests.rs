@@ -434,6 +434,26 @@ async fn hidden_books_are_neither_listed_nor_measured() {
     assert_eq!(none.unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
 }
 
+/// The role compared is the one of the books the caller sees, so hidden
+/// books somebody wrote do not empty the list of those they read.
+#[test]
+fn the_role_is_chosen_from_the_visible_works() {
+    let works = BTreeMap::from([
+        ("w1".to_owned(), BTreeSet::from([PersonRole::Author])),
+        ("w2".to_owned(), BTreeSet::from([PersonRole::Author])),
+        ("w3".to_owned(), BTreeSet::from([PersonRole::Narrator])),
+    ]);
+    let wrote = (PersonRole::Author, vec!["w1".to_owned(), "w2".to_owned()]);
+    assert_eq!(compared_works(works.clone(), None), wrote);
+    let visible = BTreeSet::from(["w3".to_owned()]);
+    assert_eq!(
+        compared_works(works.clone(), Some(&visible)),
+        (PersonRole::Narrator, vec!["w3".to_owned()])
+    );
+    // All hidden: the works stay, for the page to be refused.
+    assert_eq!(compared_works(works, Some(&BTreeSet::new())), wrote);
+}
+
 #[test]
 fn a_long_list_is_sampled_with_the_librarys_own_first() {
     let visible: Vec<String> = (0..MAX_OWN_WORKS + 50)

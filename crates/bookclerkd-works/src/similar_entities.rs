@@ -1125,6 +1125,38 @@ pub(crate) async fn get_similar_series(
     Ok(Json(answer(&asked, &series, &works, "series").await?))
 }
 
+/// The role a person is compared in, and their works in it.
+///
+/// Someone who mostly writes is measured by what they wrote, so a few books
+/// read for others do not move them. Only what the caller sees counts:
+/// books their scope hides would otherwise pick a role with nothing in it
+/// to show.
+///
+/// # Arguments
+///
+/// * `works` - Everything the person is credited on, with their roles.
+/// * `visible` - Which of them the caller may see; `None` for all.
+fn compared_works(
+    works: BTreeMap<String, BTreeSet<PersonRole>>,
+    visible: Option<&BTreeSet<String>>,
+) -> (PersonRole, Vec<String>) {
+    let seen = |work: &str| visible.is_none_or(|visible| visible.contains(work));
+    // With all of them hidden the page is refused, whichever role is named.
+    let none_seen = !works.keys().any(|work| seen(work));
+    let role = main_role(
+        works
+            .iter()
+            .filter(|(work, _)| none_seen || seen(work))
+            .map(|(_, roles)| roles),
+    );
+    let works = works
+        .into_iter()
+        .filter(|(_, roles)| roles.contains(&role))
+        .map(|(work, _)| work)
+        .collect();
+    (role, works)
+}
+
 /// Lists the people most like one, and what their books are known for.
 ///
 /// Two people are alike when the books they wrote are, taken together, as
@@ -1159,25 +1191,20 @@ pub(crate) async fn get_similar_people(
     let Some(page) = library.person_page_rows(&id).await.map_err(failed)? else {
         return Err(not_found("person"));
     };
-    let role = main_role(page.works.values());
+    let ids = page.work_ids();
     let person = page.person;
-    // Someone who mostly writes is measured by what they wrote, so a few
-    // books read for others do not move them.
-    let works: Vec<String> = page
-        .works
-        .into_iter()
-        .filter(|(_, roles)| roles.contains(&role))
-        .map(|(work, _)| work)
-        .collect();
     let taste = taste_in_scope(&state, &library, &headers, scope.as_ref(), ROUTE).await;
-    let asked = Asked {
+    let mut asked = Asked {
         state: &state,
         library: &library,
         scope: scope.as_ref(),
         taste: taste.as_deref(),
-        kind: Kind::Person(role),
+        kind: Kind::Person(PersonRole::Author),
         route: ROUTE,
     };
+    let visible = asked.visible_ids(&ids).await?;
+    let (role, works) = compared_works(page.works, visible.as_ref());
+    asked.kind = Kind::Person(role);
     let mut found = answer(&asked, &person, &works, "person").await?;
     found.role = Some(role.into());
     Ok(Json(found))

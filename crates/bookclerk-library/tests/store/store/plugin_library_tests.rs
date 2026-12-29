@@ -15,7 +15,7 @@ use sea_orm::{
 use crate::entities::{edition_acquisitions, holdings, works};
 use crate::models::{AcquireStatus, UserRole};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{facet_key, LibraryStore, NewBook, WorkFacet, WorkScope};
+use crate::{facet_key, EntityBrowseCursor, LibraryStore, NewBook, WorkFacet, WorkScope};
 
 /// The plugin the tests look up as.
 const PLUGIN: &str = "local:discord";
@@ -397,6 +397,62 @@ async fn a_person_hidden_in_one_role_is_named_in_neither_under_every_profile() {
             let kinds: Vec<_> = book.names.iter().map(|named| named.kind).collect();
             assert_eq!(kinds, [LibraryNameKind::Series, kept], "{name}");
         }
+    }
+}
+
+/// A page that ends at somebody the scope hides does not spell their name in
+/// its cursor, which still leads to the next one.
+#[tokio::test]
+async fn a_cursor_does_not_tell_a_hidden_name_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let mut book = NewBook::minimal("B0BOOK0009", "acct", "us", "Omega");
+        book.authors = Some("Zed Writer".into());
+        let record = shelf.store.upsert_book(&book).await.unwrap();
+        shelf
+            .store
+            .mark_holdings_seen(
+                "audible",
+                "acct",
+                "scan",
+                &["B0BOOK0009".to_owned()],
+                crate::ScanReporter::Library,
+            )
+            .await
+            .unwrap();
+        let work = shelf
+            .store
+            .work_of_holding(&record.holding_id)
+            .await
+            .unwrap();
+        shelf
+            .store
+            .refresh_library_works(&[work.unwrap()])
+            .await
+            .unwrap();
+        let scope = WorkScope {
+            exclude: vec![(WorkFacet::Narrator, facet_key("Ann Author"))],
+            ..WorkScope::default()
+        };
+        let (mut names, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let read = shelf
+                .store
+                .plugin_names(
+                    LibraryNameKind::Author,
+                    page(cursor.as_deref(), 1),
+                    Some(&scope),
+                )
+                .await
+                .unwrap();
+            let hidden = read.names.is_empty();
+            names.extend(read.names.into_iter().map(|named| named.name));
+            let Some(next) = read.cursor else { break };
+            let told = EntityBrowseCursor::decode(&next).unwrap();
+            assert_eq!(told.name_key.is_none(), hidden, "{profile:?}");
+            cursor = Some(next);
+        }
+        assert_eq!(names, ["Zed Writer"], "{profile:?}");
     }
 }
 

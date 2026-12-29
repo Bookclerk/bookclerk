@@ -59,7 +59,8 @@ showing a page somebody asked to hide is the worse mistake.
 
 "Similar authors" and "similar narrators" are different questions with
 different answers. A page asks the one that fits: the role more of the
-person's works name them in, an author when both have as many.
+person's works name them in, an author when both have as many. Only the works
+the reader may see are counted.
 
 ### 5. The lists stay by role
 
@@ -70,8 +71,9 @@ both is in both, and both open the one page.
 ### 6. A podcast joins a person only on evidence
 
 A podcast's host is credited like an author. Whether a host is the person of
-the same name is decided as for every other record: by a shared id, or by a
-librarian, never by the name alone
+the same name is decided as for every other record: by a shared id, by a
+work, co-author or series both have, or by a librarian, never by the name
+alone
 ([identity](entity-identity.md)).
 
 ## Consequences

@@ -210,6 +210,47 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
     }
 }
 
+/// Both roles somebody has on one record are read, also where a page of the
+/// read ends between them.
+#[tokio::test]
+async fn a_person_keeps_every_role_on_one_work() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for listing in [
+            expanse("B2", "Caliban's War", "9781478951728", "2"),
+            expanse("B1", "Leviathan Wakes", "9781478951711", "1"),
+        ] {
+            store.record_catalog_listing(&listing).await.unwrap();
+        }
+        let wrote = credits::Entity::find()
+            .filter(credits::Column::Role.eq("author"))
+            .all(store.db())
+            .await
+            .unwrap();
+        assert!(!wrote.is_empty(), "{profile:?}");
+        for credit in &wrote {
+            let mut read: credits::ActiveModel = credit.clone().into();
+            read.role = Set("narrator".into());
+            credits::Entity::insert(read)
+                .exec(store.db())
+                .await
+                .unwrap();
+        }
+        let person = store
+            .person_page_rows(&wrote[0].contributor_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(person.works.len(), 2, "{profile:?}");
+        let both = BTreeSet::from(PersonRole::ALL);
+        assert!(
+            person.works.values().all(|roles| *roles == both),
+            "{profile:?}: {:?}",
+            person.works
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_works_of_many_are_read_at_once_as_each_page_reads_them() {
     for profile in Profile::ALL {

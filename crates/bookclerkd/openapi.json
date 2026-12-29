@@ -45446,7 +45446,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": "Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`"
+                "example": "Invalid URL: unknown variant `editor`, expected `series` or `person`"
               }
             }
           },
