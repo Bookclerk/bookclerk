@@ -40619,7 +40619,7 @@
           "Discover"
         ],
         "summary": "Serves one size of a cover the API linked to.",
-        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/360` or `/full`. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
+        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or\n`/full`, the smallest that covers the pixels it is drawn on. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
         "operationId": "get_cover",
         "parameters": [
           {
@@ -40634,7 +40634,7 @@
           {
             "name": "size",
             "in": "path",
-            "description": "`128` (thumbnail), `360` (card) or `full`.",
+            "description": "Longest side in pixels: `128`, `240`, `360`, `540`, `720`, `1080` or `full`. A cover is never enlarged.",
             "required": true,
             "schema": {
               "type": "string"
@@ -54824,14 +54824,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -54846,12 +54841,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -55116,14 +55106,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -55138,12 +55123,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -103126,8 +103106,8 @@
           },
           "content_type": {
             "type": "string",
-            "description": "The `Content-Type` it is served with, to test with `canPlayType`.",
-            "example": "audio/ogg; codecs=opus"
+            "description": "The `Content-Type` it is served with, to test with `canPlayType`. A\nsample whose source states no duration is served as `audio/mpeg`\ninstead, whichever format was asked for.",
+            "example": "audio/mp4; codecs=opus"
           }
         }
       },

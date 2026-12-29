@@ -449,10 +449,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   oracle is `fuzz/oracles/download_sink_key.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`cover_process`**: an input without a JPEG, PNG or WebP signature is
-  refused. An accepted cover yields three JPEGs whose markers and frame
+  refused. An accepted cover yields JPEGs whose markers and frame
   headers, read byte by byte rather than by the `image` crate, show 4:4:4
-  sampling, the reported size for the full image, and edges within 2400,
-  360 and 128 px that never grow from one size to the next. The shared
+  sampling, the reported size for the full image, at most 2400 px, and a
+  smaller image of the same shape for exactly the sizes below it. The shared
   oracle is `fuzz/oracles/cover_process.rs`, replayed from
   `bookclerk-cover`, whose replay test also regenerates the image seeds.
 - **`cover_token`**: a token opens only when an independent HMAC-SHA256

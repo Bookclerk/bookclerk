@@ -71,7 +71,7 @@ export function DashboardsTab({
   return (
     <>
       <PartialNotice nodes={value?.partial ?? []} />
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,29rem),1fr))] items-start gap-5">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,29rem),1fr))] gap-5">
         {DASHBOARD_PANELS.map((panel, i) => (
           <ChartCard
             key={panel.id}

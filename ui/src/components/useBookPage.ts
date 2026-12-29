@@ -64,6 +64,8 @@ export interface BookPageData {
   state: BookState;
   /** The book as known so far; null until anything is. */
   detail: TitleDetail | null;
+  /** The title the page was opened with or read itself, without the patron's wish. */
+  title: CatalogTitle | null;
   /** The library's record, when it holds the book, in every format. */
   work: WorkDetail | null;
   /** What is known of the book, held or not, in every format. */
@@ -588,6 +590,7 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   return {
     state,
     detail,
+    title: found.title,
     work,
     record,
     format,

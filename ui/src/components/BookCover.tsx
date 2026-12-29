@@ -1,18 +1,21 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { coverSrc } from "@/lib/api";
+import { useCoverSize } from "@/lib/coverSize";
 import { coversFor, FALLBACK_COVER } from "@/lib/bookDetail";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { cn } from "@/lib/utils";
 
 /**
- * A book's cover at full size. While it loads, the card-sized cover the
- * shelf most likely already loaded shows under it, over the mark, so the
- * square is never blank.
+ * A book's cover, in the size that fills its square. While it loads, the
+ * card-sized cover the shelf most likely already loaded shows under it, over
+ * the mark, so the square is never blank.
  *
  * @param props - The book, and the classes that size the square.
  */
 export function BookCover({ detail, className }: { detail: TitleDetail; className?: string }) {
-  const candidates = coversFor(detail);
+  const frame = useRef<HTMLDivElement>(null);
+  const { size, onPicture } = useCoverSize(frame);
+  const candidates = size ? coversFor(detail, size) : [];
   const [failed, setFailed] = useState<readonly string[]>([]);
   const [loaded, setLoaded] = useState<string | null>(null);
   const small = coverSrc(detail.cover_path, 360) ?? null;
@@ -22,7 +25,10 @@ export function BookCover({ detail, className }: { detail: TitleDetail; classNam
   const src = next === FALLBACK_COVER && placeholder ? placeholder : next;
   const isMark = src === FALLBACK_COVER;
   return (
-    <div className={cn("relative aspect-square overflow-hidden rounded-xl bg-fold", className)}>
+    <div
+      ref={frame}
+      className={cn("relative aspect-square overflow-hidden rounded-xl bg-fold", className)}
+    >
       {isMark ? null : (
         <img
           src={FALLBACK_COVER}
@@ -47,7 +53,11 @@ export function BookCover({ detail, className }: { detail: TitleDetail; classNam
           isMark ? "object-contain p-[14%] opacity-80" : "object-cover",
           !isMark && loaded !== src && "opacity-0",
         )}
-        onLoad={() => setLoaded(src)}
+        onLoad={(event) => {
+          setLoaded(src);
+          const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+          if (size && src === coverSrc(detail.cover_path, size)) onPicture({ width, height }, size);
+        }}
         onError={() => setFailed((was) => (was.includes(src) ? was : [...was, src]))}
       />
     </div>

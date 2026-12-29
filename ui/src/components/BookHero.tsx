@@ -17,6 +17,7 @@ import type { OwnState } from "@/components/useOwnState";
 import type { AcquireStatus, WorkDetail, WorkFormat } from "@/lib/api";
 import { canAcquireMore, detailIdentityKey, displayReasons } from "@/lib/bookDetail";
 import { countsLine, type CombinedRating } from "@/lib/bookRatings";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import { splitMetaList } from "@/lib/catalogTitle";
 import { formatName, isAudioFormat } from "@/lib/formats";
 import { formatDuration } from "@/lib/libraryFilters";
@@ -160,6 +161,10 @@ function FormatSwitch({
 
 /** Props of {@link BookHero}. */
 export interface BookHeroProps extends NameLinks {
+  /** The page it heads. */
+  route: BookRoute;
+  /** What a link back to the page passes on, once anything is known of the book. */
+  seed: BookSeed | undefined;
   /** The book. */
   detail: TitleDetail;
   /** The library's record in the format shown, when it holds the book. */
@@ -405,6 +410,9 @@ export function BookHero(props: BookHeroProps) {
                     isbn: detail.isbn,
                     store_editions: detail.store_editions ?? [],
                   }}
+                  narrators={detail.narrators}
+                  book={props.route}
+                  seed={props.seed}
                   coverPath={detail.cover_path}
                   offer={props.sampleOffer}
                 />

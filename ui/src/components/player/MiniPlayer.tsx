@@ -2,10 +2,11 @@
  * The small player along the bottom of every page: a timeline from edge to
  * edge, and one row under it with the book, the controls and the tools.
  */
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   Bookmark,
+  BookOpen,
   List,
   ListMusic,
   MoreHorizontal,
@@ -16,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
-import { PlayButton, PlayerIconButton, SkipButton } from "@/components/player/parts";
+import { PlayButton, PlayerIconButton, SampleByline, SkipButton } from "@/components/player/parts";
 import { playerFocus } from "@/components/player/playerClasses";
 import { PlayerLists, PatronsList } from "@/components/player/PlayerLists";
 import { PlayerPopover } from "@/components/player/PlayerPopover";
@@ -30,6 +31,7 @@ import {
   type ToolName,
 } from "@/components/player/PlayerTools";
 import { userFacingApiError } from "@/lib/api";
+import type { BookRoute, BookSeed } from "@/lib/bookRoute";
 import type { Player, PlayerState } from "@/lib/player";
 import type { PlayerList } from "@/lib/playerAddress";
 import type { PlayerActions, PlayerExtras } from "@/lib/playerExtras";
@@ -62,7 +64,23 @@ const strip = "relative z-10 shrink-0 bg-player-bar text-player-text";
 
 /** The row under the timeline: the controls in the middle once there is room. */
 const row =
-  "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3.5 pb-2.25 sm:gap-3.5 sm:px-5 min-[80rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-[80rem]:gap-5";
+  "grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3.5 pb-2.25 sm:gap-3.5 sm:px-5 min-[80rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-[80rem]:gap-5";
+
+/**
+ * Opens the full player for a press on the row beside its controls, as a
+ * press on the cover and title does. The keyboard has the button around
+ * those two.
+ *
+ * @param onOpen - Opens it.
+ * @returns The row's click handler.
+ */
+function openBeside(onOpen: () => void) {
+  return (event: MouseEvent<HTMLElement>) => {
+    const pressed = event.target;
+    if (pressed instanceof Element && pressed.closest("button, a, label, input")) return;
+    onOpen();
+  };
+}
 
 /**
  * What went wrong, as a line across the top of the row.
@@ -212,7 +230,7 @@ export function MiniPlayer(props: MiniPlayerProps) {
         onPatrons={() => (phone ? onOpen("patrons") : pick("patrons"))}
       />
       {state.error ? <StripError message={state.error} /> : null}
-      <div className={row}>
+      <div className={row} onClick={openBeside(() => onOpen())}>
         <Playing
           coverPath={target.coverPath}
           title={target.title}
@@ -433,11 +451,12 @@ export function VolumeSlider({
 }
 
 /**
- * The small player with a sample: play, skip and stop. It has none of the
- * listening tools, and what the book costs is in the full player only.
+ * The small player with a sample: play, skip, the book's page and stop. It
+ * has none of the listening tools, and what the book costs is in the full
+ * player only, with the way to the book's page on a phone.
  *
  * @param props - `sample` takes the controls' commands, `state` is what
- *   they show, and `onOpen` opens the full player.
+ *   they show, `onOpen` opens the full player and `onBook` the book's page.
  * @returns The player, or nothing with no sample loaded.
  */
 export function MiniSample({
@@ -446,12 +465,14 @@ export function MiniSample({
   skipSeconds,
   layout,
   onOpen,
+  onBook,
 }: {
   sample: Pick<SamplePlayer, "seek" | "skip" | "toggle" | "stop">;
   state: SampleState;
   skipSeconds: number;
   layout: PlayerLayout;
   onOpen: () => void;
+  onBook: (book: BookRoute, seed?: BookSeed) => void;
 }) {
   const target = state.target;
   if (!target) return null;
@@ -459,7 +480,7 @@ export function MiniSample({
   const small = phone || layout === "short";
   const shown = { ...state, chapters: [], bookmarks: [], speed: 1 };
   const now = playerNow(shown, "book");
-  const by = target.offer?.narrators;
+  const { book } = target;
   return (
     <section aria-label="Sample player" className={strip}>
       <PlayerTimeline
@@ -470,15 +491,9 @@ export function MiniSample({
         seekable={!phone}
       />
       {state.error ? <StripError message={state.error} /> : null}
-      <div className={row}>
+      <div className={row} onClick={openBeside(onOpen)}>
         <Playing coverPath={target.coverPath} title={target.title} small={small} onOpen={onOpen}>
-          {state.status === "loading"
-            ? "Loading the sample…"
-            : by
-              ? `Sample, read by ${by}`
-              : target.authors
-                ? `Sample, ${target.authors}`
-                : "Sample"}
+          {state.status === "loading" ? "Loading the sample…" : <SampleByline target={target} />}
         </Playing>
         <div className="flex items-center min-[80rem]:gap-1.5">
           <span className={cn(time, "text-right")}>{now.into}</span>
@@ -493,7 +508,19 @@ export function MiniSample({
           {phone ? null : <SkipButton seconds={skipSeconds} onSkip={(ms) => sample.skip(ms)} />}
           <span className={time}>{now.left}</span>
         </div>
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-0.5">
+          {book && !phone ? (
+            <button
+              type="button"
+              aria-label="Book details"
+              title="Book details"
+              className={cn(toolButton, "inline-flex gap-2 min-[60rem]:px-3")}
+              onClick={() => onBook(book, target.seed)}
+            >
+              <BookOpen aria-hidden="true" className="h-5.5 w-5.5" />
+              <span className="hidden min-[60rem]:inline">Book details</span>
+            </button>
+          ) : null}
           <PlayerIconButton label="Stop the sample" onClick={() => sample.stop()}>
             <X className="h-5 w-5" />
           </PlayerIconButton>

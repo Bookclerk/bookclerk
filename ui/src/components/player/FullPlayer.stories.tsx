@@ -42,6 +42,7 @@ function Full({
           state={sample}
           skipSeconds={30}
           layout={layout}
+          onBook={() => {}}
           onClose={() => {}}
         />
       ) : (
@@ -142,9 +143,10 @@ export const Sample: Story = {
         key: "story",
         title: book.title,
         authors: book.authors,
+        narrators: "Tess Marlow",
+        book: { work: "story" },
         coverPath: null,
         offer: {
-          narrators: "Tess Marlow",
           price: { label: "$12.99", url: "https://store.example/book" },
           wished: false,
           wish: async () => {},
