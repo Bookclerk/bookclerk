@@ -76,6 +76,8 @@ CLIPPY_LINTS = (
 CARGO_DENY_WARNINGS = {"CARGO_BUILD_WARNINGS": "deny"}
 PUBLISH_CRATES_ARGS = (
     "-p",
+    "bookclerk-paths",
+    "-p",
     "bookclerk-plugin-abi",
     "-p",
     "bookclerk-plugin-abi-sql",

@@ -139,6 +139,7 @@ export const NAV: NavSpec[] = [
     title: "Run a server",
     pages: [
       "server/README",
+      "server/install",
       "server/operations",
       "server/configuration",
       "server/security",

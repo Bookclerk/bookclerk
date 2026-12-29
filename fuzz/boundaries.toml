@@ -757,6 +757,13 @@ input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.folder_rules]
+crate = "bookclerk-config"
+boundary = "Which folders an operator may let a plugin read or write: the resolved path against the protected folders, their holes and the files directory"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.destination_id]
 crate = "bookclerk-config"
 boundary = "A destination id another node sends: an acquire plan's PlanDestination.id and upload records naming the owner's storage plugin instances"

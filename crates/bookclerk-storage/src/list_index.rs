@@ -295,8 +295,8 @@ fn prepare_index_root(root: &Path) -> Result<PathBuf> {
             "list index directory is a symlink".into(),
         ));
     }
-    let canon_root = fs::canonicalize(root)?;
-    let canon_dir = fs::canonicalize(&dir)?;
+    let canon_root = bookclerk_paths::canonicalize(root)?;
+    let canon_dir = bookclerk_paths::canonicalize(&dir)?;
     if !canon_dir.starts_with(&canon_root) {
         return Err(StorageError::InvalidKey(
             "list index directory escapes the storage root".into(),
