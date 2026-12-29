@@ -900,11 +900,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 260;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 264;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 261;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 265;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 262;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 266;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -2111,6 +2111,28 @@ fn plain_fetch_seeds_are_current() {
                 file("part-1", FetchedFileRole::Part),
                 file("part-1", FetchedFileRole::Part),
             ]),
+        ),
+        // The reply to a fetch that asked for the store's records only.
+        (
+            "records_only.bin",
+            PlainFetch {
+                files: vec![
+                    file("catalog-record", FetchedFileRole::CatalogRecord),
+                    file("annotations", FetchedFileRole::Annotations),
+                ],
+                ..PlainFetch::default()
+            },
+        ),
+        ("no_records.bin", PlainFetch::default()),
+        (
+            "records_and_audio.bin",
+            PlainFetch {
+                files: vec![
+                    file("annotations", FetchedFileRole::Annotations),
+                    file("book-m4b", FetchedFileRole::Whole),
+                ],
+                ..PlainFetch::default()
+            },
         ),
         // A copy with the store's brand intro and outro cut.
         (

@@ -68,6 +68,14 @@ holder has it and the copy is from the receiver's own store. The account's
 clips and bookmarks are never carried: they belong to the store account
 that downloaded them, and a receiver that wants them asks its own store.
 
+A storefront that declares `catalog.storeRecords` hands those records back
+without the audio. The receiver takes the copy, stores it, and then asks
+the store for what it lacks: the clips, and the catalog record when the
+copy had none (#1510). That is one store call and counts against the
+account's pace. A failure is logged and leaves the title stored without
+the records. A storefront that doesn't declare it isn't asked after a
+library's copy, so the title has no clips there.
+
 ### 4. A branch sends packaged files by default
 
 When the library takes a branch's copy, the branch offers files already
@@ -96,6 +104,13 @@ probe can list its streams (track, language, role, codec, bitrate and
 running time, at most 32; see [audio streams](audio-streams.md)): they
 are the sender's word too, checked with the frame and used only to
 choose between copies, and the receiver probes what it stores.
+
+None of this proves that the audio is the book it is offered as. The
+library therefore records which branch, and whose, each stored copy came
+from, carries that to every copy made from it, and shows it to Owners and
+Administrators. An offered copy fills a gap only: a title the library
+already acquired is refused, so a branch cannot replace audio the library
+downloaded.
 
 ## Consequences
 
@@ -131,8 +146,10 @@ choose between copies, and the receiver probes what it stores.
 - Copies within a node use the same path: with `sync_missing`, a
   destination that lacks a title stored in parts, or that takes another
   copy or the catalog record, is filled through the acquire from another
-  destination's stored copy, not from the store (#689). Only one that
-  keeps clips is downloaded again. A run that cannot ask the store fills
+  destination's stored copy, not from the store (#689). Clips, and a
+  record no stored copy has, are then asked of the store alone
+  (decision 3); only when the storefront can't answer that is the title
+  downloaded again for them. A run that cannot ask the store fills
   the audio with whatever record and cover the copy has. A destination
   still owed a safety-net copy ([audio streams](audio-streams.md)) waits
   for a run that can, unless the store ended the account's access.

@@ -1,20 +1,27 @@
 //! What plugins change and look up for patrons, and the outside accounts
 //! patrons link, under every database profile.
 
-use bookclerk_plugin_abi::activity::check_activity_query;
+use bookclerk_plugin_abi::activity::{
+    check_activity_query, check_redeem_code, CheckedRedeem, LinkCodeRef,
+};
 use bookclerk_plugin_abi::{
     ActivityChange, ActivityEdit, ActivityEntry, ActivityFollowKind, ActivityFollowRef,
     ActivityKind, ActivityOutcome, ActivityPage, ActivityQuery, ActivityRemove, BookRef,
-    FinishedSet, PluginErrorCode, PositionSet, RatingSet, ReadingStatus, ReadingStatusSet,
-    ReviewSet, WishAdd,
+    FinishedSet, LinkCodeKind, LinkCodeMade, PluginErrorCode, PositionSet, RatingSet,
+    ReadingStatus, ReadingStatusSet, RedeemCodeParams, ReviewSet, WishAdd,
 };
 use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _};
 
-use crate::entities::{domain_events, plugin_patron_link_requests, series, title_requests};
+use crate::entities::{
+    domain_events, plugin_link_codes, plugin_patron_link_requests, series, title_requests,
+};
 use crate::models::{UserRole, UserStatus};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{EditionProgressEdit, LibraryStore, PlaybackMs, PluginChangeKind, UserStateEdit};
+use crate::{
+    EditionProgressEdit, LibraryStore, PlaybackMs, PluginChangeKind, RedeemedLinkCode,
+    UserStateEdit,
+};
 
 /// The plugin the tests act as.
 const PLUGIN: &str = "local:discord";
@@ -1279,6 +1286,274 @@ async fn a_patron_links_an_outside_account_once_under_every_profile() {
             .confirm_patron_link(&late.token, shelf.riley)
             .await
             .unwrap());
+    }
+}
+
+/// A plugin that takes both kinds of link code.
+fn taker(plugin_key: &str) -> crate::LinkCodePlugin {
+    crate::LinkCodePlugin {
+        plugin_key: plugin_key.into(),
+        queue: "link-codes".into(),
+        patron: None,
+        library: None,
+    }
+}
+
+/// The checked call that uses up `code`, from account `external` or for the
+/// library.
+fn redeem(code: &str, external: Option<&str>) -> CheckedRedeem {
+    check_redeem_code(&RedeemCodeParams {
+        kind: external.map_or(LinkCodeKind::Library, |_| LinkCodeKind::Patron),
+        code: Some(code.into()),
+        external_id: external.map(Into::into),
+        label: external.map(|id| format!("user {id}")),
+        ..RedeemCodeParams::default()
+    })
+    .unwrap()
+}
+
+/// What `plugin` gets for using up `code`, from account `external` or for
+/// the library.
+async fn use_code(
+    store: &LibraryStore,
+    plugin: &str,
+    code: &str,
+    external: Option<&str>,
+) -> Option<RedeemedLinkCode> {
+    let asked = redeem(code, external);
+    store.redeem_link_code(plugin, &asked).await.unwrap()
+}
+
+/// Makes every code old enough for the next one to be made.
+async fn age_codes(store: &LibraryStore) {
+    plugin_link_codes::Entity::update_many()
+        .col_expr(
+            plugin_link_codes::Column::MadeAtMs,
+            sea_orm::sea_query::Expr::value(1_i64),
+        )
+        .exec(store.db())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_link_code_links_whoever_types_it_once_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile).await;
+        let store = &shelf.store;
+        let name = profile.name();
+        let plugin = taker(PLUGIN);
+        let first = store.new_link_code(&plugin, Some(shelf.riley)).await;
+        let first = first.unwrap().expect("the first");
+        assert!(
+            store
+                .new_link_code(&plugin, Some(shelf.riley))
+                .await
+                .unwrap()
+                .is_none(),
+            "{name}: one at a time"
+        );
+        // Neither another patron nor the library waits for Riley.
+        let sams = store.new_link_code(&plugin, Some(shelf.sam)).await;
+        let sams = sams.unwrap().expect("Sam's own");
+        let librarys = store.new_link_code(&plugin, None).await;
+        let librarys = librarys.unwrap().expect("the library's own");
+
+        // The plugin hears the hash of each, never the code.
+        let told = domain_events::Entity::find()
+            .filter(domain_events::Column::QueueName.eq("link-codes"))
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(told.len(), 3, "{name}");
+        let made: Vec<LinkCodeMade> = told
+            .iter()
+            .map(|event| serde_json::from_str(&event.payload).unwrap())
+            .collect();
+        let of_library: Vec<_> = made
+            .iter()
+            .filter(|made| made.kind == LinkCodeKind::Library)
+            .collect();
+        assert_eq!(of_library.len(), 1);
+        assert_eq!(
+            of_library[0].expires_at_unix_ms,
+            u64::try_from(librarys.expires_at_ms).unwrap()
+        );
+
+        // A new one replaces the one before.
+        age_codes(store).await;
+        let second = store.new_link_code(&plugin, Some(shelf.riley)).await;
+        let second = second.unwrap().expect("time has passed");
+        let used = use_code(store, PLUGIN, &first.shown, Some("42"));
+        assert_eq!(used.await, None, "{name}: replaced");
+
+        // Its own plugin only, and its own kind only.
+        let used = use_code(store, "local:slack", &second.shown, Some("42"));
+        assert_eq!(used.await, None);
+        let used = use_code(store, PLUGIN, &second.shown, None);
+        assert_eq!(used.await, None);
+        let used = use_code(store, PLUGIN, &librarys.shown, Some("42"));
+        assert_eq!(used.await, None);
+
+        let used = use_code(store, PLUGIN, &second.shown, Some("42"));
+        assert_eq!(
+            used.await,
+            Some(RedeemedLinkCode::Patron(shelf.riley)),
+            "{name}"
+        );
+        let used = use_code(store, PLUGIN, &second.shown, Some("43"));
+        assert_eq!(used.await, None, "{name}: once");
+        // By its hash, as a service that never saw the code names it, and the
+        // account moves to whoever's code it was.
+        let by_hash = CheckedRedeem {
+            code: LinkCodeRef::Hash(
+                made.iter()
+                    .map(|made| made.code_hash.clone())
+                    .find(|hash| {
+                        use base64::Engine as _;
+                        use sha2::Digest as _;
+                        let code = sams.shown.replace('-', "");
+                        *hash
+                            == base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                .encode(sha2::Sha256::digest(code.as_bytes()))
+                    })
+                    .expect("Sam's hash was announced"),
+            ),
+            ..redeem(&sams.shown, Some("42"))
+        };
+        assert_eq!(
+            store.redeem_link_code(PLUGIN, &by_hash).await.unwrap(),
+            Some(RedeemedLinkCode::Patron(shelf.sam))
+        );
+        assert_eq!(
+            store.linked_patron(PLUGIN, "42").await.unwrap(),
+            Some(shelf.sam)
+        );
+        let used = use_code(store, PLUGIN, &librarys.shown, None);
+        assert_eq!(used.await, Some(RedeemedLinkCode::Library));
+        let used = use_code(store, PLUGIN, &librarys.shown, None);
+        assert_eq!(used.await, None, "{name}: once");
+
+        // A disabled patron's code and one past its time do nothing.
+        let code = store.new_link_code(&plugin, Some(shelf.sam)).await;
+        let code = code.unwrap().expect("made");
+        store
+            .set_user_status(shelf.sam, UserStatus::Disabled)
+            .await
+            .unwrap();
+        let used = use_code(store, PLUGIN, &code.shown, Some("44"));
+        assert_eq!(used.await, None);
+        let late = store.new_link_code(&plugin, Some(shelf.riley)).await;
+        let late = late.unwrap().expect("made");
+        plugin_link_codes::Entity::update_many()
+            .col_expr(
+                plugin_link_codes::Column::ExpiresAtMs,
+                sea_orm::sea_query::Expr::value(1_i64),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+        let used = use_code(store, PLUGIN, &late.shown, Some("44"));
+        assert_eq!(used.await, None, "{name}: expired");
+        assert_eq!(store.linked_patron(PLUGIN, "44").await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_takes_codes_while_a_node_consumes_its_queue() {
+    let store = memory(Profile::ALL[0]).await.into_store();
+    let text = |name: &str| crate::LinkCodeText {
+        name: name.into(),
+        hint: "Type /link and the code.".into(),
+    };
+    let takes = |plugin: &str| {
+        let mut row = crate::EventCatalogSubscription::queue("link-codes");
+        row.link_codes = Some(crate::LinkCodeCatalog {
+            plugin_key: plugin.into(),
+            patron: Some(text("Discord")),
+            library: None,
+        });
+        [crate::EventCatalogSubscription::queue("jobs"), row]
+    };
+    for (node, plugin, enabled) in [
+        ("n-1", PLUGIN, true),
+        ("n-2", PLUGIN, true),
+        ("n-1", "local:off", false),
+    ] {
+        store
+            .upsert_event_subscriber(node, plugin, &takes(plugin), enabled)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.link_code_plugins().await.unwrap(),
+        [crate::LinkCodePlugin {
+            patron: Some(text("Discord")),
+            ..taker(PLUGIN)
+        }]
+    );
+
+    // Others name the same queue, one of them for codes of its own. Neither
+    // hears of a code that isn't theirs.
+    let plain = [crate::EventCatalogSubscription::queue("link-codes")];
+    store
+        .upsert_event_subscriber("n-1", "local:plain", &plain, true)
+        .await
+        .unwrap();
+    store
+        .upsert_event_subscriber("n-1", "local:slack", &takes("local:slack"), true)
+        .await
+        .unwrap();
+    let made = store.new_link_code(&taker(PLUGIN), None).await.unwrap();
+    assert!(made.is_some());
+    let event = store.next_undispatched_event().await.unwrap();
+    let mut event = event.expect("announced");
+    let catalog = store.list_live_event_subscribers().await.unwrap();
+    let heard = |event: &crate::DomainEventRecord| {
+        let mut ids: Vec<_> = crate::catalog_subscribers_for_event(&catalog, event)
+            .into_iter()
+            .map(|subscriber| subscriber.plugin_id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    assert_eq!(heard(&event), [PLUGIN]);
+    // A plugin's own message reaches everyone who consumes the queue.
+    event.source = PLUGIN.into();
+    let mut everyone = vec![
+        PLUGIN.to_owned(),
+        "local:plain".into(),
+        "local:slack".into(),
+    ];
+    everyone.sort();
+    assert_eq!(heard(&event), everyone);
+}
+
+#[tokio::test]
+async fn one_of_two_who_type_a_code_at_once_is_linked_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile).await;
+        let store = &shelf.store;
+        let name = profile.name();
+        let plugin = taker(PLUGIN);
+        let (one, two) = tokio::join!(
+            store.new_link_code(&plugin, Some(shelf.riley)),
+            store.new_link_code(&plugin, Some(shelf.riley)),
+        );
+        let made: Vec<_> = [one.unwrap(), two.unwrap()].into_iter().flatten().collect();
+        assert_eq!(made.len(), 1, "{name}: one code");
+        let (a, b) = tokio::join!(
+            use_code(store, PLUGIN, &made[0].shown, Some("42")),
+            use_code(store, PLUGIN, &made[0].shown, Some("43")),
+        );
+        let linked = [a, b].into_iter().flatten().count();
+        assert_eq!(linked, 1, "{name}: one account");
+        let owners = [
+            store.linked_patron(PLUGIN, "42").await.unwrap(),
+            store.linked_patron(PLUGIN, "43").await.unwrap(),
+        ];
+        assert_eq!(owners.into_iter().flatten().count(), 1, "{name}");
     }
 }
 

@@ -427,6 +427,7 @@ async fn a_patron_holding_acquires_its_edition() {
             .await
             .unwrap();
         let draft = ListingDraft {
+            reported_by: bookclerk_resolve::Reporter::Library,
             plugin_key: "core.import".into(),
             marketplace: None,
             product_id: "0123456789abcdef0123456789abcdef".into(),

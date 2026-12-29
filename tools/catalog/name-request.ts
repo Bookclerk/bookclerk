@@ -44,7 +44,10 @@ export interface NameRequest {
    * duplicates.
    */
   readonly keys: readonly string[];
-  /** Only entries of this kind code, when given. */
+  /**
+   * Only entries of this kind code, when given. Podcasts are answered only
+   * when asked for: their titles are in files of their own.
+   */
   readonly kind?: KindCode;
   /** Most entries returned. */
   readonly limit: number;
@@ -84,7 +87,7 @@ export function parseNameRequest(body: string): NameParse {
     return { ok: false, reason: "prefix" };
   let nameKind: NameKind | undefined;
   if (kind !== undefined) {
-    if (kind !== "title" && kind !== "person" && kind !== "series")
+    if (kind !== "title" && kind !== "person" && kind !== "series" && kind !== "podcast")
       return { ok: false, reason: "kind" };
     nameKind = kind;
   }

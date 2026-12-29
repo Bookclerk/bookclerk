@@ -533,7 +533,7 @@ acquired one, then audio. A held work always names one, even before any
 cover is known, because store text and a title's enrichment are written
 after the link whose event refreshed the row. The route reads the cover
 when it serves the page: the edition's own (the first store cover a
-listing of it reported), else the first store cover among its listings, else its work's (or, for an episode, its show's), so
+listing of it reported), else the first store cover among its listings (on a title the library vouches for, only the listings it vouches for), else its work's (or, for an episode, its show's), so
 a cover stored later shows without another refresh. A store cover that
 may make another edition the better choice (store text, or a catalog
 answer such as a Discover expansion naming a held edition) refreshes the
@@ -995,11 +995,14 @@ holds across plugin instances and every node of the cluster.
   after its fetch (converting or storing it), since the store download
   already happened, and a store download that a better copy from a
   joined library then replaced, and a missing companion PDF fetched for a
-  title whose audio was already stored (`AcquireResult::store_fetches`). A
+  title whose audio was already stored, and the store's records asked for
+  on their own after the audio came from a copy
+  (`AcquireResult::store_fetches`). A
   library copy from another store that replaced the download and then
   failed packaging adds no row: the acquire kept that download and stores
   it, since the pace is checked only before an acquire starts. A
-  copy matched in storage or taken straight from a joined library is not
+  copy matched in storage or taken straight from a joined library, with
+  nothing asked of the store, is not
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a
   hand-started acquire is recorded in the same batch that commits its

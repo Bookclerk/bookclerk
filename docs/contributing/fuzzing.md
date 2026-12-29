@@ -198,7 +198,7 @@ boundary extends it.
 | `collections_request`        | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-library::config_documents::parse_collections_request`                                                                                                                                                                                                                                                                                                                                            |
 | `connections_request`        | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-control-plane::parse_add_connections_request`, `parse_disconnect_request`                                                                                                                                                                                                                                                                                                                        |
 | `account_mail_request`       | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor)                                                                                                                                                                                                                                              |
-| `connected_services_request` | What a patron's browser sends the connected services routes: a link address's one-time token from `POST /api/me/connected-services/pending` and `/confirm`, and the link to end from `/remove`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-library::parse_patron_link_body`, `parse_patron_link_removal` (the routes read the same request types with the JSON extractor)                                                                                                                                                                                                                                                                   |
+| `connected_services_request` | What a patron's browser sends the connected services routes: a link address's one-time token from `POST /api/me/connected-services/pending` and `/confirm`, the link to end from `/remove`, and the plugin to make a link code for from `/code` and `POST /api/plugins/link-codes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-library::parse_patron_link_body`, `parse_patron_link_removal`, `parse_link_code_request` (the routes read the same request types with the JSON extractor)                                                                                                                                                                                                                                                                   |
 | `password_reset_request`     | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor)                                                                                                                                |
 | `oidc_refresh_token` | The refresh token an app presents to `POST /oidc/token` and `POST /oidc/revoke` | `bookclerk-library::OidcRefreshToken::parse` |
 | `provider_sign_in` | The ID token claims that show whether an Owner just signed in at an identity provider, from the callback of `GET /api/auth/oidc/elevate` | `bookclerk-library::signed_in_since` |
@@ -368,7 +368,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   derived from a network setting's default has a host and a nonzero port.
   Only an observability store takes `data_points`, and a store never takes
   `tail`, and a `[source_ids]` label is 1 to 64 lower-case letters, digits,
-  `-` or `_` and not reserved. The consent scopes parse back from their names and cover every
+  `-` or `_` and not reserved. A `[link_codes]` table names a queue the
+  plugin consumes, comes with `patrons:write`, takes at least one kind of
+  code, and its words are bounded single lines
+  (`fuzz/oracles/link_codes.rs`). The consent scopes parse back from their names and cover every
   event the manifest subscribes to and sends, once per publisher it names,
   with a reason for each required one. That oracle is
   `fuzz/oracles/plugin_scopes.rs`, replayed from
@@ -864,7 +867,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord`, `annotations` and `companionPdf`
   file, and the
-  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
+  reply lists `part`s or `archive`s or a `whole` file but not both. The
+  check of a records-only reply (`validate_store_records`) agrees with a
+  second recount: at most one `catalogRecord` and one `annotations` file and
+  nothing else, so no reply passes both checks. An accepted reply
   round-trips through the codec, its timeline cuts included, and is
   accepted again. The storefront keeps a cut only up to ten minutes at
   each end (`TimelineCut::bounded`, unit-tested in `bookclerk-storefront`). The shared oracle is
@@ -1508,8 +1514,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   kind, and an episode's work shares its show. Resolving any listing
   again changes nothing, except that an episode recorded before its show
   gains the show once, and a work stored without a matcher key gains one
-  once no other work holds it. The oracle is
-  `bookclerk_resolve::fuzzing::run_case`, replayed from `bookclerk-resolve`.
+  once no other work holds it. The same input is replayed with some
+  listings as outside word (a patron's branch, a wish): those change no work,
+  identifier, credit or series the library vouches for, and two of the
+  library's own listings share a vouched work only when what the library
+  said itself ties them. The oracles are
+  `bookclerk_resolve::fuzzing::run_case` and `run_reporters_case`, replayed
+  from `bookclerk-resolve`; `bookclerk-library` replays random inputs against
+  its SQL and compares the stored rows with the in-memory ones.
 - **`book_title`**: two titles and positions of one series. Whether they
   name one book does not depend on their order; a box set (its phrases are
   restated in the oracle) is never one book with anything; a title is never
@@ -2277,12 +2289,12 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   shared oracle is `fuzz/oracles/account_mail_request.rs`, replayed from
   `bookclerk-library`.
 - **`connected_services_request`**: the first byte picks the body (`t` for
-  a link address's token, `r` for a removal), checked against the body read
+  a link address's token, `r` for a removal, `c` for a link code), checked against the body read
   as an untyped JSON value. Each must be one object with no key written
   twice and no keys but its own. A token body has only `token`, exactly 43
   base64url characters, kept as sent and never shown by its `Debug` text. A
   removal has `plugin_key`, a string, and `external_id`, 1 to 256 bytes
-  without control characters. That a used, replaced or expired token links
+  without control characters. A code body has only `plugin_key`. That a used, replaced or expired token links
   nothing is checked by the store tests under every database profile. The
   shared oracle is `fuzz/oracles/connected_services_request.rs`, replayed
   from `bookclerk-library`.
@@ -3429,6 +3441,29 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **Search bodies** (`parseSearchRequest` and `checkSearch` in
+  `search-request.ts`). They read what someone typed into a search, from the
+  REST route, the `search_books` tool and the `CatalogBooks` entrypoint.
+  - Test and corpus: `search-request.fuzz.test.ts`, `corpus/search_request/`.
+  - Oracle: an independent validator (only `text` and `limit`, a text of at
+    most 1,600 characters with a word in it, a whole limit from 1 to 50)
+    accepts exactly the same bodies, as a REST body and as a tool's
+    arguments, and yields the same search.
+- **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
+  `search/manifest.json`, which an operator publishes from a build that ran
+  outside Cloudflare.
+  - Test and corpus: `search-manifest.fuzz.test.ts`,
+    `corpus/search_manifest/`.
+  - Oracle: an independent validator of the names, the counts' bounds and the
+    file sizes that follow from them accepts exactly the same documents.
+- **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
+  in `search-files.ts`). They read the bytes of that build's files.
+  - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`
+    (posting lists in hex).
+  - Oracle: a posting-list decoder written by value rather than by bits
+    yields the same weights. A search over files with damaged or missing
+    bytes ends, and answers at most the books asked for, each with a work id,
+    a title and a score from 0 to 1.
 - **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
   in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
   MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
@@ -3480,6 +3515,27 @@ The tests and corpora live in `tools/catalog/` (see the
     `ppp-fff.parquet` under the generation's folder with non-falling
     first keys and positive sizes) accepts exactly the same documents and
     yields the same files.
+- **Podcast Index export rows** (`parseExportRow` in `podcast-export.ts`).
+  It reads each row of the weekly export, whose every text was typed by
+  whoever publishes the feed, for `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-export.fuzz.test.ts`,
+    `corpus/podcast_export/`.
+  - Oracle: a separate check of the row lists exactly the same shows; the
+    numbers and addresses kept are the row's own; no address with a name or
+    password, a parameter named like a key, a `private` folder or a
+    member-feed host is kept; texts hold no control character or half a
+    surrogate pair, and every record made from the show fits the record
+    limit.
+- **Podcast manifests and state files** (`parsePodcastManifest` and
+  `parseState` in `podcast-files.ts`). They read
+  `podcasts/manifest.json` and the state file it names, which an operator
+  publishes from `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-manifest.fuzz.test.ts`,
+    `corpus/podcast_manifest/`, `corpus/podcast_state/`.
+  - Oracle: independent validators, which take the keys and lines apart by
+    hand, accept exactly the same documents (rising shards, first keys in
+    their shard, no file both live and waiting to be deleted); what is
+    accepted writes back to the same manifest and the same state text.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3523,6 +3579,15 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
+- **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
+  The same job asks the Worker for the catalog's files over a host only its
+  Container can reach. What it asks for decides which bucket object it
+  gets.
+  - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
+  - Oracle: an independent reading of the URL (the exact host, then
+    `manifest.json` or a folder, a generation and a file name of the index
+    or the records) gives exactly the same key, and none for any other
+    text or method.
 - **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
   `Content-Range` header of each range of the dump the import fetches, and
   of each range read from the B2 bucket.
@@ -3851,6 +3916,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+
+### Search-words Worker
+
+`tools/search-words/` adds no parser of its own. The words people type go to
+`Tokenizer::encode`, and the model's files to `PackManifest::parse`,
+`RowIndex::parse` and `Tokenizer::from_bytes`, all covered by the
+[`model_pack` and `sentencepiece_model`](#rust-boundaries) targets. Each file
+is checked against a pinned SHA-256 before it is used.
 
 ### Website Worker
 

@@ -12,10 +12,11 @@
 
 use crate::generated::{
     ActivityChange, ActivityEdit, ActivityEntry, ActivityFollowRef, ActivityKind, ActivityPage,
-    ActivityQuery, BookRef, PatronLinkParams, PatronListParams, PatronPage, ReadingStatus,
+    ActivityQuery, BookRef, LinkCodeKind, PatronLinkParams, PatronListParams, PatronPage,
+    ReadingStatus, RedeemCodeParams,
 };
 use crate::limits::{
-    MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
+    LINK_CODE_CHARS, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
     MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES, MAX_WISH_TEXT_BYTES,
 };
 use crate::personal_state::{
@@ -588,6 +589,123 @@ pub fn check_patron_link(params: &PatronLinkParams) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Longest text read as a link code, in UTF-8 bytes: the code with a space
+/// or hyphen around every character, and room to spare.
+const MAX_TYPED_CODE_BYTES: usize = 64;
+
+/// Characters of the base64url text of a SHA-256.
+const CODE_HASH_CHARS: usize = 43;
+
+/// The canonical form of a link code a person typed: capitals, without
+/// spaces and hyphens, and with the letters Crockford's base 32 reads as
+/// digits (`O` as 0, `I` and `L` as 1). A code's hash is that of this form.
+///
+/// # Returns
+///
+/// The `linkCodeChars` characters; `None` for text that is no code.
+#[must_use]
+pub fn normalize_link_code(typed: &str) -> Option<String> {
+    if typed.len() > MAX_TYPED_CODE_BYTES {
+        return None;
+    }
+    let code: String = typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        })
+        .collect();
+    let symbol = |b: u8| b.is_ascii_digit() || (b.is_ascii_uppercase() && b != b'U');
+    (code.len() == limit(LINK_CODE_CHARS) && code.bytes().all(symbol)).then_some(code)
+}
+
+/// A link code as a checked [`RedeemCodeParams`] names it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum LinkCodeRef {
+    /// The code, in the form [`normalize_link_code`] gives it.
+    Code(String),
+    /// Its SHA-256, as unpadded base64url.
+    Hash(String),
+}
+
+impl std::fmt::Debug for LinkCodeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Code(_) => "Code(<redacted>)",
+            Self::Hash(_) => "Hash(<redacted>)",
+        })
+    }
+}
+
+/// A checked [`RedeemCodeParams`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedRedeem {
+    /// The code to use up.
+    pub code: LinkCodeRef,
+    /// The account to link when it is a patron's code; `None` when it is
+    /// the library's.
+    pub account: Option<PatronLinkParams>,
+}
+
+/// Checks a call that uses up a link code.
+///
+/// # Errors
+///
+/// `invalid_params` when not exactly one of `code` and `codeHash` is set, for
+/// a malformed hash, for a patron's code without an account
+/// [`check_patron_link`] accepts, and for a library's code with one.
+/// `not_found` for text that can be no code, as for a code nobody made: the
+/// person may have mistyped it.
+pub fn check_redeem_code(params: &RedeemCodeParams) -> Result<CheckedRedeem> {
+    let code = match (&params.code, &params.code_hash) {
+        (Some(typed), None) => LinkCodeRef::Code(
+            normalize_link_code(typed)
+                .ok_or_else(|| PluginError::not_found("no such link code"))?,
+        ),
+        (None, Some(hash)) => {
+            let encoded = hash.len() == CODE_HASH_CHARS
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !encoded {
+                return Err(PluginError::invalid_params(
+                    "codeHash is a SHA-256 as unpadded base64url",
+                ));
+            }
+            LinkCodeRef::Hash(hash.clone())
+        }
+        _ => {
+            return Err(PluginError::invalid_params(
+                "set exactly one of code and codeHash",
+            ))
+        }
+    };
+    let account = match (params.kind, &params.external_id, &params.label) {
+        (LinkCodeKind::Patron, Some(external_id), Some(label)) => {
+            let account = PatronLinkParams {
+                external_id: external_id.clone(),
+                label: label.clone(),
+            };
+            check_patron_link(&account)?;
+            Some(account)
+        }
+        (LinkCodeKind::Library, None, None) => None,
+        (LinkCodeKind::Patron, _, _) => {
+            return Err(PluginError::invalid_params(
+                "a patron's code needs externalId and label",
+            ))
+        }
+        (LinkCodeKind::Library, _, _) => {
+            return Err(PluginError::invalid_params(
+                "a library's code links no account: leave out externalId and label",
+            ))
+        }
+    };
+    Ok(CheckedRedeem { code, account })
 }
 
 #[cfg(test)]

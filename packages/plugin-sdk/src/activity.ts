@@ -33,6 +33,7 @@ import type {
   RatingSet,
   ReadingStatusEntry,
   ReadingStatusSet,
+  RedeemCodeParams,
   ReviewEntry,
   ReviewSet,
   WishAdd,
@@ -269,6 +270,15 @@ export interface PatronsBinding {
    * @param externalId - The outside account's id.
    */
   unlink(externalId: string): Promise<void>;
+  /**
+   * Uses up a link code someone made in the web app (`patrons:write`). A
+   * patron's code links the account it was typed from to them. A code that
+   * does not work, or is mistyped, throws a `PluginError` `not_found`.
+   *
+   * @param params - The code or its hash and, for a patron's, the account.
+   * @returns Whom the account is now linked to; `undefined` for a library's code.
+   */
+  redeemCode(params: RedeemCodeParams): Promise<string | undefined>;
 }
 
 /** Methods of the adapter's activity grant that cross the RPC hop. */
@@ -279,6 +289,7 @@ export const ACTIVITY_METHODS = [
   "linkUrl",
   "linked",
   "unlink",
+  "redeemCode",
 ] as const;
 
 /** Runs one of {@link ACTIVITY_METHODS} in the adapter. */
@@ -306,6 +317,7 @@ export function activityTransport(
     linkUrl: (params) => post("/patrons/link", params),
     linked: (externalId) => post("/patrons/linked", { externalId }),
     unlink: (externalId) => post("/patrons/unlink", { externalId }),
+    redeemCode: (params) => post("/patrons/redeem", params),
   };
 }
 
@@ -407,5 +419,7 @@ export function patronsBinding(
     unlink: async (externalId) => {
       await call("unlink", externalId);
     },
+    redeemCode: async (params) =>
+      ((await call("redeemCode", params)) as { patronId?: string | null }).patronId || undefined,
   });
 }

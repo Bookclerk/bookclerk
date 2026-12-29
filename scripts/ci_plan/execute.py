@@ -1583,6 +1583,18 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             *_worker_bundle("discord", "tools/discord", discord),
             *_worker_startup("discord"),
         ]
+    if check == "search_words_test":
+        words = str(ctx.workspace / "tools" / "search-words")
+        return [
+            Command("npm ci (tools/search-words)", ["npm", "ci"], cwd=words),
+            # The Wasm module and the test model, which the Worker imports.
+            Command("npm run build (tools/search-words)", ["npm", "run", "build"], cwd=words),
+            Command("tsc (tools/search-words)", ["npm", "run", "typecheck"], cwd=words),
+            Command("oxlint (tools/search-words)", ["npm", "run", "lint"], cwd=words),
+            _worker_test("search-words", "tools/search-words", words),
+            *_worker_bundle("search-words", "tools/search-words", words),
+            *_worker_startup("search-words"),
+        ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from
         # the root so their root configuration and ignore files apply.

@@ -129,7 +129,7 @@ pub(crate) async fn hold(
     }
     // As this library's own scan of the account does.
     store
-        .mark_holdings_seen(PLUGIN, account, "scan", asins, crate::ScanReporter::Library)
+        .mark_holdings_seen(PLUGIN, account, "scan", asins, crate::Reporter::Library)
         .await
         .unwrap();
     works

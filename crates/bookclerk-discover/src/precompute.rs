@@ -7992,6 +7992,7 @@ mod tests {
                     language: None,
                     source: "test".into(),
                     confidence: 1.0,
+                    work_vouched: None,
                 },
             )
             .await

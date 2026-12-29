@@ -2299,6 +2299,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
         _rating_scale_codec.write(s.init_struct(2, 1, 0), v["ratingScale"], caps)
     s.set_bool(9, v["wantedTitles"])
     s.set_bool(10, v["openTitles"])
+    s.set_bool(11, v["storeRecords"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2318,6 +2319,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "ratingScale": _rating_scale_codec.read(s.get_struct(2, 1, 0), caps),
         "wantedTitles": s.get_bool(9),
         "openTitles": s.get_bool(10),
+        "storeRecords": s.get_bool(11),
     }
 
 
@@ -3313,6 +3315,7 @@ def _write_fetch_options(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(6, v["retainAaxFile"])
     s.set_u32(1, v["downloadSpeedLimitKbps"])
     s.set_bool(7, v["saveMetadataJson"])
+    s.set_bool(8, v["recordsOnly"])
 
 
 def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
@@ -3328,6 +3331,7 @@ def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
         "retainAaxFile": s.get_bool(6),
         "downloadSpeedLimitKbps": s.get_u32(1),
         "saveMetadataJson": s.get_bool(7),
+        "recordsOnly": s.get_bool(8),
     }
     widevine_cdm_path = s.get_text(0)
     if not (widevine_cdm_path == ""):
@@ -7947,6 +7951,102 @@ def _read_patron_linked_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _patron_linked_reply_codec = _Codec(1, 1, _write_patron_linked_reply, _read_patron_linked_reply)
 """Wire codec for ``PatronLinkedReply`` (1 data words, 1 pointers)."""
+
+
+def _write_link_code_made(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.LINK_CODE_KINDS, v["kind"], "LinkCodeKind"))
+    s.set_text(0, v["codeHash"])
+    s.set_u64(1, v["expiresAtUnixMs"])
+
+
+def _read_link_code_made(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "kind": _from_ord(A.LINK_CODE_KINDS, s.get_u16(0), "LinkCodeKind"),
+        "codeHash": s.get_text(0),
+        "expiresAtUnixMs": s.get_u64(1),
+    }
+
+
+_link_code_made_codec = _Codec(2, 1, _write_link_code_made, _read_link_code_made)
+"""Wire codec for ``LinkCodeMade`` (2 data words, 1 pointers)."""
+
+
+def _write_redeem_code_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.LINK_CODE_KINDS, v["kind"], "LinkCodeKind"))
+    if v.get("code") is not None:
+        s.set_text(0, v["code"])
+    if v.get("codeHash") is not None:
+        s.set_text(1, v["codeHash"])
+    if v.get("externalId") is not None:
+        s.set_text(2, v["externalId"])
+    if v.get("label") is not None:
+        s.set_text(3, v["label"])
+
+
+def _read_redeem_code_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "kind": _from_ord(A.LINK_CODE_KINDS, s.get_u16(0), "LinkCodeKind"),
+    }
+    code = s.get_text(0)
+    if not (code == ""):
+        out["code"] = code
+    code_hash = s.get_text(1)
+    if not (code_hash == ""):
+        out["codeHash"] = code_hash
+    external_id = s.get_text(2)
+    if not (external_id == ""):
+        out["externalId"] = external_id
+    label = s.get_text(3)
+    if not (label == ""):
+        out["label"] = label
+    return out
+
+
+_redeem_code_params_codec = _Codec(1, 4, _write_redeem_code_params, _read_redeem_code_params)
+"""Wire codec for ``RedeemCodeParams`` (1 data words, 4 pointers)."""
+
+
+def _write_code_redeemed(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("patronId") is not None:
+        s.set_text(0, v["patronId"])
+
+
+def _read_code_redeemed(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    patron_id = s.get_text(0)
+    if not (patron_id == ""):
+        out["patronId"] = patron_id
+    return out
+
+
+_code_redeemed_codec = _Codec(0, 1, _write_code_redeemed, _read_code_redeemed)
+"""Wire codec for ``CodeRedeemed`` (0 data words, 1 pointers)."""
+
+
+def _write_redeem_code_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _code_redeemed_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown RedeemCodeReply union member: {kind}")
+
+
+def _read_redeem_code_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _code_redeemed_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown RedeemCodeReply union member: {disc}")
+
+
+_redeem_code_reply_codec = _Codec(1, 1, _write_redeem_code_reply, _read_redeem_code_reply)
+"""Wire codec for ``RedeemCodeReply`` (1 data words, 1 pointers)."""
 
 
 def _write_socket_frame(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -15998,6 +16098,36 @@ def _read_patrons_unlink_results(s: _StructReader, caps: _CapTable) -> Any:
 
 _patrons_unlink_results_codec = _Codec(0, 1, _write_patrons_unlink_results, _read_patrons_unlink_results)
 """Wire codec for ``PatronsUnlinkResults`` (0 data words, 1 pointers)."""
+
+
+def _write_patrons_redeem_code_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _redeem_code_params_codec.write(s.init_struct(0, 1, 4), v["params"], caps)
+
+
+def _read_patrons_redeem_code_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _redeem_code_params_codec.read(s.get_struct(0, 1, 4), caps),
+    }
+
+
+_patrons_redeem_code_params_codec = _Codec(0, 1, _write_patrons_redeem_code_params, _read_patrons_redeem_code_params)
+"""Wire codec for ``PatronsRedeemCodeParams`` (0 data words, 1 pointers)."""
+
+
+def _write_patrons_redeem_code_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _redeem_code_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_patrons_redeem_code_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _redeem_code_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_patrons_redeem_code_results_codec = _Codec(0, 1, _write_patrons_redeem_code_results, _read_patrons_redeem_code_results)
+"""Wire codec for ``PatronsRedeemCodeResults`` (0 data words, 1 pointers)."""
 
 
 def _write_library_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

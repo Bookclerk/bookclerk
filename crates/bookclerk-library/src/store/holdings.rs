@@ -34,7 +34,7 @@ use crate::column_read::SelectColumnExt as _;
 use crate::entities::{account_links, holdings, portal_identities, store_listings};
 use crate::error::{LibraryError, Result};
 use crate::store_support::{batch, LiveTopic};
-use crate::{HOLDING_ADDED, HOLDING_REMOVED};
+use crate::{Reporter, HOLDING_ADDED, HOLDING_REMOVED};
 
 /// Most holdings one keyset page of a removal reads.
 const REMOVAL_PAGE: u64 = 200;
@@ -70,18 +70,6 @@ pub fn fitting_chunks<T>(ids: &[T], width: usize, fits: impl Fn(&[T]) -> bool) -
         rest = tail;
     }
     out
-}
-
-/// Who read a scan page from the store, which decides whether the account's
-/// holdings on it count as confirmed ownership (`holdings.vouched`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanReporter {
-    /// This library, or a node it trusts with every patron's work.
-    Library,
-    /// A branch trusted only with its owner's work: the page is that
-    /// patron's word for what they own, also for a holding the library
-    /// listed before.
-    MemberBranch,
 }
 
 /// Which holdings of one account a removal takes.
@@ -340,7 +328,7 @@ impl LibraryStore {
         account_id: &str,
         pass_id: &str,
         product_ids: &[String],
-        reporter: ScanReporter,
+        reporter: Reporter,
     ) -> Result<()> {
         if product_ids.is_empty() || pass_id.is_empty() {
             return Ok(());
@@ -350,12 +338,12 @@ impl LibraryStore {
         // library saw itself. No reading limit applies to a patron whose
         // branch may report (`trust.rs`), so no Library page changes then.
         let (vouch, vouching) = match reporter {
-            ScanReporter::Library => (
+            Reporter::Library => (
                 ", vouched = 1",
                 self.account_has_unvouched_holdings(plugin_key, account_id)
                     .await?,
             ),
-            ScanReporter::MemberBranch => (", vouched = 0", false),
+            Reporter::Outside => (", vouched = 0", false),
         };
         let product_ids = stored_ids(product_ids);
         let stamp = |chunk: &[String]| {
@@ -421,7 +409,7 @@ impl LibraryStore {
     /// True when the account's next scan must read it whole, whatever sync
     /// token is stored: it belongs to a patron with a reading limit, and some
     /// of its holdings were last listed by that patron's own branch
-    /// ([`ScanReporter::MemberBranch`]), so they do not open their books yet.
+    /// ([`Reporter::Outside`]), so they do not open their books yet.
     /// A delta would never list them again.
     ///
     /// # Arguments

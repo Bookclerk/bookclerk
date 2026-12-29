@@ -632,7 +632,10 @@ async fn a_series_id_learned_for_one_title_refreshes_the_row() {
 
         let mut updated = rescanned.clone();
         updated.series_asin = Some("B00SERIES2".into());
-        store.update_book_metadata(&updated).await.unwrap();
+        store
+            .update_book_metadata(&updated, crate::Reporter::Library)
+            .await
+            .unwrap();
         assert_eq!(
             stored_title(&store, &work).await.series_store_id.as_deref(),
             Some("B00SERIES2"),

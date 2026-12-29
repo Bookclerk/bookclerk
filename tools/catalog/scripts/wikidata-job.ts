@@ -4,12 +4,15 @@
 // Usage: node scripts/wikidata-job.ts (listens on JOB_PORT)
 //
 // The Worker's WikidataImport object starts the Container and posts
-// {"url", "generation"} to /start. The job then runs filter-wikidata.ts
-// over the dump URL, fetch-plots.ts over the books it kept and
-// pack-wikidata.ts over both, on the Container's own disk, and reports its state at /status. Once it is
-// done, the object reads the manifest and each facts file from /out/<key>
-// and writes them to the bucket itself, so the Container holds no bucket
-// credentials. Only keys isFactObjectKey accepts are served.
+// {"url", "generation"} to /start. The job then runs its steps
+// (wikidata-steps.ts) on the Container's own disk: filter-wikidata.ts over
+// the dump URL, fetch-plots.ts over the books and people it kept, and
+// pack-wikidata.ts over all of it and the live catalog, which it reads
+// through the Worker (catalog-outbound.ts). It reports its state at
+// /status. Once it is done, the object reads the manifest and each facts
+// file from /out/<key> and writes them to the bucket itself, so the
+// Container holds no bucket credentials. Only keys isFactObjectKey accepts
+// are served.
 
 import { spawn } from "node:child_process";
 import { createReadStream, statSync } from "node:fs";
@@ -18,6 +21,7 @@ import { join } from "node:path";
 
 import { isFactObjectKey } from "../wikidata-facts.ts";
 import { parseJobStart, type JobStatus } from "../wikidata-job-protocol.ts";
+import { wikidataSteps } from "./wikidata-steps.ts";
 
 /** The port the object reaches the job on. */
 export const JOB_PORT = 8080;
@@ -27,6 +31,13 @@ const WORK = process.env["WIKIDATA_WORK"] ?? "/work";
 
 /** Largest /start body accepted, in bytes. */
 const MAX_START_BODY = 4096;
+
+/**
+ * Heap a script may use, in MB: the filter and the pack hold every linked
+ * id in memory. Node would stop at half of the Container's 6 GiB; the rest
+ * is for file buffers and this server.
+ */
+const HEAP_MB = 4608;
 
 let status: JobStatus = { state: "idle" };
 
@@ -38,45 +49,28 @@ let status: JobStatus = { state: "idle" };
  * @throws Error when it exits with anything but 0.
  */
 async function run(script: string, args: readonly string[]): Promise<void> {
-  const child = spawn(process.execPath, [join(import.meta.dirname, script), ...args], {
-    stdio: "inherit",
-  });
+  const child = spawn(
+    process.execPath,
+    [`--max-old-space-size=${HEAP_MB}`, join(import.meta.dirname, script), ...args],
+    { stdio: "inherit" },
+  );
   const code = await new Promise<number | null>((resolve) => child.on("exit", resolve));
   if (code !== 0) throw new Error(`${script} exited with ${code}`);
 }
 
 /**
- * Runs both passes and the pack, recording the outcome in `status`.
+ * Runs the job's steps, recording the outcome in `status`. The detail of
+ * a failure goes to the Container's log; the status names only the step.
  *
  * @param url - The dump URL.
  * @param generation - The facts generation to write.
  */
 async function job(url: string, generation: string): Promise<void> {
-  const filtered = join(WORK, "filtered");
-  let stage = "filter";
-  try {
-    await run("filter-wikidata.ts", [url, filtered]);
-    const plots = join(filtered, "plots.jsonl");
-    try {
-      await run("fetch-plots.ts", [join(filtered, "books.jsonl"), plots]);
-    } catch (error) {
-      // Plots are extra: the facts are packed with the plots read so far.
-      console.error(error);
-    }
-    stage = "pack";
-    await run("pack-wikidata.ts", [
-      join(filtered, "books.jsonl"),
-      join(filtered, "linked.jsonl"),
-      join(WORK, "out"),
-      generation,
-      plots,
-    ]);
-    status = { state: "done", generation };
-  } catch (error) {
-    // The detail goes to the Container's log; the status names only the stage.
-    console.error(error);
-    status = { state: "failed", generation, error: `the ${stage} step failed` };
-  }
+  const failed = await wikidataSteps(run, WORK, url, generation);
+  status =
+    failed === undefined
+      ? { state: "done", generation }
+      : { state: "failed", generation, error: `the ${failed} step failed` };
 }
 
 /**

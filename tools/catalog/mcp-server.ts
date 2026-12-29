@@ -12,6 +12,7 @@ import { librivoxEditionId } from "./librivox-records.ts";
 import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
 import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
 import { NAME_KINDS } from "./names.ts";
+import type { PodcastManifest } from "./podcast-files.ts";
 import { lookupIdentifiers } from "./claim-files.ts";
 import type { NameFile } from "./name-files.ts";
 import { HASH_MICROS } from "./prints.ts";
@@ -19,11 +20,13 @@ import { keyPrefix } from "./parquet-index.ts";
 import type { RecordAnswer } from "./records.ts";
 import {
   lookupNames,
+  namesManifest,
   lookupRecords,
   type BlockReader,
   type FooterCache,
   type Manifest,
 } from "./storage.ts";
+import type { Found } from "./search.ts";
 
 /** The server's name and version in every result. */
 export const SERVER_INFO = { name: "bookclerk-catalog", version: "1" };
@@ -39,8 +42,12 @@ export interface McpContext {
   readonly fingerprints?: FingerprintManifest | undefined;
   /** Other sources' record files (storage.ts lookupRecords); none when omitted. */
   readonly layers?: readonly (readonly NameFile[])[];
+  /** Searches the search set; answers undefined while none is published. */
+  readonly search?: (text: string, limit: number) => Promise<Found | undefined>;
   /** The contributed identifier index files; none when omitted. */
   readonly contributed?: readonly NameFile[];
+  /** The live podcast manifest; none when omitted. */
+  readonly podcasts?: PodcastManifest | undefined;
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Footer cache. */
@@ -156,7 +163,7 @@ async function identify(
  * @returns The tool's answer.
  */
 async function runTool(
-  call: Exclude<ToolCall, { tool: "identify_audio" }>,
+  call: Exclude<ToolCall, { tool: "identify_audio" | "search_books" }>,
   ctx: McpContext,
   manifest: Manifest,
 ): Promise<Record<string, unknown>> {
@@ -166,7 +173,7 @@ async function runTool(
       const rows = await lookupIdentifiers(
         [keyPrefix(key)],
         manifest,
-        ctx.contributed ?? [],
+        [ctx.contributed ?? [], ctx.podcasts?.index ?? []],
         ctx.readBlock,
         ctx.footers,
       );
@@ -184,7 +191,12 @@ async function runTool(
       return { identifier: call.identifier, ...read };
     }
     case "search_names": {
-      const found = await lookupNames(call.request, manifest, ctx.readBlock, ctx.footers);
+      const found = await lookupNames(
+        call.request,
+        namesManifest(call.request, manifest, ctx.podcasts),
+        ctx.readBlock,
+        ctx.footers,
+      );
       return {
         names: found.map((e) => {
           const kind = KIND_NAMES.get(e.kind) ?? "title";
@@ -224,7 +236,7 @@ export async function answerMcp(
         supportedVersions: [MCP_VERSION],
         capabilities: { tools: {} },
         instructions:
-          "Bookclerk's book catalog: look up editions by identifier, search titles, people and series by name, read records by catalog id, and identify an audiobook from a clip's fingerprint.",
+          "Bookclerk's book catalog: look up editions by identifier, search titles, people and series by name, find works that fit a theme, read records by catalog id, and identify an audiobook from a clip's fingerprint.",
         ttlMs: LIST_TTL_MS,
         cacheScope: "public",
       });
@@ -246,6 +258,12 @@ export async function answerMcp(
         if (ctx.fingerprints === undefined)
           return toolResult(id, "No fingerprints are published yet; try again later.", true);
         return toolResult(id, await identify(checked.clip, ctx.fingerprints, ctx));
+      }
+      if (checked.tool === "search_books") {
+        const found = await ctx.search?.(checked.request.text, checked.request.limit);
+        if (found === undefined)
+          return toolResult(id, "No search files are published yet; try again later.", true);
+        return toolResult(id, { ...found });
       }
       if (ctx.manifest === undefined)
         return toolResult(id, "The catalog is not loaded yet; try again later.", true);

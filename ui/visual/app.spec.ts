@@ -348,6 +348,8 @@ const PAGES: AppPage[] = [
     scenario: "connected-services",
     prepare: async (page) => {
       await page.getByText("Changed by plugins", { exact: true }).click();
+      await page.getByRole("button", { name: "Get a code: Link Discord" }).click();
+      await page.getByText("7K3M-9QXT").waitFor();
       const heading = page.getByRole("heading", { name: "Connected services" });
       await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
     },
@@ -456,6 +458,17 @@ const PAGES: AppPage[] = [
     prepare: async (page) => {
       await settingsRow("Folder per collection")(page);
       await settingsRow("Create what it needs at aws")(page);
+    },
+  },
+  // A plugin that takes the library's code.
+  {
+    name: "settings-plugin-link-code",
+    viewer: "operator",
+    path: "/settings/plugins/s3",
+    scenario: "connected-services",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Get a code: Connect a chat server" }).click();
+      await page.getByText("7K3M-9QXT").scrollIntoViewIfNeeded();
     },
   },
   { name: "settings-plugin-brand", viewer: "operator", path: "/settings/plugins/libro" },
@@ -3471,6 +3484,59 @@ test("an address that asks for nothing says so", async ({ page }) => {
   await expect(page.getByText("This address is not valid.")).toBeVisible();
   await page.getByRole("button", { name: "Open settings" }).click();
   await expect(page.getByRole("heading", { name: "Devices and apps", exact: true })).toBeVisible();
+});
+
+test("a code links an outside account, and leaves the page once used", async ({ page }) => {
+  await serveSamples(page, "owner", "connected-services");
+  const account = {
+    plugin_key: "platform:bookclerk/discord-bot",
+    plugin_name: "Discord bot",
+    external_id: "42",
+    label: "@robin-two on Discord",
+    linked_at: "2026-12-23T18:04:05+00:00",
+  };
+  let refuse = true;
+  await page.route("**/api/me/connected-services/code", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ plugin_key: account.plugin_key });
+    if (refuse) {
+      await route.fulfill({
+        status: 429,
+        json: { error: "a code was made a moment ago; try again in a few seconds" },
+      });
+      return;
+    }
+    const expires = await page.evaluate(() => new Date(Date.now() + 600_000).toISOString());
+    await route.fulfill({ json: { code: "7K3M-9QXT", expires_at: expires } });
+  });
+  await page.goto(APP_ORIGIN + "/settings/devices");
+  await page.getByRole("button", { name: "Get a code: Link Discord" }).click();
+  await expect(page.getByRole("alert")).toContainText("a moment ago");
+  refuse = false;
+  await page.getByRole("button", { name: "Get a code: Link Discord" }).click();
+  await expect(page.getByText("7K3M-9QXT")).toBeVisible();
+  await expect(page.getByText("In Discord, type /link and the code.")).toBeVisible();
+  // The plugin used the code up.
+  await page.route("**/api/me/connected-services", (route) =>
+    route.fulfill({ json: { offers: [], accounts: [account], changes: [] } }),
+  );
+  await expect(page.getByText("@robin-two on Discord is linked to you.")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText("7K3M-9QXT")).toHaveCount(0);
+});
+
+test("an operator connects a place to the library by a code", async ({ page }) => {
+  await serveSamples(page, "operator", "connected-services");
+  await page.route("**/api/plugins/link-codes", async (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    expect(route.request().postDataJSON()).toEqual({ plugin_key: "s3" });
+    const past = await page.evaluate(() => new Date(Date.now() - 1000).toISOString());
+    await route.fulfill({ json: { code: "7K3M-9QXT", expires_at: past } });
+  });
+  await page.goto(APP_ORIGIN + "/settings/plugins/s3");
+  await page.getByRole("button", { name: "Get a code: Connect a chat server" }).click();
+  await expect(page.getByText("This code has expired. Get a new one.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Get a new code/ })).toBeVisible();
 });
 
 test("a removed outside account leaves the list", async ({ page }) => {

@@ -48,7 +48,7 @@ use bookclerk_control_plane::{
     commit_copy_offer, load_upload, record_offer_download, refuse_catalog_title, upload_fence_live,
     UploadCommit, UploadSession,
 };
-use bookclerk_library::{AcquireWriter, FileProbe, FileRole, LibraryStore};
+use bookclerk_library::{AcquireWriter, CopySupplier, FileProbe, FileRole, LibraryStore};
 use bookclerk_node_proto::{CopyRole, OfferedFile};
 use bookclerk_source::ScratchDenied;
 
@@ -372,7 +372,15 @@ pub(super) async fn commit(
             return;
         };
         let library = state.library.read().await.clone();
-        let outcome = match take(&state, &library, &session, &offer, &files_dir).await {
+        let supplier = match supplier_of(&library, &session.node_id).await {
+            Ok(supplier) => supplier,
+            Err(err) => {
+                tracing::warn!(upload_id = %session.upload_id, node_id = %session.node_id, error = %err, "could not read whose branch sent a copy; the next commit takes it");
+                takes().remove(&session.upload_id);
+                return;
+            }
+        };
+        let outcome = match take(&state, &library, &session, &offer, &files_dir, supplier).await {
             // Committed: kept so a commit racing this one never starts a
             // second take.
             Take::Running => Take::Committed,
@@ -405,18 +413,39 @@ const COMMIT_RETRIES: u32 = 3;
 /// How long a failed offer commit waits before it is tried again.
 const COMMIT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
+/// The branch `node_id` as the supplier of what it sent, with the person
+/// who owns it now.
+///
+/// # Errors
+///
+/// Returns the database error, or that the branch is gone. The take then
+/// does not start, so no copy is stored whose sender nobody could name.
+async fn supplier_of(
+    library: &LibraryStore,
+    node_id: &str,
+) -> bookclerk_library::Result<CopySupplier> {
+    let node = bookclerk_control_plane::load_node(library, node_id).await?;
+    Ok(CopySupplier {
+        node_id: node_id.to_owned(),
+        user_id: node.owner_user_id,
+    })
+}
+
 /// Runs the take of offer `session` and commits the offer once the title is
 /// acquired; answers [`Take::Running`] once committed, or how it ended.
+/// The copy is recorded as `supplier`'s.
 async fn take(
     state: &AppState,
     library: &LibraryStore,
     session: &UploadSession,
     offer: &[OfferedFile],
     files_dir: &Path,
+    supplier: CopySupplier,
 ) -> Take {
     let copies = StagedCopies {
         dir: staging_dir(files_dir, &session.upload_id),
         files: offer.to_vec(),
+        supplier,
     };
     let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
     // A catalog offer runs for no job (its job id names the kind), and its
@@ -532,6 +561,8 @@ pub struct StagedCopies {
     dir: PathBuf,
     /// What each staged file is, in upload order.
     files: Vec<OfferedFile>,
+    /// The branch that sent them.
+    supplier: CopySupplier,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -542,6 +573,10 @@ impl StagedCopies {
         Self {
             dir,
             files: Vec::new(),
+            supplier: CopySupplier {
+                node_id: "test-branch".into(),
+                user_id: None,
+            },
         }
     }
 }
@@ -556,6 +591,7 @@ impl LibraryCopies for StagedCopies {
             // audio came from stays on its probe.
             store: listing.store.to_string(),
             probe: primary_probe(&self.files),
+            supplier: self.supplier.clone(),
             listed: self
                 .files
                 .iter()
@@ -595,6 +631,8 @@ struct StagedCopy {
     store: String,
     /// What the offer says of the primary audio.
     probe: FileProbe,
+    /// The branch that offered it.
+    supplier: CopySupplier,
     /// The offer's files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
     /// The chapters the offer says its store listed, as (title, start in
@@ -611,6 +649,10 @@ impl LibraryCopy for StagedCopy {
 
     fn probe(&self) -> FileProbe {
         self.probe.clone()
+    }
+
+    fn supplier(&self) -> Option<CopySupplier> {
+        Some(self.supplier.clone())
     }
 
     fn files(&self) -> &[LibraryCopyFile] {
@@ -657,8 +699,8 @@ impl LibraryCopy for StagedCopy {
     }
 
     async fn taken(&self) -> Result<(), LibraryCopyError> {
-        // The library is the copy's home: nothing records where it came
-        // from beyond the acquire's own records.
+        // The library is the copy's home: the acquire's own records name the
+        // branch that sent it ([`LibraryCopy::supplier`]).
         Ok(())
     }
 }
@@ -801,6 +843,10 @@ mod tests {
             dir: dir.path().to_path_buf(),
             store: "audible".into(),
             probe: primary_probe(&offer()),
+            supplier: CopySupplier {
+                node_id: "den".into(),
+                user_id: None,
+            },
             listed: offer()
                 .iter()
                 .map(|file| listed(&file.as_copy_file()))
@@ -837,6 +883,10 @@ mod tests {
         let copies = StagedCopies {
             dir: staging,
             files,
+            supplier: CopySupplier {
+                node_id: "den".into(),
+                user_id: Some(4),
+            },
         };
         let copy = copies
             .copy_of(LibraryCopyListing {
@@ -851,6 +901,11 @@ mod tests {
             .expect("a copy");
         assert_eq!(copy.source_store(), Some("audible"));
         assert_eq!(copy.probe().bitrate_kbps, Some(125));
+        let supplier = copy.supplier().expect("the branch that sent it");
+        assert_eq!(
+            (supplier.node_id.as_str(), supplier.user_id),
+            ("den", Some(4))
+        );
         assert_eq!(copy.files().len(), 2);
         assert_eq!(copy.files()[0].track, Some(1));
         assert_eq!(copy.store_chapters(), [("Opening".to_string(), 0)]);

@@ -1650,7 +1650,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`), `companionPdf` (the PDF that comes with the title, sent when `fetch.downloadPdf` asks; see [Companion PDFs](#companion-pdfs)) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord`, `annotations` and `companionPdf` file. `pdfUrl` is retired: the host ignores it and never requests an address a plugin names. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`), `companionPdf` (the PDF that comes with the title, sent when `fetch.downloadPdf` asks; see [Companion PDFs](#companion-pdfs)) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord`, `annotations` and `companionPdf` file; the reply to `fetch.recordsOnly` lists only a `catalogRecord` and an `annotations` file (see **Store records alone** under [Catalog search capabilities](#catalog-search-capabilities)). `pdfUrl` is retired: the host ignores it and never requests an address a plugin names. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, marking the rest `incomplete` (see [Price lookups](#price-lookups)), so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -2070,6 +2070,20 @@ and enrichment by declaring it:
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
   an identifier lookup a store has not declared.
 
+- **Store records alone.** Set `catalog.storeRecords` in `describe()`
+  when `fetchTitle` answers `fetch.recordsOnly`: hand back only the
+  `catalogRecord` file (when `fetch.saveMetadataJson` asks) and the
+  `annotations` file (when `fetch.downloadClipsBookmarks` asks), and
+  download no audio, cover or PDF. List no files when the store has
+  neither. `mediaKind`, the chapters and the cuts are ignored, and any
+  other file refuses the reply. When one record arrived and the other
+  failed, log the failure and hand back the one you have. Fail the call
+  when none arrived because the store didn't answer, and with
+  `rate_limited` whenever it asked to slow down. The host asks this after it took the audio from a copy, such as
+  another library's or another destination's. It never sends
+  `recordsOnly` to a store that leaves the flag off, and downloads the
+  title again when a destination needs its records.
+
 - **Open titles.** Set `catalog.openTitles` in `describe()` when every
   title your catalog lists is free to take with no sign-in, as public
   domain recordings are (see [Open stores](#open-stores)). The host
@@ -2077,8 +2091,8 @@ and enrichment by declaring it:
   `catalog.detailByProductId`.
 
 All default to off. The first-party storefronts declare them as follows:
-Audible ranks its hits, prices exact ASINs and lists series (by series
-ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
+Audible ranks its hits, prices exact ASINs, lists series (by series
+ASIN) and authors (by author ASIN) and hands back its records alone, Libro.fm answers ISBN and product
 detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
 series (by slug) and publishes its top and free deals as two `deals`
@@ -3200,6 +3214,72 @@ if (!patronId) {
 - 60 calls a minute for the plugin on each computer, over all its sessions,
   then `rate_limited`.
 
+#### Link codes (`[link_codes]`)
+
+With a [`[link_codes]`](manifest.md#link_codes-codes-people-type-elsewhere)
+table, the person starts in the web app instead. They get a code such as
+`7K3M-9QXT` and type it where you serve them. It needs no public address.
+
+```ts
+// Someone typed "/link 7K3M-9QXT".
+try {
+  const patronId = await env.PATRONS.redeemCode({
+    kind: "patron",
+    code: typed,
+    externalId: chatUser.id,
+    label: `@${chatUser.name}`,
+  });
+  await reply(chatUser, "Your library account is linked.");
+} catch (error) {
+  if (error instanceof PluginError && error.code === "not_found") {
+    await reply(chatUser, "That code doesn't work. Get a new one.");
+  } else throw error;
+}
+```
+
+- A code works once, for ten minutes, and only for your plugin. One that was
+  used, replaced, expired or mistyped is `not_found`.
+- Pass what the person typed as it is: letter case, spaces and hyphens don't
+  matter.
+- `kind: "patron"` links the account to whoever made the code and answers
+  their patron id. `externalId` and `label` are those of `linkUrl`.
+- `kind: "library"` takes a code an Administrator made and answers nothing.
+  Leave out `externalId` and `label`. Keep what you connected yourself. A
+  code of one kind is `not_found` as the other.
+- A call counts toward the same 60 a minute.
+
+**Before anyone types it**, each code is announced on the queue you named, as
+JSON. Only your plugin gets it, even if another one consumes a queue of the
+same name:
+
+```ts
+interface LinkCodeMade {
+  kind: "patron" | "library";
+  codeHash: string;         // SHA-256 of the 8 characters, unpadded base64url
+  expiresAtUnixMs: number;
+}
+```
+
+The message's `source` is empty, because the host sent it. Another plugin that
+may send to a queue of that name shows its own key there.
+
+A plugin that hears the code itself can acknowledge the message and do
+nothing. Use the hash when a service of yours hears the codes of many
+libraries: it hashes what was typed, finds the library that announced it, and
+your plugin there calls `redeemCode` with `codeHash` in place of `code`.
+Hash the capital characters without the hyphen, with `O` as `0`, and `I` and
+`L` as `1`.
+
+> [!WARNING]
+> Whoever types a code first uses it. Take one in private, and never repeat
+> it in a place others read. Don't log it either: Bookclerk can't always
+> recognize a code in your log lines.
+
+In Python it is `redeem_code("patron", code=..., external_id=...,
+label=...)`; in Rust, `Patrons::redeem_code` with `RedeemCodeParams`.
+
+#### When you don't need links
+
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
 
@@ -3281,6 +3361,11 @@ of the books its accounts here hold, as the store wrote it: `title`,
 stores sell has a listing of each. `sourcePackage` is the published package
 the store's plugin comes from, and is absent for a plugin installed from a
 folder or a registry of your own. No account or patron is named.
+
+A book that only a patron or their own branch reported for an account is left
+out until a scan by the library itself finds it, and an identifier only they
+gave is left out here and in `fingerprints.list`: a plugin may pass these on
+as the library's word.
 
 `identifiers` are only those the store itself gives. The library keeps one
 set of identifiers for an edition, whoever found them, so one that may come

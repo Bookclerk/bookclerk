@@ -1,11 +1,9 @@
-// What the scripts that pack one source's record files share: reading a
-// catalog generation on disk, and merging sorted runs into files.
+// What the scripts that pack one source's record files share: lookups in a
+// catalog generation (catalog-source.ts), and merging sorted runs into files.
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-
-import { parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
 import { indexKey, rowCode, type Identifier } from "../identifiers.ts";
 import { formatId, parseId } from "../ids.ts";
@@ -13,33 +11,10 @@ import { RECORD_LAYOUT, streamNameFiles, type NameFile } from "../name-files.ts"
 import { buildNameRun, mergeNameStreams, type NameEntry, type RunPieces } from "../name-runs.ts";
 import { capLinks, keyBytes, RECORD_KINDS, recordKey, type EditionData } from "../records.ts";
 import { editionLanguages } from "../translations.ts";
+import type { CatalogSource } from "./catalog-source.ts";
 
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
-
-/**
- * A local file read whole, as hyparquet reads it.
- *
- * @param path - The file.
- * @returns The file.
- */
-function wholeFile(path: string): AsyncBuffer {
-  const bytes = readFileSync(path);
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return { byteLength: buffer.byteLength, slice: (start, end) => buffer.slice(start, end) };
-}
-
-/**
- * The rows of every Parquet file of a folder, files in name order.
- *
- * @param folder - The folder.
- * @yields Each row.
- */
-async function* parquetRows(folder: string): AsyncGenerator<Record<string, unknown>> {
-  const names = readdirSync(folder).filter((name) => name.endsWith(".parquet"));
-  for (const name of names.sort())
-    yield* await parquetReadObjects({ file: wholeFile(join(folder, name)), utf8: false });
-}
 
 /** An identifier as one text, for keying maps. */
 export type IdentifierText = `${Identifier["scheme"]}:${string}`;
@@ -57,23 +32,21 @@ export function identifierText(id: Identifier): IdentifierText {
 /**
  * Finds what identifiers name in a catalog generation's identifier index.
  *
- * @param folder - A folder laid out like the bucket.
- * @param of - The catalog generation.
+ * @param catalog - The catalog generation.
  * @param wanted - The identifiers.
  * @param max - Most ids kept of one identifier: one on a great many
  *   editions says nothing about any one of them.
  * @returns The ids each identifier's rows hold, for those that have any.
  */
 export async function idsByIdentifier(
-  folder: string,
-  of: string,
+  catalog: CatalogSource,
   wanted: Iterable<Identifier>,
   max: number,
 ): Promise<Map<IdentifierText, Uint8Array[]>> {
   const byKey = new Map<string, Identifier>();
   for (const id of wanted) byKey.set(recordKey(await indexKey(id)), id);
   const found = new Map<IdentifierText, Uint8Array[]>();
-  for await (const { key, scheme, cid } of parquetRows(join(folder, "index", of))) {
+  for await (const { key, scheme, cid } of catalog.rows("index")) {
     if (!(key instanceof Uint8Array) || !(cid instanceof Uint8Array) || cid.length !== 16) continue;
     const id = byKey.get(recordKey(key));
     if (id === undefined || scheme !== rowCode(id)) continue;
@@ -97,20 +70,18 @@ export interface EditionSummary {
  * Reads some editions' titles and works from a catalog generation's
  * records, and hands every work's record to a visitor on the way.
  *
- * @param folder - A folder laid out like the bucket.
- * @param of - The catalog generation.
+ * @param catalog - The catalog generation.
  * @param editions - Record keys (recordKey) of the editions wanted.
  * @param onWork - Called with each work's id and its record's JSON.
  * @returns The editions found, by record key.
  */
 export async function editionSummaries(
-  folder: string,
-  of: string,
+  catalog: CatalogSource,
   editions: ReadonlySet<string>,
   onWork?: (cid: Uint8Array, json: string) => void,
 ): Promise<Map<string, EditionSummary>> {
   const found = new Map<string, EditionSummary>();
-  for await (const { key, name, kind, cid } of parquetRows(join(folder, "records", of))) {
+  for await (const { key, name, kind, cid } of catalog.rows("records")) {
     if (typeof key !== "string" || typeof name !== "string") continue;
     if (kind === RECORD_KINDS.work && onWork !== undefined && cid instanceof Uint8Array)
       onWork(cid, name);
@@ -137,8 +108,7 @@ export interface WorkEditions {
  * Reads the languages of some works' editions from a catalog generation's
  * records, and which works have a record.
  *
- * @param folder - A folder laid out like the bucket.
- * @param of - The catalog generation.
+ * @param catalog - The catalog generation.
  * @param works - Record keys (recordKey) of the works wanted.
  * @param stated - Languages another source states of an edition, by record
  *   key, for editions whose record names none.
@@ -146,8 +116,7 @@ export interface WorkEditions {
  *   those that have a record of their own.
  */
 export async function workEditions(
-  folder: string,
-  of: string,
+  catalog: CatalogSource,
   works: ReadonlySet<string>,
   stated: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<{ editions: Map<string, WorkEditions>; recorded: Set<string> }> {
@@ -156,7 +125,7 @@ export async function workEditions(
   // Editions name their work by its text form; most name none wanted, so tell before parsing.
   const ids = new Map<string, string>();
   for (const key of works) ids.set(formatId({ kind: "work", bytes: keyBytes(key) }), key);
-  for await (const { key: at, name, kind } of parquetRows(join(folder, "records", of))) {
+  for await (const { key: at, name, kind } of catalog.rows("records")) {
     if (kind === RECORD_KINDS.work && typeof at === "string" && works.has(at)) recorded.add(at);
     if (kind !== RECORD_KINDS.edition || typeof name !== "string") continue;
     const key = ids.get(/"work":"(W[0-9A-Z]{26})"/.exec(name)?.[1] ?? "");

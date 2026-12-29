@@ -1592,6 +1592,11 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
+  The same row names the branch the audio came from and the person who
+  owned it then (`supplied_by_node`, `supplied_by_user`). A copy made from
+  a branch's, by a convert or for another destination, names the same
+  branch. Both are empty for the library's own download, which clears them
+  when it replaces a branch's copy.
 - `edition_file_fingerprints`: the acoustic fingerprint of a stored audio
   file, one row per `(destination, storage_key, stream_index)`, made by
   the `file_fingerprint` job (see [Audio

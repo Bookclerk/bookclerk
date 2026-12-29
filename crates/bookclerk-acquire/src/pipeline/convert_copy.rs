@@ -166,12 +166,13 @@ pub async fn convert_copy(
     {
         req.library_copies.stored_from().set(store);
     }
-    // The new copy leaves out of the store's timeline what its source does.
+    // The new copy leaves out of the store's timeline what its source does,
+    // and came from the same branch.
     if let Some(source) = source_files.first() {
-        let cut = library
-            .file_cut(&source.destination, &source.storage_key)
+        let origin = library
+            .file_origin(&source.destination, &source.storage_key)
             .await?;
-        req.library_copies.stored_from().set_cut(cut);
+        req.library_copies.stored_from().set_recorded(origin);
     }
     // The new copy never writes where another file of the edition is:
     // every copy it already has, the main output, and audio recorded with

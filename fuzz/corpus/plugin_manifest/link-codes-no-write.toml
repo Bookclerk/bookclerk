@@ -1,0 +1,28 @@
+api_version = 3
+id = "link_codes_example"
+name = "Link codes example"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["remoteLibrary"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+
+[capabilities.network]
+mode = "deny"
+
+[[queues.consumers]]
+queue = "link-codes"
+
+[bindings.patrons]
+access = ["read"]
+required = true
+reason = "Links accounts to the patrons who type a code."
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Chat"
+hint = "In Chat, type /link and the code."

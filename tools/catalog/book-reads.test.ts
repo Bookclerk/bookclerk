@@ -445,6 +445,7 @@ describe("the entrypoint", () => {
       () => books.suggest("tide"),
       () => books.find("tide"),
       () => books.books([]),
+      () => books.search("tide"),
     ])
       await assert.rejects(async () => call(), /B2_BUCKET/);
   });

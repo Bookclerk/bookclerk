@@ -148,8 +148,15 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
         )
         .await
         .unwrap();
+    let sent = bookclerk_library::FileOrigin {
+        cut: Some(cut),
+        supplier: Some(bookclerk_library::CopySupplier {
+            node_id: "den".into(),
+            user_id: Some(4),
+        }),
+    };
     assert!(store
-        .set_written_file_cut("local", &main_key, &owner, &writer, Some(cut))
+        .set_written_file_origin("local", &main_key, &owner, &writer, &sent)
         .await
         .unwrap());
     assert!(store
@@ -163,6 +170,11 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
     assert_eq!(
         store.copy_cut(&edition, "local", None).await.unwrap(),
         Some(cut)
+    );
+    assert_eq!(
+        store.file_origin("local", &made.storage_key).await.unwrap(),
+        sent,
+        "a copy made from a branch's is still the branch's"
     );
 
     let main = OutputCopy::parse("m4b:original").unwrap();

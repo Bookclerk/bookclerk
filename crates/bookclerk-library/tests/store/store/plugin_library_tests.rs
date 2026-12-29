@@ -83,7 +83,7 @@ impl Shelf {
                     "acct",
                     "scan",
                     &[asin.to_owned()],
-                    crate::ScanReporter::Library,
+                    crate::Reporter::Library,
                 )
                 .await
                 .unwrap();
@@ -416,7 +416,7 @@ async fn a_cursor_does_not_tell_a_hidden_name_under_every_profile() {
                 "acct",
                 "scan",
                 &["B0BOOK0009".to_owned()],
-                crate::ScanReporter::Library,
+                crate::Reporter::Library,
             )
             .await
             .unwrap();

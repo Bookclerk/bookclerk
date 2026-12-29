@@ -295,6 +295,14 @@ MAX_PATRON_EXTERNAL_ID_BYTES: int = 256
 MAX_PATRON_LINK_LABEL_BYTES: int = 128
 """Longest `PatronLinkParams.label`, in UTF-8 bytes."""
 
+LINK_CODE_CHARS: int = 8
+"""Characters of a link code (`[link_codes]`), in Crockford's base 32 and
+without the hyphen the web app shows in the middle.
+"""
+
+LINK_CODE_LIFETIME_MS: int = 600000
+"""How long a link code works, in milliseconds (ten minutes)."""
+
 LIBRARY_CALLS_PER_MINUTE: int = 120
 """Most `Library` calls one plugin session may make in a minute; later calls
 answer `rate_limited`.
@@ -1007,6 +1015,12 @@ ACTIVITY_OUTCOMES: tuple[str, ...] = ("saved", "unchanged", "outdated")
 Ordinal-ordered ``ActivityOutcome`` wire names (index = Cap'n Proto ordinal).
 """
 
+LINK_CODE_KINDS: tuple[str, ...] = ("patron", "library")
+"""Whom a link code is for.
+
+Ordinal-ordered ``LinkCodeKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
 PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken")
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`).
 
@@ -1182,6 +1196,8 @@ __all__ = [
     "MAX_WISH_TEXT_BYTES",
     "MAX_PATRON_EXTERNAL_ID_BYTES",
     "MAX_PATRON_LINK_LABEL_BYTES",
+    "LINK_CODE_CHARS",
+    "LINK_CODE_LIFETIME_MS",
     "LIBRARY_CALLS_PER_MINUTE",
     "DISCOVER_CALLS_PER_MINUTE",
     "MAX_STORE_BOOK_PAGE",
@@ -1337,6 +1353,7 @@ __all__ = [
     "ACTIVITY_KINDS",
     "ACTIVITY_FOLLOW_KINDS",
     "ACTIVITY_OUTCOMES",
+    "LINK_CODE_KINDS",
     "PROVISION_GRANT_KINDS",
     "OBSERVABILITY_SIGNALS",
     "OBSERVABILITY_ENCODINGS",

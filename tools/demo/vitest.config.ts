@@ -32,6 +32,11 @@ export default defineConfig({
     // node:test had no per-test timeout; the fuzz tests and coverage runs
     // take longer than Vitest's 5 s default.
     testTimeout: 120_000,
+    // The browser tests start Chrome in a hook while every Workers test
+    // starts its own runtime, which can take a busy CI runner longer than
+    // Vitest's 10 s default. Playwright's own 30 s launch limit then reports
+    // a Chrome that hangs, with its log.
+    hookTimeout: 120_000,
     // `npm run coverage`: V8 coverage from both projects, merged.
     coverage: {
       provider: "v8",
