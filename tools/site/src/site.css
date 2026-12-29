@@ -793,6 +793,11 @@ body:not(.docs-page) :is(main[id], main [id]) {
   color: var(--teal-text);
   vertical-align: middle;
 }
+.cards2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 32px 40px;
+}
 .step h3 {
   font-size: 22px;
   line-height: 30px;

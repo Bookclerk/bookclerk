@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
+- [Stores](guide/stores.md): Libro.fm, Chirp, GraphicAudio, LibriVox and others
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in

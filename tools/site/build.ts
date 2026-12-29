@@ -275,6 +275,24 @@ export const PAGES: readonly Page[] = [
     markdown: "/download.md",
   },
   {
+    file: "developers.html",
+    path: "/developers",
+    title: "Build with Bookclerk: plugins and the HTTP API",
+    description:
+      "Add a bookstore, storage, a source of book details or an alert to Bookclerk. Write a plugin in TypeScript, Python or Rust and license it as you like.",
+    indexable: true,
+    markdown: "/developers.md",
+  },
+  {
+    file: "principles.html",
+    path: "/principles",
+    title: "The Bookclerk principles",
+    description:
+      "What Bookclerk holds itself to: readers come first, nobody pays for a place in your suggestions, and you choose where you buy and how you read.",
+    indexable: true,
+    markdown: "/principles.md",
+  },
+  {
     file: "privacy.html",
     path: "/privacy",
     title: "Privacy · Bookclerk",
@@ -1005,7 +1023,7 @@ function writeLlmsTxt(
     "",
     `> ${SUMMARY} It is free, self-hosted software (GNU AGPL v3 or later) with a command-line tool, a daemon with a web interface, and a plugin system for stores and destinations.`,
     "",
-    `${status} Each doc below is Markdown; the same page as HTML is at the URL without \`.md\`. Source code: ${repo}. Every doc in one file: ${origin}/llms-full.txt. Every page also answers a request with \`Accept: text/markdown\` in Markdown; the home, download, privacy and security pages are at ${origin}/index.md, ${origin}/download.md, ${origin}/privacy.md and ${origin}/security.md.`,
+    `${status} Each doc below is Markdown; the same page as HTML is at the URL without \`.md\`. Source code: ${repo}. Every doc in one file: ${origin}/llms-full.txt. Every page also answers a request with \`Accept: text/markdown\` in Markdown; the home, download, developers, principles, privacy and security pages are at ${origin}/index.md, ${origin}/download.md, ${origin}/developers.md, ${origin}/principles.md, ${origin}/privacy.md and ${origin}/security.md.`,
     "",
   ];
   if (context.flags.demo) {

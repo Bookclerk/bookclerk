@@ -6,7 +6,7 @@ import records from "./src/catalog-records.json" with { type: "json" };
 import { escapeHtml } from "./render.ts";
 
 /** A store a catalog card may name as where a book was bought. */
-export type Storefront = "Audible" | "Libro.fm" | "Chirp";
+export type Storefront = "Libro.fm" | "Chirp";
 
 /** An English audiobook edition used in the decorative catalog. */
 export interface CatalogRecord {
@@ -31,16 +31,17 @@ export interface CatalogRecord {
   universe?: string;
   /**
    * Illustrative purchase sources, not a claim about a visitor's library.
-   * Each store must sell this exact edition: Audible through `sourceUrl`,
-   * the others through their entry in `listings`.
+   * Each store must sell this exact edition, shown by its entry in
+   * `listings`. Empty when no such store is recorded; the card then has no
+   * "Bought" row.
    */
   bought: readonly Storefront[];
   /** Illustrative destination path, never read from the visitor's machine. */
   shelved: string;
-  /** Audible catalog page identifying the exact audiobook edition. */
+  /** Catalog page identifying the exact audiobook edition. */
   sourceUrl: string;
   /** Product pages of other stores selling this edition with the same narrators. */
-  listings?: Readonly<Partial<Record<Exclude<Storefront, "Audible">, string>>>;
+  listings?: Readonly<Partial<Record<Storefront, string>>>;
   /** Date its author, narrator credits, runtime and listings were verified, as YYYY-MM-DD. */
   verifiedOn: string;
 }
@@ -146,7 +147,7 @@ export function catalogCard(record: CatalogRecord): string {
     ...(series ? [["Series", series] as const] : []),
     ["Narrator", narrator, narrators],
     ["Length", length],
-    ["Bought", record.bought.join(", ")],
+    ...(record.bought.length > 0 ? [["Bought", record.bought.join(", ")] as const] : []),
     ["Shelved", record.shelved],
   ];
   return `<div class="catalog-card" data-record="${escapeHtml(record.number)}" data-group="${escapeHtml(groupKey(record))}">

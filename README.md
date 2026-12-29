@@ -52,7 +52,7 @@ get suggestions you can see the reasons for and correct.
   narrator, and search every store at once.
 - **Collect.** Compare prices across stores, keep one wishlist for all of them,
   and see what you already own before you buy. Stores: Libro.fm, Chirp,
-  GraphicAudio, Audible and LibriVox.
+  GraphicAudio and LibriVox.
 - **Organize.** One library for every store's books and the files you upload,
   with series, authors, narrators, tags, ratings, chapters and covers. Every
   purchase, properly placed.
@@ -73,6 +73,25 @@ dates:
 - Alerts when a book on your wishlist goes on sale
 - Ruling a genre or a kind of content out of your suggestions for good
 
+## Principles
+
+Readers come first, nobody can pay for a place in your suggestions, and you
+choose where you buy and which tools you use. The
+[Bookclerk principles](https://bookclerk.app/principles) say what we hold
+ourselves to.
+
+## Build with Bookclerk
+
+Every store, storage service and integration is a plugin, ours included. Write
+one in TypeScript, Python or Rust, test it against the same checks as the
+first-party plugins, and license it as you like: the SDKs are MIT OR
+Apache-2.0. Each plugin runs in its own sandbox with only the access it
+declares, so readers can try yours safely.
+
+Start with [Writing plugins](docs/plugins/README.md) and the
+[example plugins](examples), or see
+[what you can build](https://bookclerk.app/developers).
+
 ## Under the hood
 
 A daemon (`bookclerkd`) serves the web app and the HTTP API, a CLI
@@ -87,14 +106,13 @@ operator-token auth. See [docs/server/sign-in.md](docs/server/sign-in.md).
 ```mermaid
 flowchart LR
   subgraph Storefronts
-    Audible
     Libro["Libro.fm"]
     Chirp
     GA["GraphicAudio"]
     LibriVox
     ExtSource["external source plugins*"]
   end
-  Audible & Libro & Chirp & GA & ExtSource --> Scan["scan"]
+  Libro & Chirp & GA & ExtSource --> Scan["scan"]
   LibriVox -- "Add to library" --> DB
   Scan --> DB[("library.db")]
   DB --> Acquire["acquire (+ pack)"]
@@ -124,14 +142,12 @@ export BOOKCLERK_FILES_DIR=./BookclerkFiles
 mkdir -p "$BOOKCLERK_FILES_DIR"
 cp config/config.example.toml "$BOOKCLERK_FILES_DIR/config.toml"
 
-# Connect stores in the web UI (Accounts): Audible via browser / QR OAuth
-# (OTP/2FA completed in the browser); Libro.fm, Chirp and GraphicAudio via
-# email + password, sealed into the database. Passwords are never read from
-# the environment or argv.
+# Connect stores in the web UI (Accounts). Sign-ins are sealed into the
+# database; passwords are never read from the environment or argv.
 bookclerk login   # prints a loopback sign-in URL for a running bookclerkd
 
 bookclerk library scan
-bookclerk library acquire --asin B0EXAMPLE   # or --isbn / UUID / product id
+bookclerk library acquire --isbn 9780000000000   # or a store's product id
 ```
 
 First-time setup, auth notes, and “existing files” workflows:
@@ -166,7 +182,6 @@ Minimal multi-store, local + S3 sketch (full example:
 [library]
 auto_acquire = false
 scan_interval_minutes = 60
-enrich_from_audible = true
 
 [output]
 format = "enriched_m4b"
@@ -218,8 +233,8 @@ Headless multi-source acquire, daemon, destinations, Audiobookshelf
 integration, the plugin host, an MVP web library GUI, and an optional
 in-process tray→browser companion are in active development. An early desktop
 window (Tauri, no listener) can be built from source (see
-[docs/contributing/ui/README.md](docs/contributing/ui/README.md#the-desktop-window)). Libation Classic/Chardonnay CLI parity for the
-Audible acquire surface is tracked in
+[docs/contributing/ui/README.md](docs/contributing/ui/README.md#the-desktop-window)). Parity with the Libation Classic/Chardonnay
+CLI is tracked in
 [docs/contributing/research/libation-parity.md](docs/contributing/research/libation-parity.md):
 Bookclerk began as a Rust rewrite of
 [Libation](https://github.com/rmcrackan/Libation).
@@ -239,8 +254,7 @@ License](LICENSE) for more details.
 
 Some parts carry other licenses: the plugin SDKs and examples (so plugin
 authors can pick their own license), code ported from other projects, and
-vendored third-party code such as
-[audible-rs](https://github.com/mkb79/audible-rs). Each crate's `Cargo.toml`
+vendored third-party code. Each crate's `Cargo.toml`
 states its license, and
 [docs/contributing/licensing.md](docs/contributing/licensing.md) lists them.
 

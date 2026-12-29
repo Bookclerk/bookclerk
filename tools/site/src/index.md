@@ -4,7 +4,7 @@
 
 {{/prerelease}}Bookclerk gives every reader the freedom to discover, buy, organize and enjoy books across formats, stores and devices. It starts with audiobooks.
 
-Independent, free and open source. Yours to run on Linux, macOS or Windows. Works with Libro.fm, Chirp, GraphicAudio, Audible and LibriVox, and more through plugins.
+Independent, free and open source. Yours to run on Linux, macOS or Windows. Works with Libro.fm, Chirp, GraphicAudio and LibriVox, and more through plugins.
 
 {{#demo}}- [Try the live demo]({{demoUrl}}): your own copy of Bookclerk in the browser for 30 minutes
 {{/demo}}{{#prerelease}}- [Try the preview]({{origin}}/download)
@@ -27,6 +27,8 @@ One reader wants every new romantasy. Another never wants to see one again. A go
 - **See the reason.** Every row says why it is there: a series to finish, an author you follow, or a book you wished for.
 - **Turn it up or down.** My taste shows the interests behind your suggestions. Ask for more or less of each one, and leave out the books that don't speak for you.
 - **Say never (planned).** Rule out a genre or a kind of content for good. This is not built yet; today you can turn an interest down, but not off.
+
+Nobody can pay for a place in your suggestions. That is one of [the principles we hold ourselves to]({{origin}}/principles).
 
 ## A library that works for you
 
@@ -51,9 +53,13 @@ Bookclerk is for audiobooks today. These are plans, not features: none of them i
 
 [Follow development on GitHub]({{repo}})
 
-## Add a store, a destination or an integration
+## Build the part you wish existed
 
-Plugins are written in TypeScript, Python or Rust against a Workers-style API, and each one runs in its own sandbox with only the access it declares. The [docs]({{origin}}/docs) cover the architecture, the plugin SDKs and the HTTP API.
+A bookstore we don't cover, a better source of book details, an alert in the chat you use: each is a plugin. Write it in TypeScript, Python or Rust with the same tools our own stores are built with, and license it as you like.
+
+Bookclerk runs each plugin in its own sandbox with only the access it declares, so readers can try yours without handing over their computer.
+
+[Build with Bookclerk]({{origin}}/developers) or [read the plugin docs]({{origin}}/docs/plugins).
 
 ```sh
 # build and run the development version
@@ -77,7 +83,7 @@ Yes. The [live demo]({{demoUrl}}) gives you your own copy of Bookclerk in the br
 
 {{/demo}}### Which stores are supported?
 
-Libro.fm, Chirp, GraphicAudio and Audible, and LibriVox for free public domain books. You can turn each one on or off, and plugins can add more.
+Libro.fm, Chirp and GraphicAudio, and LibriVox for free public domain books. You can turn each one on or off, and plugins can add more.
 
 ### Is it only for audiobooks?
 
