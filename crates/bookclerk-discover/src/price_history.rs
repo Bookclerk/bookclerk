@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::purchase::{
     preferred_source_set, query_region, source_is_preferred, stored_card, PurchaseHintsQuery,
 };
-use crate::stored_prices::{price_paid, StoredPrices};
+use crate::stored_prices::{price_paid, StoredPrices, SAME_QUOTE_LAG};
 
 /// What a title cost at the stores since the library first saw a price.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -65,9 +65,10 @@ pub struct PricePeriod {
     pub regular_price_label: Option<String>,
 }
 
-/// How far apart the times of two prices the store stated together may be:
-/// the last-seen time of an unchanged price is written about once an hour.
-const SAME_QUOTE: Duration = Duration::hours(1);
+/// How far behind the last-seen time of a price the store still states may
+/// be: that of an unchanged price is written about once an hour. A
+/// first-seen time is exact.
+const LAST_SEEN_LAG: Duration = Duration::hours(1);
 
 /// What an account holder paid over time: the member price, and everyone's
 /// at the times the store stated no member price, such as during a sale open
@@ -84,7 +85,7 @@ fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
     };
     let with_member = |at: DateTime<Utc>| {
         priced(OfferAudience::Member)
-            .any(|m| m.first_seen_at - SAME_QUOTE <= at && at <= m.last_seen_at + SAME_QUOTE)
+            .any(|m| m.first_seen_at - SAME_QUOTE_LAG <= at && at <= m.last_seen_at + LAST_SEEN_LAG)
     };
     let mut out: Vec<PriceStretch> = priced(OfferAudience::Member).cloned().collect();
     for everyone in priced(OfferAudience::NonMember) {
@@ -325,5 +326,10 @@ mod tests {
         // One that comes and goes within it.
         let brief = [usd(NonMember, (0, 9), 999), usd(Member, (3, 5), 799)];
         assert_eq!(read(&brief), vec![(0, 0, 999), (3, 5, 799), (9, 9, 999)]);
+        // A sale just before the first member price is not one quote with it.
+        let mut sale_first = [usd(NonMember, (3, 3), 500), usd(Member, (3, 5), 1_000)];
+        sale_first[0].first_seen_at -= chrono::Duration::minutes(30);
+        sale_first[0].last_seen_at -= chrono::Duration::minutes(30);
+        assert_eq!(read(&sale_first), vec![(2, 2, 500), (3, 5, 1_000)]);
     }
 }

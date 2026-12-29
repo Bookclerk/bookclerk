@@ -32,7 +32,7 @@ const FRESH_ALONE: Duration = Duration::hours(1);
 /// states both at once, so an older one is a price it stopped giving. The
 /// minute is for a wish, whose two prices come from two lookups made
 /// together.
-const SAME_QUOTE_LAG: Duration = Duration::minutes(1);
+pub(crate) const SAME_QUOTE_LAG: Duration = Duration::minutes(1);
 
 /// The price in a listing's `offers` for `audience`, unless the store left
 /// it out of a newer quote.
