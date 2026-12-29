@@ -3833,6 +3833,15 @@ The tests and corpora live in `tools/catalog/` (see the
     what is accepted writes back to the same state and the same list. Over
     random edits of a feed, `compareFeed` finds from its hashes what a
     comparison of the whole lists finds.
+- **The cleanup's notes** (`parseUnused` in `cleanup.ts`). It reads
+  `maintenance/cleanup.json`, which decides when an unused folder of the
+  bucket may be deleted.
+  - Test and corpus: `cleanup.fuzz.test.ts`, `corpus/cleanup/`.
+  - Oracle: an independent validator (version 1, at most 1,000 folders,
+    each once, each `<set>/<generation>` of a set the cleanup covers, with
+    whole seconds that are not negative) accepts exactly the same
+    documents and yields the same times, so a note never names a folder
+    of what libraries contributed.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English

@@ -36,6 +36,11 @@ SCHEDULED_IMPORTS = ""
 # (podcast-hubs.ts). The deploy sets it to api.<DOMAIN>; empty, no hub is
 # asked.
 CATALOG_HOST = ""
+# What the daily cleanup may do with files no generation in use needs
+# (cleanup.ts): "report" logs them, "delete" deletes those that have been
+# unused for 30 days. The deploy sets it from the Actions variable
+# CATALOG_CLEANUP.
+CLEANUP = "report"
 
 # Generation claims (claims.ts): B2 has no conditional writes, so one
 # Durable Object serializes them.
@@ -44,14 +49,13 @@ name = "CLAIMS"
 class_name = "CatalogClaims"
 
 # Contribution intake (intake.ts, migrations/): registered keys and what is
-# known about contributed fingerprints before they are folded into the
-# bucket. The database is created with the catalog's account; until its id
-# stands here the binding is left out and the contribution routes answer 503.
-# [[d1_databases]]
-# binding = "INTAKE"
-# database_name = "bookclerk-catalog-intake"
-# database_id = "<set when the database is created>"
-# migrations_dir = "migrations"
+# known about contributed fingerprints and claims before they are folded into
+# the bucket. No id: wrangler creates the database on the first deploy, and
+# the deploy workflow then applies migrations/. Without the binding the
+# contribution routes answer 503.
+[[d1_databases]]
+binding = "INTAKE"
+migrations_dir = "migrations"
 
 # No log line per request: the address, the caller's IP and the time of a
 # lookup are kept nowhere (docs/adr/global-catalog.md#sign-in).
@@ -134,7 +138,7 @@ class_name = "PodcastNotices"
 # The second cron runs the fold of fingerprints (fingerprint-fold.ts) every
 # hour, at 17 past, and the fourth the fold of edition claims (claim-fold.ts)
 # at 47 past; worker.ts tells the crons apart by their text. The folds do
-# nothing until the intake database is bound. The third merges the
+# nothing without the intake database. The third merges the
 # layers the fold publishes (fingerprint-merge.ts), a few shards a run,
 # every ten minutes from 2 past; the fold's own run merges too. The fifth
 # starts the podcast feed checks at 5 past every hour, when
@@ -143,7 +147,7 @@ class_name = "PodcastNotices"
 # The seventh builds the podcasts' search sets at 04:40 UTC, with
 # `podcast-feeds` too.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "5 * * * *", "20 3 * * *", "40 4 * * *", "41 5 * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "5 * * * *", "20 3 * * *", "40 4 * * *", "41 5 * * *", "23 3 * * *"]
 
 [[containers]]
 class_name = "WikidataImport"

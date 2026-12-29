@@ -96,6 +96,7 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import { cleanUp, cleanupMode } from "./cleanup.ts";
 import {
   answerApple,
   MAX_APPLE_BODY,
@@ -254,6 +255,9 @@ export const FEED_CRON = "5 * * * *";
 /** wrangler.toml's cron that looks for a new Open Library dump (ol-schedule.ts). */
 export const OPEN_LIBRARY_CRON = "41 5 * * *";
 
+/** wrangler.toml's cron that looks for files nothing uses any more (cleanup.ts). */
+export const CLEANUP_CRON = "23 3 * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -297,6 +301,11 @@ export interface Env extends BucketEnv {
    * (import-switch.ts). Unset or empty, none does.
    */
   readonly SCHEDULED_IMPORTS?: string;
+  /**
+   * `delete` lets the daily cleanup delete the files it finds unused
+   * (cleanup.ts). Unset, empty or `report`, it only logs them.
+   */
+  readonly CLEANUP?: string;
   /** The Open Library import (import-workflow.ts), bound where it is deployed. */
   readonly OL_IMPORT?: Workflow;
   /**
@@ -1822,6 +1831,23 @@ export async function scheduleOpenLibrary(
   log(JSON.stringify({ import: "openlibrary", ...outcome }));
 }
 
+/**
+ * Looks for files no generation in use needs, and logs them and what was
+ * deleted.
+ *
+ * @param env - Bindings.
+ * @param deps - The bucket and the clock.
+ * @throws Error when CLEANUP is set to an unknown word.
+ */
+export async function runCleanup(
+  env: Pick<Env, "CLEANUP">,
+  deps: Pick<Deps, "bucket" | "now">,
+): Promise<void> {
+  const result = await cleanUp(deps.bucket, cleanupMode(env.CLEANUP), deps.now());
+  const log = result.unreadable.length > 0 ? console.error : console.log;
+  log(JSON.stringify({ cleanup: result }));
+}
+
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return handle(request, env, () => deployedDeps(env, ctx));
@@ -1872,6 +1898,10 @@ export default {
           )
         : "off";
       console.log(JSON.stringify({ import: "episode-search", outcome }));
+      return;
+    }
+    if (controller.cron === CLEANUP_CRON) {
+      await runCleanup(env, deployedDeps(env, ctx));
       return;
     }
     if (controller.cron === OPEN_LIBRARY_CRON) {

@@ -23,6 +23,7 @@ plugin. The design is in the
 | `fingerprint-offer.ts` | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file |
 | `prints.ts` | Sans-IO parsers for uploaded prints and clips to match, and the comparisons that say two prints, or a clip and a stretch of one, are one recording |
 | `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
+| `cleanup.ts` | The daily cleanup: finds the files of generations nothing uses any more, and deletes them where that is switched on |
 | `migrations/` | The intake database's schema (D1), and the folds' bookkeeping |
 | `edition-claim.ts` | Sans-IO parser for edition claims: what a library's stores say about an edition |
 | `claim-intake.ts` | Records edition claims in the intake database and answers each |
@@ -174,9 +175,16 @@ Every scheduled import is off until the Actions variable
 `CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata`,
 `podcast-index` (the weekly list of shows) or `podcast-feeds` (their episodes,
 hourly, and the daily build of their search). Separate
-several with commas, and run the workflow after changing it. Contributions
-stay off as well: their routes answer 503 while the intake database is not
-bound in `wrangler.toml`.
+several with commas, and run the workflow after changing it.
+
+The first deploy also creates the intake database for contributions
+(`INTAKE`), and every deploy applies the migrations it lacks.
+
+Once a day the Worker logs the folders in the bucket that no generation in
+use needs, with their number of files and since when. To have it delete the
+ones unused for 30 days, set the Actions variable `CATALOG_CLEANUP` to
+`delete` and run the workflow (see
+[Cleanup](../../docs/adr/global-catalog.md#cleanup)).
 
 ## Bucket
 

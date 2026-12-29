@@ -798,6 +798,34 @@ deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
 turning a source on or off is a changed variable and a run of
 `catalog-deploy.yml`, not a commit. It does not stop a run already going.
 
+#### Cleanup
+
+Every generation writes a folder of its own, and publishing one only
+changes a manifest. The folder it replaces, or that a failed import left,
+stays in the bucket and is paid for. A daily job (`cleanup.ts`) finds these
+folders:
+
+1. It lists the folders of `index/`, `names/`, `records/`, `import/`,
+   `wikidata/`, `librivox/`, `search/` and `vectors/`, and reads the
+   manifest that says which generation of each is in use. A set whose
+   manifest is missing or malformed is left alone.
+2. It notes in `maintenance/cleanup.json` since when each folder no
+   manifest names has been unused. B2 listings, as the Worker reads them,
+   give no dates.
+3. Once a folder has been unused for 30 days it may be deleted. That leaves
+   time to go back to the generation before, and is longer than any import
+   or upload takes. The manifest is read again before every 200 files, and
+   a run deletes at most 2,000.
+
+By default the job only logs what it finds. It deletes once the Actions
+variable `CATALOG_CLEANUP` is `delete`.
+
+What libraries contribute is outside the job: `inbox/`, `fingerprints/`,
+`postings/` and `contributed/` hold files their own folds merge and delete.
+Open Library's replaced generations
+of changes are deleted by its import, two weeks after they were replaced;
+the job leaves them alone for as long as the manifest lists them.
+
 ### Open Library import
 
 A monthly Workflow imports the dumps. One step cannot decode a whole dump
@@ -1903,8 +1931,8 @@ bounds an hour, and so says when its key last offered that print. The
 upload removes the ask. An ask that lapses instead stays until its key
 next offers anything, or until the fold removes it an hour after it
 lapsed. No IP address is stored, and a print is never published with its
-witnesses. The binding is left out of `wrangler.toml` until the database
-exists; without it the three routes answer 503.
+witnesses. The first deploy creates the database, and every deploy applies
+the migrations it lacks. Without the binding the three routes answer 503.
 
 ### Edition claims
 

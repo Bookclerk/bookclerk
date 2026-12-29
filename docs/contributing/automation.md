@@ -1263,6 +1263,8 @@ Worker the workflows deploy:
   Cloudflare refused a token limited to named Workers with
   `workflows.api.error.authentication.not_entitled` (code 10105), although
   its API reference lists that role as enough.
+- **Account → D1 → Edit**: the first deploy creates its `INTAKE` database, and
+  every deploy applies its migrations.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
 
@@ -1281,9 +1283,10 @@ Workers product. So the first deploy of a new Worker needs one of these:
 See
 [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
-After that, the two base permissions are enough, plus the per-Worker
-permissions that every deploy uses: D1 for `bookclerk-diagnostics`,
-`bookclerk-demo` and `bookclerk-discord`, Containers for the demo and the
+After that, the two base permissions are enough (with Editor on all Workers
+for the catalog), plus the per-Worker permissions that every deploy uses: D1
+for `bookclerk-diagnostics`, `bookclerk-demo`, `bookclerk-discord` and
+`bookclerk-catalog`, Containers for the demo and the
 catalog, and Turnstile for the demo.
 
 > [!WARNING]
