@@ -24,6 +24,7 @@ import {
   CHANGED_KEPT,
   changedKey,
   changesKeys,
+  nextRound,
   checkPart,
   feedStateKey,
   gatherSignals,
@@ -276,10 +277,11 @@ describe("a round of checks", () => {
   it("reports what a feed's tags say of the show when that changes", async () => {
     let tags = "<p:medium>audiobook</p:medium>";
     let spaces = "";
+    let episodes = [1];
     const world = tools(
       () =>
         new Response(
-          rss([1])
+          rss(episodes)
             .replace("<rss>", `<rss xmlns:p="https://podcastindex.org/namespace/1.0">${spaces}`)
             .replace("<item>", `${tags}<item>`),
         ),
@@ -297,6 +299,11 @@ describe("a round of checks", () => {
     assert.match(feeds.get(1)?.tags ?? "", /^[0-9a-f]{12}$/);
     spaces = " ";
     assert.equal(await said(), undefined, "another document that says the same");
+    const many = (from: number): number[] => Array.from({ length: 101 }, (_, i) => from - i);
+    episodes = many(200);
+    assert.equal(await said(), undefined, "more episodes");
+    episodes = many(500);
+    assert.deepEqual(await said(), { medium: "audiobook" }, "its episodes are all replaced");
     tags = "";
     assert.deepEqual(await said(), {}, "it says nothing any more");
     assert.equal(feeds.get(1)?.tags, undefined);
@@ -407,6 +414,15 @@ const textOf = (objects: ReadonlyMap<string, Uint8Array>, key: string): string =
   new TextDecoder().decode(objects.get(key));
 
 describe("a part's round", () => {
+  it("goes on after the last one that left a file", () => {
+    const keys = [changesKeys(HOUR, 5, 2), changesKeys(HOUR, 5, 10), changesKeys(HOUR, 6, 30)];
+    const names = keys.flatMap(({ changes, shows }) => [changes, shows]);
+    assert.deepEqual(
+      [5, 6, 7].map((part) => nextRound(names, part)),
+      [11, 31, 0],
+    );
+  });
+
   it("does nothing before the part is seeded", async () => {
     const world = tools(() => new Response(rss([1])));
     const done = await checkPart(

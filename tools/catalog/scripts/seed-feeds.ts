@@ -25,8 +25,7 @@ import { parseArgs } from "node:util";
 import type { CatalogBucket } from "../bucket.ts";
 import type { RoundLimits } from "../feed-check.ts";
 import { FEED_PARTS } from "../feed-state.ts";
-import { shardName } from "../claim-files.ts";
-import { checkPart, feedStateKey } from "../feed-parts.ts";
+import { checkPart, feedStateKey, nextRound } from "../feed-parts.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -102,7 +101,7 @@ async function work(): Promise<void> {
       await bucket.put(feedStateKey(part), new Uint8Array());
     // A run started again within the hour must not write over what it found before.
     const kept = await bucket.list(`podcasts/changes/${hour}/`);
-    let round = kept.keys.filter((key) => key.includes(`/${shardName(part)}-`)).length;
+    let round = nextRound(kept.keys, part);
     for (let more = true; more; round++) {
       const done = await checkPart(bucket, { hour, part }, round, tools, LIMITS);
       if (!done.seeded) throw new Error("the folder holds no podcast manifest");

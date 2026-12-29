@@ -125,6 +125,22 @@ export function changesKeys(
 }
 
 /**
+ * The round a run started again goes on from. A round that found nothing
+ * left no file, so the files cannot be counted.
+ *
+ * @param keys - The keys of the hour's files (changesKeys).
+ * @param part - The part.
+ * @returns The round after the last one that left a file; 0 without any.
+ */
+export function nextRound(keys: readonly string[], part: number): number {
+  const rounds = keys.flatMap((key) => {
+    const [, own, round] = /\/([0-9a-f]{2})-(\d+)\.\w+$/.exec(key) ?? [];
+    return own === shardName(part) ? [Number(round) + 1] : [];
+  });
+  return Math.max(0, ...rounds);
+}
+
+/**
  * Object key of the shows that changed in an hour.
  *
  * @param hour - The hour.

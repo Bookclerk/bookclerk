@@ -47,7 +47,46 @@ export const PIECE_EPISODES = 512;
 export const FILES_AN_HOUR = 256;
 
 /** Where changes wait to be embedded (changesKeys). */
-export const CHANGES_FILE = /^podcasts\/changes\/(\d{1,9})\/([0-9a-f]{2}-\d)\.jsonl$/;
+export const CHANGES_FILE = /^podcasts\/changes\/(\d{1,9})\/([0-9a-f]{2}-\d{1,3})\.jsonl$/;
+
+/**
+ * Puts changes files in the order they were written.
+ *
+ * @param keys - Object keys; others than changes files are left out.
+ * @returns The files by hour, part and round.
+ */
+export function changesOrder(keys: readonly string[]): string[] {
+  return keys
+    .flatMap((key) => {
+      const [, hour, name] = CHANGES_FILE.exec(key) ?? [];
+      const [part = "", round] = name?.split("-") ?? [];
+      return hour === undefined
+        ? []
+        : [{ key, order: [Number(hour), parseInt(part, 16), Number(round)] }];
+    })
+    .sort(byOrder)
+    .map(({ key }) => key);
+}
+
+/** A key and the numbers it is sorted by. */
+interface Ordered {
+  /** The key. */
+  readonly key: string;
+  /** The numbers, the weightiest first. */
+  readonly order: readonly number[];
+}
+
+/**
+ * Compares two keys by their numbers.
+ *
+ * @param a - One.
+ * @param b - The other; it has as many numbers.
+ * @returns Below 0 when the first comes first.
+ */
+function byOrder(a: Ordered, b: Ordered): number {
+  const at = a.order.findIndex((n, i) => n !== b.order[i]);
+  return at < 0 ? 0 : (a.order[at] as number) - (b.order[at] as number);
+}
 
 /**
  * An episode's key in search: 16 hex digits of its show's number, then its
@@ -234,11 +273,7 @@ async function embedAll(
  * @returns At most FILES_AN_HOUR object keys.
  */
 export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
-  const hourOf = (key: string): number => Number(CHANGES_FILE.exec(key)?.[1]);
-  return (await listKeys(bucket, "podcasts/changes/"))
-    .filter((key) => CHANGES_FILE.test(key))
-    .sort((a, b) => hourOf(a) - hourOf(b) || (a < b ? -1 : 1))
-    .slice(0, FILES_AN_HOUR);
+  return changesOrder(await listKeys(bucket, "podcasts/changes/")).slice(0, FILES_AN_HOUR);
 }
 
 /**
@@ -395,7 +430,7 @@ export async function embedShows(
 
 /** A file of rows (embedPiece), as its key is written. */
 const FOUND_FILE =
-  /^podcasts\/found\/(\d{4}-\d{2}|seed-\d{2}|shows)\/(\d{1,9})-([0-9a-f]{2})-(\d)-(\d{1,6})\.jsonl\.gz$/;
+  /^podcasts\/found\/(\d{4}-\d{2}|seed-\d{2}|shows)\/(\d{1,9})-([0-9a-f]{2})-(\d{1,3})-(\d{1,6})\.jsonl\.gz$/;
 
 /**
  * The folder of a set's rows.
@@ -430,9 +465,6 @@ export function foundOrder(keys: readonly string[]): string[] {
       if (part === undefined) return [];
       return [{ key, order: [Number(hour), parseInt(part, 16), Number(round), Number(piece)] }];
     })
-    .sort((a, b) => {
-      const at = a.order.findIndex((n, i) => n !== b.order[i]);
-      return at < 0 ? 0 : (a.order[at] as number) - (b.order[at] as number);
-    })
+    .sort(byOrder)
     .map(({ key }) => key);
 }

@@ -232,7 +232,10 @@ export interface ShowChanges {
   readonly removed: readonly string[];
   /** Whether `episodes` replaces every episode the show had. */
   readonly replaced: boolean;
-  /** What the feed's tags say of the show, when that changed; empty when they say nothing any more. */
+  /**
+   * What the feed's tags say of the show, when that changed or `replaced`;
+   * empty when they say nothing any more.
+   */
   readonly tags?: ShowTags;
 }
 
@@ -324,7 +327,8 @@ export async function applyAnswer(
           changed: changed.map(({ id }) => id),
           removed,
           replaced,
-          ...(tags === said ? {} : { tags: feed.tags }),
+          // A replaced show starts again from nothing, so its tags go along.
+          ...(tags === said && !replaced ? {} : { tags: feed.tags }),
         },
   );
 }
@@ -340,7 +344,7 @@ export interface ChangedShow {
   readonly title?: string;
   /** Present when `episodes` replaces every episode the show had. */
   readonly replaced?: true;
-  /** What the feed's tags say of the show, when that changed. */
+  /** What the feed's tags say of the show, when that changed or `replaced`. */
   readonly tags?: ShowTags;
   /** New episodes, and those whose facts changed. */
   readonly episodes: readonly PublishedEpisode[];

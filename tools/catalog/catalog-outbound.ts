@@ -107,7 +107,7 @@ export async function servePodcastFile(
 
 /** A folder of a month's embedded episodes or of the shows, or a file in it (episode-set-build.ts). */
 const FOUND_KEY =
-  /^podcasts\/found\/(?:\d{4}-\d{2}|shows)\/(?:\d{1,9}-[0-9a-f]{2}-\d-\d{1,6}\.jsonl\.gz)?$/;
+  /^podcasts\/found\/(?:\d{4}-\d{2}|shows)\/(?:\d{1,9}-[0-9a-f]{2}-\d{1,3}-\d{1,6}\.jsonl\.gz)?$/;
 
 /**
  * Parses what the build of the episodes' search asked for.

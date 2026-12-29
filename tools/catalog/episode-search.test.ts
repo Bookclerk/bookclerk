@@ -12,7 +12,14 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 
 import { CATALOG_ORIGIN, serveFound } from "./catalog-outbound.ts";
-import { episodeKey, foundOrder, showKey, showRow, type EmbeddedEpisode } from "./episode-embed.ts";
+import {
+  episodeKey,
+  episodeOf,
+  foundOrder,
+  showKey,
+  showRow,
+  type EmbeddedEpisode,
+} from "./episode-embed.ts";
 import {
   episodeTick,
   isEpisodeOutput,
@@ -752,12 +759,19 @@ describe("the seed's tools", () => {
     const changes = join(folder, "podcasts/changes/499587");
     mkdirSync(changes, { recursive: true });
     writeFileSync(join(changes, "05-0.jsonl"), change(5, 600));
+    // The tenth round after it, and one of its own before that.
+    writeFileSync(join(changes, "05-10.jsonl"), change(6, 1));
+    writeFileSync(join(changes, "05-2.jsonl"), change(4, 1));
     writeFileSync(join(changes, "05-0.txt"), "5\n");
     writeFileSync(join(changes, "09-0.jsonl"), change(9, 1));
     const texts = join(folder, "texts.jsonl");
     await runScript(512, "seed-episodes.ts", ["texts", folder, "0-5", texts]);
     const lines = readFileSync(texts, "utf8").trim().split("\n");
-    assert.equal(lines.length, 600);
+    assert.equal(lines.length, 602);
+    assert.deepEqual(
+      lines.slice(-2).map((line) => episodeOf((JSON.parse(line) as { id: string }).id).show),
+      [4, 6],
+    );
     assert.deepEqual(JSON.parse(lines[0] ?? ""), {
       id: episodeKey(5, idOf(0)),
       text: "Whales\nShow 5",
@@ -791,7 +805,7 @@ describe("the seed's tools", () => {
     const sets = parseEpisodeSets(JSON.parse(manifest.toString()))?.sets ?? [];
     assert.deepEqual(
       sets.map(({ name, search, gone }) => [name, search.works, gone]),
-      [["seed-00", 600, 0]],
+      [["seed-00", 602, 0]],
     );
     const got = await searchEpisodes(
       "whales",
@@ -803,8 +817,8 @@ describe("the seed's tools", () => {
       new SetCache(),
     );
     assert.deepEqual(
-      got.episodes.map(({ show, id }) => [show, id]),
-      [[5, idOf(0)]],
+      got.episodes.map(({ show, id }) => [show, id]).sort(),
+      [4, 5, 6].map((show) => [show, idOf(0)]),
     );
   });
 

@@ -231,7 +231,7 @@ function keyOracle(url: string): string | undefined {
   return rest.length === 0 &&
     digits(hour, 1, 9) &&
     digits(part, 2, 2, "0123456789abcdef") &&
-    digits(round, 1) &&
+    digits(round, 1, 3) &&
     digits(piece, 1, 6)
     ? key
     : undefined;

@@ -30,6 +30,7 @@ import { gzipSync } from "node:zlib";
 
 import {
   CHANGES_FILE,
+  changesOrder,
   changesWork,
   episodeText,
   foundPrefix,
@@ -61,21 +62,14 @@ if (folder === undefined || file === undefined || (first === "" && !ofShows))
  */
 function changesFiles(root: string): { key: string; name: string }[] {
   const base = "podcasts/changes/";
-  return readdirSync(join(root, base))
+  const keys = readdirSync(join(root, base))
     .filter((hour) => /^\d+$/.test(hour))
-    .sort((a, b) => Number(a) - Number(b))
-    .flatMap((hour) =>
-      readdirSync(join(root, base, hour))
-        .sort()
-        .flatMap((own) => {
-          const key = `${base}${hour}/${own}`;
-          const name = CHANGES_FILE.exec(key)?.[2];
-          const part = parseInt(name ?? "", 16);
-          return part >= Number(first) && part <= Number(last)
-            ? [{ key, name: `${hour}-${name}` }]
-            : [];
-        }),
-    );
+    .flatMap((hour) => readdirSync(join(root, base, hour)).map((own) => `${base}${hour}/${own}`));
+  return changesOrder(keys).flatMap((key) => {
+    const [, hour, name = ""] = CHANGES_FILE.exec(key) ?? [];
+    const part = parseInt(name, 16);
+    return part >= Number(first) && part <= Number(last) ? [{ key, name: `${hour}-${name}` }] : [];
+  });
 }
 
 /** Texts that become one or more files of rows. */
