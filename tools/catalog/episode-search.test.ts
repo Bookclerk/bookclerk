@@ -249,6 +249,36 @@ describe("a search over episodes", () => {
       );
   });
 
+  it("reads on when the best matches are gone", async () => {
+    const many = Array.from({ length: 300 }, (_, i) => row(1, i, { title: "Whales" }));
+    // Shorter texts weigh more, so all of show 1 comes first.
+    const last = row(2, 1, { title: "Whales and much else besides, told slowly" });
+    await publish("seed-00", [found([...FILLER, ...many, last])]);
+    await publish("2026-12", [found([row(3, 1, { title: "Taxes" })], [episodeKey(1, "")])]);
+    for (const near of [undefined, { 0: 1 }]) {
+      const { episodes } = await find("whales", near, 1);
+      assert.deepEqual(
+        episodes.map(({ show }) => show),
+        [2],
+      );
+    }
+    // Without anything gone, no more is read than before.
+    let reads = 0;
+    const [first] = (await publishedSets(bucket))?.sets ?? [];
+    await searchEpisodes(
+      "whales",
+      1,
+      Promise.resolve(undefined),
+      [first as EpisodeSet],
+      (path, offset, length) => {
+        if (path.includes("/works-")) reads++;
+        return memoryRanges(objects)(path, offset, length);
+      },
+      new SetCache(),
+    );
+    assert.equal(reads, 4);
+  });
+
   it("answers no episode twice", async () => {
     await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
     await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);

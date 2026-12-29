@@ -161,7 +161,15 @@ export interface ReadSet {
   readonly read: (file: SearchFile, offset: number, length: number) => Promise<Uint8Array>;
   /** Its centers; undefined when the file is damaged. */
   readonly centers: () => Promise<Centers | undefined>;
+  /** Tells by its key whether a work is gone; without it none is. */
+  readonly gone?: () => Promise<(key: string) => boolean>;
 }
+
+/**
+ * Most works read for their words in place of ones that turn out to be gone.
+ * That a work is gone shows only once its row is read.
+ */
+const MAX_REPLACED = 512;
 
 /** The posting lists of a search's words in one set. */
 type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[];
@@ -383,7 +391,8 @@ export function wantedOf(limit: number): number {
  * @param sets - The sets.
  * @param reads - How much may be read, in all.
  * @returns The works that fit at all, best first, and whether any set was
- *   compared by meaning.
+ *   compared by meaning. Some may be gone: those near in meaning are not
+ *   looked up, since all of them are here.
  */
 export async function weighSets(
   text: string,
@@ -427,9 +436,10 @@ export async function weighSets(
     const compared = centers.map((own) => own !== undefined);
     return { query, scale: meaningScale(query, usable), compared, near };
   };
-  const [lists, meaning] = await Promise.all([
+  const [lists, meaning, gone] = await Promise.all([
     wordLists(text.slice(0, MAX_SEARCH), sets, reads.postingBytes),
     byMeaning(),
+    Promise.all(sets.map(({ gone }) => gone?.())),
   ]);
 
   const candidates: Candidate[] = [];
@@ -443,6 +453,7 @@ export async function weighSets(
     }
   };
   const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
+  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0);
   const byWords: { set: number; row: number; share: number }[] = [];
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
@@ -460,11 +471,24 @@ export async function weighSets(
       // Weighed, so not to be read again for their words.
       shares.fill(0, rows.first, rows.first + rows.count);
     }
-    for (const row of best(shares, most)) byWords.push({ set, row, share: shares[row] as number });
+    for (const row of best(shares, listed))
+      byWords.push({ set, row, share: shares[row] as number });
   });
-  const alone = byWords.sort((a, b) => b.share - a.share).slice(0, most);
-  const rows = await Promise.all(alone.map(({ set, row }) => read({ set, first: row, count: 1 })));
-  alone.forEach(({ set, share }, i) => weigh(set, rows[i] as SearchRows, () => share));
+  const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
+  // Each round after the first doubles what was read, so there are few.
+  for (let at = 0, live = 0; at < alone.length && live < most;) {
+    const batch = alone.slice(at, at + Math.max(at, most));
+    at += batch.length;
+    const rows = await Promise.all(
+      batch.map(({ set, row }) => read({ set, first: row, count: 1 })),
+    );
+    batch.forEach(({ set, share }, i) => {
+      const own = rows[i] as SearchRows;
+      if (gone[set]?.(own.key(0)) === true) return;
+      live++;
+      weigh(set, own, () => share);
+    });
+  }
   candidates.sort((a, b) => b.score - a.score);
   return { candidates, meaning: meaning !== undefined };
 }

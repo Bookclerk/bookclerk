@@ -30,9 +30,6 @@ export const EPISODE_READS: SearchReads = {
   wordWorks: 40,
 };
 
-/** Rows weighed for each episode asked for, since some may be gone. */
-const SPARE = 2;
-
 /** An episode a search found. */
 export interface FoundEpisode {
   /** Its show's Podcast Index number. */
@@ -170,27 +167,35 @@ export async function searchEpisodes(
   const wanted = wantedOf(limit);
   const kept = cache.get(sets, readRange);
   // An empty set has nothing to weigh, only keys it takes from older ones.
-  const held = sets.flatMap((set, place) => (set.search.works > 0 ? [{ set, place }] : []));
+  const held = sets.flatMap((set, place) => {
+    if (set.search.works === 0) return [];
+    const newer = kept.filter((_, i) => i > place && (sets[i] as EpisodeSet).gone > 0);
+    return [{ set, own: kept[place] as Kept, newer }];
+  });
+  const isGone = async (newer: readonly Kept[]): Promise<(key: string) => boolean> => {
+    const lists = await Promise.all(newer.map((own) => own.gone));
+    return (key) => lists.some((list) => list.has(key));
+  };
   const [{ candidates, meaning }, gone] = await Promise.all([
     weighSets(
       text,
-      wanted * SPARE,
+      wanted,
       vector,
-      held.map(({ set, place }) => ({
+      held.map(({ set, own, newer }) => ({
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
-        centers: () => (kept[place] as Kept).centers,
+        centers: () => own.centers,
+        ...(newer.length > 0 ? { gone: () => isGone(newer) } : {}),
       })),
       EPISODE_READS,
     ),
-    Promise.all(kept.map((own) => own.gone)),
+    Promise.all(held.map(({ newer }) => isGone(newer))),
   ]);
   const episodes = new Map<string, FoundEpisode>();
   for (const { set, rows, at, score } of candidates) {
     if (episodes.size === wanted) break;
     const key = rows.key(at);
-    const newerThan = (held[set] as (typeof held)[number]).place + 1;
-    if (episodes.has(key) || gone.slice(newerThan).some((newer) => newer.has(key))) continue;
+    if (episodes.has(key) || gone[set]?.(key) === true) continue;
     const row = rows.work(at);
     if (row === undefined) continue;
     const [date = NO_DATE, podcast = ""] = row.authors;

@@ -1508,7 +1508,9 @@ ten of the first run, then one for each month.
   the newest. A row of an older set that a newer one lists is not answered, so
   nothing in an old set is ever rewritten. A show that is no longer listed
   goes the same way. A month whose episodes all went stays as a set without
-  search files, because its list still counts.
+  search files, because its list still counts. That a row is gone shows only
+  once it is read, so a search reads up to 512 further matches by words in
+  place of such rows.
 - At most 40 sets are live. Before that, after about two years, the sets are
   folded into new ones on a workstation.
 
