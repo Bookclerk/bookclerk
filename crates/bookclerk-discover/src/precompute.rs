@@ -2890,9 +2890,8 @@ pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
 const MAX_FOLLOWED_WORKS: usize = 80;
 
 /// [`FOLLOW_ORIGIN`] of a work a followed person only reads, whose name
-/// comes after it. The
-/// listing found may be another recording of the work, so its own narrators
-/// do not tell.
+/// comes after it. The listing found may be another recording of the work,
+/// so its own narrators do not tell.
 const NARRATOR_FOLLOW_ORIGIN: &str = "you follow (narrator)";
 
 /// The origin part of a follow named `name`: `only_read` when it is of a

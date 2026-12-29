@@ -1,5 +1,5 @@
-//! What a series or person is known for, and the ones most like it: `GET /api/series/{id}/similar` and
-//! `GET /api/contributors/{id}/similar`.
+//! What a series or person is known for, and the ones most like it:
+//! `GET /api/series/{id}/similar` and `GET /api/contributors/{id}/similar`.
 //!
 //! A series or person points where its books point: the mean of the
 //! books' vectors, with what every book of the library shares taken out

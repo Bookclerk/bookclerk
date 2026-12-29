@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    LibraryNameKind, BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage,
-    DownloadState, HoldingEntry, HoldingPage, LibraryBook, LibraryEdition, LibraryName, NamePage,
+    BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage, DownloadState, HoldingEntry,
+    HoldingPage, LibraryBook, LibraryEdition, LibraryName, LibraryNameKind, NamePage,
     PluginError, MAX_ACTIVITY_CURSOR_BYTES,
 };
 use bookclerk_resolve::{HoldingAccess, IdentifierScheme, MediaKind, WorkKind};
