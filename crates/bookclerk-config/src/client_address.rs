@@ -170,26 +170,26 @@ fn header_text(value: &[u8]) -> Option<&str> {
         .then(|| std::str::from_utf8(value).ok())?
 }
 
-/// The node of one RFC 7239 `Forwarded` element's `for=` parameter, with any
-/// quotes, IPv6 brackets and port removed; `None` when the element has none.
+/// The node of one RFC 7239 `Forwarded` element's first `for=` parameter,
+/// with any quotes, IPv6 brackets and port removed; `None` when the element
+/// has none, or its bracket is never closed.
 fn forwarded_element_for(element: &str) -> Option<&str> {
-    element.split(';').find_map(|pair| {
+    let value = element.split(';').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
-        if !name.trim().eq_ignore_ascii_case("for") {
-            return None;
-        }
-        let value = value.trim().trim_matches('"');
-        if let Some(rest) = value.strip_prefix('[') {
-            return rest.split_once(']').map(|(inside, _)| inside);
-        }
-        // An IPv4 node may carry `:port`; a bare IPv6 node is not allowed
-        // unbracketed, so a value with more than one `:` is left whole and
-        // fails to parse as an address.
-        match value.split_once(':') {
-            Some((host, port)) if !port.contains(':') => Some(host),
-            _ => Some(value),
-        }
-    })
+        name.trim()
+            .eq_ignore_ascii_case("for")
+            .then(|| value.trim().trim_matches('"'))
+    })?;
+    if let Some(rest) = value.strip_prefix('[') {
+        return rest.split_once(']').map(|(inside, _)| inside);
+    }
+    // An IPv4 node may carry `:port`; a bare IPv6 node is not allowed
+    // unbracketed, so a value with more than one `:` is left whole and
+    // fails to parse as an address.
+    match value.split_once(':') {
+        Some((host, port)) if !port.contains(':') => Some(host),
+        _ => Some(value),
+    }
 }
 
 /// Walk proxy hops (leftmost first) from the right and return the first
@@ -304,6 +304,12 @@ mod tests {
         let obfuscated = header_lines("forwarded", &["for=203.0.113.10, for=_hidden"]);
         assert_eq!(
             client_address_key(Some(peer), obfuscated.iter().copied(), &trusted),
+            "10.0.0.1"
+        );
+        // A broken address does not make a later one in the element count.
+        let unclosed = header_lines("forwarded", &["for=\"[2001:db8::5;for=203.0.113.10"]);
+        assert_eq!(
+            client_address_key(Some(peer), unclosed.iter().copied(), &trusted),
             "10.0.0.1"
         );
         let no_for = header_lines("forwarded", &["proto=https"]);
