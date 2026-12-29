@@ -145,7 +145,8 @@ pub use bookclerk_library_schema::host_events;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind,
+    WorkFormat, WorkKind,
 };
 pub use bookclerk_secrets::KeyError;
 pub use bookclerk_storefront::text::{
@@ -266,8 +267,8 @@ pub use store::event_outbox::{
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels,
     reconcile_browse_revision, sort_title, BrowseOwnerAccounts, BrowseRevisionDecision, FacetValue,
-    FacetValuesOf, FacetValuesPage, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet, WorkFilter,
-    WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
+    FacetValuesOf, FacetValuesPage, HeldFormat, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
+    WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
@@ -396,7 +397,12 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    set_dispatch_chunk_for_test, sort_audio_files,
+    set_dispatch_chunk_for_test,
+    sign_in_throttle::{
+        SignInAccountKey, SignInClientKey, SignInCount, SignInCountKey, SignInWithdrawal,
+        MAX_SIGN_IN_CLIENTS, SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD,
+    },
+    sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
@@ -459,9 +465,10 @@ pub use store::{
     WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
-    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
-    VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
-    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+    passage_backoff, section_target, NewVector, PassageWork, SpaceCoverage, StampedVector,
+    StoredPassage, VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF,
+    PASSAGE_REFRESH, VECTOR_KIND_NARRATIVE, VECTOR_KIND_SECTION, VECTOR_KIND_TEXT,
+    VECTOR_KIND_TRANSCRIPT, VECTOR_KIND_WORK,
 };
 pub use store::{series_tracks, sort_entries};
 pub use store::{
@@ -480,3 +487,6 @@ pub use token_hash::{
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
+
+// Who reports a scan's titles, which decides what the library believes.
+pub use store::ScanReporter;

@@ -267,8 +267,8 @@ fn only_a_platform_plugin_has_its_models_installed() {
     assert_eq!(want.serves, [AiTask::TextEmbeddings]);
     assert_eq!(want.chosen.as_deref(), Some("another-model"));
     // The package offers no such model, so its default is installed.
-    assert_eq!(want.model_id(), "bekko-a8m");
-    assert_eq!(want.offers.default_model(), "bekko-a8m");
+    assert_eq!(want.model_id(), "bookclerk-a8m-1");
+    assert_eq!(want.offers.default_model(), "bookclerk-a8m-1");
     assert!(want.data_dir.starts_with(files.path()));
     // The default jail ceiling, which every published model fits.
     assert_eq!(want.memory_ceiling_bytes, 512 << 20);
@@ -280,7 +280,7 @@ fn only_a_platform_plugin_has_its_models_installed() {
     let unset = model_want(&plugin, &config, &spawn(&serde_json::json!({}))).expect("want");
     assert_eq!(
         (unset.chosen.as_deref(), unset.model_id()),
-        (None, "bekko-a8m")
+        (None, "bookclerk-a8m-1")
     );
     std::fs::write(root.path().join("models.json"), b"[]").expect("write");
     assert!(model_want(&plugin, &config, &request).is_none());

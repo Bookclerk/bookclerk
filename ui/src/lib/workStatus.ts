@@ -5,6 +5,7 @@
  * @module
  */
 import type { WorkListening, WorkSummary } from "@/lib/api";
+import { isAudioFormat } from "@/lib/formats";
 import { formatRemaining } from "@/lib/playerTimeline";
 
 /** What a work's state line says and how it is marked. */
@@ -26,7 +27,7 @@ export interface WorkStatus {
  * @returns The line.
  */
 export function workStatus(
-  work: Pick<WorkSummary, "acquire_status" | "media_kinds">,
+  work: Pick<WorkSummary, "acquire_status" | "held_formats">,
   listening: WorkListening | undefined,
   viewer: { personal: boolean; speed: number },
 ): WorkStatus {
@@ -55,21 +56,10 @@ export function workStatus(
   if (listening?.is_finished) return { label: "Finished", tone: "good" };
   // Another player can report a share of the book with no place in it.
   if (listening?.is_started) return { label: "Started", tone: "good" };
-  return { label: work.media_kinds.includes("audio") ? "Not started" : "Acquired", tone: "good" };
-}
-
-/** Names of the formats a work comes in, as a row lists them. */
-const MEDIA_LABELS = { audio: "Audio", ebook: "Ebook", print: "Print" } as const;
-
-/**
- * What a row says a work comes as.
- *
- * @param work - The row.
- * @returns For example `Audio, Ebook` or `Podcast`.
- */
-export function workFormats(work: Pick<WorkSummary, "kind" | "media_kinds">): string {
-  const formats = work.media_kinds.map((kind) => MEDIA_LABELS[kind]);
-  return (work.kind === "podcast" ? ["Podcast", ...formats] : formats).join(", ");
+  return {
+    label: work.held_formats.some(isAudioFormat) ? "Not started" : "Acquired",
+    tone: "good",
+  };
 }
 
 /**

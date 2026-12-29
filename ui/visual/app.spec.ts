@@ -158,6 +158,56 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: "List", exact: true }).click();
     },
   },
+  // A library with books in several formats has a tab for each.
+  { name: "library-formats", viewer: "owner", path: "/library", scenario: "formats" },
+  {
+    name: "library-formats-list",
+    viewer: "owner",
+    path: "/library",
+    scenario: "formats",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "List", exact: true }).click();
+    },
+  },
+  {
+    name: "library-formats-series",
+    viewer: "owner",
+    path: "/library?browse=series",
+    scenario: "formats",
+  },
+  // A tab that is not listened to: other lists, words and filters.
+  {
+    name: "library-ebooks",
+    viewer: "owner",
+    path: "/library?format=ebook",
+    scenario: "formats",
+  },
+  // Two formats leave the title line more room than five.
+  { name: "library-two-formats", viewer: "owner", path: "/library", scenario: "two-formats" },
+  // A library with nothing to listen to has no tabs, and nothing of a recording.
+  { name: "library-ebooks-only", viewer: "owner", path: "/library", scenario: "ebooks-only" },
+  {
+    name: "library-ebooks-only-list",
+    viewer: "owner",
+    path: "/library",
+    scenario: "ebooks-only",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "List", exact: true }).click();
+    },
+  },
+  // A book in three formats, two of them here, with several recordings.
+  {
+    name: "book-page-formats",
+    viewer: "owner",
+    path: "/books/w-dracula?from=library",
+    scenario: "formats",
+  },
+  {
+    name: "book-page-ebook",
+    viewer: "owner",
+    path: "/books/w-dracula?from=library&format=ebook",
+    scenario: "formats",
+  },
   { name: "book-page", viewer: "owner", path: "/books/w-hound?from=library" },
   {
     name: "book-page-tools",
@@ -282,6 +332,42 @@ const PAGES: AppPage[] = [
       await page.getByText("Changed by plugins", { exact: true }).click();
       const heading = page.getByRole("heading", { name: "Connected services" });
       await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    },
+  },
+  // A patron's own webhook and mail address, the one paused, and the form
+  // that adds another.
+  {
+    name: "settings-your-notifications",
+    viewer: "owner",
+    path: "/settings/notifications",
+    scenario: "notifications",
+    prepare: async (page) => {
+      for (const row of ["robin@example.com", "Add a place", "New books in the library"]) {
+        await settingsRow(row)(page);
+      }
+    },
+  },
+  {
+    name: "settings-your-notifications-none",
+    viewer: "owner",
+    path: "/settings/notifications",
+    scenario: "notifications-none",
+  },
+  // The library's channels, what goes to each, and what patrons may have sent.
+  {
+    name: "settings-library-notifications",
+    viewer: "owner",
+    path: "/settings/channels",
+    scenario: "notifications",
+    prepare: async (page) => {
+      for (const row of [
+        "Staff mail",
+        "Add a channel",
+        "A job failed",
+        "New books in the library(?!,)",
+      ]) {
+        await settingsRow(row)(page);
+      }
     },
   },
   // A branch patron's linked libraries: one linked, one not.
@@ -863,6 +949,46 @@ async function closeFilters(page: Page): Promise<void> {
  */
 function filterChoice(page: Page, name: string): Locator {
   return page.getByRole("checkbox", { name: new RegExp(`^${name}\\b`) });
+}
+
+/**
+ * Shows only the books at a stage of the patron's own: a phone has the
+ * choices among its filters, a wider page beside the search.
+ *
+ * @param page - The browser page.
+ * @param stage - The stage's name.
+ */
+async function pickStage(page: Page, stage: string): Promise<void> {
+  const quick = page
+    .getByRole("group", { name: "My progress" })
+    .getByRole("button", { name: stage, exact: true });
+  await expect(page.getByRole("button", { name: /^Filters/ })).toBeVisible();
+  if (await quick.isVisible()) {
+    await quick.click();
+    return;
+  }
+  await openFilters(page);
+  await page.getByRole("button", { name: "My progress" }).click();
+  await filterChoice(page, stage).check();
+  await closeFilters(page);
+}
+
+/**
+ * Puts the Library's books in an order: a phone has it among its filters, a
+ * wider page beside the search.
+ *
+ * @param page - The browser page.
+ * @param label - The order's name.
+ */
+async function pickOrder(page: Page, label: string): Promise<void> {
+  const quick = page.getByLabel("Sort by");
+  if (await quick.isVisible()) {
+    await quick.selectOption({ label });
+    return;
+  }
+  await openFilters(page);
+  await page.getByRole("dialog").getByLabel("Sort by").selectOption({ label });
+  await closeFilters(page);
 }
 
 /**
@@ -2423,6 +2549,7 @@ const SIZED_PAGES = new Set([
   "discover",
   "discover-search",
   "library",
+  "library-formats",
   "library-list",
   "book-page",
   "series-page",
@@ -2736,7 +2863,7 @@ test("the Library's shelves step aside for a filter, a search and See all, and c
   await expect(waiting).toHaveCount(0);
   await expect(listed).toHaveCount(10);
 
-  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await pickStage(page, "Finished");
   await expect(listed).toHaveCount(1);
   await expect(added).toHaveCount(0);
   expect(JSON.parse(queries.at(-1)?.get("filters") ?? "null")).toEqual({ progress: ["finished"] });
@@ -2799,7 +2926,7 @@ test("the Library orders and filters by taste, and the match can be hidden", asy
   await expect(listed.filter({ hasText: "Dracula" }).getByText("91%")).toHaveCount(0);
   await expect(matches).toHaveCount(7);
 
-  await page.getByLabel("Sort by").selectOption({ label: "For you" });
+  await pickOrder(page, "For you");
   await expect(listed.first()).toHaveAttribute("data-work-id", "w-frankenstein");
   await expect(page).toHaveURL(/[?&]sort=for_you(&|$)/);
   await openFilters(page);
@@ -3072,7 +3199,7 @@ test("the Library's search, filters and order survive a reload", async ({ page }
   await page.goto(APP_ORIGIN + "/library");
   await page.getByRole("button", { name: "See all of Recently added" }).click();
   await expect(page).toHaveURL(/\?sort=added&show=all$/);
-  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await pickStage(page, "Finished");
   await page.getByRole("searchbox", { name: "Search the library" }).fill("moby");
   await expect(page).toHaveURL(/\?q=moby&progress=finished&sort=added&show=all$/);
   const asked = page.waitForRequest((request) => {
@@ -3310,6 +3437,133 @@ test("a removed outside account leaves the list", async ({ page }) => {
     plugin_key: "platform:bookclerk/discord-bot",
     external_id: "80351110224678912",
   });
+});
+
+test("a patron adds a webhook and picks what it gets", async ({ page }) => {
+  await serveSamples(page, "owner", "notifications");
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  await page.route("**/api/me/notifications/**", (route) => {
+    const request = route.request();
+    sent.push({
+      method: request.method(),
+      path: new URL(request.url()).pathname,
+      body: request.postDataJSON(),
+    });
+    return request.method() === "POST"
+      ? route.fulfill({ status: 201, json: {} })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/notifications");
+  await settingsRow("Add a place")(page);
+  const add = page.getByRole("form", { name: "Add a place" });
+  const link = add.getByLabel("Webhook link");
+  await expect(link).toHaveAttribute("type", "password");
+  // The browser asks for the link before anything is sent.
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  expect(sent).toEqual([]);
+  await link.fill("https://discord.com/api/webhooks/1/not-a-real-webhook-token");
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Added. Choose below what it gets.")).toBeVisible();
+  await expect(link).toHaveValue("");
+
+  await settingsRow("New books in the library")(page);
+  const books = page.getByRole("form", { name: "New books in the library" });
+  await expect(books.getByRole("button", { name: "Save" })).toBeDisabled();
+  await books.getByLabel("Discord webhook …5512").uncheck();
+  await books.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await books.getByRole("button", { name: "Use the library's choice" }).click();
+  await expect(page.getByText("The library's own choice applies again.")).toBeVisible();
+  await settingsRow("Discord webhook …5512")(page);
+  await page.getByRole("button", { name: "Remove Discord webhook …5512" }).click();
+  await expect(page.getByText("Discord webhook …5512 was removed.")).toBeVisible();
+  expect(sent).toEqual([
+    {
+      method: "POST",
+      path: "/api/me/notifications/destinations",
+      body: {
+        plugin_instance_id: "discord-1",
+        address: { webhook_url: "https://discord.com/api/webhooks/1/not-a-real-webhook-token" },
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/me/notifications/choices/new_books",
+      body: { enabled: false, destination_ids: [] },
+    },
+    { method: "DELETE", path: "/api/me/notifications/choices/new_books", body: null },
+    { method: "DELETE", path: "/api/me/notifications/destinations/own-discord", body: null },
+  ]);
+});
+
+test("an administrator tests a channel, routes to it and limits an offer by role", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner", "notifications");
+  const sent: { path: string; body: unknown }[] = [];
+  let looked = 0;
+  await page.route("**/api/notifications/deliveries?*destination_id=*", (route) => {
+    looked += 1;
+    const state = looked < 2 ? "pending" : "failed";
+    return route.fulfill({
+      json: { deliveries: [{ id: "test-1", state, reason: "the webhook was deleted." }] },
+    });
+  });
+  await page.route("**/api/notifications/**", (route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fallback();
+    const path = new URL(request.url()).pathname;
+    sent.push({ path, body: request.postDataJSON() });
+    return path.endsWith("/test")
+      ? route.fulfill({ status: 202, json: { notification_id: "n", delivery_id: "test-1" } })
+      : route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/channels");
+  await expect(page.getByText("Treasure Island was added")).toBeVisible();
+
+  await settingsRow("Book club")(page);
+  await page.getByRole("button", { name: "Send a test" }).filter({ visible: true }).click();
+  await expect(page.getByText("Test on its way to Book club.")).toBeVisible();
+  await expect(
+    page.getByText("The test did not reach Book club. The webhook was deleted."),
+  ).toBeVisible({ timeout: 15_000 });
+
+  await settingsRow("A job failed")(page);
+  const job = page.getByRole("form", { name: "A job failed for good" });
+  await job.getByLabel("Book club").check();
+  await job.getByLabel("How urgent, for Book club").selectOption("critical");
+  await job.getByLabel("Staff mail", { exact: true }).uncheck();
+  await job.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+
+  await settingsRow("Failed jobs and expired")(page);
+  const staff = page.getByRole("form", { name: "Failed jobs and expired store sign-ins" });
+  await staff.getByLabel("Discord webhook", { exact: true }).check();
+  const who = staff.getByLabel("Who may, for Discord webhook");
+  // Alerts about the server are never offered to Members.
+  await expect(who.getByRole("option")).toHaveText(["Administrators and Owners", "Owners only"]);
+  await who.selectOption("owner");
+  await staff.getByLabel("On from the start").check();
+  await staff.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent).toEqual([
+    { path: "/api/notifications/channels/channel-books/test", body: {} },
+    {
+      path: "/api/notifications/routes/job_failed",
+      body: {
+        routes: [
+          { destination_id: "in-app", min_severity: "warning" },
+          { destination_id: "channel-books", min_severity: "critical" },
+        ],
+      },
+    },
+    {
+      path: "/api/notifications/offers/staff_alerts",
+      body: {
+        offers: [{ plugin_instance_id: "discord-1", default_on: true, min_role: "owner" }],
+      },
+    },
+  ]);
 });
 
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
@@ -4110,6 +4364,76 @@ test("Discover's placeholder fills the window as its shelves do", async ({ page 
     Math.max(...cards.map((c) => c.getBoundingClientRect().right)),
   );
   expect(right).toBeGreaterThanOrEqual(size.width - 24);
+});
+
+test("a format's tab tells and does what is of that format alone", async ({ page }) => {
+  const acquired: unknown[] = [];
+  await serveSamples(page, "owner", "formats");
+  await page.route("**/api/library/acquire", (route) => {
+    acquired.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { job_id: "j-1" } });
+  });
+  await page.goto(APP_ORIGIN + "/library?format=ebook&show=all");
+  const card = page.locator("[data-work-id=w-dracula]");
+  await expect(card).toContainText("Acquired");
+  // The recording is here and half heard; the eBook is not played.
+  await expect(card.getByRole("button", { name: "Play Dracula" })).toHaveCount(0);
+  await expect(card).not.toContainText("left");
+  // A touch screen has these buttons in the list, not over a cover.
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Play Dracula" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Acquire The Time Machine" }).click();
+  await expect.poll(() => acquired).toEqual([{ editions: ["e-time-ebook"] }]);
+});
+
+test("a phone's formats make way for the lists while the page scrolls on", async ({ page }) => {
+  test.skip(page.viewportSize()!.width >= 640, "the formats are beside the name");
+  await serveSamples(page, "owner", "formats");
+  await page.goto(APP_ORIGIN + "/library");
+  const top = (name: string) =>
+    page.getByRole("group", { name, exact: true }).evaluate((el) => el.getBoundingClientRect().top);
+  const scroll = (to: number) =>
+    page.locator("[data-page-scroll]").evaluate((el, y) => el.scrollTo(0, y), to);
+  const bar = page.getByRole("heading", { name: "Library", level: 1 }).locator("..");
+  await expect(page.getByRole("heading", { name: "All books" })).toBeAttached();
+  const formats = await top("Format");
+  // On through the books, the lists are where the formats were.
+  await scroll(600);
+  const under = await bar.evaluate((el) => el.getBoundingClientRect().bottom);
+  // No book shows over the bar.
+  const gap = await bar.evaluate(
+    (el) =>
+      el.getBoundingClientRect().top -
+      el.closest("[data-page-scroll]")!.getBoundingClientRect().top,
+  );
+  expect(gap).toBeCloseTo(0, 0);
+  await expect.poll(async () => Math.abs((await top("Show")) - under)).toBeLessThan(1);
+  expect(await top("Format")).toBeLessThan(under - 40);
+  // A little way back, and the formats are there again.
+  await scroll(560);
+  await expect.poll(async () => Math.abs((await top("Format")) - under)).toBeLessThan(1);
+  expect(await top("Show")).toBeGreaterThan(under + 40);
+  await scroll(900);
+  await expect.poll(async () => Math.abs((await top("Show")) - under)).toBeLessThan(1);
+  await scroll(0);
+  await expect.poll(async () => Math.abs((await top("Format")) - formats)).toBeLessThan(1);
+});
+
+test("the Library offers what its formats have", async ({ page }) => {
+  await serveSamples(page, "owner", "ebooks-only");
+  await page.goto(APP_ORIGIN + "/library?browse=narrators&sort=length");
+  const lists = page.getByRole("group", { name: "Show", exact: true });
+  await expect(lists.getByRole("button")).toHaveText(["Titles", "Series", "Authors"]);
+  await expect(page.getByRole("group", { name: "Format" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Recently added" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Continue listening" })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/library$/);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  const orders = page.getByRole("combobox", { name: "Sort by" });
+  await expect(orders).toHaveValue("title");
+  await expect(orders.getByRole("option", { name: "Duration" })).toHaveCount(0);
+  // Finished says so of the book, whichever copy it was.
+  await expect(page.locator("[data-work-id=w-hound]")).toContainText("Finished");
 });
 
 test("Back from a book finds the Library as it was", async ({ page }) => {

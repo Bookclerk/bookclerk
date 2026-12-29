@@ -29,6 +29,7 @@ import {
   fetchBranchSharing,
   fetchJoinStatus,
   jobShareSummary,
+  fingerprintGroups,
   joinErrorMessage,
   leaveLibrary,
   MAX_OFFERED_JOB_CAP,
@@ -277,6 +278,16 @@ function LibraryRow({
         {link.pinned ? ", with its own certificate pinned" : ""}. The library is{" "}
         <span className="font-mono text-[0.9375rem]">{link.library_id}</span> and knows this server
         as <span className="font-mono text-[0.9375rem]">{link.node_id}</span>.
+        {link.library_key ? (
+          <>
+            {" "}
+            Its key is{" "}
+            <span className="font-mono text-[0.9375rem]">
+              {fingerprintGroups(link.library_key).join(" ")}
+            </span>
+            .
+          </>
+        ) : null}
       </p>
       {active && canLeave ? (
         <Actions>
@@ -504,13 +515,11 @@ function ConsentRow({
                 </label>
               ))
             )}
-            {hostValueReasons(bindings, requested.hostEnvReason, requested.hostFilesReason).map(
-              (line) => (
-                <p key={line} className="text-xs text-ink/70">
-                  Plugin&apos;s reason. {line}
-                </p>
-              ),
-            )}
+            {hostValueReasons(bindings, requested).map((line) => (
+              <p key={line} className="text-xs text-ink/70">
+                Plugin&apos;s reason. {line}
+              </p>
+            ))}
           </fieldset>
           {ownAgentHosts.length > 0 ? (
             <fieldset className="space-y-1" disabled={busy}>

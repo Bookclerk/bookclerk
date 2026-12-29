@@ -118,3 +118,7 @@ domains = [
     "www.indiebound.org",
     "itunes.apple.com",
 ]
+
+[capabilities.media_hosts]
+hosts = ["*.mzstatic.com"]
+reason = "Apple serves the chart's covers from this host."

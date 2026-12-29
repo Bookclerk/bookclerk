@@ -36,6 +36,8 @@ store sign-ins, the operator token and plugin secrets.
 - A shared branch's PostgreSQL URL, handed over when it joins, is sealed
   with the same key and kept in the same store (see
   [Branches → What is handed over](branches.md#what-is-handed-over)).
+- Each address a patron adds for their notifications, such as a webhook
+  link, is sealed with the same key.
 
 > [!WARNING]
 > Back up the key together with the database: a copy of `master.key`, or
@@ -202,8 +204,14 @@ exception to the embedder policy: they load the store's own scripts and
 images, so they go without `Cross-Origin-Embedder-Policy`. They run in a
 sandbox with an opaque origin instead, so they can't reach your library's
 cookies, storage or API. The first page of each sign-in is Bookclerk's own:
-it names the plugin that runs the sign-in and leads on to it. Never enter
-your Bookclerk password on the pages after it. They are never cached, and logs name them as
+it names the plugin that runs the sign-in and whose account it connects, and
+leads on to it. Never enter your Bookclerk password on the pages after it.
+
+The pages open only for the person who started the sign-in: in the browser
+where they are signed in, or in the one that opened the address their clerk or
+desktop app handed over. Anyone else who gets the address sees a page that says
+so, so nobody can be led into connecting their store account to somebody else.
+They are never cached, and logs name them as
 `/api/portal/sign-in/{token}` without the token.
 
 These headers bind browsers only. The CLI, other hosts of your library and

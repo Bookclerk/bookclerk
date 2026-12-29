@@ -12,8 +12,8 @@
 //!   the white space around them is dropped, at most
 //!   [`MAX_WORKS_FILTER_VALUE_BYTES`] bytes and, except under `series`,
 //!   not empty;
-//! - a named facet's values (`progress`, `status`, `media_kind`, `kind`,
-//!   `match`) are names it has;
+//! - a named facet's values (`progress`, `status`, `format`, `match`)
+//!   are names it has;
 //! - no more than [`MAX_WORKS_FILTER_VALUES`] values are left once repeats
 //!   within a facet are dropped, where a `genre` counts once more for each
 //!   `,`, `;`, `|` or `>` in it.
@@ -32,7 +32,7 @@ use bookclerk_library::{
     parse_works_filters, AcquireStatus, ByTaste, LibraryError, ListeningStage, MatchFloor,
     WorksFilters, MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
-use bookclerk_resolve::{MediaKind, WorkKind};
+use bookclerk_resolve::WorkFormat;
 use serde_json::Value;
 
 /// Largest input worth checking.
@@ -167,21 +167,14 @@ fn status(name: &str) -> Option<AcquireStatus> {
     }
 }
 
-/// A media kind by the name the documentation gives it.
-fn media(name: &str) -> Option<MediaKind> {
+/// A format by the name the documentation gives it.
+fn format(name: &str) -> Option<WorkFormat> {
     match name {
-        "audio" => Some(MediaKind::Audio),
-        "ebook" => Some(MediaKind::Ebook),
-        "print" => Some(MediaKind::Print),
-        _ => None,
-    }
-}
-
-/// A kind of work by the name the documentation gives it.
-fn kind(name: &str) -> Option<WorkKind> {
-    match name {
-        "book" => Some(WorkKind::Book),
-        "podcast" => Some(WorkKind::Podcast),
+        "audiobook" => Some(WorkFormat::Audiobook),
+        "podcast" => Some(WorkFormat::Podcast),
+        "ebook" => Some(WorkFormat::Ebook),
+        "comic" => Some(WorkFormat::Comic),
+        "print" => Some(WorkFormat::Print),
         _ => None,
     }
 }
@@ -219,14 +212,9 @@ fn expected(text: &str) -> Option<WorksFilters> {
                 values += filters.status.len();
                 continue;
             }
-            "media_kind" => {
-                filters.media_kind = list(value, media)?;
-                values += filters.media_kind.len();
-                continue;
-            }
-            "kind" => {
-                filters.kind = list(value, kind)?;
-                values += filters.kind.len();
+            "format" => {
+                filters.format = list(value, format)?;
+                values += filters.format.len();
                 continue;
             }
             "match" => {

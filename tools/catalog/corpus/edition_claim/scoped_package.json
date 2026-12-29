@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "claims": [
+    {
+      "kind": "edition",
+      "source": "npm/@example/store",
+      "ids": [["example-store", "A-1"]],
+      "data": {
+        "title": "Holes"
+      }
+    }
+  ]
+}

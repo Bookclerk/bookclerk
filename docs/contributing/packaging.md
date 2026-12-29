@@ -382,11 +382,16 @@ models until it does (see
   attestation beside it in the registry. Only the attest job gets
   `id-token: write` and `attestations: write`.
 - The first publish of a model creates its package, such as
-  `models/bekko-a8m`, as private. An organization owner makes it public
+  `models/bookclerk-a8m-1`, as private. An organization owner makes it public
   once, as for the images
   ([Making the packages public](#making-the-packages-public)); the
   settings page of that one is
-  `https://github.com/orgs/bookclerk/packages/container/models%2Fbekko-a8m/settings`.
+  `https://github.com/orgs/bookclerk/packages/container/models%2Fbookclerk-a8m-1/settings`.
+  The package that holds a model's own source files
+  (`models/bookclerk-a8m-1-weights`, see
+  [Source files kept in the registry](../internals/model-packs.md#source-files-kept-in-the-registry))
+  is made public the same way, before the pull request that pins it
+  can pass.
 
 [Embedding model packs](../internals/model-packs.md) describes the build,
 its checks and how to run it on a development machine.

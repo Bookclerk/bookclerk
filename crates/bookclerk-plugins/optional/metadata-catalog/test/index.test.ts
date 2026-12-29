@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
-import { SEED } from "./support/intake.ts";
+import { HOBBIT, languageOf, SEED } from "./support/intake.ts";
 import { lookupParams } from "./support/service.ts";
 
 /** Stand-in for the SDK's `PluginError`. */
@@ -61,13 +61,23 @@ class Entrypoint {
 }
 
 mock.module("@bookclerk/plugin-sdk/workerd", {
-  namedExports: { BookclerkEntrypoint: Entrypoint, MetadataEntrypoint: Entrypoint, PluginError },
+  namedExports: {
+    BookclerkEntrypoint: Entrypoint,
+    MetadataEntrypoint: Entrypoint,
+    PluginError,
+    normalizeLanguage: languageOf,
+  },
 });
 const { Metadata, default: Plugin } = await import("../src/index.ts");
 
 // Every sign-in here finds its proof at the first try: the real work takes
 // seconds in Node, and client.test.ts checks it.
-mock.method(crypto.subtle, "digest", () => Promise.resolve(new ArrayBuffer(32)));
+mock.method(crypto.subtle, "digest", (_: string, bytes: Uint8Array) => {
+  const digest = new Uint8Array(32);
+  for (const [i, byte] of bytes.entries())
+    digest[16 + (i % 16)] = (digest[16 + (i % 16)] ?? 0) + byte;
+  return Promise.resolve(digest.buffer);
+});
 
 /** Milliseconds the mocked clock starts at. */
 const START = 1_796_800_000_000;
@@ -156,7 +166,10 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
     store: "libro",
     files: [{ algorithm: "chromaprint-1", digest: "00".repeat(32), hashes: 3, durationMs: 371 }],
   };
-  const kv = new Map<string, string>();
+  const fingerprints = { list: async () => ({ copies: [copy] }) };
+  const listings = { list: async () => ({ listings: [HOBBIT] }) };
+  const broken = { list: () => Promise.reject(new Error("disk")) };
+  let kv = new Map<string, string>();
   const env = {
     CONFIG: { contribute: true },
     SECRETS: { signing_key: SEED },
@@ -164,25 +177,48 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
       get: async (key: string) => kv.get(key) ?? null,
       put: async (key: string, value: string) => void kv.set(key, value),
     },
-    LIBRARY: { fingerprints: { list: async () => ({ copies: [copy] }) } },
+    LIBRARY: { fingerprints, listings },
   };
   const fire = { signal: new AbortController().signal } as never;
   const fired = (change: object) =>
     new Plugin({} as never, { ...env, ...change } as never).scheduled(fire);
-  seen.length = 0;
-  reply = () => Response.json({ answers: ["counted"] });
+  const claims = "https://api.bookclerk.app/catalog/v1/claims";
+  const offer = "https://api.bookclerk.app/catalog/v1/fingerprints/offer";
+  /** The requests sent since the last call. */
+  const sent = (): string[] => seen.splice(0);
+  const said = (): unknown[] => {
+    const lines = log.mock.calls.map(({ arguments: [line] }) => line as unknown);
+    log.mock.resetCalls();
+    return lines;
+  };
+  sent();
+  reply = () => Response.json({ answers: ["known"] });
   await fired({ CONFIG: { contribute: false } });
   await fired({ SECRETS: {} });
   await fired({ SECRETS: undefined });
   await fired({ LIBRARY: undefined });
+  await fired({ LIBRARY: {} });
   await fired({ KV: undefined });
-  assert.deepEqual(seen, []);
+  assert.deepEqual(sent(), []);
   await fired({});
-  assert.deepEqual(seen, ["https://api.bookclerk.app/catalog/v1/fingerprints/offer"]);
+  assert.deepEqual(sent(), [claims, offer]);
+  assert.deepEqual(said(), [
+    "contributed store facts: walked, 1 stated, 0 skipped",
+    "contributed fingerprints: walked, 1 offered, 0 uploaded, 0 skipped",
+  ]);
   await fired({});
-  assert.equal(seen.length, 1, "the next walk is not due");
-  assert.deepEqual(
-    log.mock.calls.map(({ arguments: [line] }) => line as string),
-    ["contributed fingerprints: walked, 1 offered, 0 uploaded, 0 skipped"],
-  );
+  assert.deepEqual([sent(), said()], [[], []], "the next walks are not due");
+  // Each does without the other's part of the library.
+  kv = new Map();
+  await fired({ LIBRARY: { listings } });
+  assert.deepEqual(sent(), [claims]);
+  await fired({ LIBRARY: { fingerprints } });
+  assert.deepEqual(sent(), [offer]);
+  // One that fails is reported, and does not stop the other.
+  kv = new Map();
+  await assert.rejects(fired({ LIBRARY: { fingerprints, listings: broken } }), /disk/);
+  assert.deepEqual(sent(), [offer]);
+  kv = new Map();
+  await assert.rejects(fired({ LIBRARY: { fingerprints: broken, listings } }), /disk/);
+  assert.deepEqual(sent(), [claims]);
 });

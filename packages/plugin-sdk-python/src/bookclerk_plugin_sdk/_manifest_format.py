@@ -531,7 +531,10 @@ def _bindings(src: Table) -> Any:
     return _non_empty_table(
         _table(
             [
-                ("library", parts("library", "books", "downloads", "holdings", "fingerprints")),
+                (
+                    "library",
+                    parts("library", "books", "downloads", "holdings", "fingerprints", "listings"),
+                ),
                 ("activity", parts("activity", *activity)),
                 ("discover", parts("discover", "search", "shelves")),
                 ("patrons", row(src, "patrons")),
@@ -786,6 +789,7 @@ def _capabilities(m: Table) -> Table:
     own = _table_at(network, "own_user_agent")
     host_env = _table_at(_table_at(m, "capabilities") or {}, "host_env")
     host_files = _table_at(_table_at(m, "capabilities") or {}, "host_files")
+    media_hosts = _table_at(_table_at(m, "capabilities") or {}, "media_hosts")
 
     def tcp(t: Table) -> Table:
         """Project one ``[[capabilities.network.tcp]]`` row; ``ports`` keeps its integers."""
@@ -825,6 +829,15 @@ def _capabilities(m: Table) -> Table:
                     else {
                         "paths": _strings(host_files, "paths"),
                         "reason": _str(host_files, "reason"),
+                    },
+                ),
+                (
+                    "media_hosts",
+                    _SKIP
+                    if media_hosts is None
+                    else {
+                        "hosts": _strings(media_hosts, "hosts"),
+                        "reason": _str(media_hosts, "reason"),
                     },
                 ),
             ]

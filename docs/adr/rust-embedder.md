@@ -1,6 +1,8 @@
 # ADR: The embedder runs one 8-bit model in Rust
 
-- **Status:** Accepted
+- **Status:** Accepted. Its choice of model (Bekko as published) is
+  superseded by [Bookclerk's own embedding model](own-embedding-model.md);
+  the runtime, tokenizer and pack layout stand.
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), whose runtime,
   tokenizer and choice of models this replaces,

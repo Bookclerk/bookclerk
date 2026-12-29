@@ -93,13 +93,22 @@ fn check_send_reply(bytes: &[u8]) {
     };
     let outcome = classify_send_reply(&reply);
     match (&reply, &outcome) {
-        (Ok(sent), SendOutcome::Delivered { provider_id }) => {
-            let usable = sent.provider_id.as_deref().filter(|id| {
+        (Ok(sent), SendOutcome::Delivered { provider_id, place }) => {
+            let usable = |id: &&str| {
                 !id.is_empty()
                     && id.len() <= FIELD
                     && id.chars().all(|c| !c.is_control() && !layout(c))
-            });
-            assert_eq!(provider_id.as_deref(), usable, "provider id kept wrongly");
+            };
+            assert_eq!(
+                provider_id.as_deref(),
+                sent.provider_id.as_deref().filter(usable),
+                "provider id kept wrongly"
+            );
+            assert_eq!(
+                place.as_deref(),
+                sent.place.as_deref().filter(usable),
+                "place kept wrongly"
+            );
         }
         (Err(err), SendOutcome::Retry { after, reason }) => {
             assert!(

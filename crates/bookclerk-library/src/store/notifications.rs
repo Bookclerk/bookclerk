@@ -17,22 +17,23 @@ use bookclerk_plugin_abi::{
     NotificationSeverity, TypedDbStatement,
 };
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait};
 
 use super::LibraryStore;
 use crate::entities::{
-    account_links, jobs, notifications, notify_deliveries, notify_destinations, notify_inbox,
+    account_links, jobs, notification_works, notifications, notify_deliveries, notify_destinations, notify_inbox,
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
     notify_route_revisions, notify_routes, portal_identities, users,
 };
 use crate::error::{EntityKind, LibraryError, Result};
 use crate::models::{
     EnqueueJobSpec, EnqueueOutcome, JobFence, JobKind, JobPayload, JobState, JobTrigger,
+    UserRole, UserStatus,
 };
 use crate::notifications::{
     severity_reaches, DeliveryRecord, DeliveryState, Destination, DestinationKind, FailedAttempt,
     FailureEffect, InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer,
-    PendingDelivery, Route, Routed, SendWork, StallOutcome, StalledSend, StoredNotification,
+    PendingDelivery, Route, Routed, SealedAddress, SendWork, StallOutcome, StalledSend, StoredNotification,
     IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
     NOTIFICATION_RETENTION_DAYS, PAUSE_AFTER_FAILURES,
 };
@@ -171,7 +172,10 @@ fn destination(row: notify_destinations::Model) -> Result<Destination> {
         kind,
         user_id: row.user_id,
         label: row.label,
-        address_json: row.address_json,
+        address: (!row.address_sealed.is_empty()).then_some(SealedAddress {
+            sealed: row.address_sealed,
+            nonce: row.address_nonce,
+        }),
         failure_count: row.failure_count,
         paused_at: row.paused_at,
         paused_reason: row.paused_reason,
@@ -332,7 +336,152 @@ impl LibraryStore {
         new: &NewNotification,
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
-        self.route_with(new, Vec::new(), limits).await
+        let id = uuid::Uuid::new_v4().to_string();
+        self.route_with(id, new, Vec::new(), limits).await
+    }
+
+    /// [`Self::route_notification`] for an alert that may be raised over and
+    /// over: an operational one is stored only when an administrator routes
+    /// its type, and any only when no notification of its group (for the
+    /// same patron) was stored within `quiet`.
+    ///
+    /// Two nodes that raise the same alert at the same moment may both store
+    /// it: the check is a read before the write, not a lock.
+    ///
+    /// # Arguments
+    ///
+    /// * `new` - The alert, already rendered, with a `group_key`.
+    /// * `quiet` - How long one alert keeps the rest of its group quiet.
+    /// * `limits` - The queue limits the send jobs are admitted under.
+    ///
+    /// # Returns
+    ///
+    /// The stored id and its deliveries, or `None` when nothing was stored.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] when the alert has no `group_key`;
+    /// otherwise as [`Self::route_notification`].
+    pub async fn route_alert(
+        &self,
+        new: &NewNotification,
+        quiet: Duration,
+        limits: NotifyQueueLimits,
+    ) -> Result<Option<Routed>> {
+        self.route_alert_with(new, &[], quiet, limits).await
+    }
+
+    /// [`Self::route_alert`], keeping `works` as the works the notification
+    /// announces.
+    async fn route_alert_with(
+        &self,
+        new: &NewNotification,
+        works: &[String],
+        quiet: Duration,
+        limits: NotifyQueueLimits,
+    ) -> Result<Option<Routed>> {
+        let Some(group) = new.group_key.as_deref().filter(|g| !g.is_empty()) else {
+            return Err(LibraryError::Invalid("an alert needs a group key".into()));
+        };
+        if new.audience == NotificationAudience::Operational
+            && !self
+                .notify_routes()
+                .await?
+                .contains_key(&new.notification_type)
+        {
+            return Ok(None);
+        }
+        let since = (Utc::now() - quiet).to_rfc3339();
+        let recent = notifications::Entity::find()
+            .filter(notifications::Column::CreatedAt.gt(since))
+            .filter(notifications::Column::GroupKey.eq(group))
+            .filter(notifications::Column::NotificationType.eq(&new.notification_type))
+            .filter(match new.patron {
+                Some(patron) => notifications::Column::UserId.eq(patron),
+                None => notifications::Column::UserId.is_null(),
+            })
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        if recent.is_some() {
+            return Ok(None);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let announced = works
+            .iter()
+            .map(|work| {
+                batch::exec(
+                    "INSERT INTO notification_works (notification_id, work_id) VALUES (?, ?)",
+                    vec![batch::text(&id), batch::text(work)],
+                )
+            })
+            .collect();
+        self.route_with(id, new, announced, limits).await.map(Some)
+    }
+
+    /// The works of `ids` that a notice of new books already announced to
+    /// the same reader, on its own or among others.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_type` - The notices' type.
+    /// * `patron` - The patron they were for; `None` for shared channels.
+    /// * `ids` - The works to look up.
+    /// * `quiet` - How far back to look.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn announced_works(
+        &self,
+        notification_type: &str,
+        patron: Option<i64>,
+        ids: &[String],
+        quiet: Duration,
+    ) -> Result<BTreeSet<String>> {
+        let since = (Utc::now() - quiet).to_rfc3339();
+        let rows = super::library_model::find_chunked(self, ids, |part| {
+            let notices = notifications::Entity::find()
+                .select_only()
+                .column(notifications::Column::Id)
+                .filter(notifications::Column::CreatedAt.gt(since.as_str()))
+                .filter(notifications::Column::NotificationType.eq(notification_type))
+                .filter(match patron {
+                    Some(patron) => notifications::Column::UserId.eq(patron),
+                    None => notifications::Column::UserId.is_null(),
+                });
+            notification_works::Entity::find()
+                .filter(notification_works::Column::WorkId.is_in(part.iter().cloned()))
+                .filter(notification_works::Column::NotificationId.in_subquery(notices.into_query()))
+        })
+        .await?;
+        Ok(rows.into_iter().map(|row| row.work_id).collect())
+    }
+
+    /// [`Self::route_alert`] for a notice of new books, also keeping which
+    /// works it announces (`notification_works`), so none is announced again
+    /// ([`Self::announced_works`]) and a plugin that posts to the same
+    /// channel can tell what is already there.
+    ///
+    /// # Arguments
+    ///
+    /// * `new` - The notice, already rendered, with its group key.
+    /// * `works` - Ids of every work it announces, those it only counts
+    ///   included.
+    /// * `quiet` - How long an earlier notice of the group keeps it quiet.
+    /// * `limits` - The queue limits the send jobs are admitted under.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::route_alert`].
+    pub async fn route_new_books(
+        &self,
+        new: &NewNotification,
+        works: &[String],
+        quiet: Duration,
+        limits: NotifyQueueLimits,
+    ) -> Result<Option<Routed>> {
+        self.route_alert_with(new, works, quiet, limits).await
     }
 
     /// [`Self::route_notification`] for the new titles of a follow: the
@@ -356,18 +505,19 @@ impl LibraryStore {
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
         let moved = super::follows::follow_seen_statement(&seen.row, seen.at);
-        self.route_with(new, vec![moved], limits).await
+        let id = uuid::Uuid::new_v4().to_string();
+        self.route_with(id, new, vec![moved], limits).await
     }
 
-    /// [`Self::route_notification`], with `also` written in the batch that
-    /// stores the notification.
+    /// [`Self::route_notification`] under the fresh id `id`, with `also`
+    /// written in the batch that stores the notification.
     async fn route_with(
         &self,
+        id: String,
         new: &NewNotification,
         also: Vec<TypedDbStatement>,
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
-        let id = uuid::Uuid::new_v4().to_string();
         new.check(&id)
             .map_err(|err| LibraryError::Invalid(format!("notification: {err}")))?;
         if let Some(patron) = new.patron {
@@ -748,6 +898,115 @@ impl LibraryStore {
         }
     }
 
+    /// The ids of patron `patron`'s active addresses a notification of
+    /// `notification_type` goes to: what their choice picks
+    /// ([`Self::patron_picks`]) among the offers open to their role. A
+    /// disabled patron has none.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails.
+    async fn patron_targets(&self, patron: i64, notification_type: &str) -> Result<Vec<String>> {
+        let offers = self.offers_open_to(patron, notification_type).await?;
+        if offers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let offered: BTreeSet<String> = offers
+            .iter()
+            .map(|o| o.plugin_instance_id.clone())
+            .collect();
+        let defaults: BTreeSet<String> = offers
+            .iter()
+            .filter(|o| o.default_on)
+            .map(|o| o.plugin_instance_id.clone())
+            .collect();
+        // The patron's choice and their eligible addresses come from one
+        // statement (#1280): a choice switched from one address to another
+        // mid-route then picks one of the two configurations, never the old
+        // choice over the new list.
+        self.patron_picks(patron, notification_type, &offered, &defaults)
+            .await
+    }
+
+    /// The offers of `notification_type` open to patron `patron`'s role now;
+    /// none for a patron who is disabled or gone.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails or a stored role is malformed.
+    async fn offers_open_to(
+        &self,
+        patron: i64,
+        notification_type: &str,
+    ) -> Result<Vec<PatronOffer>> {
+        let role = users::Entity::find_by_id(patron)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .filter(|user| user.status != UserStatus::Disabled.as_str())
+            .and_then(|user| UserRole::parse(&user.role));
+        let Some(role) = role else {
+            return Ok(Vec::new());
+        };
+        let mut open = Vec::new();
+        for row in crate::store::keyset::read_keyset(
+            self,
+            notify_patron_offers::Entity::find()
+                .filter(notify_patron_offers::Column::NotificationType.eq(notification_type)),
+            &[notify_patron_offers::Column::PluginInstanceId],
+        )
+        .await?
+        {
+            let offer = patron_offer(row)?;
+            if role.reaches(offer.min_role) {
+                open.push(offer);
+            }
+        }
+        Ok(open)
+    }
+
+    /// The patrons a notification of `notification_type` would reach at an
+    /// address of their own now, so a notice about the whole library is
+    /// raised only for those who asked for it.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_type` - A patron type.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails.
+    pub async fn patrons_reached_by(&self, notification_type: &str) -> Result<Vec<i64>> {
+        let offered = sea_orm::sea_query::Query::select()
+            .column(notify_patron_offers::Column::PluginInstanceId)
+            .from(notify_patron_offers::Entity)
+            .and_where(notify_patron_offers::Column::NotificationType.eq(notification_type))
+            .to_owned();
+        let candidates: BTreeSet<i64> = crate::store::keyset::read_keyset(
+            self,
+            notify_destinations::Entity::find()
+                .filter(notify_destinations::Column::Kind.eq("personal"))
+                .filter(notify_destinations::Column::PausedAt.is_null())
+                .filter(notify_destinations::Column::PluginInstanceId.in_subquery(offered)),
+            &[notify_destinations::Column::Id],
+        )
+        .await?
+        .into_iter()
+        .filter_map(|row| row.user_id)
+        .collect();
+        let mut reached = Vec::new();
+        for patron in candidates {
+            if !self
+                .patron_targets(patron, notification_type)
+                .await?
+                .is_empty()
+            {
+                reached.push(patron);
+            }
+        }
+        Ok(reached)
+    }
+
     /// The active destinations the routing rules pick for `new`, each once,
     /// and whether an "In app" route puts it in the staff inbox.
     ///
@@ -829,32 +1088,8 @@ impl LibraryStore {
                 }
             }
             (NotificationAudience::Patron, Some(patron)) => {
-                let offers = crate::store::keyset::read_keyset(
-                    self,
-                    notify_patron_offers::Entity::find().filter(
-                        notify_patron_offers::Column::NotificationType.eq(&new.notification_type),
-                    ),
-                    &[notify_patron_offers::Column::PluginInstanceId],
-                )
-                .await?;
-                if offers.is_empty() {
-                    return Ok(RouteTargets::default());
-                }
-                let offered: BTreeSet<String> = offers
-                    .iter()
-                    .map(|o| o.plugin_instance_id.clone())
-                    .collect();
-                let defaults: BTreeSet<String> = offers
-                    .iter()
-                    .filter(|o| o.default_on != 0)
-                    .map(|o| o.plugin_instance_id.clone())
-                    .collect();
-                // The patron's choice and their eligible addresses come
-                // from one statement (#1280): a choice switched from one
-                // address to another mid-route then picks one of the two
-                // configurations, never the old choice over the new list.
                 let picked = self
-                    .patron_picks(patron, &new.notification_type, &offered, &defaults)
+                    .patron_targets(patron, &new.notification_type)
                     .await?;
                 for row in super::library_model::find_chunked::<notify_destinations::Entity, _>(
                     self,
@@ -1484,6 +1719,10 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
+    /// * `provider_id` - The service's id for the message, when it gave one.
+    /// * `place` - Where the message landed, when the notifier said. The
+    ///   destination keeps the last one it was told, so a send still on its
+    ///   way can be matched to a place.
     /// * `fence` - The send job's claim; the write is skipped (and answers
     ///   as if the delivery were no longer pending) once that claim has lost
     ///   the job.
@@ -1495,6 +1734,7 @@ impl LibraryStore {
         &self,
         delivery_id: &str,
         provider_id: Option<&str>,
+        place: Option<&str>,
         fence: Option<&JobFence>,
     ) -> Result<bool> {
         let now = super::now_str();
@@ -1503,18 +1743,25 @@ impl LibraryStore {
                 &format!("notify-delivered-{delivery_id}-{}", uuid::Uuid::new_v4()),
                 vec![
                     fenced(
-                        "UPDATE notify_destinations SET failure_count = 0, updated_at = ? \
+                        "UPDATE notify_destinations SET failure_count = 0, \
+                         last_place = COALESCE(?, last_place), updated_at = ? \
                          WHERE id IN (SELECT destination_id FROM notify_deliveries \
                          WHERE id = ? AND state = 'pending')",
-                        vec![batch::text(&now), batch::text(delivery_id)],
+                        vec![
+                            batch::text_opt(place),
+                            batch::text(&now),
+                            batch::text(delivery_id),
+                        ],
                         fence,
                     ),
                     fenced(
                         "UPDATE notify_deliveries SET state = 'delivered', \
-                         attempts = attempts + 1, provider_id = ?, reason = NULL, updated_at = ? \
+                         attempts = attempts + 1, provider_id = ?, place = ?, reason = NULL, \
+                         updated_at = ? \
                          WHERE id = ? AND state = 'pending'",
                         vec![
                             batch::text_opt(provider_id),
+                            batch::text_opt(place),
                             batch::text(&now),
                             batch::text(delivery_id),
                         ],
@@ -1705,7 +1952,8 @@ impl LibraryStore {
     /// an address, a personal destination without an owner, or one past
     /// the owner's [`MAX_ROUTES_PER_TYPE`] addresses;
     /// [`LibraryError::NotFound`] when the owner does not exist; an error
-    /// when the batch fails.
+    /// when the library key that seals a personal address is unavailable or
+    /// the batch fails.
     pub async fn create_notify_destination(&self, new: &NewDestination) -> Result<Destination> {
         check_label(&new.label)?;
         if new.plugin_instance_id.trim().is_empty() {
@@ -1713,8 +1961,8 @@ impl LibraryStore {
                 "a destination names its notifier instance".into(),
             ));
         }
-        match (new.kind, new.user_id) {
-            (DestinationKind::Channel, None) if new.address_json.is_empty() => {}
+        let owner = match (new.kind, new.user_id) {
+            (DestinationKind::Channel, None) if new.address_json.is_empty() => None,
             (DestinationKind::Channel, _) => {
                 return Err(LibraryError::Invalid(
                     "a channel destination has no owner and no address".into(),
@@ -1722,28 +1970,38 @@ impl LibraryStore {
             }
             (DestinationKind::Personal, Some(user)) => {
                 self.require_user(user).await?;
+                Some(user)
             }
             (DestinationKind::Personal, None) => {
                 return Err(LibraryError::Invalid(
                     "a personal destination belongs to a patron".into(),
                 ));
             }
-        }
-        // A stored address must read back on every database: refuse one
-        // past the address limit or the advertised cell limit instead of
-        // storing a row that later reads fail on.
-        let cell_cap = self.db_capabilities().max_cell_bytes;
-        let max = match usize::try_from(cell_cap) {
-            Ok(0) | Err(_) => crate::notifications::MAX_ADDRESS_BYTES,
-            Ok(cap) => cap.min(crate::notifications::MAX_ADDRESS_BYTES),
         };
+        let too_long = |what: &str, len: usize, max: usize| {
+            LibraryError::Invalid(format!(
+                "the {what} is {len} bytes; this library stores at most {max}"
+            ))
+        };
+        let max = crate::notifications::MAX_ADDRESS_BYTES;
         if new.address_json.len() > max {
-            return Err(LibraryError::Invalid(format!(
-                "the address is {} bytes; this library stores at most {max}",
-                new.address_json.len()
-            )));
+            return Err(too_long("address", new.address_json.len(), max));
         }
         let id = uuid::Uuid::new_v4().to_string();
+        let address = owner
+            .map(|user| {
+                SealedAddress::seal(&new.address_json, &id, &new.plugin_instance_id, user)
+            })
+            .transpose()?;
+        // A stored address must read back on every database: refuse one
+        // past the advertised cell limit instead of storing a row that
+        // later reads fail on. Zero means the database advertises none.
+        let cell_cap = usize::try_from(self.db_capabilities().max_cell_bytes).unwrap_or(0);
+        if let Some(sealed) = &address {
+            if cell_cap > 0 && sealed.sealed.len() > cell_cap {
+                return Err(too_long("sealed address", sealed.sealed.len(), cell_cap));
+            }
+        }
         let now = super::now_str();
         // A patron's default fanout is every one of their addresses on a
         // default-on notifier, written in the routing batch with the
@@ -1766,8 +2024,8 @@ impl LibraryStore {
         let insert_index = statements.len();
         statements.push(batch::exec(
             "INSERT INTO notify_destinations (id, plugin_instance_id, kind, user_id, \
-                     label, address_json, failure_count, created_at, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ? = 'channel' OR \
+                     label, address_sealed, address_nonce, failure_count, created_at, updated_at) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ? = 'channel' OR \
                      (SELECT COUNT(*) FROM notify_destinations \
                      WHERE kind = 'personal' AND user_id = ?) < ?",
             vec![
@@ -1776,7 +2034,8 @@ impl LibraryStore {
                 batch::text(new.kind.as_str()),
                 batch::int_opt(new.user_id),
                 batch::text(new.label.trim()),
-                batch::text(&new.address_json),
+                batch::text(address.as_ref().map_or("", |a| a.sealed.as_str())),
+                batch::text(address.as_ref().map_or("", |a| a.nonce.as_str())),
                 batch::text(&now),
                 batch::text(&now),
                 batch::text(new.kind.as_str()),
@@ -1804,7 +2063,7 @@ impl LibraryStore {
             kind: new.kind,
             user_id: new.user_id,
             label: new.label.trim().to_string(),
-            address_json: new.address_json.clone(),
+            address,
             failure_count: 0,
             paused_at: None,
             paused_reason: None,
@@ -2105,12 +2364,9 @@ impl LibraryStore {
         )
         .await?
         {
-            out.entry(row.notification_type)
+            out.entry(row.notification_type.clone())
                 .or_default()
-                .push(PatronOffer {
-                    plugin_instance_id: row.plugin_instance_id,
-                    default_on: row.default_on != 0,
-                });
+                .push(patron_offer(row)?);
         }
         Ok(out)
     }
@@ -2119,7 +2375,9 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// [`LibraryError::Invalid`] for too many offers or a repeated instance.
+    /// [`LibraryError::Invalid`] for too many offers, a repeated instance or
+    /// an offer to a role below the type's
+    /// [`lowest_role`](crate::notifications::lowest_role).
     pub async fn set_patron_offers(
         &self,
         notification_type: &str,
@@ -2140,6 +2398,12 @@ impl LibraryStore {
                     offer.plugin_instance_id
                 )));
             }
+            let lowest = crate::notifications::lowest_role(notification_type);
+            if !offer.min_role.reaches(lowest) {
+                return Err(LibraryError::Invalid(format!(
+                    "`{notification_type}` is never offered below the {lowest} role"
+                )));
+            }
         }
         let now = super::now_str();
         let mut statements = vec![batch::exec(
@@ -2149,11 +2413,12 @@ impl LibraryStore {
         for offer in offers {
             statements.push(batch::exec(
                 "INSERT INTO notify_patron_offers (notification_type, plugin_instance_id, \
-                 default_on, created_at) VALUES (?, ?, ?, ?)",
+                 default_on, min_role, created_at) VALUES (?, ?, ?, ?, ?)",
                 vec![
                     batch::text(notification_type),
                     batch::text(&offer.plugin_instance_id),
                     batch::int(i64::from(offer.default_on)),
+                    batch::text(offer.min_role.as_str()),
                     batch::text(&now),
                 ],
             ));
@@ -2221,17 +2486,12 @@ impl LibraryStore {
         }
         // Only a notifier offered for the type can carry it: routing skips
         // any other, so such a pick would quietly leave the inbox alone.
-        let offered: BTreeSet<String> = crate::store::keyset::read_keyset(
-            self,
-            notify_patron_offers::Entity::find().filter(
-                notify_patron_offers::Column::NotificationType.eq(&choice.notification_type),
-            ),
-            &[notify_patron_offers::Column::PluginInstanceId],
-        )
-        .await?
-        .into_iter()
-        .map(|o| o.plugin_instance_id)
-        .collect();
+        let offered: BTreeSet<String> = self
+            .offers_open_to(user_id, &choice.notification_type)
+            .await?
+            .into_iter()
+            .map(|o| o.plugin_instance_id)
+            .collect();
         let mut seen = BTreeSet::new();
         for id in &choice.destination_ids {
             if !seen.insert(id.as_str()) {
@@ -2458,6 +2718,7 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `destination_id` - Only this destination's rows, when set.
+    /// * `kind` - Only the rows of destinations of this kind, when set.
     /// * `before` - Where the page starts (the previous page's last row).
     /// * `limit` - Page size, clamped to `1..=`[`MAX_NOTIFY_PAGE`].
     ///
@@ -2467,6 +2728,7 @@ impl LibraryStore {
     pub async fn notify_deliveries(
         &self,
         destination_id: Option<&str>,
+        kind: Option<DestinationKind>,
         before: Option<&NotifyCursor>,
         limit: u64,
     ) -> Result<NotifyPage<DeliveryRecord>> {
@@ -2477,6 +2739,15 @@ impl LibraryStore {
                 .limit(rows);
             if let Some(dest) = destination_id {
                 query = query.filter(notify_deliveries::Column::DestinationId.eq(dest));
+            }
+            if let Some(kind) = kind {
+                let of_kind = notify_destinations::Entity::find()
+                    .select_only()
+                    .column(notify_destinations::Column::Id)
+                    .filter(notify_destinations::Column::Kind.eq(kind.as_str()));
+                query = query.filter(
+                    notify_deliveries::Column::DestinationId.in_subquery(of_kind.into_query()),
+                );
             }
             if let Some(cursor) = after {
                 query = query.filter(before_cursor(
@@ -2534,6 +2805,7 @@ impl LibraryStore {
                     plugin_instance_id: row.plugin_instance_id,
                     attempts: row.attempts,
                     provider_id: row.provider_id,
+                    place: row.place,
                     reason: row.reason,
                     created_at: row.created_at,
                     updated_at: row.updated_at,
@@ -2820,11 +3092,15 @@ fn plan_deliveries(
                 binds.extend([
                     batch::int(patron),
                     batch::int(patron),
+                    batch::int(patron),
                     batch::text(&target.id),
                     batch::text(&new.notification_type),
                     batch::text(&delivery.plugin_instance_id),
                 ]);
                 " AND EXISTS (SELECT 1 FROM notify_patron_offers o \
+                   JOIN users u ON u.id = ? AND u.status <> 'disabled' \
+                     AND (o.min_role = 'member' OR u.role = 'owner' \
+                       OR (o.min_role = 'administrator' AND u.role = 'administrator')) \
                    LEFT JOIN notify_patron_prefs p \
                      ON p.user_id = ? AND p.notification_type = o.notification_type \
                    LEFT JOIN notify_patron_targets t \
@@ -2849,6 +3125,22 @@ fn plan_deliveries(
         ));
     }
     planned
+}
+
+/// A stored offer.
+///
+/// # Errors
+///
+/// An error when the stored role is malformed.
+fn patron_offer(row: notify_patron_offers::Model) -> Result<PatronOffer> {
+    let min_role = UserRole::parse(&row.min_role).ok_or_else(|| {
+        LibraryError::Other(anyhow::anyhow!("stored role `{}` is unknown", row.min_role))
+    })?;
+    Ok(PatronOffer {
+        plugin_instance_id: row.plugin_instance_id,
+        default_on: row.default_on != 0,
+        min_role,
+    })
 }
 
 /// The planned deliveries whose rows `reply` says were written.

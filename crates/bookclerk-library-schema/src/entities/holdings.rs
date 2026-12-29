@@ -42,6 +42,12 @@ pub struct Model {
     /// (`account_scan_state.pass_id`, or the branch's catalog pass start for
     /// a node holding); `None` until a pass lists it.
     pub seen_pass: Option<String>,
+    /// `1` when the scan that last listed an account holding is one the
+    /// library trusts for everyone: its own, or one by an Owner's or
+    /// Administrator's branch. A scan by a Member's branch sets it back to
+    /// `0`. Only a vouched holding
+    /// opens a book its patron's reading limit hides.
+    pub vouched: i64,
     /// For a node holding, `store:product_id` as the branch named the title
     /// (`CatalogRef`); `None` for an account holding.
     pub share_ref: Option<String>,

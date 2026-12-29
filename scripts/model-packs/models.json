@@ -2,14 +2,13 @@
   "source": "https://github.com/Bookclerk/bookclerk",
   "registry": "ghcr.io/bookclerk/models",
   "models": {
-    "bekko-a8m": {
+    "bookclerk-a8m-1": {
       "license": "MIT",
       "graph": {
-        "repository": "hotchpotch/bekko-embedding-v1-a8m",
-        "revision": "c721113d59a1d91b447450324f51c4b3332c924a",
-        "path": "onnx/model.onnx",
+        "registry": "ghcr.io/bookclerk/models/bookclerk-a8m-1-weights",
+        "path": "model.onnx",
         "bytes": 130099079,
-        "sha256": "96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7"
+        "sha256": "b702035d1b0f0190effd2c0e73ff34d6872078dca3f9e8f3d845c8469dc78003"
       },
       "tokenizer": {
         "repository": "hotchpotch/bekko-embedding-v1-a8m",
@@ -25,10 +24,14 @@
       "query_prefix": "",
       "document_prefix": "",
       "literal_pieces": "added",
-      "full_precision": ["/layers.3/mlp/Wo/MatMul"],
+      "full_precision": [
+        "/layers.0/mlp/Wo/MatMul",
+        "/layers.1/mlp/Wo/MatMul",
+        "/layers.3/mlp/Wo/MatMul"
+      ],
       "pack": {
-        "model_json_sha256": "4fe507f857f23f564702cb87f264884c32f1125239de708c32ce10c0fe25f0cd",
-        "manifest_sha256": "1a6e80f7b46ef32e59d87b2e00171e6250f9f70287e488477b50448d6ecc15ca"
+        "model_json_sha256": "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1",
+        "manifest_sha256": "0935665966b0516d6a35efa64887ad2a9da933ad0bd4ccafdf42b83332697c5b"
       }
     },
     "parakeet-tdt-v3": {

@@ -40,6 +40,16 @@ pub enum SealedFor<'a> {
         /// The webhook's name in the manifest.
         name: &'a str,
     },
+    /// A patron's own notification address (`notify_destinations`).
+    NotifyAddress {
+        /// The destination row the address belongs to.
+        destination_id: &'a str,
+        /// The notifier instance the address was given for, so a changed
+        /// row cannot hand it to another plugin.
+        plugin_instance_id: &'a str,
+        /// The patron who owns the address (`users.id`).
+        user_id: i64,
+    },
     /// The database plugin's own credential (`database.credential`). The
     /// sealed payload names the plugin.
     DatabaseCredential,
@@ -76,6 +86,16 @@ impl SealedFor<'_> {
                 put(&mut out, Some("plugin_webhooks"));
                 put(&mut out, Some(instance_id));
                 put(&mut out, Some(name));
+            }
+            Self::NotifyAddress {
+                destination_id,
+                plugin_instance_id,
+                user_id,
+            } => {
+                put(&mut out, Some("notify_destinations"));
+                put(&mut out, Some(destination_id));
+                put(&mut out, Some(plugin_instance_id));
+                put(&mut out, Some(&user_id.to_string()));
             }
             Self::DatabaseCredential => put(&mut out, Some("database.credential")),
         }
@@ -132,6 +152,26 @@ mod tests {
             SealedFor::WebhookToken {
                 instance_id: "a",
                 name: "bc",
+            },
+            SealedFor::NotifyAddress {
+                destination_id: "a",
+                plugin_instance_id: "b",
+                user_id: 1,
+            },
+            SealedFor::NotifyAddress {
+                destination_id: "a",
+                plugin_instance_id: "c",
+                user_id: 1,
+            },
+            SealedFor::NotifyAddress {
+                destination_id: "a",
+                plugin_instance_id: "b",
+                user_id: 2,
+            },
+            SealedFor::NotifyAddress {
+                destination_id: "d",
+                plugin_instance_id: "b",
+                user_id: 1,
             },
             SealedFor::DatabaseCredential,
         ];

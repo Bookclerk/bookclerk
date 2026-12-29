@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Download, Play } from "lucide-react";
+import { FormatMarks } from "@/components/FormatTabs";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WorkCover } from "@/components/WorkCover";
 import type { WorkSummary } from "@/lib/api";
@@ -25,7 +26,9 @@ const cornerClass =
  * @param props - The work, its state line, and handlers. With `onPlay`, a
  *   work whose audio is here can be played; with `onAcquire`, one with
  *   something left to acquire can be; `listed` marks the tile as a row of
- *   the page's list; `note` is a last line (the other libraries with it).
+ *   the page's list; `note` is a last line (the other libraries with it);
+ *   `marked` shows the formats the work exists in, level with those of the
+ *   tiles beside it.
  */
 export function WorkTile({
   work,
@@ -35,6 +38,7 @@ export function WorkTile({
   onAcquire,
   busy,
   listed = false,
+  marked,
   note,
 }: {
   work: WorkSummary;
@@ -44,13 +48,14 @@ export function WorkTile({
   onAcquire?: (work: WorkSummary) => void;
   busy: boolean;
   listed?: boolean;
+  marked: boolean;
   note?: ReactNode;
 }) {
   const untouched = status.label === "Not started" || status.label === "Acquired";
   const line =
     untouched && work.length_minutes ? formatDuration(work.length_minutes) : status.label;
   return (
-    <div data-work-id={listed ? work.id : undefined} className="group min-w-0">
+    <div data-work-id={listed ? work.id : undefined} className="group flex h-full min-w-0 flex-col">
       <div className="relative aspect-square overflow-hidden rounded-lg bg-fold shadow-sm">
         <button
           type="button"
@@ -88,11 +93,11 @@ export function WorkTile({
           </button>
         ) : null}
       </div>
-      <h3 className="mt-2 truncate font-semibold leading-snug text-ink">
+      <h3 className="mt-2 font-semibold leading-snug text-ink">
         <button
           type="button"
           tabIndex={-1}
-          className="max-w-full truncate text-left hover:underline"
+          className="line-clamp-2 max-w-full break-words text-left hover:underline"
           onClick={() => onOpen(work)}
           title={work.title}
         >
@@ -107,6 +112,7 @@ export function WorkTile({
         <TasteMatch match={work.taste_match} progress={work.listening} />
       </p>
       {note}
+      {marked ? <FormatMarks work={work} className="mt-auto pt-1.5" /> : null}
     </div>
   );
 }
