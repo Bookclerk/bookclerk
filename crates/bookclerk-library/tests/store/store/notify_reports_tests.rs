@@ -930,6 +930,50 @@ async fn a_send_with_no_answer_goes_out_once_more_to_a_channel_only_under_every_
 }
 
 #[tokio::test]
+async fn lost_answers_from_before_recipients_were_told_apart_still_count_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let fx = Fixture::channel(profile).await;
+        // The first send went to one address; a second one is on the list by
+        // the time of the retry, so its answer is by recipient.
+        let id = fx.deliver().await;
+        assert_eq!(
+            fx.sent(&id, &whole(WholeState::Ambiguous, "w-1")).await,
+            Some(SentEffect::Retry { attempts: 1 }),
+            "{name}"
+        );
+        assert_eq!(
+            fx.sent(
+                &id,
+                &split(&[
+                    ("a", NotifySendState::Ambiguous),
+                    ("b", NotifySendState::Accepted),
+                ]),
+            )
+            .await,
+            Some(SentEffect::Ended(DeliveryState::Accepted)),
+            "{name}: a third copy would go out"
+        );
+
+        // One put off instead is tried again, and then counts the same.
+        let id = fx.deliver().await;
+        fx.sent(&id, &whole(WholeState::Ambiguous, "w-2")).await;
+        assert_eq!(
+            fx.sent(&id, &split(&[("a", NotifySendState::Deferred)]))
+                .await,
+            Some(SentEffect::Retry { attempts: 2 }),
+            "{name}"
+        );
+        assert_eq!(
+            fx.sent(&id, &split(&[("a", NotifySendState::Ambiguous)]))
+                .await,
+            Some(SentEffect::Ended(DeliveryState::Ambiguous)),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn reports_apply_once_in_any_order_to_their_own_instance_under_every_profile() {
     let _dek = crate::master_key::master_key_test_read_lock_async().await;
     crate::master_key::ensure_shared_test_dek();

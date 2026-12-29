@@ -668,7 +668,10 @@ impl LibraryStore {
         let mut statements = ids((!everyone).then(|| handed_over(&results)));
         for result in &results {
             let old = merged.get(&result.recipient);
-            let answers = old.map_or(0, |o| o.answers);
+            // The delivery counts the unanswered sends from before anyone
+            // was told apart. They may have been to this recipient, so they
+            // count against sending it to them again.
+            let answers = old.map_or(row.ambiguous_attempts, |o| o.answers);
             let standing = Merged {
                 state: merged_state(old.map(|o| o.state), result.state),
                 answers: match result.state {
