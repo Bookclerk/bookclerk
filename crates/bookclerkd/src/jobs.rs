@@ -264,6 +264,7 @@ pub async fn run_scan(
 ) -> anyhow::Result<String> {
     let started = std::time::Instant::now();
     let _guard = state.work_lock.lock().await;
+    let scan_started = chrono::Utc::now();
     let cfg = state.config.read().await.clone();
     let paths = cfg.paths();
     paths.ensure_dirs()?;
@@ -280,16 +281,24 @@ pub async fn run_scan(
         import_plus_titles: cfg.library.import_plus_titles,
         cancel: ctx.map(|c| c.cancel.clone()),
     };
+    let pinned = plugin_instance_id
+        .map(|instance| registry.require_routed(instance, Some(instance)))
+        .transpose()?;
+    let accounts = registry
+        .accounts_scanned(&library, pinned.as_ref(), &options)
+        .await;
     let scan = async {
-        match plugin_instance_id {
-            Some(instance) => {
-                let source = registry.require_routed(instance, Some(instance))?;
-                registry.scan_one(&library, source, options).await
-            }
+        match pinned {
+            Some(source) => registry.scan_one(&library, source, options).await,
             None => registry.scan_all(&library, options).await,
         }
     };
-    let summary = joining_as_it_goes(&library, JOIN_WHILE_SCANNING, scan).await?;
+    let scanned = joining_as_it_goes(&library, JOIN_WHILE_SCANNING, scan).await;
+    // Also after a scan that failed part way: a later one counts only the
+    // books it adds itself.
+    crate::scan_notices::notify_books_arrived(state, &library, &registry, &accounts, scan_started)
+        .await;
+    let summary = scanned?;
     info!(
         account = account.unwrap_or("*"),
         accounts = summary.accounts,
@@ -309,13 +318,25 @@ pub async fn run_scan(
     }
     if cfg.library.enrich_from_audible {
         let providers = state.integrations.read().await.clone();
-        if let Err(err) = bookclerk_enrich::enrich_editions_from_audible(
+        // Matched here rather than by the job below, so a download queued
+        // after the scan already knows the ASIN whose chapters it takes.
+        let opts = bookclerk_discover::EditionMatchOptions {
+            audible_min_confidence: Some(cfg.library.enrich_min_confidence),
+            fill_gaps: false,
+            max_editions: None,
+            min_interval: std::time::Duration::ZERO,
+        };
+        let turn = bookclerk_discover::match_editions(
             &library,
             &providers,
-            cfg.library.enrich_min_confidence,
+            &opts,
+            bookclerk_discover::EditionMatchScope::Library,
+            None,
+            &|| ctx.is_some_and(JobExecCtx::is_cancelled),
         )
-        .await
-        {
+        .await;
+        crate::edition_match::align_matched(state, &turn.matched).await;
+        if let Some(err) = turn.failure {
             warn!(error = %err, "Audible enrichment failed");
         }
     }
@@ -327,6 +348,7 @@ pub async fn run_scan(
             warn!(error = %err, "people and books held twice could not be joined");
         }
     }
+    crate::edition_match::queue_library_match(state).await;
     let mut message = format!(
         "{} account(s), {} book upsert(s), {} page(s), {} skipped (scan disabled)",
         summary.accounts, summary.books_upserted, summary.pages, summary.skipped_disabled

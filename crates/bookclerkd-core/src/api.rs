@@ -57,6 +57,9 @@ pub struct AppState {
     /// This node's in-memory index of the library's work vectors, read by
     /// search by meaning and "more like this".
     pub work_vectors: Arc<crate::work_vectors::WorkVectors>,
+    /// The jobs Discover's event consumer last queued for a change the
+    /// whole library reads.
+    pub taste_jobs: crate::taste_jobs::TasteJobs,
     /// Loaded integration guests used by watchers, the portal, and listening sync.
     pub integrations: Arc<RwLock<IntegrationRegistry>>,
     /// Loaded storefront source guests used by scan, acquire, and discover.

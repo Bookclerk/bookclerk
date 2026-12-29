@@ -17,8 +17,8 @@ label = "Model"
 type = "enum"
 default = "parakeet-tdt-v3"
 required = true
-values = [{ id = "parakeet-tdt-v3", label = "Parakeet" }]
-description = "The model that turns speech into text. Each node downloads the chosen model once, about 660 MB, and the plugin needs about 2.3 GB of memory to run it."
+values = [{ id = "parakeet-tdt-v3", label = "Parakeet" }, { id = "whisper-large-v3-turbo", label = "Whisper" }]
+description = "The model that turns speech into text. Parakeet reads 25 European languages and is the faster one. Whisper reads about 100 languages and spells names as the book's details spell them, at about a quarter of the speed. Each node downloads the chosen model once (Parakeet about 660 MB, Whisper about 1.4 GB), and the plugin needs about 2.3 GB of memory to run Parakeet and 2.5 GB to run Whisper."
 
 [capabilities.network]
 mode = "deny"

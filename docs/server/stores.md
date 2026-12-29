@@ -113,6 +113,10 @@ reading dates in step with their store account. The design is in the
 - It runs only for an account linked to exactly one patron, and only
   while the account's switch is on (the default). The patron changes it
   on **Accounts**; an operator uses `library set-personal-sync`.
+- The first time, the account's want-to-read list is read before the
+  first scan, so its books are wishes while a large library is still
+  coming in. After that scan the rest follows, 50 books at a time, and each
+  part is kept as soon as it is read.
 - It runs after every scan of the account, and for one book after the
   patron edits it or listens: 60 seconds after the first edit or listening
   report that has not synced yet (later ones join that sync rather than
@@ -193,7 +197,7 @@ reading dates in step with their store account. The design is in the
 
 #### Want-to-read books on the wishlist
 
-A store that keeps a want-to-read list, such as
+A store that keeps a want-to-read list, such as Audible (its wishlist) or
 [Hardcover](integrations.md#hardcover-shelves), is kept in step with the
 patron's wishlist, both ways. There is nothing to set up.
 
@@ -221,9 +225,17 @@ patron's wishlist, both ways. There is nothing to set up.
 
 ### Matching to Audible's catalog
 
-After a scan, books from other stores, and
-[uploaded](uploads.md) ones, can get an Audible ASIN from Audible's public
-catalog search. This needs no Audible account.
+Books from other stores, and [uploaded](uploads.md) ones, can get an
+Audible ASIN from Audible's public catalog search. This needs no Audible
+account, and no store account at all, but it does need a
+[metadata provider](integrations.md#open-library-audnexus-and-hardcover)
+that knows ASINs, such as `audnexus`.
+
+The match runs after each scan, after each upload or drop folder import
+(for its books), and once a day. It also runs about ten minutes after
+Bookclerk starts or a metadata provider is deployed. A book that
+found no match is searched again after a week, or once another provider is
+deployed or the confidence is changed.
 
 The match is made per edition: every held edition that has no ASIN yet
 is searched in the marketplace of the store that sells it. A confident
@@ -260,9 +272,26 @@ sign-in on its library (see [Connecting stores from a
 clerk](sign-in.md#connecting-stores-from-a-clerk)).
 
 The first page is Bookclerk's own. It names the plugin that runs the
-sign-in, and **Continue** leads on. The next one asks which Audible store
-you buy from, preselected from your browser's language; then Amazon's own
-sign-in follows. The
+sign-in, and **Continue** leads on. The next one is a form for the Audible
+store you buy from, preselected from your browser's language, and your
+Amazon email and password.
+
+- Your password manager can fill the form. It knows the login by Amazon's
+  address and this page is on your library's, so search the manager for
+  *Amazon* and choose to fill from there. If your browser fills in your
+  Bookclerk password instead, Bookclerk stops it there and says so; it
+  never reaches the plugin or Amazon.
+- If you use the same password for Bookclerk and Amazon, sign in on
+  Amazon's page instead.
+- When Amazon refuses the email or the password, the form comes back with
+  Amazon's own message.
+- When Amazon asks for more, such as a one-time code, a puzzle or an
+  approval on your phone, its own page follows in the same tab.
+- **Sign in on Amazon's page instead** skips the form, for example to sign
+  in another way. Password managers can't fill that page here, because it
+  runs in a sandbox that keeps it away from your library.
+
+The password passes through to Amazon and is not stored. The
 connected account is named after the account holder, as Amazon gives it.
 
 Sign-in always registers the device as Android: Widevine L3 provisioning

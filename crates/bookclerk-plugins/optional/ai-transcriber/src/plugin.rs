@@ -152,20 +152,23 @@ impl Shared {
                 params.model
             )));
         }
-        // Hints are not used: these models have no way to take them that
-        // was measured to help (`docs/adr/transcripts.md`).
-        let transcript = model
-            .transcribe(&speech_samples(&input.audio))
+        let heard = model
+            .transcribe(
+                &speech_samples(&input.audio),
+                input.language.as_deref(),
+                &input.hints,
+            )
             .map_err(failed)?;
+        let transcript = heard.transcript;
         Ok(AiRunOk {
             output: AiOutput {
                 text_embeddings: Default::default(),
                 speech_to_text: AiSpeechToTextOutput {
                     text: transcript.text,
                     words: transcript.words,
-                    // The model writes the language it hears and does not
-                    // say which one that was.
-                    language: None,
+                    // A transducer writes the language it hears and does
+                    // not say which one that was.
+                    language: heard.language,
                     revision: model.revision().to_owned(),
                     confidence: transcript.confidence,
                 },

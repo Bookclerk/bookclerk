@@ -285,6 +285,8 @@ edition. So the `catalog` plugin follows two rules:
   requests, so repeated lookups do not narrow it down. Across one book's
   steps the Worker can tell the run, not the book in it. A bucket with
   fewer than four rows is read whole, so there the cover is smaller.
+  When the Worker cuts an answer short, the run's later requests still go
+  out before the call fails, so stopping early does not single out a book.
 
 Placing many books at once (`editions`) sends all their prefixes
 together, each with its whole run. If two of them were one book, that
@@ -440,11 +442,12 @@ catalog id.
 - One pure function, `resolveRecord`, folds a record's statements into
   single values, so the order sources were imported in cannot change the
   result and every reader (the Worker's answers, the embedding texts, a
-  node) agrees. Wikidata leads for what it curates per book: genres, series and their
+  node) agrees. What libraries contribute about an edition leads, once it has
+  [vested](#edition-claims): two of them agree on it, and it is kept up
+  between dumps. Of the imports, Wikidata leads for what it curates per book: genres, series and their
   order, the first publication date, and an edition's format. Open
   Library's subjects follow Wikidata's genres, and its series statements
-  and dates are used where Wikidata has none. What libraries' stores say
-  fills what no other source gives. Each resolved value names
+  and dates are used where Wikidata has none. Each resolved value names
   its source, and the answer still carries every source's statement
   (`data`, `wikidata`, `contributed`, `plot`), so a node's own claim resolver can rank
   them its own way.
@@ -459,6 +462,7 @@ catalog id.
   list as it corrects an edition's own: its import files the format of
   each edition it describes under the work too (kind 36), an edition it
   calls print or ebook leaves `audio`, and one only it calls audio joins.
+  A format two libraries agree on decides over both.
   LibriVox's recordings of the work (kind 33) follow them, and the whole
   list is cut to 16.
 - A series is a record of its own (`{"name", "qid"}`), under an id
@@ -751,12 +755,12 @@ of run:
 
 - **Small runs** look for what is new, skip every record that has not
   changed, and publish the rest as a layer over the published files.
-- **Full runs**, every few months, read the whole dump, fold the layers
-  into new files and delete the old ones.
+- **Full runs**, every few months, read the whole dump, build new files
+  without the layer and delete the old ones.
 
 | Source | Small runs | Full runs |
 | --- | --- | --- |
-| Open Library | When a monthly dump appears | Every four months |
+| Open Library | When a monthly dump appears | About every three months |
 | Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
 | LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
 
@@ -767,8 +771,9 @@ not measured). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
-> Built so far: Open Library's full run, started by hand, and Wikidata's.
-> The small runs, embedding on Cloudflare and LibriVox's runs are not.
+> Built so far: both of Open Library's runs, and Wikidata's. Embedding on
+> Cloudflare, joining Wikidata again after an Open Library run and
+> LibriVox's runs are not.
 
 #### Turning scheduled imports on
 
@@ -814,7 +819,8 @@ DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
 The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
-by hand with a generation name, the URL of one dated editions dump and,
+by the schedule (see [Open Library updates](#open-library-updates)) or by
+hand, with a generation name, the URL of one dated editions dump and,
 optionally, the authors and works dumps of the same date; never a
 `latest` link, so every range it reads comes from the same file. The
 authors and then the works dump are decoded after the editions dump,
@@ -846,7 +852,8 @@ editions' runs. It runs in these phases:
    tens of MB), which the records' merge then reads with the decoding
    steps' runs.
 5. **Publish.** The manifest is rewritten to name the new generation and
-   list its files, then the scratch objects are deleted.
+   list its files, then the scratch objects are deleted, and with them the
+   files of generations replaced two weeks ago or more.
 
 The first generation is built on a workstation instead, to seed the
 bucket: `scripts/import-local.ts` runs the same steps over downloaded
@@ -869,22 +876,69 @@ and fails as soon as the total would pass the Workflow limit of 10,000,
 rather than after hours of decoding.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
-JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
-cache warm:
+JSON: cents at Workers' CPU pricing.
 
-- The import starts only when Open Library has published a new dump.
-- Each dump line carries its record's `last_modified` time before the
-  JSON. A line older than the previous dump is unchanged and is not
-  parsed or hashed; its key is only read to find deleted records. Most
-  of the CPU goes only to the few percent of records that changed.
-- Changed records are published as delta files, the same format as the
-  hourly delta files, so the base files and their cached copies stay
-  as they are. The base is rewritten (compacted) every four months, or
-  sooner if the deltas outgrow a tenth of it.
-- The previous generation of base files is deleted a week after a
-  compaction, so storage holds one copy.
-- Record files use ZSTD, about 12% smaller; the index files keep Snappy,
-  which decodes faster on the lookup path.
+#### Open Library updates
+
+Between full imports, one generation of changes sits over the base and
+holds every record that changed since the base's dump. It has the base's
+layout and is listed in the same manifest, under `changes`.
+
+A cron (`ol-schedule.ts`) asks Open Library every day which dump is the
+latest. When it is newer than what is live and all its files are up, it
+starts the Workflow, if `SCHEDULED_IMPORTS` names `openlibrary`:
+
+- **An import of changes** while the base is less than 85 days old. It
+  reads the dumps of editions, authors and works, and the small dumps of
+  deleted and merged records. A line whose `last_modified` is more than two
+  days before the base's dump is skipped before its JSON is parsed.
+- **A full import** after that, so an old base never has more than about
+  three months of changes over it.
+
+Each import of changes starts again from the base's date and replaces the
+one before it. That costs no more than reading one month, because the whole
+dump is read either way, and a reader never joins more than two sets of
+files. Counted on the first part of the 2026-11-30 dumps (7.7 million
+authors, 5.3 million works and 1 million editions), a month changed 0.2% to
+1.1% of authors, 0.2% to 3.2% of works and 0.3% to 6.7% of editions.
+
+A reader puts the two together (`changes.ts`, `storage.ts`):
+
+- A changed record replaces the base's, its description included.
+- A deleted or merged record is left out, with what other sources said
+  about it.
+- Links from a work to its editions, identifiers and names are added to the
+  base's, never taken away. The dump does not say what a record held
+  before, so three things stay until the next full import: an edition that
+  was deleted or moved is still listed under its old work, an identifier
+  taken off an edition still leads to it, and an old name still finds it.
+  The record itself is always right.
+- An identifier of a deleted or merged record still leads to it too, and
+  that record is not there. A reader follows every row of the identifier (the
+  plugin the first three) and takes the first with a record.
+- `maybeSame` links are found only among the changed works.
+
+Answers name both generations, as `ol-2026-11-30+ol-2026-12-31-changes`.
+
+The Workflow instance is named after its generation, so a dump is imported
+once. A failed import is tried again the next day under a new name, three
+times in all, and is then left to a person, with an error in the Worker's
+log. An import of changes refuses to publish when its base is no longer
+live, and every import refuses when what is live comes from a later dump, so
+a delayed one never takes the catalog back. Failed attempts are counted by
+their Workflow instances, which are kept for 30 days, the longest Workflows
+allows. A dump that failed three times is therefore tried again only when no
+newer one has come out within that time.
+
+The manifest lists replaced generations with the time they were replaced.
+The first import that ends two weeks later deletes their files and those of
+failed attempts. Until then, going back is a matter of writing the old
+manifest again. Only listed generations are deleted, and a manifest that
+lists a live one is refused.
+
+B2 has no conditional writes, so an import holds a lease in the
+`CatalogClaims` object while it reads and rewrites the manifest. Two
+imports that end together therefore never undo each other's publication.
 
 ### Wikidata import
 
@@ -1555,9 +1609,13 @@ once no reader can still hold the old manifest.
 Lookups read the contributed index after the base's, and a record's answer
 carries what the stores say as `contributed`: the facts, the identifiers and
 the packages behind them. An edition only stores describe answers with
-`"source": "contributed"`. `resolved` takes a contributed value where no other
-source gives one, and adds `authors` (names, for an edition whose authors have
-no records) and `abridged`.
+`"source": "contributed"`. In `resolved` a contributed value goes before Open
+Library's, LibriVox's and Wikidata's, field by field, and what no library
+states stays theirs. It also holds the contributed `title`, `subtitle`,
+`authors` (as names), `publisher`, `language` and `abridged`, for which `data`
+keeps the import's own statement. A LibriVox length in seconds stays when it
+rounds to the minutes stated, since it says the same more exactly. Works and
+people have no claims yet, so there the imports lead.
 
 A claim nobody has stated for 400 days is deleted from the database; what it
 helped publish stays.
@@ -1958,7 +2016,9 @@ normalization, id and sign-in rules, and
 The plugin also contributes the fingerprints of store copies
 ([Contributing audio fingerprints](fingerprint-contribution.md)), which
 `tools/catalog/plugin-contribution.test.ts` checks against the intake
-routes. In the same hourly run it states what the library's stores say about
+routes. It offers them only under the ISBN or ASIN that is the copy's own
+store's number for the edition, since the library does not record who gave
+an edition its other identifiers. In the same hourly run it states what the library's stores say about
 their editions ([Edition claims](#edition-claims)). It reads them from
 `env.LIBRARY.listings`, which leaves out every identifier the store itself
 may not have given: the library keeps one set of identifiers for an edition,

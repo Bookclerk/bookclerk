@@ -6,7 +6,9 @@
 //! directory. The host puts verified model files in that directory and
 //! removes them.
 //!
-//! A run goes through four modules:
+//! [`model`] holds a loaded model and runs it by its architecture.
+//!
+//! A run of a transducer (Parakeet) goes through three modules:
 //!
 //! 1. [`features`] turns the samples into the log-mel features the model
 //!    was trained on.
@@ -14,7 +16,10 @@
 //!    tokens with `rten`.
 //! 3. [`words`] joins the tokens' vocabulary pieces into words, each with
 //!    its time.
-//! 4. [`model`] holds a loaded model and ties the three together.
+//!
+//! A run of a Whisper model is in [`whisper`]: its own features, a
+//! decoder that writes text token by token after a prompt that may hold
+//! hints, and word times from the decoder's attention.
 //!
 //! The layout of a model directory is described in
 //! `docs/internals/speech-model-packs.md`.
@@ -23,6 +28,7 @@ pub mod features;
 pub mod model;
 pub mod plugin;
 pub mod tdt;
+pub mod whisper;
 pub mod words;
 
 /// Plugin id advertised in `describe()`; models are named

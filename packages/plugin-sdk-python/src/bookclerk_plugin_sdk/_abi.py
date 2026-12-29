@@ -550,6 +550,17 @@ MAX_SIGN_IN_RESPONSE_BODY_BYTES: int = 8388608
 answer is refused with `502`.
 """
 
+MAX_SIGN_IN_FORM_FIELDS: int = 16
+"""Most fields on one `SignInForm`."""
+
+MAX_SIGN_IN_FIELD_OPTIONS: int = 64
+"""Most options on one `SignInField`."""
+
+MAX_SIGN_IN_FORM_TEXT_BYTES: int = 1024
+"""Longest text on one `SignInForm` (each label, message, name and value), in
+bytes.
+"""
+
 MAX_WEBHOOK_HEADERS: int = 16
 """Most request headers a `[[webhooks]]` row keeps; a delivery also carries
 `content-type`, so it holds at most one more.
@@ -814,6 +825,12 @@ CLI_ARG_KINDS: tuple[str, ...] = ("string", "bool", "int", "path")
 """Value kind for a `CliArgSpec`.
 
 Ordinal-ordered ``CliArgKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+SIGN_IN_FIELD_KINDS: tuple[str, ...] = ("username", "password", "choice", "hidden")
+"""What a `SignInField` holds.
+
+Ordinal-ordered ``SignInFieldKind`` wire names (index = Cap'n Proto ordinal).
 """
 
 WORK_KINDS: tuple[str, ...] = ("unspecified", "book", "podcast")
@@ -1281,6 +1298,9 @@ __all__ = [
     "MAX_SIGN_IN_HEADER_BYTES",
     "MAX_SIGN_IN_REQUEST_BODY_BYTES",
     "MAX_SIGN_IN_RESPONSE_BODY_BYTES",
+    "MAX_SIGN_IN_FORM_FIELDS",
+    "MAX_SIGN_IN_FIELD_OPTIONS",
+    "MAX_SIGN_IN_FORM_TEXT_BYTES",
     "MAX_WEBHOOK_HEADERS",
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_HEADER_VALUE_BYTES",
@@ -1345,6 +1365,7 @@ __all__ = [
     "READING_STATUSS",
     "PORTAL_AUTH_MODES",
     "CLI_ARG_KINDS",
+    "SIGN_IN_FIELD_KINDS",
     "WORK_KINDS",
     "EXPRESSION_KINDS",
     "MEDIA_KINDS",

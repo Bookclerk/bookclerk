@@ -10856,7 +10856,7 @@
       "name": "FingerprintedCopy",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 5,
+      "pointerCount": 6,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -10912,6 +10912,19 @@
             }
           },
           "offset": 4
+        },
+        {
+          "name": "storeIdentifiers",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 5
         }
       ]
     },
@@ -13561,7 +13574,7 @@
       "name": "LibraryEdition",
       "file": "plugin.capnp",
       "dataWords": 2,
-      "pointerCount": 6,
+      "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -13637,6 +13650,15 @@
             "kind": "text"
           },
           "offset": 5
+        },
+        {
+          "name": "coverUrl",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 6
         }
       ]
     },
@@ -26000,6 +26022,162 @@
         }
       ]
     },
+    "SignInField": {
+      "name": "SignInField",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "label",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "kind",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "SignInFieldKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "value",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "options",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SignInFieldOption"
+            }
+          },
+          "offset": 3
+        }
+      ]
+    },
+    "SignInFieldOption": {
+      "name": "SignInFieldOption",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "value",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "label",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "SignInForm": {
+      "name": "SignInForm",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "action",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "note",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "error",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "fields",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SignInField"
+            }
+          },
+          "offset": 3
+        },
+        {
+          "name": "submitLabel",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "otherLabel",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        }
+      ]
+    },
     "SignInOffer": {
       "name": "SignInOffer",
       "file": "plugin.capnp",
@@ -26091,7 +26269,7 @@
       "name": "SignInResponse",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -26134,6 +26312,19 @@
             "kind": "bool"
           },
           "offset": 16
+        },
+        {
+          "name": "form",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SignInForm"
+            }
+          },
+          "offset": 2
         }
       ]
     },
@@ -29591,6 +29782,16 @@
         "tcp"
       ]
     },
+    "SignInFieldKind": {
+      "name": "SignInFieldKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "username",
+        "password",
+        "choice",
+        "hidden"
+      ]
+    },
     "WorkKind": {
       "name": "WorkKind",
       "file": "plugin.capnp",
@@ -31656,6 +31857,21 @@
       "name": "maxSearchTextBytes",
       "file": "plugin.capnp",
       "value": 256
+    },
+    "maxSignInFieldOptions": {
+      "name": "maxSignInFieldOptions",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxSignInFormFields": {
+      "name": "maxSignInFormFields",
+      "file": "plugin.capnp",
+      "value": 16
+    },
+    "maxSignInFormTextBytes": {
+      "name": "maxSignInFormTextBytes",
+      "file": "plugin.capnp",
+      "value": 1024
     },
     "maxSignInHeaderBytes": {
       "name": "maxSignInHeaderBytes",

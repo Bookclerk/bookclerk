@@ -1,7 +1,8 @@
 //! The account holder's own state on Audible (listening position, finished
-//! marks, star ratings and review), read from and written to Audible's
-//! signed API by the `audible` guest's `readPersonalState` and
-//! `writePersonalState` (`docs/adr/store-personal-state.md`).
+//! marks, star ratings, review and wishlist), read from and written to
+//! Audible's signed API by the `audible` guest's `readPersonalState`,
+//! `writePersonalState` and `listWantedTitles`
+//! (`docs/adr/store-personal-state.md`).
 //!
 //! Everything here is sans-IO: the guest sends the requests and hands the
 //! reply bodies to the parsers, which the `audible_personal` fuzz target and
@@ -19,6 +20,11 @@
 //! | Position | `GET annotations/lastpositions?asins=…` | `PUT lastpositions/{asin}` |
 //! | Finished | `GET stats/status/finished` | `PUT stats/events` |
 //! | Ratings, review | `GET library/reviews/{asin}` | `PUT catalog/review` |
+//! | Wishlist | `GET collections/__WISHLIST/items` | `POST` and `DELETE` of the same |
+//!
+//! A wishlist write names the state of the list it changes: the
+//! `state_token` that `GET collections/__WISHLIST` answers
+//! ([`parse_collection_state`]).
 //!
 //! A position write names the recording by its content reference (ACR),
 //! which `GET content/{asin}/metadata?response_groups=content_reference`
@@ -109,9 +115,77 @@ pub struct ReviewRead {
     pub changed_at_ms: u64,
 }
 
-/// The longest continuation token kept from a finished page; a longer one
-/// ends the listing rather than travel in a request.
+/// The longest continuation token kept from a page of finished marks or of
+/// the wishlist, and the longest state token kept from the wishlist; a
+/// longer one is refused rather than travel in a request.
 pub const MAX_FINISHED_CONTINUATION_BYTES: usize = 2_048;
+
+/// Audible's id of the account holder's wishlist among their collections.
+pub const WISHLIST_ID: &str = "__WISHLIST";
+
+/// One title on the account holder's wishlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WishlistItem {
+    /// The title's ASIN, upper-cased.
+    pub asin: String,
+    /// When it was added, unix milliseconds; 0 when Audible gave no time
+    /// that parses.
+    pub added_at_ms: u64,
+}
+
+/// One page of the account holder's wishlist.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WishlistPage {
+    /// The titles on this page in Audible's order, each ASIN once.
+    pub items: Vec<WishlistItem>,
+    /// The token for the next page; `None` on the last page or when the
+    /// reply's token cannot be used.
+    pub continuation: Option<String>,
+    /// True when the reply named a next page with a token that cannot be
+    /// used, as in [`FinishedPage::unusable_continuation`].
+    pub unusable_continuation: bool,
+}
+
+/// Where a part of the wishlist starts, as the cursor of `listWantedTitles`
+/// spells it: Audible's token of the page, and how many of its titles
+/// earlier parts listed. Audible may put more titles on a page than one
+/// reply carries.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WishlistPlace {
+    /// Audible's continuation token; `None` for the first page.
+    pub token: Option<String>,
+    /// Titles of the page already listed.
+    pub skip: usize,
+}
+
+impl WishlistPlace {
+    /// The place `cursor` names; the start for an empty one.
+    ///
+    /// # Returns
+    ///
+    /// `None` for anything but the empty cursor and what [`Self::cursor`]
+    /// writes for a place past the start.
+    pub fn parse(cursor: &str) -> Option<Self> {
+        if cursor.is_empty() {
+            return Some(Self::default());
+        }
+        let (skip, token) = cursor.split_once('.')?;
+        let usable = token.len() <= MAX_FINISHED_CONTINUATION_BYTES
+            && token.bytes().all(|b| b.is_ascii_graphic());
+        let place = Self {
+            token: (!token.is_empty()).then(|| token.to_owned()),
+            skip: skip.parse().ok()?,
+        };
+        // Another spelling of a number (`+5`, `05`) is not one of ours.
+        (usable && place != Self::default() && place.cursor() == cursor).then_some(place)
+    }
+
+    /// The cursor [`Self::parse`] reads back: the count, a dot and the
+    /// token.
+    pub fn cursor(&self) -> String {
+        format!("{}.{}", self.skip, self.token.as_deref().unwrap_or(""))
+    }
+}
 
 /// Audible's store name in a listening-stats event.
 const STATS_STORE: &str = "Audible";
@@ -260,19 +334,104 @@ pub fn parse_finished_page(body: &[u8]) -> Result<FinishedPage, PersonalReplyErr
             None => marks.push(mark),
         }
     }
+    let (continuation, unusable_continuation) = continuation_of(&reply);
+    Ok(FinishedPage {
+        marks,
+        continuation,
+        unusable_continuation,
+    })
+}
+
+/// `token` when it is safe to send back: 1 to
+/// [`MAX_FINISHED_CONTINUATION_BYTES`] bytes of visible ASCII.
+fn usable_token(token: &Value) -> Option<String> {
+    token
+        .as_str()
+        .filter(|t| {
+            !t.is_empty()
+                && t.len() <= MAX_FINISHED_CONTINUATION_BYTES
+                && t.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .map(str::to_owned)
+}
+
+/// The `continuation_token` of a paged reply, and whether the reply named
+/// one that cannot be used. None is a missing, null or empty token.
+fn continuation_of(reply: &Value) -> (Option<String>, bool) {
     let named = reply
         .get("continuation_token")
         .filter(|t| !t.is_null() && t.as_str() != Some(""));
-    let continuation = named
-        .and_then(Value::as_str)
-        .filter(|t| {
-            t.len() <= MAX_FINISHED_CONTINUATION_BYTES && t.bytes().all(|b| b.is_ascii_graphic())
+    let continuation = named.and_then(usable_token);
+    let unusable = named.is_some() && continuation.is_none();
+    (continuation, unusable)
+}
+
+/// One page of Audible's `collections/__WISHLIST/items` reply: each entry
+/// with an ASIN, dated by `addition_date`. An ASIN listed twice keeps its
+/// first entry. The continuation reads as in [`parse_finished_page`].
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError`] when the body is not a JSON object with an
+/// `items` list.
+pub fn parse_wishlist_page(body: &[u8]) -> Result<WishlistPage, PersonalReplyError> {
+    let (reply, entries) = reply_list(body, "items")?;
+    let mut seen = std::collections::HashSet::new();
+    let items = entries
+        .iter()
+        .filter_map(|entry| {
+            let asin = asin_of(entry.get("asin"))?;
+            seen.insert(asin.clone()).then(|| WishlistItem {
+                asin,
+                added_at_ms: time_field(entry, "addition_date"),
+            })
         })
-        .map(str::to_owned);
-    Ok(FinishedPage {
-        marks,
-        unusable_continuation: named.is_some() && continuation.is_none(),
+        .collect();
+    let (continuation, unusable_continuation) = continuation_of(&reply);
+    Ok(WishlistPage {
+        items,
         continuation,
+        unusable_continuation,
+    })
+}
+
+/// The `state_token` of Audible's `collections/{id}` reply, which a change
+/// to that collection must name.
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Returns
+///
+/// The token; `None` when the reply has none of 1 to
+/// [`MAX_FINISHED_CONTINUATION_BYTES`] bytes of visible ASCII.
+///
+/// # Errors
+///
+/// [`PersonalReplyError::NotJson`] when the body is not JSON.
+pub fn parse_collection_state(body: &[u8]) -> Result<Option<String>, PersonalReplyError> {
+    let reply: Value = serde_json::from_slice(body).map_err(|_| PersonalReplyError::NotJson)?;
+    Ok(reply.get("state_token").and_then(usable_token))
+}
+
+/// The body of the `POST collections/__WISHLIST/items` that puts `asins` on
+/// the wishlist.
+///
+/// # Arguments
+///
+/// * `asins` - The titles.
+/// * `state_token` - The list's state ([`parse_collection_state`]).
+#[must_use]
+pub fn wishlist_add_body(asins: &[String], state_token: &str) -> Value {
+    json!({
+        "collection_id": WISHLIST_ID,
+        "asins": asins,
+        "state_token": state_token,
     })
 }
 

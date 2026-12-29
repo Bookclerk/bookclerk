@@ -227,22 +227,22 @@ export type AlertClick = (entry: InboxEntryView) => void;
  * @param onClick - Called when a browser alert is clicked. A desktop alert
  *   carries no click action: the system shows it, and the bell holds the
  *   entry when the person comes back to the window.
- * @returns Resolves once it was handed over; a refusal is swallowed, since
- *   the bell still shows the entry.
+ * @returns Whether it was handed over. A refusal is no error, since the
+ *   bell still shows the entry.
  */
 export async function showAlert(
   sink: AlertSink,
   entry: InboxEntryView,
   onClick: AlertClick,
-): Promise<void> {
+): Promise<boolean> {
   switch (sink.kind) {
     case "none":
-      return;
+      return false;
     case "desktop":
-      await sink.bridge
-        .invoke(NOTIFY_COMMAND, { title: entry.title, body: entry.text })
-        .catch(() => undefined);
-      return;
+      return sink.bridge.invoke(NOTIFY_COMMAND, { title: entry.title, body: entry.text }).then(
+        () => true,
+        () => false,
+      );
     case "browser": {
       try {
         // The tag is the notification id, so several open tabs of the app
@@ -253,12 +253,38 @@ export async function showAlert(
           alert.close();
           onClick(entry);
         };
+        return true;
       } catch {
         // Some browsers allow notifications only from a service worker.
+        return false;
       }
-      return;
     }
   }
+}
+
+/**
+ * Shows the first alert of a device that just turned them on, so the
+ * person sees that they work and what they look like.
+ *
+ * @param sink - Where alerts go.
+ * @returns Whether it was handed over; `false` means this device shows none.
+ */
+export function showFirstAlert(sink: AlertSink): Promise<boolean> {
+  return showAlert(
+    sink,
+    {
+      id: "alerts-on",
+      notification_type: "alerts_on",
+      severity: "info",
+      title: "Notifications are on",
+      text: "Bookclerk tells you here when something arrives while you are looking elsewhere.",
+      link_path: null,
+      fields: [],
+      created_at: new Date().toISOString(),
+      read_at: null,
+    },
+    () => undefined,
+  );
 }
 
 /**

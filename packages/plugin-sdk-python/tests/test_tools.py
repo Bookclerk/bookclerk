@@ -2145,6 +2145,166 @@ def test_package_never_replaces_a_license_file_with_the_binary(tmp_path: Path) -
     assert members["./NOTICE"][0] & 0o111 == 0o111
 
 
+def _nothing_published(out: Path, secret: bytes) -> bool:
+    """Whether ``out`` holds no archive, no checksums and no byte of ``secret``."""
+    files = [path for path in out.rglob("*") if path.is_file()]
+    return (
+        not any(path.name.endswith(".tar.gz") for path in files)
+        and not (out / "SHA256SUMS").exists()
+        and not any(secret in path.read_bytes() for path in files)
+    )
+
+
+def test_package_keeps_nested_module_folders(tmp_path: Path) -> None:
+    plugin = _echo_python_copy(tmp_path, "modules")
+    nested = {
+        "helpers/__init__.py": b"",
+        "helpers/deep/er/table.py": b"TABLE = 1\n",
+        "helpers/deep/table.py": b"TABLE = 2\n",
+        "table.py": b"TABLE = 3\n",
+    }
+    for name, contents in nested.items():
+        path = plugin / "modules" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+    members = _members(package_plugin(plugin, tmp_path / "dist"))
+    packed = {
+        name: contents
+        for name, (_, contents) in members.items()
+        if name.startswith("./modules/") and "/bookclerk_plugin_sdk/" not in name
+    }
+    assert packed == {
+        f"./{path.relative_to(plugin)}": path.read_bytes()
+        for path in (plugin / "modules").rglob("*")
+        if path.is_file() and "bookclerk_plugin_sdk" not in path.parts
+    }
+    assert {f"./modules/{name}" for name in nested} <= set(packed)
+
+
+@pytest.mark.parametrize("target", ["file", "folder", "dangling", "inside"])
+def test_package_refuses_a_link_in_a_nested_module_folder(tmp_path: Path, target: str) -> None:
+    plugin = _echo_python_copy(tmp_path, "modules")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_bytes(b"SECRET_OUTSIDE_BYTES")
+    deep = plugin / "modules" / "helpers" / "deep"
+    deep.mkdir(parents=True)
+    (deep / "leak").symlink_to(
+        {
+            "file": outside / "secret.py",
+            "folder": outside,
+            "dangling": tmp_path / "missing",
+            "inside": plugin / "modules" / "plugin.py",
+        }[target]
+    )
+    out = tmp_path / "dist"
+    with pytest.raises(ValueError, match="refusing symlink"):
+        package_plugin(plugin, out)
+    assert _nothing_published(out, b"SECRET_OUTSIDE_BYTES")
+
+
+@pytest.mark.parametrize("modules_dir", ["modules", "src/modules"])
+def test_package_refuses_a_linked_modules_folder(tmp_path: Path, modules_dir: str) -> None:
+    plugin = _echo_python_copy(tmp_path, "modules")
+    toml = (plugin / "plugin.toml").read_text(encoding="utf-8")
+    toml = toml.replace("modules_dir = 'modules'", f"modules_dir = '{modules_dir}'")
+    assert f"modules_dir = '{modules_dir}'" in toml
+    (plugin / "plugin.toml").write_text(toml, encoding="utf-8")
+    outside = tmp_path / "outside"
+    (plugin / "modules").rename(outside)
+    (outside / "secret.py").write_bytes(b"SECRET_OUTSIDE_BYTES")
+    if modules_dir == "modules":
+        (plugin / "modules").symlink_to(outside)
+    else:
+        # The link is a parent of the modules folder, not the folder itself.
+        (tmp_path / "parent").mkdir()
+        outside.rename(tmp_path / "parent" / "modules")
+        (plugin / "src").symlink_to(tmp_path / "parent")
+    out = tmp_path / "dist"
+    with pytest.raises(ValueError, match="refusing symlink"):
+        package_plugin(plugin, out)
+    assert _nothing_published(out, b"SECRET_OUTSIDE_BYTES")
+
+
+def test_package_refuses_a_module_that_is_no_file(tmp_path: Path) -> None:
+    import os
+
+    plugin = _echo_python_copy(tmp_path, "modules")
+    (plugin / "modules" / "helpers").mkdir()
+    os.mkfifo(plugin / "modules" / "helpers" / "pipe")
+    out = tmp_path / "dist"
+    with pytest.raises(ValueError, match="unsupported package source type"):
+        package_plugin(plugin, out)
+    assert _nothing_published(out, b"SECRET_OUTSIDE_BYTES")
+
+
+@pytest.mark.parametrize("linked", ["assets/logo.png", "assets"])
+def test_package_refuses_a_linked_logo(tmp_path: Path, linked: str) -> None:
+    plugin = _native_plugin(tmp_path)
+    toml = (plugin / "plugin.toml").read_text(encoding="utf-8")
+    toml = toml.replace('runtime = "native"', 'logo = "assets/logo.png"\nruntime = "native"')
+    (plugin / "plugin.toml").write_text(toml, encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "logo.png").write_bytes(b"SECRET_OUTSIDE_BYTES")
+    (plugin / linked).parent.mkdir(exist_ok=True)
+    (plugin / linked).symlink_to(outside if linked == "assets" else outside / "logo.png")
+    out = tmp_path / "dist"
+    with pytest.raises(ValueError, match="refusing symlink"):
+        package_plugin(plugin, out)
+    assert _nothing_published(out, b"SECRET_OUTSIDE_BYTES")
+
+
+@pytest.mark.parametrize(
+    ("command", "refusal"),
+    [("bin/tool", "refusing symlink"), ("../outside/tool", r"must not contain '\.\.'")],
+    ids=["linked-parent", "parent-directory"],
+)
+def test_package_refuses_a_native_command_outside_the_plugin(
+    tmp_path: Path, command: str, refusal: str
+) -> None:
+    plugin = _native_plugin(tmp_path)
+    toml = (plugin / "plugin.toml").read_text(encoding="utf-8")
+    toml = toml.replace('command = "./echo-tools"', f'command = "{command}"')
+    (plugin / "plugin.toml").write_text(toml, encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "tool").write_bytes(b"SECRET_OUTSIDE_BYTES")
+    (plugin / "bin").symlink_to(outside)
+    out = tmp_path / "dist"
+    with pytest.raises(ValueError, match=refusal):
+        package_plugin(plugin, out)
+    assert _nothing_published(out, b"SECRET_OUTSIDE_BYTES")
+
+
+@pytest.mark.parametrize("failure", ["link", "tar"])
+def test_a_failed_package_keeps_the_archive_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import subprocess
+
+    plugin = _echo_python_copy(tmp_path, "modules")
+    out = tmp_path / "dist"
+    archive = package_plugin(plugin, out)
+    before = {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}
+    assert set(before) == {archive.name, "SHA256SUMS"}
+    if failure == "link":
+        (plugin / "modules" / "leak").symlink_to(tmp_path)
+        refusal = pytest.raises(ValueError, match="refusing symlink")
+    else:
+        # A `tar` that stops after part of the archive.
+        (tmp_path / "bin").mkdir()
+        tar = tmp_path / "bin" / "tar"
+        tar.write_text("#!/bin/sh\nprintf partial\nexit 2\n", encoding="utf-8")
+        tar.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path / "bin"), prepend=":")
+        refusal = pytest.raises(subprocess.CalledProcessError)
+    with refusal:
+        package_plugin(plugin, out)
+    assert not list(out.glob(".packaging-attempt-*"))
+    assert {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()} == before
+
+
 def test_package_treats_a_manifest_without_runtime_as_native(tmp_path: Path) -> None:
     plugin = _native_plugin(tmp_path)
     toml = (plugin / "plugin.toml").read_text(encoding="utf-8")

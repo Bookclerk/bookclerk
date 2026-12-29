@@ -135,6 +135,8 @@ export interface From {
   readonly user?: string;
   /** Permission bits; present means it is sent in the test server. */
   readonly permissions?: string;
+  /** Permission bits of the bot there; all it needs by default. */
+  readonly bot?: string;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -179,6 +181,8 @@ export async function interact(
           guild_id: ID.guild,
           channel_id: ID.channel,
           member: { user, permissions: from.permissions },
+          // View Channel, Send Messages, Embed Links.
+          app_permissions: from.bot ?? "19456",
         }),
   });
   const response = await call(
@@ -225,7 +229,9 @@ export interface DiscordCall {
  * @param answer - What it answers each call with.
  * @returns The calls it gets.
  */
-export function fakeDiscord(answer: () => Response = () => new Response("{}")): DiscordCall[] {
+export function fakeDiscord(
+  answer: () => Response | Promise<Response> = () => new Response("{}"),
+): DiscordCall[] {
   const calls: DiscordCall[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit): Promise<Response> => {
     calls.push({
@@ -379,7 +385,7 @@ export async function pair(
   channel: string,
 ): Promise<boolean> {
   const request = await routing.requestPair(guild, library, channel);
-  return (await routing.pair(guild, library, request)) === "done";
+  return request !== undefined && (await routing.pair(guild, library, request)) === "done";
 }
 
 /**

@@ -264,6 +264,53 @@ fn library_error(err: bookclerk_library::LibraryError) -> SourceError {
     SourceError::Library(Box::new(err))
 }
 
+/// The fields the title-by-title part of a sync carries.
+///
+/// A store matched by product id that lists its want-to-read titles keeps
+/// no other shelf: its reading status says whether a title is on that list,
+/// which [`wanted`] syncs with the wishlist. Read as a title's shelf here,
+/// a book the patron bought and left the list for would lose the shelf the
+/// patron gave it in Bookclerk.
+fn title_support(mut support: PersonalStateSupport) -> PersonalStateSupport {
+    if support.matching == PersonalMatch::Products && support.wanted_titles {
+        support.reads.reading_status = false;
+        support.writes.reading_status = false;
+    }
+    support
+}
+
+/// `titles` in the parts a sync carries one after the other, each read,
+/// merged and written before the next is read, so what the store already
+/// answered shows at once and is kept when a later read fails.
+///
+/// The products of one work merge together, so they share a part. A store
+/// matched by identifiers gets one part: which title a store entry answers
+/// is settled across all of them ([`store_ref_owners`]).
+fn sync_parts(titles: Vec<PersonalTitle>, by_identifiers: bool) -> Vec<Vec<PersonalTitle>> {
+    if by_identifiers || titles.len() <= MAX_PERSONAL_STATE_BATCH {
+        return vec![titles];
+    }
+    let mut order: Vec<Vec<PersonalTitle>> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
+    for title in titles {
+        let at = *place.entry(title.work_id.clone()).or_insert(order.len());
+        match order.get_mut(at) {
+            Some(group) => group.push(title),
+            None => order.push(vec![title]),
+        }
+    }
+    let mut parts: Vec<Vec<PersonalTitle>> = Vec::new();
+    for group in order {
+        match parts.last_mut() {
+            Some(part) if part.len() + group.len() <= MAX_PERSONAL_STATE_BATCH => {
+                part.extend(group);
+            }
+            _ => parts.push(group),
+        }
+    }
+    parts
+}
+
 /// The run itself; `run` collects what to record on the sync row, and a
 /// set `opened` stops the store's position from being pulled.
 #[allow(clippy::too_many_arguments)] // One run's inputs, passed once.
@@ -278,12 +325,37 @@ async fn sync_account(
     sync_token: String,
     run: &mut PersonalSyncRun,
 ) -> Result<PersonalSyncSummary> {
-    let support = source.personal_state_support();
+    let support = title_support(source.personal_state_support());
     let plugin_key = source.plugin_key();
     // A store matched by product ids syncs the titles the account holds; a
     // store matched by identifiers (a reading tracker) syncs every work
     // the patron has state for or holds, by the work's identifiers.
     let by_identifiers = support.matching == PersonalMatch::Identifiers;
+    let mut summary = PersonalSyncSummary::default();
+    let wanted = wanted::WantedSync {
+        library,
+        source,
+        scope,
+        account_id,
+        user_id,
+    };
+    // Before the titles are read, so a title whose wish was just taken back
+    // is off the store's shelf when its state is read, and so the wishlist
+    // does not wait for a whole library's reviews. A player waiting for its
+    // position does not wait for this. A list that fails keeps no title's
+    // state from syncing; its error is the run's at the end.
+    let mut list_error = None;
+    if support.wanted_titles && opened.is_none() {
+        let listed = match work_id {
+            Some(work_id) => wanted.one_work(work_id, &mut summary).await,
+            None => wanted.whole(&mut summary).await,
+        };
+        match listed {
+            Ok(true) => {}
+            Ok(false) => return Ok(skipped(SWITCHED_OFF)),
+            Err(err) => list_error = Some(err),
+        }
+    }
     let titles = if by_identifiers {
         library
             .personal_sync_patron_titles(plugin_key, account_id, user_id, work_id)
@@ -294,10 +366,326 @@ async fn sync_account(
             .await
     }
     .map_err(library_error)?;
-    let mut summary = PersonalSyncSummary {
-        titles: titles.len(),
-        ..PersonalSyncSummary::default()
+    summary.titles = titles.len();
+    let titles_sync = TitleSync {
+        library,
+        source,
+        scope,
+        account_id,
+        user_id,
+        work_id,
+        opened,
+        support: &support,
     };
+    // The store's new token is kept only once every title was read: a run
+    // cut short must start from the old one next time.
+    let mut token = None;
+    for part in sync_parts(titles, by_identifiers) {
+        let synced = titles_sync
+            .part(&part, &sync_token, &mut token, &mut summary)
+            .await?;
+        if !synced {
+            return Ok(skipped(SWITCHED_OFF));
+        }
+    }
+    run.sync_token = token;
+    run.pulled = true;
+    if let Some(err) = list_error {
+        return Err(err);
+    }
+    // A run with failed writes, or one that stopped before this, has not
+    // pushed everything: the account shows the failure, and its last push
+    // time stays where it was.
+    run.pushed = summary.failed == 0;
+    Ok(summary)
+}
+
+/// The title-by-title half of one run: every field but the want-to-read
+/// list.
+struct TitleSync<'a> {
+    /// The library.
+    library: &'a LibraryStore,
+    /// The account's storefront.
+    source: &'a dyn ContentSource,
+    /// The storefront's scope over the library.
+    scope: &'a SourceScope,
+    /// The store account.
+    account_id: &'a str,
+    /// The patron the run started for.
+    user_id: i64,
+    /// The only work the run syncs, when it is one's.
+    work_id: Option<&'a str>,
+    /// Set once a play session opened without this run: the store's
+    /// position is no longer pulled.
+    opened: Option<&'a AtomicBool>,
+    /// What the store reads and writes ([`title_support`]).
+    support: &'a PersonalStateSupport,
+}
+
+impl TitleSync<'_> {
+    /// Syncs `titles` ([`sync_parts`]): reads the store's side, merges it,
+    /// writes what the store won and sends what Bookclerk won.
+    ///
+    /// # Arguments
+    ///
+    /// * `titles` - The titles.
+    /// * `sync_token` - The store's token from the last run.
+    /// * `token` - Takes the store's new token, when it gave one.
+    /// * `summary` - Counts what changed.
+    ///
+    /// # Returns
+    ///
+    /// `false` when the account's sync was switched off (or its patron
+    /// changed) before the end.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error or the database error.
+    async fn part(
+        &self,
+        titles: &[PersonalTitle],
+        sync_token: &str,
+        token: &mut Option<String>,
+        summary: &mut PersonalSyncSummary,
+    ) -> Result<bool> {
+        let Self {
+            library,
+            source,
+            scope,
+            account_id,
+            user_id,
+            work_id,
+            opened: _,
+            support,
+        } = *self;
+        let plugin_key = source.plugin_key();
+        let by_identifiers = support.matching == PersonalMatch::Identifiers;
+        let remote = read_remote(
+            source, scope, account_id, titles, sync_token, support, token,
+        )
+        .await?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let terms = StoreTerms {
+            reads: support.reads.clone(),
+            writes: support.writes.clone(),
+            scale: support.rating_scale.clone(),
+        };
+        let owners = if by_identifiers {
+            // A sync of one work sees only that work's baseline: a reference
+            // the store reported for it that another title of the account
+            // already holds stays with that title.
+            let held_elsewhere = match work_id {
+                Some(_) => {
+                    let new_refs: HashSet<String> = titles
+                        .iter()
+                        .filter_map(|t| {
+                            let reported = remote.get(&t.product_id)?.store_ref.clone()?;
+                            let own = t.baseline.as_ref().and_then(|b| b.store_ref.as_deref());
+                            (!reported.is_empty() && own != Some(reported.as_str()))
+                                .then_some(reported)
+                        })
+                        .collect();
+                    library
+                        .personal_store_ref_holders(plugin_key, account_id, &new_refs)
+                        .await
+                        .map_err(library_error)?
+                }
+                None => HashMap::new(),
+            };
+            let mut owners = store_ref_owners(titles, &remote);
+            owners.extend(held_elsewhere);
+            owners
+        } else {
+            HashMap::new()
+        };
+        let owns = |title: &PersonalTitle, store_ref: Option<&str>| {
+            store_ref
+                .filter(|r| !r.is_empty())
+                .is_none_or(|r| owners.get(r).is_none_or(|owner| *owner == title.product_id))
+        };
+        // One store entry answers one title: a title whose reference another
+        // title holds reads nothing and forgets the reference, so it can
+        // neither pull that entry's state nor write over it.
+        let baselines: Vec<Option<PersonalBaseline>> = titles
+            .iter()
+            .map(|title| {
+                title.baseline.clone().map(|mut b| {
+                    if !owns(title, b.store_ref.as_deref()) {
+                        b.store_ref = None;
+                    }
+                    b
+                })
+            })
+            .collect();
+        let sides: Vec<TitleSides<'_>> = titles
+            .iter()
+            .zip(&baselines)
+            .map(|(title, baseline)| TitleSides {
+                product_id: &title.product_id,
+                local: &title.local,
+                remote: remote
+                    .get(&title.product_id)
+                    .filter(|e| owns(title, e.store_ref.as_deref())),
+                baseline: baseline.as_ref(),
+                terms: &terms,
+            })
+            .collect();
+        let mut plans = plan_by_work(titles, &sides, now_ms);
+        for (_, plan) in &mut plans {
+            // A store matched by identifiers can only write a title it has
+            // matched: one it gave a reference for.
+            if by_identifiers && plan.baseline.store_ref.is_none() {
+                plan.push = None;
+            }
+        }
+        if !still_on(library, plugin_key, account_id, user_id).await? {
+            return Ok(false);
+        }
+        let written = self.apply_pulls(&plans).await?;
+        summary.pulled += written.iter().filter(|fields| fields.any()).count();
+        let mut baselines: Vec<(String, PersonalBaseline)> = Vec::new();
+        // What each work's first product pulled for the whole work, and
+        // what of it was written.
+        let mut work_pulls: HashMap<&str, (PersonalPull, PulledFields)> = HashMap::new();
+        for ((title, plan), written) in plans.iter_mut().zip(written) {
+            let (work_pull, work_written) = work_pulls
+                .entry(title.work_id.as_str())
+                .or_insert_with(|| (plan.pull.clone(), written));
+            let pulled = PersonalPull {
+                position: plan.pull.position,
+                ..work_pull.clone()
+            };
+            let written = PulledFields {
+                position: written.position,
+                ..*work_written
+            };
+            // A field the patron changed while the store was read keeps its
+            // old baseline, so the next run merges it again.
+            keep_unwritten(plan, title.baseline.as_ref(), &pulled, written);
+            if title.baseline.as_ref() != Some(&plan.baseline) {
+                baselines.push((title.product_id.clone(), plan.baseline.clone()));
+            }
+        }
+        library
+            .record_personal_baselines(plugin_key, account_id, &baselines)
+            .await
+            .map_err(library_error)?;
+
+        let mut pushes: Vec<Push<'_>> = plans
+            .iter()
+            .filter_map(|(title, plan)| {
+                Some(Push {
+                    title,
+                    held: plan.baseline.clone(),
+                    pushed: plan.pushed.clone(),
+                    off_shelf: plan.off_shelf,
+                    change: plan.push.clone()?,
+                    apart: false,
+                    refused: false,
+                    given_up: false,
+                })
+            })
+            .collect();
+        summary.pushed += pushes.len();
+        for part in pushes.chunks_mut(MAX_PERSONAL_STATE_BATCH) {
+            let sent = send_batch(library, source, scope, account_id, user_id, part, summary);
+            if !sent.await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Writes what each of `plans` pulls.
+    ///
+    /// # Returns
+    ///
+    /// The fields written, for each of `plans` in order.
+    async fn apply_pulls(
+        &self,
+        plans: &[(&PersonalTitle, TitlePlan)],
+    ) -> Result<Vec<PulledFields>> {
+        // A session that opened without this run plays from its own
+        // position: pulling the store's under it would be overwritten by its
+        // next report. The local side was read after the session opened
+        // whenever the flag is seen here; when it was read before, the
+        // pull's change-time guard skips it instead.
+        let playing = self.opened.is_some_and(|o| o.load(Ordering::SeqCst));
+        let pulls: Vec<(&PersonalTitle, PersonalPull)> = plans
+            .iter()
+            .map(|(title, plan)| {
+                let mut pull = plan.pull.clone();
+                if playing {
+                    pull.position = None;
+                }
+                (*title, pull)
+            })
+            .collect();
+        self.library
+            .apply_personal_pulls(
+                self.user_id,
+                bookclerk_library::ChangeOrigin::Store(self.scope.plugin_key()),
+                &pulls,
+            )
+            .await
+            .map_err(library_error)
+    }
+}
+
+/// Syncs an account's want-to-read list with its patron's wishlist when
+/// the account has never synced, before its first scan. The list is short
+/// and the library may take many minutes to arrive, so the patron sees
+/// their wishes, and Discover learns from them, right after linking. Later
+/// runs leave the list to the sync after the scan
+/// ([`sync_personal_state`]), which knows what the patron has bought since.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `source` - The account's storefront.
+/// * `scope` - The storefront's scope over the library.
+/// * `account_id` - The store account.
+///
+/// # Returns
+///
+/// What changed; nothing for a store that lists no wanted titles, an
+/// account that synced before, and one whose sync cannot run.
+///
+/// # Errors
+///
+/// Returns the store's error or the database error. Nothing is recorded on
+/// the account's sync row: the sync after the scan tries again.
+pub async fn sync_first_wanted_titles(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    account_id: &str,
+) -> Result<PersonalSyncSummary> {
+    let plugin_key = source.plugin_key();
+    if !source.personal_state_support().wanted_titles {
+        return Ok(skipped("store lists no wanted titles"));
+    }
+    let lock = account_lock(plugin_key, account_id);
+    let _held = lock.lock().await;
+    let status = library
+        .personal_sync_status(plugin_key, account_id)
+        .await
+        .map_err(library_error)?;
+    if status.pulled_at.is_some() {
+        return Ok(skipped("the account has synced before"));
+    }
+    let PersonalSyncTarget::Ready { user_id, .. } = library
+        .personal_sync_target(plugin_key, account_id)
+        .await
+        .map_err(library_error)?
+    else {
+        return Ok(skipped("the account's sync cannot run"));
+    };
+    let mut summary = PersonalSyncSummary::default();
     let wanted = wanted::WantedSync {
         library,
         source,
@@ -305,188 +693,9 @@ async fn sync_account(
         account_id,
         user_id,
     };
-    // Before the read, so a title whose wish was just taken back is off
-    // the store's shelf when its state is read. A player waiting for its
-    // position does not wait for this.
-    if let (Some(work_id), true, None) = (work_id, support.wanted_titles, opened) {
-        if !wanted.one_work(work_id, &mut summary).await? {
-            return Ok(skipped(SWITCHED_OFF));
-        }
-    }
-    let remote = read_remote(
-        source, scope, account_id, &titles, sync_token, &support, run,
-    )
-    .await?;
-    run.pulled = true;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0);
-    let terms = StoreTerms {
-        reads: support.reads.clone(),
-        writes: support.writes.clone(),
-        scale: support.rating_scale,
-    };
-    let owners = if by_identifiers {
-        // A sync of one work sees only that work's baseline: a reference
-        // the store reported for it that another title of the account
-        // already holds stays with that title.
-        let held_elsewhere = match work_id {
-            Some(_) => {
-                let new_refs: HashSet<String> = titles
-                    .iter()
-                    .filter_map(|t| {
-                        let reported = remote.get(&t.product_id)?.store_ref.clone()?;
-                        let own = t.baseline.as_ref().and_then(|b| b.store_ref.as_deref());
-                        (!reported.is_empty() && own != Some(reported.as_str())).then_some(reported)
-                    })
-                    .collect();
-                library
-                    .personal_store_ref_holders(plugin_key, account_id, &new_refs)
-                    .await
-                    .map_err(library_error)?
-            }
-            None => HashMap::new(),
-        };
-        let mut owners = store_ref_owners(&titles, &remote);
-        owners.extend(held_elsewhere);
-        owners
-    } else {
-        HashMap::new()
-    };
-    let owns = |title: &PersonalTitle, store_ref: Option<&str>| {
-        store_ref
-            .filter(|r| !r.is_empty())
-            .is_none_or(|r| owners.get(r).is_none_or(|owner| *owner == title.product_id))
-    };
-    // One store entry answers one title: a title whose reference another
-    // title holds reads nothing and forgets the reference, so it can
-    // neither pull that entry's state nor write over it.
-    let baselines: Vec<Option<PersonalBaseline>> = titles
-        .iter()
-        .map(|title| {
-            title.baseline.clone().map(|mut b| {
-                if !owns(title, b.store_ref.as_deref()) {
-                    b.store_ref = None;
-                }
-                b
-            })
-        })
-        .collect();
-    let sides: Vec<TitleSides<'_>> = titles
-        .iter()
-        .zip(&baselines)
-        .map(|(title, baseline)| TitleSides {
-            product_id: &title.product_id,
-            local: &title.local,
-            remote: remote
-                .get(&title.product_id)
-                .filter(|e| owns(title, e.store_ref.as_deref())),
-            baseline: baseline.as_ref(),
-            terms: &terms,
-        })
-        .collect();
-    let mut plans = plan_by_work(&titles, &sides, now_ms);
-    for (_, plan) in &mut plans {
-        // A store matched by identifiers can only write a title it has
-        // matched: one it gave a reference for.
-        if by_identifiers && plan.baseline.store_ref.is_none() {
-            plan.push = None;
-        }
-    }
-    if !still_on(library, plugin_key, account_id, user_id).await? {
+    if !wanted.whole(&mut summary).await? {
         return Ok(skipped(SWITCHED_OFF));
     }
-    let mut baselines: Vec<(String, PersonalBaseline)> = Vec::new();
-    // What each work's first product pulled for the whole work, and what of
-    // it was written.
-    let mut work_pulls: HashMap<&str, (PersonalPull, PulledFields)> = HashMap::new();
-    for (title, plan) in &mut plans {
-        let mut written = PulledFields::default();
-        if !plan.pull.is_empty() {
-            // A session that opened without this run plays from its own
-            // position: pulling the store's under it would be overwritten
-            // by its next report. The local side was read after the
-            // session opened whenever the flag is seen here; when it was
-            // read before, the pull's change-time guard skips it instead.
-            let mut pull = plan.pull.clone();
-            if opened.is_some_and(|o| o.load(Ordering::SeqCst)) {
-                pull.position = None;
-            }
-            written = library
-                .apply_personal_pull(
-                    user_id,
-                    bookclerk_library::ChangeOrigin::Store(scope.plugin_key()),
-                    title,
-                    &pull,
-                )
-                .await
-                .map_err(library_error)?;
-            if written.any() {
-                summary.pulled += 1;
-            }
-        }
-        let (work_pull, work_written) = work_pulls
-            .entry(title.work_id.as_str())
-            .or_insert_with(|| (plan.pull.clone(), written));
-        let pulled = PersonalPull {
-            position: plan.pull.position,
-            ..work_pull.clone()
-        };
-        let written = PulledFields {
-            position: written.position,
-            ..*work_written
-        };
-        // A field the patron changed while the store was read keeps its old
-        // baseline, so the next run merges it again.
-        keep_unwritten(plan, title.baseline.as_ref(), &pulled, written);
-        if title.baseline.as_ref() != Some(&plan.baseline) {
-            baselines.push((title.product_id.clone(), plan.baseline.clone()));
-        }
-    }
-    library
-        .record_personal_baselines(plugin_key, account_id, &baselines)
-        .await
-        .map_err(library_error)?;
-
-    let mut pushes: Vec<Push<'_>> = plans
-        .iter()
-        .filter_map(|(title, plan)| {
-            Some(Push {
-                title,
-                held: plan.baseline.clone(),
-                pushed: plan.pushed.clone(),
-                off_shelf: plan.off_shelf,
-                change: plan.push.clone()?,
-                apart: false,
-                refused: false,
-                given_up: false,
-            })
-        })
-        .collect();
-    summary.pushed += pushes.len();
-    for part in pushes.chunks_mut(MAX_PERSONAL_STATE_BATCH) {
-        let sent = send_batch(
-            library,
-            source,
-            scope,
-            account_id,
-            user_id,
-            part,
-            &mut summary,
-        );
-        if !sent.await? {
-            return Ok(skipped(SWITCHED_OFF));
-        }
-    }
-    if work_id.is_none() && support.wanted_titles && !wanted.whole(&mut summary).await? {
-        return Ok(skipped(SWITCHED_OFF));
-    }
-    // A run with failed writes, or one that stopped before this, has not
-    // pushed everything: the account shows the failure, and its last push
-    // time stays where it was.
-    run.pushed = summary.failed == 0;
     Ok(summary)
 }
 
@@ -928,9 +1137,9 @@ async fn read_remote(
     scope: &SourceScope,
     account_id: &str,
     titles: &[PersonalTitle],
-    sync_token: String,
+    sync_token: &str,
     support: &PersonalStateSupport,
-    run: &mut PersonalSyncRun,
+    new_token: &mut Option<String>,
 ) -> Result<HashMap<String, PersonalStateEntry>> {
     let fields = support.reads.clone();
     let by_identifiers = support.matching == PersonalMatch::Identifiers;
@@ -944,7 +1153,7 @@ async fn read_remote(
     for part in titles.chunks(MAX_PERSONAL_STATE_BATCH) {
         let mut query = PersonalStateQuery {
             product_ids: part.iter().map(|t| t.product_id.clone()).collect(),
-            sync_token: sync_token.clone(),
+            sync_token: sync_token.to_owned(),
             cursor: String::new(),
             fields: fields.clone(),
             titles: if by_identifiers {
@@ -977,7 +1186,7 @@ async fn read_remote(
                 paced(|| source.read_personal_state(scope, account_id, &query)).await?
             else {
                 if token.is_some() {
-                    run.sync_token = token;
+                    *new_token = token;
                 }
                 return Ok(remote);
             };
@@ -994,7 +1203,7 @@ async fn read_remote(
         }
     }
     if token.is_some() {
-        run.sync_token = token;
+        *new_token = token;
     }
     Ok(remote)
 }

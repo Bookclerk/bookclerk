@@ -11,6 +11,16 @@
       },
       "download_bytes": 660043306,
       "memory_bytes": 2415919104
+    },
+    "whisper-large-v3-turbo": {
+      "label": "Whisper",
+      "summary": "About 100 languages with a time for every word, and names spelled as the book's details spell them; several times faster than real time on four cores.",
+      "model_json": {
+        "bytes": 4608,
+        "sha256": "680f0bfa1fc3199298767aa547164628cbd7e8f55c815226ec80bf208dbaefcc"
+      },
+      "download_bytes": 1397327234,
+      "memory_bytes": 2684354560
     }
   }
 }

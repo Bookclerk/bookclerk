@@ -106,6 +106,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel",
     "crates/bookclerk-plugins/optional/ingress-ngrok",
     "crates/bookclerk-plugins/optional/integration-audiobookshelf",
+    "crates/bookclerk-plugins/optional/integration-discord",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
     "crates/bookclerk-plugins/optional/metadata-catalog",
     "crates/bookclerk-plugins/platform/metadata-files",
@@ -297,6 +298,7 @@ zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = true, features = ["json", "form"] }
 url = "2"
+form_urlencoded = "1"
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 # The wire types of webauthn-rs (same release).
 webauthn-rs-proto = "0.6.2"

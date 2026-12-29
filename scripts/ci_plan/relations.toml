@@ -425,6 +425,8 @@ paths = [
     "fuzz/oracles/biography_request.rs",
     "fuzz/corpus/collections_request/**",
     "fuzz/oracles/collections_request.rs",
+    "fuzz/corpus/public_url/**",
+    "fuzz/oracles/public_url.rs",
     "fuzz/corpus/follow_request/**",
     "fuzz/oracles/follow_request.rs",
     "fuzz/corpus/personal_request/**",
@@ -569,14 +571,16 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt, audible_library_item and widevine_device oracles are
-# shared with the replay tests through `#[path]`.
+# The audible_decrypt, audible_library_item, audible_sign_in and
+# widevine_device oracles are shared with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
     "fuzz/corpus/audible_library_item/**",
+    "fuzz/corpus/audible_sign_in/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
     "fuzz/oracles/audible_library_item.rs",
+    "fuzz/oracles/audible_sign_in.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
 
@@ -1172,6 +1176,11 @@ paths = [
     "crates/bookclerk-workerd/workerd-pin.json",
 ]
 checks = ["license_notices"]
+
+[[check_input]]
+# The Discord plugin's tests read what it sends with the hosted bot's parsers.
+paths = ["tools/discord/frames.ts", "tools/discord/library-key.ts"]
+checks = ["workerd_guests"]
 
 [[check_input]]
 # `bookclerk-plugin test` runs each database example's suite per profile.

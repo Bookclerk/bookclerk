@@ -635,6 +635,19 @@ mod tests {
     }
 
     #[test]
+    fn a_form_encoded_secret_is_also_redacted() {
+        let _lock = secrets_registry_test_lock();
+        clear_registered_secrets();
+        register_secret("p@ss w*rd~leak");
+        register_secret("p@ssw*rd~leak");
+        for encoded in ["p%40ss+w*rd%7Eleak", "p%40ssw*rd%7Eleak"] {
+            let out = redact_str(&format!("refused {encoded}"));
+            assert!(!out.contains(encoded), "{out}");
+        }
+        clear_registered_secrets();
+    }
+
+    #[test]
     fn contains_registered_secret_detects_leaks() {
         let _lock = secrets_registry_test_lock();
         clear_registered_secrets();

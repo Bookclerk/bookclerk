@@ -4,10 +4,12 @@
 //!
 //! The input is the body of one of Audible's signed personal-state replies
 //! (`annotations/lastpositions`, `stats/status/finished`,
-//! `library/reviews/{asin}`, `catalog/review` or `content/{asin}/metadata`),
-//! which the `audible` guest's `readPersonalState` and
-//! `writePersonalState` read. Every parser
-//! sees every input, since the store controls all of them.
+//! `library/reviews/{asin}`, `catalog/review`, `content/{asin}/metadata`,
+//! `collections/__WISHLIST/items` or `collections/__WISHLIST`), which the
+//! `audible` guest's `readPersonalState`, `writePersonalState` and
+//! `listWantedTitles` read. Every parser sees every input, since the store
+//! controls all of them. The input is also read as the cursor of
+//! `listWantedTitles`, which carries Audible's token back.
 //!
 //! The invariants, checked against a walk of `serde_json`'s own `Value`
 //! rather than the crate's mapping:
@@ -35,14 +37,22 @@
 //!   or has no `content_metadata` object, and otherwise is the reply's own
 //!   trimmed `content_reference.acr` when that is 1 to `MAX_ACR_BYTES` of
 //!   visible ASCII, else none;
+//! - the wishlist is exactly the first entry per ASIN in reply order, with a
+//!   continuation read as for the finished marks, and the state token is the
+//!   reply's own `state_token` under the same bounds, else none;
+//! - a wishlist cursor is taken exactly when it is empty or a whole number
+//!   without a sign or leading zeros, a dot and a token under the same
+//!   bounds, not both zero and empty, and a taken one is written back
+//!   byte for byte; the continuation of a wishlist page makes such a cursor;
 //! - entries built from these answers the way the guest builds them pass
 //!   the host's own reply check (`validate_read_personal_state`): ids,
 //!   bounds, star range, review text length and control characters. The
 //!   guest's own assembly is covered by its unit tests.
 
 use bookclerk_audible_catalog::personal::{
-    parse_content_acr, parse_finished_page, parse_last_positions, parse_user_review, review_saved,
-    PersonalReplyError, MAX_ACR_BYTES, MAX_FINISHED_CONTINUATION_BYTES,
+    parse_collection_state, parse_content_acr, parse_finished_page, parse_last_positions,
+    parse_user_review, parse_wishlist_page, review_saved, PersonalReplyError, WishlistPlace,
+    MAX_ACR_BYTES, MAX_FINISHED_CONTINUATION_BYTES,
 };
 use bookclerk_plugin_abi::{
     validate_read_personal_state, FinishedState, PersonalStateEntry, ReadPersonalStateResult,
@@ -100,12 +110,50 @@ fn stars(ratings: Option<&Value>, key: &str) -> Option<u32> {
         .filter(|n| (1..=MAX_STAR_RATING).contains(n))
 }
 
+/// Whether `cursor` is one `listWantedTitles` may have written, restated.
+fn is_own_cursor(cursor: &[u8]) -> bool {
+    let Some(dot) = cursor.iter().position(|&b| b == b'.') else {
+        return cursor.is_empty();
+    };
+    let (skip, token) = (&cursor[..dot], &cursor[dot + 1..]);
+    let whole = match skip {
+        [b'0'] => !token.is_empty(),
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    // Within `usize`: shorter than its largest value, or as long and no
+    // greater digit by digit.
+    let largest = usize::MAX.to_string();
+    let fits = (skip.len(), skip) <= (largest.len(), largest.as_bytes());
+    whole
+        && fits
+        && token.len() <= MAX_FINISHED_CONTINUATION_BYTES
+        && token.iter().all(|b| (0x21..=0x7e).contains(b))
+}
+
+/// Checks the input as a wishlist cursor.
+fn check_cursor(data: &[u8]) {
+    let Ok(cursor) = std::str::from_utf8(data) else {
+        return;
+    };
+    let place = WishlistPlace::parse(cursor);
+    assert_eq!(
+        place.is_some(),
+        is_own_cursor(data),
+        "the cursor {cursor:?}"
+    );
+    if let Some(place) = place.filter(|_| !cursor.is_empty()) {
+        assert_eq!(place.cursor(), cursor, "a cursor reads back");
+    }
+}
+
 /// Checks one body against every parser.
 ///
 /// # Panics
 ///
 /// Panics when an invariant breaks.
 pub fn check(data: &[u8]) {
+    check_cursor(data);
     let reply: Option<Value> = serde_json::from_slice(data).ok();
 
     // Positions.
@@ -273,6 +321,73 @@ pub fn check(data: &[u8]) {
             assert_eq!(got.as_deref(), want, "the ACR");
         }
         (got, _) => panic!("the ACR answered {got:?} for this reply"),
+    }
+
+    // The wishlist and the token its changes name.
+    let wishlist = parse_wishlist_page(data);
+    assert_eq!(
+        wishlist,
+        parse_wishlist_page(data),
+        "wishlist is deterministic"
+    );
+    let want = reply.as_ref().and_then(|r| expected_list(r, "items"));
+    let usable = |key: &str| {
+        reply
+            .as_ref()
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_str)
+            .filter(|t| {
+                !t.is_empty()
+                    && t.len() <= MAX_FINISHED_CONTINUATION_BYTES
+                    && t.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            })
+    };
+    match (&wishlist, &want, &reply) {
+        (Err(PersonalReplyError::NotJson), _, None) => {}
+        (Err(PersonalReplyError::MissingList(_)), None, Some(_)) => {}
+        (Ok(page), Some(entries), Some(reply)) => {
+            let mut asins: Vec<String> = Vec::new();
+            for asin in entries.iter().filter_map(|e| entry_asin(e)) {
+                if !asins.contains(&asin) {
+                    asins.push(asin);
+                }
+            }
+            let got: Vec<String> = page.items.iter().map(|i| i.asin.clone()).collect();
+            assert_eq!(got, asins, "the wishlist's titles");
+            let token = usable("continuation_token");
+            assert_eq!(
+                page.continuation.as_deref(),
+                token,
+                "the wishlist's next page"
+            );
+            let named = reply
+                .get("continuation_token")
+                .is_some_and(|t| !t.is_null() && t.as_str() != Some(""));
+            assert_eq!(
+                page.unusable_continuation,
+                named && token.is_none(),
+                "an unusable wishlist token is told apart from the last page"
+            );
+            if token.is_some() {
+                let next = WishlistPlace {
+                    token: page.continuation.clone(),
+                    skip: 0,
+                };
+                assert_eq!(
+                    WishlistPlace::parse(&next.cursor()),
+                    Some(next),
+                    "the next page's cursor"
+                );
+            }
+        }
+        (got, _, _) => panic!("the wishlist answered {got:?} for this reply"),
+    }
+    match (parse_collection_state(data), &reply) {
+        (Err(PersonalReplyError::NotJson), None) => {}
+        (Ok(got), Some(_)) => {
+            assert_eq!(got.as_deref(), usable("state_token"), "the state token");
+        }
+        (got, _) => panic!("the state token answered {got:?} for this reply"),
     }
 
     // What the guest builds from these answers passes the host's check.

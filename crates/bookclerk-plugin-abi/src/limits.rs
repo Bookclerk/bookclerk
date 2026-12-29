@@ -139,6 +139,15 @@ pub const MAX_SIGN_IN_REQUEST_BODY_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN
 pub const MAX_SIGN_IN_RESPONSE_BODY_BYTES: u32 =
     crate::plugin_capnp::MAX_SIGN_IN_RESPONSE_BODY_BYTES;
 
+/// Most fields on one `SignInForm`.
+pub const MAX_SIGN_IN_FORM_FIELDS: u32 = crate::plugin_capnp::MAX_SIGN_IN_FORM_FIELDS;
+
+/// Most options on one `SignInField`.
+pub const MAX_SIGN_IN_FIELD_OPTIONS: u32 = crate::plugin_capnp::MAX_SIGN_IN_FIELD_OPTIONS;
+
+/// Longest text on one `SignInForm`, in bytes.
+pub const MAX_SIGN_IN_FORM_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_FORM_TEXT_BYTES;
+
 /// Most request headers a `[[webhooks]]` row keeps.
 pub const MAX_WEBHOOK_HEADERS: u32 = crate::plugin_capnp::MAX_WEBHOOK_HEADERS;
 

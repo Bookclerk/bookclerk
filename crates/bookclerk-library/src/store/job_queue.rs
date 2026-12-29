@@ -1807,6 +1807,108 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
+    /// Whether every job of `ids` is still waiting to start, so each will
+    /// read whatever has changed by now.
+    ///
+    /// # Arguments
+    ///
+    /// * `ids` - Ids of the jobs, without duplicates.
+    ///
+    /// # Returns
+    ///
+    /// `false` also when a job no longer exists, and for no `ids`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn jobs_still_pending(&self, ids: &[String]) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut pending = 0u64;
+        for chunk in ids.chunks(crate::store_support::paging::in_chunk(self, 2)) {
+            pending = pending.saturating_add(
+                jobs::Entity::find()
+                    .filter(jobs::Column::Id.is_in(chunk.iter().cloned()))
+                    .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+                    .filter(jobs::Column::CancelRequested.eq(0))
+                    .count(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)?,
+            );
+        }
+        Ok(usize::try_from(pending).is_ok_and(|n| n == ids.len()))
+    }
+
+    /// Whether a job of `resource_class` that is claimed before job `id`
+    /// waits for a worker now. The job's stored priority counts, so one
+    /// raised while it runs ([`Self::raise_job_priority`]) keeps its worker.
+    ///
+    /// A long job nobody waits for asks this between two steps, to give its
+    /// worker up when something else could use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn job_waits_above(
+        &self,
+        resource_class: JobResourceClass,
+        id: &str,
+    ) -> Result<bool> {
+        use crate::column_read::SelectColumnExt as _;
+        let Some(job) = self.get_job(id).await? else {
+            return Ok(false);
+        };
+        let found: Option<String> = jobs::Entity::find()
+            .filter(jobs::Column::ResourceClass.eq(resource_class.as_str()))
+            .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+            .filter(jobs::Column::RunAfter.lte(now_str()))
+            .filter(jobs::Column::Priority.gt(job.priority))
+            .limit(1)
+            .into_column::<String, _>(jobs::Column::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(found.is_some())
+    }
+
+    /// Raises a waiting or running job to `priority`, for a request someone
+    /// waits on that folded into it. A job already as high is unchanged.
+    ///
+    /// The lease generation stays, so a running job keeps its fence.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the job was raised.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    pub async fn raise_job_priority(&self, id: &str, priority: i64) -> Result<bool> {
+        let raised = self
+            .exec_bumped(
+                jobs::Entity::update_many()
+                    .col_expr(
+                        jobs::Column::Priority,
+                        sea_orm::sea_query::Expr::value(priority),
+                    )
+                    .col_expr(
+                        jobs::Column::UpdatedAt,
+                        sea_orm::sea_query::Expr::value(now_str()),
+                    )
+                    .filter(jobs::Column::Id.eq(id))
+                    .filter(
+                        jobs::Column::State
+                            .is_in([JobState::Pending.as_str(), JobState::Running.as_str()]),
+                    )
+                    .filter(jobs::Column::Priority.lt(priority)),
+                LiveTopic::Jobs,
+                Bump::Always,
+            )
+            .await?;
+        Ok(raised == 1)
+    }
+
     /// True when a job with `dedup_key` was admitted at or after `since`
     /// and is waiting, running or has succeeded.
     ///

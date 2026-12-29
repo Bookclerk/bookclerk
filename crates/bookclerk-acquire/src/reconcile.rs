@@ -1790,6 +1790,128 @@ mod reconcile_integration {
         check(None, None).await;
     }
 
+    /// A book whose only copy is on a destination that is offline stays
+    /// downloaded: the run leaves the destination out and must not clear
+    /// what it could not look for. Once the destination answers and the
+    /// file is not there, the same run clears it.
+    #[tokio::test]
+    async fn a_named_acquire_keeps_a_book_stored_on_an_offline_destination() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let target = "B00EXAMPLE1";
+        let title = library
+            .upsert_book(&NewBook::minimal(target, "acct", "us", "Book"))
+            .await
+            .unwrap();
+        let key = "Shelf/only-copy.m4b";
+        library
+            .set_holding_acquire_status(&title.holding_id, AcquireStatus::Acquired, Some(key), None)
+            .await
+            .unwrap();
+        library
+            .set_copy_stored(
+                &title.edition_id,
+                "nas",
+                &bookclerk_library::CopyLabel::default(),
+                key,
+            )
+            .await
+            .unwrap();
+        let title = library
+            .acquire_title("audible", "acct", "us", target)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let root = tempdir().unwrap();
+        let nas = LocalFsBackend::new(root.path().join("nas")).unwrap();
+        let deployed = |nas: Box<dyn StorageBackend>| crate::AcquireDestinations {
+            items: [
+                (
+                    "local",
+                    Box::new(LocalFsBackend::new(root.path().join("local")).unwrap())
+                        as Box<dyn StorageBackend>,
+                ),
+                ("nas", nas),
+            ]
+            .into_iter()
+            .map(|(name, backend)| crate::AcquireDestination {
+                id: bookclerk_config::DestinationId::new(name).unwrap(),
+                backend,
+                options: Default::default(),
+                filter: Default::default(),
+            })
+            .collect(),
+            primary: bookclerk_config::DestinationId::new("nas").unwrap(),
+            multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+            store: crate::StoreAccess::Open,
+        };
+        // What an acquire job does: leave out what does not answer, and
+        // clear missing titles only when nothing was left out.
+        let run = |destinations: crate::AcquireDestinations| {
+            let (library, title) = (&library, &title);
+            async move {
+                let (reached, offline) = destinations
+                    .reachable_for_title(library, title)
+                    .await
+                    .unwrap();
+                crate::prepare_acquire_index(
+                    library,
+                    &reached,
+                    Some(target),
+                    crate::MatchStorageOptions {
+                        clear_missing: offline.is_empty(),
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                offline.len()
+            }
+        };
+        let acquisition = || async {
+            let found = library
+                .edition_acquisition(&title.edition_id)
+                .await
+                .unwrap()
+                .unwrap();
+            (found.status, found.storage_key)
+        };
+        let stored = (AcquireStatus::Acquired, Some(key.to_string()));
+
+        assert_eq!(run(deployed(Box::new(BoomStorage))).await, 1);
+        assert_eq!(acquisition().await, stored, "the NAS is only offline");
+
+        // One that stops answering after the check fails the run instead.
+        let failed = crate::prepare_acquire_index(
+            &library,
+            &deployed(Box::new(BoomStorage)),
+            Some(target),
+            Default::default(),
+            None,
+            None,
+        )
+        .await;
+        assert!(failed.is_err(), "an unanswered probe is no missing file");
+        assert_eq!(acquisition().await, stored);
+
+        nas.put(key, Bytes::new(), ObjectMeta::default())
+            .await
+            .unwrap();
+        assert_eq!(run(deployed(nas.clone_box())).await, 0);
+        assert_eq!(acquisition().await, stored);
+        nas.delete(key).await.unwrap();
+        assert_eq!(run(deployed(nas.clone_box())).await, 0);
+        assert_eq!(acquisition().await.0, AcquireStatus::NotAcquired);
+    }
+
     #[tokio::test]
     async fn wildcard_lookups_reuse_the_durable_inventory() {
         let dir = tempdir().unwrap();
