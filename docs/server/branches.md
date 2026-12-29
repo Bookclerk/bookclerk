@@ -132,6 +132,25 @@ It keeps downloading the patron's own books and syncing their listening.
 > reported are hidden until the library's next scan of that account finds
 > them in the store. That scan lists the whole account again.
 
+#### What a Member's branch can change
+
+A Member's branch scans its owner's stores and may share its books, but it
+can't change a title the library already knows. What it reports adds the
+product and shows who has it. The title, authors, series, description, cover
+and identifiers stay as the library, or an Administrator's or Owner's branch,
+found them. The same holds for books a Member uploads.
+
+A book only a Member's branch has reported shows that branch's details. They
+are replaced when the library finds the same book in a store itself. If the
+two disagree about which book a product is, the library files the product
+again by what it found.
+
+> [!NOTE]
+> The library's scan takes a book over only when it accounts for every
+> identifier the branch gave it. Until then a patron with a reading limit
+> doesn't see the book just because they own it. An Administrator can still
+> share it with them through their limit.
+
 Revoke a branch at any time from **Settings → Branches** or with
 `bookclerk nodes revoke <node_id>`. Its socket closes with 4403 and it
 stops dialing.
@@ -1145,6 +1164,25 @@ A branch's own books reach the library the same way (see
 [Branches of branches](#branches-of-branches)): every copy a branch
 sends goes through the library's own acquire, which names, records and
 stores the files itself.
+
+### Who sent a copy
+
+The library checks a copy's size, format and streams, but that the audio
+is this book is the branch's word. So it records the branch, and the
+person who owned it then, with every copy it takes. Another format or
+another destination's copy made from it keeps the same record. The
+library's own download replaces it.
+
+Owners and Administrators see it under **Look after this book** on the
+book's page: **Stored copies** lists what each destination holds and
+whether the library downloaded it or a branch sent it. A Member doesn't
+see it. The record stays when the branch leaves.
+
+An offered copy never replaces one the library already stores, whoever
+acquired it. When the branch sends it for a job, the take is refused with
+`edition_acquired`. When it offers one of its own books, the offer is
+recorded as delivered and the library keeps the copy it has, so the
+branch doesn't offer the same files again.
 
 ## The upload endpoint
 

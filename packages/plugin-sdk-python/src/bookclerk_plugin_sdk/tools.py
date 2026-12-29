@@ -2348,6 +2348,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_event_tables(m)
     _validate_binding_rows(m)
     _validate_queues(m)
+    _validate_link_codes(m)
     _validate_kv_namespaces(m)
 
 
@@ -2915,6 +2916,67 @@ def _validate_binding_rows(m: dict[str, Any]) -> None:
                 raise ValueError(f"{table}.{binding} has an unknown field `{key}`")
     for area, row in _binding_rows(m):
         _validate_binding_row(area, row)
+
+
+MAX_LINK_CODE_NAME_CHARS = 40
+"""Longest ``name`` of a kind of link code, in Unicode scalar values."""
+
+MAX_LINK_CODE_HINT_CHARS = 200
+"""Longest ``hint`` of a kind of link code, in Unicode scalar values."""
+
+
+def _validate_link_codes(m: dict[str, Any]) -> None:
+    """Validate ``[link_codes]`` as the host does.
+
+    Args:
+        m: Manifest under validation.
+
+    Raises:
+        ValueError: Naming the first bad field.
+    """
+
+    def fields(field: str, value: Any, known: tuple[str, ...]) -> dict[str, Any]:
+        """Return ``value`` when it is a table with only ``known`` keys."""
+        if not isinstance(value, dict):
+            raise ValueError(f"{field} must be a table")
+        for key in value:
+            if key not in known:
+                raise ValueError(f"{field} has an unknown field `{key}`")
+        return value
+
+    table = "plugin.toml: link_codes"
+    if "link_codes" not in m:
+        return
+    codes = fields(table, m["link_codes"], ("queue", "patron", "library"))
+    queue = codes.get("queue")
+    if not isinstance(queue, str):
+        raise ValueError(f"{table}.queue must be a string")
+    consumers = (m.get("queues") or {}).get("consumers") or []
+    if not any(consumer.get("queue") == queue for consumer in consumers):
+        raise ValueError(
+            f"{table}.queue `{queue}` must be one of the plugin's [[queues.consumers]]"
+        )
+    patrons = (m.get("bindings") or {}).get("patrons") or {}
+    if "write" not in patrons.get("access", []):
+        raise ValueError(f"{table} needs `[bindings.patrons]` with `write` in `access`")
+    if "patron" not in codes and "library" not in codes:
+        raise ValueError(f"{table} needs `[link_codes.patron]` or `[link_codes.library]`")
+    for kind in ("patron", "library"):
+        if kind not in codes:
+            continue
+        row = fields(f"{table}.{kind}", codes[kind], ("name", "hint"))
+        for key, most in (
+            ("name", MAX_LINK_CODE_NAME_CHARS),
+            ("hint", MAX_LINK_CODE_HINT_CHARS),
+        ):
+            text = row.get(key)
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > most
+                or _is_control(text)
+            ):
+                raise ValueError(f"{table}.{kind}.{key} must be one line of 1 to {most} characters")
 
 
 def _event_identity_fields(event_type: str) -> tuple[str, ...]:

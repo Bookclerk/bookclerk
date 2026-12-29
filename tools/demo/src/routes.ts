@@ -250,6 +250,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["PUT", "/api/config/plugins/{key}/active", "deny"],
   ["POST", "/api/config/plugins/{key}/versions/{version}/approve", "deny"],
   ["GET", "/api/plugins/names", "allow"],
+  ["GET", "/api/plugins/link-codes", "allow"],
+  ["POST", "/api/plugins/link-codes", "deny"],
   ["GET", "/api/plugins/{id}/consent", "allow"],
   ["POST", "/api/plugins/{id}/consent", "deny"],
   ["GET", "/api/plugins/{kind}/{id}/logo", "allow"],
@@ -333,6 +335,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // library's baked vectors, in the visitor's own container.
   ["GET", "/api/library/works/meaning", "allow"],
   ["GET", "/api/library/works/{id}", "allow"],
+  // Which branch sent each stored copy; a demo stores only seeded ones.
+  ["GET", "/api/library/works/{id}/copies", "allow"],
   ["GET", "/api/library/works/{id}/similar", "allow"],
   ["PUT", "/api/library/works/{id}/state", "allow"],
   ["GET", "/api/library/works/{id}/tags", "allow"],
@@ -423,6 +427,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/me/connected-services/pending", "deny"],
   ["POST", "/api/me/connected-services/confirm", "deny"],
   ["POST", "/api/me/connected-services/remove", "deny"],
+  ["POST", "/api/me/connected-services/code", "deny"],
   ["GET", "/api/me/notifications", "allow"],
   ["PUT", "/api/me/notifications/choices/{type}", "allow"],
   ["DELETE", "/api/me/notifications/choices/{type}", "allow"],

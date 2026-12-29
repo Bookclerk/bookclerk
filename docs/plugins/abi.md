@@ -3208,6 +3208,72 @@ if (!patronId) {
 - 60 calls a minute for the plugin on each computer, over all its sessions,
   then `rate_limited`.
 
+#### Link codes (`[link_codes]`)
+
+With a [`[link_codes]`](manifest.md#link_codes-codes-people-type-elsewhere)
+table, the person starts in the web app instead. They get a code such as
+`7K3M-9QXT` and type it where you serve them. It needs no public address.
+
+```ts
+// Someone typed "/link 7K3M-9QXT".
+try {
+  const patronId = await env.PATRONS.redeemCode({
+    kind: "patron",
+    code: typed,
+    externalId: chatUser.id,
+    label: `@${chatUser.name}`,
+  });
+  await reply(chatUser, "Your library account is linked.");
+} catch (error) {
+  if (error instanceof PluginError && error.code === "not_found") {
+    await reply(chatUser, "That code doesn't work. Get a new one.");
+  } else throw error;
+}
+```
+
+- A code works once, for ten minutes, and only for your plugin. One that was
+  used, replaced, expired or mistyped is `not_found`.
+- Pass what the person typed as it is: letter case, spaces and hyphens don't
+  matter.
+- `kind: "patron"` links the account to whoever made the code and answers
+  their patron id. `externalId` and `label` are those of `linkUrl`.
+- `kind: "library"` takes a code an Administrator made and answers nothing.
+  Leave out `externalId` and `label`. Keep what you connected yourself. A
+  code of one kind is `not_found` as the other.
+- A call counts toward the same 60 a minute.
+
+**Before anyone types it**, each code is announced on the queue you named, as
+JSON. Only your plugin gets it, even if another one consumes a queue of the
+same name:
+
+```ts
+interface LinkCodeMade {
+  kind: "patron" | "library";
+  codeHash: string;         // SHA-256 of the 8 characters, unpadded base64url
+  expiresAtUnixMs: number;
+}
+```
+
+The message's `source` is empty, because the host sent it. Another plugin that
+may send to a queue of that name shows its own key there.
+
+A plugin that hears the code itself can acknowledge the message and do
+nothing. Use the hash when a service of yours hears the codes of many
+libraries: it hashes what was typed, finds the library that announced it, and
+your plugin there calls `redeemCode` with `codeHash` in place of `code`.
+Hash the capital characters without the hyphen, with `O` as `0`, and `I` and
+`L` as `1`.
+
+> [!WARNING]
+> Whoever types a code first uses it. Take one in private, and never repeat
+> it in a place others read. Don't log it either: Bookclerk can't always
+> recognize a code in your log lines.
+
+In Python it is `redeem_code("patron", code=..., external_id=...,
+label=...)`; in Rust, `Patrons::redeem_code` with `RedeemCodeParams`.
+
+#### When you don't need links
+
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
 
@@ -3286,6 +3352,11 @@ of the books its accounts here hold, as the store wrote it: `title`,
 stores sell has a listing of each. `sourcePackage` is the published package
 the store's plugin comes from, and is absent for a plugin installed from a
 folder or a registry of your own. No account or patron is named.
+
+A book that only a patron or their own branch reported for an account is left
+out until a scan by the library itself finds it, and an identifier only they
+gave is left out here and in `fingerprints.list`: a plugin may pass these on
+as the library's word.
 
 `identifiers` are only those the store itself gives. The library keeps one
 set of identifiers for an edition, whoever found them, so one that may come

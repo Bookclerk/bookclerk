@@ -77,6 +77,12 @@ its word about its owner's store accounts could open any hidden book:
   library's own scan, or one run by a node trusted with everything, was the
   last to list it (`holdings.vouched`). A holding a Member's branch
   reported still counts for the shared library.
+- The listing and the work under that holding must be the library's word
+  too, so a branch can't file a product its owner bought as the hidden
+  book. A branch's word also adds none of the values a scope reads
+  (authors, series, genres, publishers, sources, the explicit flag) to a
+  work the library knows
+  ([whose word counts](library-data-model.md#whose-word-counts)).
 - While a Member is limited, their branch gets no scan jobs, and its
   catalog sessions and answers are refused (`reading_limit`).
 - An account of theirs with unconfirmed holdings is scanned in full, not

@@ -759,6 +759,43 @@ reason = "Answers /book in your chat."
 - While a row is there, no other binding can have its name: `ACTIVITY`,
   `PATRONS`, `LIBRARY` or `DISCOVER`.
 
+### `[link_codes]` (codes people type elsewhere)
+
+A plugin that serves people outside the library can have the web app make
+[link codes](abi.md#link-codes-link_codes) for it:
+
+```toml
+[[queues.consumers]]
+queue = "link-codes"
+
+[bindings.patrons]
+access = ["write"]
+reason = "Links chat accounts to patrons who type a code."
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Example Chat"
+hint = "In Example Chat, type /link and the code."
+
+[link_codes.library]
+name = "a chat server"
+hint = "On the server, type /pair and the code."
+```
+
+| Key | Meaning |
+| --- | --- |
+| `queue` | Where the host announces each code. One of the plugin's own `[[queues.consumers]]`. |
+| `patron` | Take codes that link a patron's account. |
+| `library` | Take codes that connect a shared place to the library. |
+| `name` | What is connected, at most 40 characters. The web app writes "Link" before a patron's and "Connect" before the library's. |
+| `hint` | Where to type the code: one line of at most 200 characters. |
+
+At least one of `patron` and `library` is there, and `[bindings.patrons]`
+has `write`. The web app offers a code only while the plugin runs and both
+its queue and `patrons:write` were approved.
+
 ### `[events]` (events a plugin receives and sends)
 
 `[[events.consumers]]` rows are the events the plugin's `event(batch)`

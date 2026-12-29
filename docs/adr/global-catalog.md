@@ -41,9 +41,11 @@ A shared catalog fixes that, but it has to:
 
 The catalog is a Cloudflare Worker in `tools/catalog`, named
 `bookclerk-catalog`, served under `api.bookclerk.app/catalog/`. The
-shared API host leaves room for later APIs split by path. The Worker is
-not deployed yet: no deploy workflow exists until the catalog's Cloudflare
-account is settled, and no import runs before then.
+shared API host leaves room for later APIs split by path.
+`catalog-deploy.yml` deploys it. Until its secrets are set it deploys
+nothing, and a deployed Worker starts no import by itself until one is
+turned on ([Turning scheduled imports on](#turning-scheduled-imports-on)),
+so the hand-built first generation can be tested as it is.
 
 ### Catalog ids
 
@@ -736,6 +738,45 @@ copy of the catalog at a monthly price, where these files cost cents. How
 many people rated a book (Open Library publishes the counts) could break
 ties later.
 
+### Keeping the catalog current
+
+The catalog must stay current whether or not libraries contribute, for a
+few dollars a month. The first generation is built on a workstation; after
+that everything runs on Cloudflare on a schedule. Each source has two kinds
+of run:
+
+- **Small runs** look for what is new, skip every record that has not
+  changed, and publish the rest as a layer over the published files.
+- **Full runs**, every few months, read the whole dump, fold the layers
+  into new files and delete the old ones.
+
+| Source | Small runs | Full runs |
+| --- | --- | --- |
+| Open Library | When a monthly dump appears | Every four months |
+| Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
+| LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
+
+Only a work whose text changed is embedded again. That runs in a Worker,
+with the model compiled to Wasm. At an assumed 2 million changed texts a
+month and 25 to 50 ms each it is under $2 of Workers CPU time (estimated,
+not measured). Embedding all 42 million works, which a new model needs,
+stays a job for a GPU.
+
+> [!NOTE]
+> Built so far: Open Library's full run, started by hand, and Wikidata's.
+> The small runs, embedding on Cloudflare and LibriVox's runs are not.
+
+#### Turning scheduled imports on
+
+The Worker's variable `SCHEDULED_IMPORTS` names the sources whose schedule
+may start an import, separated by commas (`import-switch.ts`). It is empty
+in `wrangler.toml`, so a deploy starts none; a cron that fires for a source
+not named only logs that it did not start. A name that is no source is an
+error in the Worker's log rather than an import left off unnoticed. The
+deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
+turning a source on or off is a changed variable and a run of
+`catalog-deploy.yml`, not a commit. It does not stop a run already going.
+
 ### Open Library import
 
 A monthly Workflow imports the dumps. One step cannot decode a whole dump
@@ -888,7 +929,7 @@ other languages:
 their catalog ids from Open Library keys, so an entity that names an Open
 Library id joins the catalog without a lookup: `recordEntries` files a
 book's facts under the catalog id of each Open Library work and edition
-it names (and, when the pack is given a catalog generation on disk, of
+it names (and, when the pack is given a catalog generation, of
 each edition the identifier index holds for one of its ISBNs), a person's under each author id, the book's plot as an entry of
 its own, and a record and work links for each series the second pass
 labelled (see [Records](#records)). These record files sit under
@@ -959,14 +1000,25 @@ pass runs as one job in a Container (standard-2: 1 vCPU, 6 GiB, 12 GB
 disk) instead. `scripts/filter-wikidata.ts` streams the dump twice and
 writes `books.jsonl` and `linked.jsonl`, then `scripts/pack-wikidata.ts`
 sorts the entries in spilled runs, merges them into facts files and
-writes the manifest last. The same scripts run on a workstation to
-measure the filter.
+writes the manifest last. The same scripts run on a workstation.
 
-The Worker's cron starts a run at 04:00 UTC on the 2nd of January, May
-and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
+The pack joins the facts to the live catalog generation: ISBNs through the
+identifier index, and works, titles and languages through the records.
+Those files are tens of gigabytes, more than the Container's disk, so the pack
+reads them one at a time and keeps none. It asks for them at
+`http://catalog.internal/`, a name that exists only inside the Container:
+the Worker answers it (`catalog-outbound.ts`) from the bucket, so the
+Container still holds no bucket credentials. The job processes untrusted
+bytes, so only whole reads of the manifest, index files and record files
+are answered. A file that fails is asked for again, up to six times. A pack
+that cannot read the catalog, or that finds none of the books' ISBNs in it,
+fails the run: facts packed without the join would replace better ones.
+
+Once `SCHEDULED_IMPORTS` names `wikidata`, the Worker's cron starts a run
+at 04:00 UTC on the 2nd of January, May and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
 starts the Container from `tools/catalog/Dockerfile` and posts the dump URL
-and generation to the job (`scripts/wikidata-job.ts`), which runs both
-scripts on the Container's own disk. The object polls the job every ten
+and generation to the job (`scripts/wikidata-job.ts`), which runs the
+filter, the plot and bio fetches and the pack on the Container's own disk. The object polls the job every ten
 minutes; once it is done, the object reads the manifest and each facts
 file from the job and writes them to the B2 bucket with the Worker's
 bucket key, sixteen files per step and the manifest last, so readers never
@@ -985,9 +1037,7 @@ To keep it cheap:
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of
   more than 110 million items survive.
-- The full pass runs every four months. Between passes, a scheduled job
-  polls Wikidata's recent changes and refetches only the tracked items
-  that changed.
+- The full pass runs every four months, and nothing runs between passes.
 
 A full pass is about 6 to 10 CPU-hours (estimated from the decoder's
 measured speed). That is more than one month's included Container
@@ -1594,7 +1644,7 @@ bounded by what a run can hold and do:
   in tests with small layers. The bound is one constant.
 
 The fold publishes at most 3 million hashes an hour and the merge keeps
-pace with that. Nothing here is deployed.
+pace with that.
 
 Alternatives considered:
 

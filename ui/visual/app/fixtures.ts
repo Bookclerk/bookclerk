@@ -30,6 +30,9 @@ function ago(minutes: number): string {
 /** Minutes in an hour. */
 const HOUR = 60;
 
+/** A link code just made. */
+const LINK_CODE = { code: "7K3M-9QXT", expires_at: ago(-10) };
+
 /** Minutes in a day. */
 const DAY = 1440;
 
@@ -1658,6 +1661,48 @@ const ALLOWED: Record<
 };
 
 /**
+ * A work's stored copies: one a branch sent, one made from it, and one the
+ * library downloaded itself.
+ *
+ * @param id - The work.
+ * @returns The answer of `GET /api/library/works/{id}/copies`.
+ */
+function workCopies(id: string) {
+  const supplied_by = {
+    node_id: "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c",
+    branch_name: "Den PC",
+    user_id: 4,
+    person_name: "Riley",
+  };
+  const copy = {
+    edition_id: "2f6d1c9b-8a7e-4d3c-9b1a-5e4f3d2c1b0a",
+    destination: "local",
+    format: "m4b",
+    quality: "original",
+    language: null,
+    storage_key: "Library/Book/Book.m4b",
+    source_store: "audible",
+    bitrate_kbps: 125,
+    written_at: "2026-05-02T09:00:00Z",
+    supplied_by,
+  };
+  return {
+    work_id: id,
+    copies: [
+      copy,
+      {
+        ...copy,
+        format: "mp3",
+        quality: "64k",
+        storage_key: "Library/Book/Book (64k).mp3",
+        bitrate_kbps: 64,
+      },
+      { ...copy, destination: "s3", supplied_by: null },
+    ],
+  };
+}
+
+/**
  * What a plugin may do: only the storefront still waits for an answer.
  *
  * @param id - The plugin.
@@ -3109,8 +3154,11 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "GET /api/me/connected-services": () => ({
+      json: { offers: [], accounts: [], changes: [] },
+    }),
+    "GET /api/plugins/link-codes": () => ({ json: { offers: [] } }),
     "GET /api/me/notifications/inbox": () => ({ json: { entries: [], unread: 0 } }),
-    "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
     "POST /api/me/connected-services/pending": () => ({
       json: {
         plugin_key: "platform:bookclerk/discord-bot",
@@ -3743,6 +3791,10 @@ export function answer(
         },
       };
     }
+    const copies = /^\/api\/library\/works\/([^/]+)\/copies$/.exec(pathname);
+    if (method === "GET" && copies) {
+      return { json: workCopies(decodeURIComponent(copies[1] ?? "")) };
+    }
     const consent = /^\/api\/plugins\/([^/]+)\/consent$/.exec(pathname);
     if (method === "GET" && consent) {
       const id = decodeURIComponent(consent[1] ?? "");
@@ -4240,10 +4292,35 @@ export const SCENARIOS = {
       },
     }),
   },
-  /** A patron with a linked chat account, and what its plugin changed. */
+  /**
+   * A patron with a linked chat account, and what its plugin changed; also
+   * plugins that take link codes.
+   */
   "connected-services": {
+    "POST /api/me/connected-services/code": () => ({ json: LINK_CODE }),
+    "GET /api/plugins/link-codes": () => ({
+      json: {
+        offers: [
+          {
+            plugin_key: "s3",
+            plugin_name: "Amazon S3",
+            name: "a chat server",
+            hint: "On the server, type /pair and the code.",
+          },
+        ],
+      },
+    }),
+    "POST /api/plugins/link-codes": () => ({ json: LINK_CODE }),
     "GET /api/me/connected-services": () => ({
       json: {
+        offers: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            name: "Discord",
+            hint: "In Discord, type /link and the code.",
+          },
+        ],
         accounts: [
           {
             plugin_key: "platform:bookclerk/discord-bot",

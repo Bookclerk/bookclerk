@@ -149,6 +149,7 @@ pub fn scan_book_draft(book: &abi::ScanBook) -> resolve::ListingDraft {
         }
     }
     resolve::ListingDraft {
+        reported_by: resolve::Reporter::Library,
         plugin_key: String::new(),
         marketplace: book.marketplace.clone(),
         product_id: book.product_id.clone(),
@@ -245,6 +246,7 @@ pub fn catalog_hit_draft(hit: &crate::CatalogHit, marketplace: &str) -> resolve:
         }
     }
     resolve::ListingDraft {
+        reported_by: resolve::Reporter::Library,
         plugin_key: String::new(),
         marketplace: Some(marketplace.to_string()),
         product_id: hit.product_id.clone(),

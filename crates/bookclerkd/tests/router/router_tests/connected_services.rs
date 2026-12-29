@@ -80,7 +80,7 @@ async fn a_patron_confirms_an_address_once_and_can_remove_the_link() {
     let (_, before) = call(&app, Some(&riley), "GET", LIST, None).await;
     assert_eq!(
         before,
-        json!({ "accounts": [], "changes": [] }),
+        json!({ "offers": [], "accounts": [], "changes": [] }),
         "reading links nothing"
     );
 
@@ -142,7 +142,10 @@ async fn a_patron_sees_what_plugins_changed_for_them() {
     assert_eq!(mine["changes"][0]["kind"], "add_wish", "{mine}");
     assert_eq!(mine["changes"][0]["title"], "Wished Book");
     let (_, theirs) = call(&app, Some(&sam), "GET", LIST, None).await;
-    assert_eq!(theirs, json!({ "accounts": [], "changes": [] }));
+    assert_eq!(
+        theirs,
+        json!({ "offers": [], "accounts": [], "changes": [] })
+    );
 }
 
 #[tokio::test]
@@ -164,6 +167,11 @@ async fn an_operator_has_no_connected_services() {
             "POST",
             format!("{LIST}/remove"),
             Some(json!({ "plugin_key": PLUGIN, "external_id": "42" })),
+        ),
+        (
+            "POST",
+            format!("{LIST}/code"),
+            Some(json!({ "plugin_key": PLUGIN })),
         ),
     ] {
         let (status, _) = call(&app, None, method, &uri, body).await;
@@ -209,5 +217,112 @@ async fn an_operator_acting_as_a_patron_links_nothing() {
     assert_eq!(
         library.linked_patron(PLUGIN, "42").await.expect("read"),
         None
+    );
+}
+
+/// Has [`PLUGIN`] take both kinds of link code, and another plugin none.
+async fn take_codes(library: &bookclerk_library::LibraryStore) {
+    use bookclerk_library::{EventCatalogSubscription, LinkCodeCatalog, LinkCodeText};
+    let text = |name: &str| {
+        Some(LinkCodeText {
+            name: name.into(),
+            hint: format!("Type the code in {name}."),
+        })
+    };
+    let mut takes = EventCatalogSubscription::queue("link-codes");
+    takes.link_codes = Some(LinkCodeCatalog {
+        plugin_key: PLUGIN.into(),
+        patron: text("Discord"),
+        library: text("A Discord server"),
+    });
+    for (plugin, queue) in [
+        (PLUGIN, takes),
+        ("local:other", EventCatalogSubscription::queue("jobs")),
+    ] {
+        library
+            .upsert_event_subscriber("n-1", plugin, &[queue], true)
+            .await
+            .expect("subscribed");
+    }
+}
+
+/// Uses up `code` as [`PLUGIN`], from the outside account `external`, or as
+/// the library's.
+async fn redeem(
+    library: &bookclerk_library::LibraryStore,
+    code: &Value,
+    external: Option<&str>,
+) -> Option<bookclerk_library::RedeemedLinkCode> {
+    use bookclerk_plugin_abi::{LinkCodeKind, RedeemCodeParams};
+    let params = RedeemCodeParams {
+        kind: external.map_or(LinkCodeKind::Library, |_| LinkCodeKind::Patron),
+        code: code.as_str().map(Into::into),
+        external_id: external.map(Into::into),
+        label: external.map(|_| "@riley".into()),
+        ..RedeemCodeParams::default()
+    };
+    let checked = bookclerk_plugin_abi::activity::check_redeem_code(&params).expect("a code");
+    library
+        .redeem_link_code(PLUGIN, &checked)
+        .await
+        .expect("read")
+}
+
+#[tokio::test]
+async fn a_patrons_code_links_the_account_it_is_typed_from() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let riley = patron(&library, "riley-ext").await;
+    let make = format!("{LIST}/code");
+    let of_plugin = json!({ "plugin_key": PLUGIN });
+    let (status, _) = call(&app, Some(&riley), "POST", &make, Some(of_plugin.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the plugin does not run");
+
+    take_codes(&library).await;
+    let (_, mine) = call(&app, Some(&riley), "GET", LIST, None).await;
+    assert_eq!(
+        mine["offers"],
+        json!([{
+            "plugin_key": PLUGIN,
+            "plugin_name": PLUGIN,
+            "name": "Discord",
+            "hint": "Type the code in Discord.",
+        }])
+    );
+    let other = json!({ "plugin_key": "local:other" });
+    let (status, _) = call(&app, Some(&riley), "POST", &make, Some(other)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "it takes no codes");
+    let (status, made) = call(&app, Some(&riley), "POST", &make, Some(of_plugin.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert!(made["expires_at"].is_string());
+    let (status, _) = call(&app, Some(&riley), "POST", &make, Some(of_plugin)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    assert!(redeem(&library, &made["code"], None).await.is_none());
+    assert!(redeem(&library, &made["code"], Some("42")).await.is_some());
+    let (_, mine) = call(&app, Some(&riley), "GET", LIST, None).await;
+    assert_eq!(mine["accounts"][0]["external_id"], "42");
+}
+
+#[tokio::test]
+async fn only_an_administrator_makes_the_librarys_code() {
+    const CODES: &str = "/api/plugins/link-codes";
+    let (_state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let riley = patron(&library, "riley-ext").await;
+    let of_plugin = json!({ "plugin_key": PLUGIN });
+    let (_, none) = call(&app, None, "GET", CODES, None).await;
+    assert_eq!(none, json!({ "offers": [] }));
+    take_codes(&library).await;
+    for (method, body) in [("GET", None), ("POST", Some(of_plugin.clone()))] {
+        let (status, _) = call(&app, Some(&riley), method, CODES, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}");
+    }
+    let (_, listed) = call(&app, None, "GET", CODES, None).await;
+    assert_eq!(listed["offers"][0]["name"], "A Discord server");
+    let (status, made) = call(&app, None, "POST", CODES, Some(of_plugin)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert!(redeem(&library, &made["code"], Some("42")).await.is_none());
+    assert_eq!(
+        redeem(&library, &made["code"], None).await,
+        Some(bookclerk_library::RedeemedLinkCode::Library)
     );
 }

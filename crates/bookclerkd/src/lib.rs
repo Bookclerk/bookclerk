@@ -124,7 +124,7 @@ pub(crate) use bookclerkd_node::{ingress, node_api};
 // files name them by. Their router-driven tests are the `router` test
 // target (`tests/router`), which names each module the same way.
 pub(crate) use bookclerkd_auth::notify_jobs;
-pub(crate) use bookclerkd_auth::{auth, oidc, profile, totp};
+pub(crate) use bookclerkd_auth::{auth, connected_services, oidc, profile, totp};
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;

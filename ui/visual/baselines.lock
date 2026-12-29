@@ -456,6 +456,10 @@ desktop/app--settings-plugin-detail--dark.png 451a36325a0788ec7da636141d1659a6f1
 
 desktop/app--settings-plugin-detail--light.png 451a36325a0788ec7da636141d1659a6f1702c90
 
+desktop/app--settings-plugin-link-code--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
+
+desktop/app--settings-plugin-link-code--light.png da31b03ff669e556f30eace82c22860e18d12f7e
+
 desktop/app--settings-plugins--dark.png 451a36325a0788ec7da636141d1659a6f1702c90
 
 desktop/app--settings-plugins--light.png 451a36325a0788ec7da636141d1659a6f1702c90
@@ -1230,9 +1234,9 @@ phone/app--book-page-no-storage--light.png 8caef4196f74fdb96a6403d82f43d8369c446
 
 phone/app--book-page-tools--dark.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
 
-phone/app--book-page-tools--full--dark.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
+phone/app--book-page-tools--full--dark.png b81bf0b926cb5246a971ab4e1715d45dccda13cd
 
-phone/app--book-page-tools--full--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
+phone/app--book-page-tools--full--light.png b81bf0b926cb5246a971ab4e1715d45dccda13cd
 
 phone/app--book-page-tools--light.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
 
@@ -1668,13 +1672,13 @@ phone/app--settings-branches-operator--full--light.png 63107df21a33445556e4c965a
 
 phone/app--settings-branches-operator--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--settings-connected-services--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--full--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--full--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
-phone/app--settings-connected-services--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-connected-services--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
 phone/app--settings-devices--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
@@ -1779,6 +1783,14 @@ phone/app--settings-plugin-detail--full--dark.png 4ad7d6c3261d881407dcd9f8ac9c1d
 phone/app--settings-plugin-detail--full--light.png 4ad7d6c3261d881407dcd9f8ac9c1d3a17f4cbe2
 
 phone/app--settings-plugin-detail--light.png 4ad7d6c3261d881407dcd9f8ac9c1d3a17f4cbe2
+
+phone/app--settings-plugin-link-code--dark.png 641391e71f49bf43ec474e1a7741d67b04d8a190
+
+phone/app--settings-plugin-link-code--full--dark.png 641391e71f49bf43ec474e1a7741d67b04d8a190
+
+phone/app--settings-plugin-link-code--full--light.png 641391e71f49bf43ec474e1a7741d67b04d8a190
+
+phone/app--settings-plugin-link-code--light.png 641391e71f49bf43ec474e1a7741d67b04d8a190
 
 phone/app--settings-plugins--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 

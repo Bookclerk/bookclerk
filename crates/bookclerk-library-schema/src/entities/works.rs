@@ -29,6 +29,9 @@ pub struct Model {
     /// categories too wide for this row on the database plugin; each such
     /// column then holds an empty string. `None` when every text is inline.
     pub text_version: Option<String>,
+    /// `1` once the library's own word made or confirmed the work, `0` while
+    /// only outside word (a patron, their branch, another library) has it.
+    pub vouched: i64,
     /// RFC 3339 timestamp when the row was inserted.
     pub created_at: String,
     /// RFC 3339 timestamp when the row was last modified.

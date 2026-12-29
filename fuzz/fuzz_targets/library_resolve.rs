@@ -8,6 +8,10 @@
 //! identifiers naming different editions are never merged and the conflict
 //! is recorded; a matched work has the listing's kind (and an episode's
 //! parent show); resolving the same input twice changes nothing.
+//!
+//! With some listings reported by a patron's branch
+//! (`bookclerk_resolve::fuzzing::run_reporters_case`): outside word changes
+//! no row the library vouches for, and never ties two of its own listings.
 
 #![no_main]
 
@@ -22,5 +26,8 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Err(broken) = bookclerk_resolve::fuzzing::run_case(data) {
         panic!("resolver invariant broken: {broken}");
+    }
+    if let Err(broken) = bookclerk_resolve::fuzzing::run_reporters_case(data) {
+        panic!("reporter invariant broken: {broken}");
     }
 });

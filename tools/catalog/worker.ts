@@ -71,6 +71,7 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import { importEnabled } from "./import-switch.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
   parseFingerprintManifest,
@@ -209,6 +210,11 @@ export interface Env extends BucketEnv {
   readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /**
+   * The sources whose scheduled import may start, separated by commas
+   * (import-switch.ts). Unset or empty, none does.
+   */
+  readonly SCHEDULED_IMPORTS?: string;
   /**
    * The intake database (migrations/), bound where contributions are
    * taken. Without it the contribution routes answer 503.
@@ -1416,9 +1422,9 @@ export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, env);
   },
-  // The cron in wrangler.toml fires every four months; the object ignores
-  // a start while a run is going, apart from giving a run whose ticks
-  // stopped a new one.
+  // The import's cron fires every four months and starts a run only when
+  // SCHEDULED_IMPORTS names the source; the object ignores a start while a
+  // run is going, apart from giving a run whose ticks stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     // Edition claims two libraries agree on are published by a cron of
     // their own.
@@ -1435,6 +1441,10 @@ export default {
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
+    if (!importEnabled(env.SCHEDULED_IMPORTS, "wikidata")) {
+      console.log(JSON.stringify({ import: "wikidata", started: false }));
+      return;
+    }
     await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
       WIKIDATA_DUMP_URL,
       wikidataGeneration(controller.scheduledTime),
@@ -1543,3 +1553,5 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { WikidataImport } from "./wikidata-import.ts";
+// Answers what the import's Container asks of catalog-outbound.ts's host.
+export { ContainerProxy } from "@cloudflare/containers";

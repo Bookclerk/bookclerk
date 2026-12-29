@@ -7,13 +7,14 @@
 //! typed value; a row whose stored text names no known value is skipped
 //! rather than shown wrong.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bookclerk_resolve::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkFormat, WorkKind,
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use super::library_index::counted_listings;
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
@@ -28,7 +29,8 @@ use crate::models::{AcquireStatus, UserTitleState};
 ///
 /// 1. the edition's own `cover_url`;
 /// 2. its listings' store covers (`store_listings.cover_url`), in id order
-///    so the choice is stable;
+///    so the choice is stable, and on a work the library vouches for only
+///    those of listings it vouches for;
 /// 3. its work's cover (`works.cover_url`, which a title's enrichment
 ///    fills), and for an episode its show's.
 ///
@@ -502,6 +504,11 @@ impl LibraryStore {
                 edition_cover([w.cover_url.as_deref()]).map(|c| (w.id.clone(), c.to_string()))
             })
             .collect();
+        let doubtful_works: HashSet<String> = std::iter::once(&work)
+            .chain(&episodes)
+            .filter(|w| w.vouched == 0)
+            .map(|w| w.id.clone())
+            .collect();
         work_ids.extend(episodes.into_iter().map(|w| w.id));
         let expressions: HashMap<String, expressions::Model> =
             find_chunked_paged::<expressions::Entity, _>(
@@ -540,8 +547,7 @@ impl LibraryStore {
         )
         .await?;
         let listing_ids: Vec<String> = listings.iter().map(|l| l.id.clone()).collect();
-        let listing_genres: Vec<(String, Option<String>)> = listings
-            .iter()
+        let listing_genres: Vec<(String, Option<String>)> = counted_listings(&work, &listings)
             .map(|l| (l.plugin_key.clone(), l.categories.clone()))
             .collect();
         let (genres, store_genres) = work_genres(work.categories.as_deref(), &listing_genres);
@@ -566,20 +572,34 @@ impl LibraryStore {
             }
         }
         let mut listing_covers: HashMap<String, String> = HashMap::new();
-        for listing in &listings {
+        let mut listed_names: HashMap<String, ListedNames> = HashMap::new();
+        // Everyone sees the cover and the names, so outside word shows them
+        // only on a work the library does not vouch for.
+        let doubtful_editions: HashSet<&str> = edition_rows
+            .iter()
+            .filter(|e| {
+                expressions
+                    .get(&e.expression_id)
+                    .is_some_and(|x| doubtful_works.contains(&x.work_id))
+            })
+            .map(|e| e.id.as_str())
+            .collect();
+        for listing in listings
+            .iter()
+            .filter(|l| l.vouched != 0 || doubtful_editions.contains(l.edition_id.as_str()))
+        {
             if let Some(cover) = edition_cover([listing.cover_url.as_deref()]) {
                 listing_covers
                     .entry(listing.edition_id.clone())
                     .or_insert_with(|| cover.to_string());
             }
-        }
-        let mut listed_names: HashMap<String, ListedNames> = HashMap::new();
-        let mut listings_by_edition: HashMap<String, Vec<EditionListing>> = HashMap::new();
-        for listing in listings {
             listed_names
                 .entry(listing.edition_id.clone())
                 .or_default()
-                .add(&listing);
+                .add(listing);
+        }
+        let mut listings_by_edition: HashMap<String, Vec<EditionListing>> = HashMap::new();
+        for listing in listings {
             let holdings = holdings_by_listing.remove(&listing.id).unwrap_or_default();
             listings_by_edition
                 .entry(listing.edition_id)
@@ -850,6 +870,9 @@ impl LibraryStore {
             .filter(|e| !covers.contains_key(&e.id))
             .map(|e| e.id.clone())
             .collect();
+        // Outside word's covers, which only a work the library does not
+        // vouch for shows.
+        let mut doubtful: HashMap<String, String> = HashMap::new();
         for listing in find_chunked_paged::<store_listings::Entity, _>(
             self,
             &uncovered,
@@ -862,7 +885,12 @@ impl LibraryStore {
         .await?
         {
             if let Some(cover) = edition_cover([listing.cover_url.as_deref()]) {
-                covers
+                let found = if listing.vouched != 0 {
+                    &mut covers
+                } else {
+                    &mut doubtful
+                };
+                found
                     .entry(listing.edition_id)
                     .or_insert_with(|| cover.to_string());
             }
@@ -911,7 +939,11 @@ impl LibraryStore {
             let parent = work
                 .and_then(|w| w.parent_work_id.as_ref())
                 .and_then(|id| works_by_id.get(id));
+            let from_outside = doubtful
+                .get(&edition.id)
+                .filter(|_| work.is_none_or(|w| w.vouched == 0));
             if let Some(cover) = edition_cover([
+                from_outside.map(String::as_str),
                 work.and_then(|w| w.cover_url.as_deref()),
                 parent.and_then(|w| w.cover_url.as_deref()),
             ]) {
