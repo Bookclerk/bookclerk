@@ -3348,8 +3348,10 @@ The tests and corpora live in `tools/catalog/` (see the
     between, match zlib byte for byte and pass the trailer check.
     Corrupted streams either raise `InflateError` or decode to exactly what
     zlib decodes, and are accepted exactly when zlib accepts them.
-- **Dump line parser** (`parseDumpLine` in `ol-dump.ts`). It reads one
-  line of an Open Library dump into a record or a skip reason.
+- **Dump line parser** (`parseDumpLine` and `changedSince` in
+  `ol-dump.ts`). It reads one line of an Open Library dump into a record or
+  a skip reason. An import of changes first passes over the lines whose date
+  is before a day, without parsing them.
   - Test and corpus: `ol-dump.fuzz.test.ts`, `corpus/ol_dump/`.
   - Oracle: an independent reading of the result. The id matches the
     line's key, text is trimmed and within its cap without a cut surrogate
@@ -3357,7 +3359,8 @@ The tests and corpora live in `tools/catalog/` (see the
     identifier is already in its normalized spelling. A kept description
     has the raw text's characters (spacing and control characters aside),
     plain lines and no more than its cap; a dropped one was empty or
-    longer than the cap.
+    longer than the cap. A line is passed over exactly when its fourth
+    field, split off and read as numbers, is a date before the day.
 - **Identifier normalization** (`normalize` in `identifiers.ts`).
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes

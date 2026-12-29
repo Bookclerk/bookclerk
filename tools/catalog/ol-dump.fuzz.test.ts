@@ -7,13 +7,21 @@
 // strings and lists stay inside their caps, every identifier is valid
 // and already in its one normalized spelling, and a description keeps the
 // raw text's characters (spacing and control characters aside) and is
-// dropped rather than cut.
+// dropped rather than cut. changedSince reads the same line's date before
+// it is parsed; its oracle splits the line and compares the numbers.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { normalize } from "./identifiers.ts";
-import { MAX_DESCRIPTION, MAX_ITEMS, MAX_TEXT, parseDumpLine, type DumpRecord } from "./ol-dump.ts";
+import {
+  changedSince,
+  MAX_DESCRIPTION,
+  MAX_ITEMS,
+  MAX_TEXT,
+  parseDumpLine,
+  type DumpRecord,
+} from "./ol-dump.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -178,6 +186,81 @@ function checkDescription(
   assert.equal(kept, kept.trim(), `${label}: description trimmed`);
   assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]|\n\n\n/.test(kept), `${label}: plain lines`);
 }
+
+/** Days a line's date is compared with: before, among and after the corpus's. */
+const DAYS = ["0000-01-01", "2010-04-13", "2026-12-15", "9999-12-31"];
+
+/** What the mutator splices into a date. */
+const DATE_PARTS = [
+  "\t",
+  "\t\t",
+  "T",
+  ":",
+  ".",
+  "-",
+  "0",
+  "9",
+  " ",
+  "Z",
+  "2026-12-15",
+  "\n",
+  "\u0661",
+];
+
+/**
+ * Whether a text has only some characters, and at least one.
+ *
+ * @param text - The text.
+ * @param allowed - The characters.
+ * @returns True when it does.
+ */
+function only(text: string, allowed: string): boolean {
+  return text !== "" && Array.from(text).every((c) => allowed.includes(c));
+}
+
+/**
+ * Checks what a line's date says against an independent reading: a line is
+ * passed over only when its fourth field is a date before the day, with or
+ * without a time.
+ *
+ * @param line - Input line.
+ * @param label - Name for failure messages.
+ */
+function checkDate(line: string, label: string): void {
+  const [date = "", ...time] = (line.split("\t")[3] ?? "").split("T");
+  const parts = date.split("-");
+  const dated =
+    parts.map((part) => part.length).join() === "4,2,2" &&
+    parts.every((part) => only(part, "0123456789")) &&
+    (time.length === 0 || (time.length === 1 && only(time[0] ?? "", "0123456789:.")));
+  for (const day of DAYS) {
+    const before = Number(parts.join("")) < Number(day.replaceAll("-", ""));
+    assert.equal(changedSince(line, day), !(dated && before), `${label}: changed since ${day}`);
+  }
+}
+
+describe("changedSince fuzz", () => {
+  it("replays the seed corpus", () => {
+    let passedOver = 0;
+    for (const [name, text] of seeds("ol_dump")) {
+      checkDate(text, name);
+      if (!changedSince(text, "9999-12-31")) passedOver++;
+    }
+    assert.ok(passedOver > 0, "some seeds have a date");
+  });
+
+  it("survives seeded mutations of the line and of its date", () => {
+    const corpus = seeds("ol_dump");
+    for (let s = 1; s <= 3000; s++) {
+      const rand = rng(s);
+      const [name, text] = choose(rand, corpus);
+      checkDate(mutate(rand, text, FRAGMENTS), `${name} seed ${s}`);
+      const fields = text.split("\t");
+      fields[3] = mutate(rand, fields[3] ?? "", DATE_PARTS);
+      checkDate(fields.join("\t"), `${name} date seed ${s}`);
+    }
+  });
+});
 
 describe("parseDumpLine fuzz", () => {
   it("replays the seed corpus", () => {
