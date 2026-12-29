@@ -253,19 +253,25 @@ about a book; they never change your library on their own.
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
-- matches held editions without an ASIN to an Audible ASIN during a scan
+- matches held editions without an ASIN to an Audible ASIN
   (`library.enrich_from_audible`), looking each Audible catalog
-  candidate up by ASIN;
+  candidate up by ASIN (see
+  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog));
 - fills in title details in Discover;
 - overlays an Audible chapter layout, cover and tags onto plain audio
   during acquire;
-- fills gaps (subjects, description, cover, language) on owned books with
-  `bookclerk discover enrich-metadata`, or during `discover recommend`;
+- fills gaps (subjects, description, cover, language) on owned books: the
+  books of an upload when it is done, and the whole library after a scan
+  and once a day, about 25 books a minute. `bookclerk discover
+  enrich-metadata` and `discover recommend` do up to 25 books at once;
   the record's ids for the work are kept too, and when another book in the
   library already has one of them, the two become one book with both
   recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
+
+None of this needs a store account. A library made only of uploads and drop
+folders uses its providers just the same.
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -485,7 +491,8 @@ book it is:
 - It signs in with a key it makes for the occasion and forgets, so one
   session's lookups are not tied to the next one's. A session lasts an
   hour at most and ends when the idle plugin goes to sleep. There is no
-  account and nothing to set up.
+  account and nothing to set up, and it works in a library without a store
+  account too.
 
 Most store identifiers of audiobooks are not in Open Library. The catalog
 learns them as [libraries contribute](#what-the-plugin-contributes), so at
@@ -532,8 +539,8 @@ Unless you turn it off, the plugin also sends the catalog two things:
   audiobooks**, so that libraries can recognise the same recording under
   different stores and numbers. A fingerprint recognises a recording and
   can't be played. It is sent only for books your library downloaded from a
-  store, with the edition's ISBN, ASIN or Open Library id and the length of
-  each file.
+  store that sells it under an ISBN or ASIN, with that number and the
+  length of each file.
 
 You approve the two apart, and either works without the other.
 

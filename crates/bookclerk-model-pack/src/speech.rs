@@ -1,16 +1,17 @@
 //! `model.json` of a speech model: what its directory holds and how audio
 //! becomes text with it.
 //!
-//! A speech model directory holds the description and the graphs it
-//! lists. The vocabulary is part of the description, so a directory has
-//! no file that needs a parser of its own. See
-//! `docs/internals/speech-model-packs.md`.
+//! A speech model directory holds the description and the files it
+//! lists. A transducer's vocabulary is part of the description; a Whisper
+//! model's is a token table beside the graphs ([`crate::TokenTable`]).
+//! See `docs/internals/speech-model-packs.md`.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{is_model_id, is_name, LanguageTag, PackFile, MAX_MANIFEST_BYTES};
+use crate::whisper::WhisperSpec;
 use crate::PackError;
 
 /// Layout version of a speech model description (`format` in `model.json`).
@@ -149,6 +150,11 @@ pub enum SpeechArchitecture {
         /// The decoder and joint.
         decoder: TdtDecoderSpec,
     },
+    /// An OpenAI Whisper model: an encoder run once per audio and a
+    /// decoder that writes one token per run. Its description has no
+    /// `features` and no `vocabulary`: the features are the same for
+    /// every Whisper model, and the vocabulary is a file.
+    Whisper(WhisperSpec),
 }
 
 /// The one field read before the rest, to tell an unknown layout version
@@ -175,13 +181,15 @@ pub struct SpeechManifest {
     pub max_audio_ms: u32,
     /// Whether the model gives a time for every word.
     pub word_times: bool,
-    /// How samples become the encoder's input.
-    pub features: FeatureSpec,
+    /// How samples become a transducer's input; absent for Whisper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<FeatureSpec>,
     /// The graphs and how they are run.
     pub architecture: SpeechArchitecture,
     /// The vocabulary: piece `n` is the text of token `n`. A piece that
     /// starts with `▁` (U+2581) starts a word. The blank is the token
-    /// after the last piece.
+    /// after the last piece. Empty, and not written, for Whisper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocabulary: Vec<String>,
 }
 
@@ -233,10 +241,10 @@ impl SpeechManifest {
     /// description.
     pub fn files(&self) -> impl Iterator<Item = &PackFile> {
         match &self.architecture {
-            SpeechArchitecture::Tdt { encoder, decoder } => {
-                [&encoder.model, &decoder.model].into_iter()
-            }
+            SpeechArchitecture::Tdt { encoder, decoder } => vec![&encoder.model, &decoder.model],
+            SpeechArchitecture::Whisper(whisper) => whisper.files().to_vec(),
         }
+        .into_iter()
     }
 
     /// The token id of the blank: one past the last vocabulary piece.
@@ -262,11 +270,23 @@ impl SpeechManifest {
         if !(1..=MAX_SPEECH_AUDIO_MS).contains(&self.max_audio_ms) {
             return Err(field("max_audio_ms", "out of range"));
         }
-        self.check_features()?;
-        self.check_vocabulary()?;
         match &self.architecture {
             SpeechArchitecture::Tdt { encoder, decoder } => {
+                let Some(features) = &self.features else {
+                    return Err(field("features", "missing"));
+                };
+                Self::check_features(features)?;
+                self.check_vocabulary()?;
                 Self::check_tdt(encoder, decoder)?;
+            }
+            SpeechArchitecture::Whisper(whisper) => {
+                if self.features.is_some() {
+                    return Err(field("features", "not part of a Whisper model"));
+                }
+                if !self.vocabulary.is_empty() {
+                    return Err(field("vocabulary", "not part of a Whisper model"));
+                }
+                whisper.check(self.languages.len(), self.max_audio_ms, self.word_times)?;
             }
         }
         let mut files = BTreeSet::new();
@@ -279,8 +299,7 @@ impl SpeechManifest {
     }
 
     /// Checks the feature description.
-    fn check_features(&self) -> Result<(), PackError> {
-        let features = &self.features;
+    fn check_features(features: &FeatureSpec) -> Result<(), PackError> {
         if !(1..=MAX_MEL_BINS).contains(&features.mel_bins) {
             return Err(field("features.mel_bins", "out of range"));
         }
@@ -387,6 +406,7 @@ fn distinct_names<const N: usize>(names: [&String; N]) -> bool {
 mod tests {
     use super::*;
     use crate::manifest::PackFileName;
+    use crate::whisper::{MAX_ALIGNMENT_HEADS, MAX_WHISPER_CONTEXT, MAX_WHISPER_LAYERS};
 
     /// A file entry named `name`.
     fn file(name: &str) -> PackFile {
@@ -408,13 +428,13 @@ mod tests {
                 .collect(),
             max_audio_ms: 60_000,
             word_times: true,
-            features: FeatureSpec {
+            features: Some(FeatureSpec {
                 mel_bins: 128,
                 fft_samples: 512,
                 window_samples: 400,
                 hop_samples: 160,
                 preemphasis_milli: 970,
-            },
+            }),
             architecture: SpeechArchitecture::Tdt {
                 encoder: TdtEncoderSpec {
                     model: file("encoder.onnx"),
@@ -454,8 +474,180 @@ mod tests {
 
     /// The encoder and decoder of a description, to change.
     fn graphs(manifest: &mut SpeechManifest) -> (&mut TdtEncoderSpec, &mut TdtDecoderSpec) {
-        let SpeechArchitecture::Tdt { encoder, decoder } = &mut manifest.architecture;
-        (encoder, decoder)
+        match &mut manifest.architecture {
+            SpeechArchitecture::Tdt { encoder, decoder } => (encoder, decoder),
+            SpeechArchitecture::Whisper(_) => panic!("not a transducer"),
+        }
+    }
+
+    /// The feature sizes of a transducer's description, to change.
+    fn features(manifest: &mut SpeechManifest) -> &mut FeatureSpec {
+        manifest
+            .features
+            .as_mut()
+            .expect("a transducer has features")
+    }
+
+    /// A description shaped like Whisper's, with a short vocabulary: text
+    /// tokens 0 to 9, control tokens 10 to 19, time marks from 20.
+    fn whisper_manifest() -> SpeechManifest {
+        SpeechManifest {
+            format: SPEECH_FORMAT,
+            kind: ModelKind::Speech,
+            model_id: "whisper-large-v3-turbo".into(),
+            languages: ["de", "en"]
+                .into_iter()
+                .map(|tag| LanguageTag::try_from(tag.to_owned()).expect("tag"))
+                .collect(),
+            max_audio_ms: 30_000,
+            word_times: true,
+            features: None,
+            architecture: SpeechArchitecture::Whisper(WhisperSpec {
+                encoder: file("encoder.onnx"),
+                decoder: file("decoder.onnx"),
+                decoder_with_past: file("decoder-with-past.onnx"),
+                tokens: file("tokens.bin"),
+                mel_bins: 128,
+                width: 1280,
+                layers: 4,
+                vocabulary: 30,
+                max_tokens: 448,
+                alignment_heads: 6,
+                end_of_text: 10,
+                start_of_transcript: 11,
+                transcribe: 14,
+                start_of_previous: 15,
+                no_timestamps: 19,
+                first_timestamp: 20,
+                language_tokens: vec![12, 13],
+                suppress: vec![1, 2, 16],
+                begin_suppress: vec![3, 10],
+            }),
+            vocabulary: Vec::new(),
+        }
+    }
+
+    /// The Whisper part of a description, to change.
+    fn whisper(manifest: &mut SpeechManifest) -> &mut WhisperSpec {
+        match &mut manifest.architecture {
+            SpeechArchitecture::Whisper(whisper) => whisper,
+            SpeechArchitecture::Tdt { .. } => panic!("not a Whisper model"),
+        }
+    }
+
+    /// The field a changed Whisper description is refused for.
+    fn whisper_refused(change: impl FnOnce(&mut SpeechManifest)) -> &'static str {
+        let mut changed = whisper_manifest();
+        change(&mut changed);
+        match changed.to_json() {
+            Err(PackError::ManifestField { field, .. }) => field,
+            other => panic!("expected a refused field, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_whisper_description_round_trips_and_lists_its_files() {
+        let manifest = whisper_manifest();
+        let json = manifest.to_json().expect("writes");
+        assert_eq!(SpeechManifest::parse(&json).expect("reads"), manifest);
+        let files: Vec<&str> = manifest.files().map(|file| file.file.as_str()).collect();
+        assert_eq!(
+            files,
+            [
+                "encoder.onnx",
+                "decoder.onnx",
+                "decoder-with-past.onnx",
+                "tokens.bin"
+            ]
+        );
+        let text = String::from_utf8(json).expect("utf-8");
+        assert!(text.contains("\"type\": \"whisper\""));
+        // Neither part a transducer needs is written.
+        assert!(!text.contains("\"features\"") && !text.contains("\"vocabulary\": ["));
+        // A field the reader does not know is refused.
+        assert!(matches!(
+            SpeechManifest::parse(text.replace("\"mel_bins\"", "\"mel\"").as_bytes()),
+            Err(PackError::ManifestSyntax(_))
+        ));
+    }
+
+    #[test]
+    fn each_architecture_carries_only_its_own_parts() {
+        assert_eq!(refused(|m| m.features = None), "features");
+        assert_eq!(
+            whisper_refused(|m| m.features = manifest().features),
+            "features"
+        );
+        assert_eq!(
+            whisper_refused(|m| m.vocabulary = vec![".".into()]),
+            "vocabulary"
+        );
+    }
+
+    #[test]
+    fn whisper_rules_name_their_field() {
+        assert_eq!(whisper_refused(|m| m.max_audio_ms = 30_001), "max_audio_ms");
+        assert_eq!(whisper_refused(|m| m.languages.clear()), "languages");
+        for (change, field) in [
+            (
+                (|w| w.mel_bins = 0) as fn(&mut WhisperSpec),
+                "architecture.mel_bins",
+            ),
+            (|w| w.width = 0, "architecture.width"),
+            (|w| w.layers = 0, "architecture.layers"),
+            (|w| w.layers = MAX_WHISPER_LAYERS + 1, "architecture.layers"),
+            (|w| w.vocabulary = 0, "architecture.vocabulary"),
+            (|w| w.vocabulary = 65_537, "architecture.vocabulary"),
+            (
+                |w| w.alignment_heads = MAX_ALIGNMENT_HEADS + 1,
+                "architecture.alignment_heads",
+            ),
+            (|w| w.alignment_heads = 0, "word_times"),
+            (|w| w.transcribe = 11, "architecture control tokens"),
+            (|w| w.start_of_previous = 9, "architecture control tokens"),
+            (|w| w.no_timestamps = 20, "architecture control tokens"),
+            (|w| w.first_timestamp = 31, "architecture control tokens"),
+            (
+                |w| w.language_tokens.truncate(1),
+                "architecture.language_tokens",
+            ),
+            (
+                |w| w.language_tokens[1] = 12,
+                "architecture.language_tokens",
+            ),
+            (
+                |w| w.language_tokens[1] = 14,
+                "architecture.language_tokens",
+            ),
+            (|w| w.language_tokens[1] = 9, "architecture.language_tokens"),
+            (
+                |w| w.language_tokens[1] = 20,
+                "architecture.language_tokens",
+            ),
+            (|w| w.max_tokens = 15, "architecture.max_tokens"),
+            (
+                |w| w.max_tokens = MAX_WHISPER_CONTEXT + 1,
+                "architecture.max_tokens",
+            ),
+            (|w| w.suppress = vec![2, 1], "architecture.suppress"),
+            (|w| w.suppress = vec![30], "architecture.suppress"),
+            (
+                |w| w.suppress = (0..=1024).collect(),
+                "architecture.suppress",
+            ),
+            (
+                |w| w.begin_suppress = vec![3, 3],
+                "architecture.begin_suppress",
+            ),
+            (|w| w.tokens = file("encoder.onnx"), "file"),
+        ] {
+            assert_eq!(whisper_refused(|m| change(whisper(m))), field);
+        }
+        // Without word times a model needs no alignment heads.
+        let mut plain = whisper_manifest();
+        plain.word_times = false;
+        whisper(&mut plain).alignment_heads = 0;
+        assert!(plain.to_json().is_ok());
     }
 
     #[test]
@@ -509,38 +701,38 @@ mod tests {
         );
         assert_eq!(refused(|m| m.max_audio_ms = 0), "max_audio_ms");
         assert_eq!(refused(|m| m.max_audio_ms = 60_001), "max_audio_ms");
-        assert_eq!(refused(|m| m.features.mel_bins = 0), "features.mel_bins");
-        assert_eq!(refused(|m| m.features.mel_bins = 257), "features.mel_bins");
+        assert_eq!(refused(|m| features(m).mel_bins = 0), "features.mel_bins");
+        assert_eq!(refused(|m| features(m).mel_bins = 257), "features.mel_bins");
         assert_eq!(
-            refused(|m| m.features.fft_samples = 500),
+            refused(|m| features(m).fft_samples = 500),
             "features.fft_samples"
         );
         assert_eq!(
-            refused(|m| m.features.fft_samples = 8192),
+            refused(|m| features(m).fft_samples = 8192),
             "features.fft_samples"
         );
         assert_eq!(
-            refused(|m| m.features.fft_samples = 1),
+            refused(|m| features(m).fft_samples = 1),
             "features.fft_samples"
         );
         assert_eq!(
-            refused(|m| m.features.window_samples = 513),
+            refused(|m| features(m).window_samples = 513),
             "features.window_samples"
         );
         assert_eq!(
-            refused(|m| m.features.window_samples = 0),
+            refused(|m| features(m).window_samples = 0),
             "features.window_samples"
         );
         assert_eq!(
-            refused(|m| m.features.hop_samples = 401),
+            refused(|m| features(m).hop_samples = 401),
             "features.hop_samples"
         );
         assert_eq!(
-            refused(|m| m.features.hop_samples = 0),
+            refused(|m| features(m).hop_samples = 0),
             "features.hop_samples"
         );
         assert_eq!(
-            refused(|m| m.features.preemphasis_milli = 1000),
+            refused(|m| features(m).preemphasis_milli = 1000),
             "features.preemphasis_milli"
         );
         assert_eq!(refused(|m| m.vocabulary.clear()), "vocabulary");

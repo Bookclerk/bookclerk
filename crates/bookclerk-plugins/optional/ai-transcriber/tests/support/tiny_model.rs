@@ -210,7 +210,7 @@ pub fn manifest(model_id: &str, word_times: bool) -> SpeechManifest {
             .collect(),
         max_audio_ms: 30_000,
         word_times,
-        features: features(),
+        features: Some(features()),
         architecture: SpeechArchitecture::Tdt {
             encoder: TdtEncoderSpec {
                 model: PackFile::describe(name("encoder.onnx"), ENCODER),

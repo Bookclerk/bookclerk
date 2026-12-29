@@ -6,7 +6,7 @@
  * catalog asks for. Like `protocol.ts`, this module names no SDK type.
  */
 import { IntakeFailure, MAX_OFFERS, MAX_OFFER_IDS, MAX_PRINT_BYTES, } from "./intake.js";
-import { base64Url, normalizeAsin, normalizeIsbn, normalizeOlid } from "./protocol.js";
+import { base64Url, normalizeAsin, normalizeIsbn } from "./protocol.js";
 import { goOn, LIBRARY_SPACING_MS, Run, SETTLED_SECONDS, settledKey, } from "./walk.js";
 /** Bytes one run uploads before it leaves the rest to the next one. */
 export const RUN_BYTES = 64 * 1024 * 1024;
@@ -15,8 +15,12 @@ const WALK_KEY = "walk";
 /** Most audio files a copy may have for the catalog to take it. */
 const MAX_PARTS = 2000;
 /**
- * The identifiers a copy is offered under: the edition's own ISBN, ASIN and
- * Open Library id.
+ * The identifiers a copy is offered under: the ISBNs and ASINs its store
+ * gave the edition.
+ *
+ * The library also keeps identifiers a lookup found by the title. Every
+ * library runs the same lookup, so two of them would vouch for the same
+ * wrong one, and the catalog would publish the audio under it.
  *
  * @param copy - The copy.
  * @returns `[scheme, value]` pairs, normalized, sorted and distinct, at most
@@ -28,14 +32,12 @@ export function offerIds(copy) {
     if (!copy.store || copy.files.length === 0 || copy.files.length > MAX_PARTS)
         return [];
     const ids = new Map();
-    for (const { scheme, value } of copy.identifiers) {
+    for (const { scheme, value } of copy.storeIdentifiers ?? []) {
         let id;
         if (scheme === "isbn")
             id = ["isbn", normalizeIsbn(value)];
         else if (scheme === "asin")
             id = ["asin", normalizeAsin(value)];
-        else if (scheme === "openLibraryEdition")
-            id = ["olid", normalizeOlid(value, "M")];
         else
             continue;
         if (id[1] !== undefined)

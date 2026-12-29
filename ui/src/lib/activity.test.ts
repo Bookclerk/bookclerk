@@ -178,6 +178,7 @@ describe("jobTitle", () => {
       "Reading the books in Libro.fm",
     );
     expect(jobTitle(job({ ...other, kind: "cache_sweep" }))).toBe("Clearing out old pictures");
+    expect(jobTitle(job({ ...other, kind: "edition_match" }))).toBe("Looking up book details");
     expect(jobTitle(job({ ...other, kind: "brand_new", status: "failed" }))).toBe(
       "The job brand_new failed",
     );

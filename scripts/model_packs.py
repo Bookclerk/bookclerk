@@ -5,8 +5,10 @@ A model pack is the directory a first-party model plugin reads. An embedding
 pack (`docs/internals/model-packs.md`, the `embedder` plugin) is `model.json`,
 the cut ONNX graph, the SentencePiece Lite tokenizer and the token rows. A
 speech pack (`docs/internals/speech-model-packs.md`, the `transcriber`
-plugin) is `model.json` with the vocabulary in it and the published encoder
-and decoder graphs. This script makes one from a published model, proves the
+plugin) is `model.json` and the model's graphs: for a transducer the
+published encoder and decoder with the vocabulary in `model.json`, for a
+Whisper model three graphs with 8-bit weights made here from the published
+full-precision ones, and a token table. This script makes one from a published model, proves the
 plugin gives the published model's answers from it, and publishes it to a
 container registry as an OCI artifact.
 
@@ -28,7 +30,8 @@ Commands (each takes `--model <id>`; see `--help`):
 `check` need the packages in `scripts/model-packs/requirements.txt`, the
 upstream `spm_to_fb` tool (`scripts/model-packs/build-spm-to-fb.sh`) and, for
 `check`, the plugin's `embed` and `tokens` examples. A speech pack needs no
-converter, and its `check` runs the plugin's `transcribe` example.
+converter, and its `check` runs the plugin's `transcribe` example and, for a
+Whisper model, its `hint_tokens` example.
 """
 
 from __future__ import annotations
@@ -77,6 +80,17 @@ ENCODER_NAME = "encoder.onnx"
 DECODER_NAME = "decoder.onnx"
 #: Samples per second of the audio a speech model hears.
 SPEECH_RATE = 16000
+#: File names of a Whisper pack's later-step decoder and token table.
+DECODER_WITH_PAST_NAME = "decoder-with-past.onnx"
+TOKENS_NAME = "tokens.bin"
+#: First bytes of a token table (`TOKENS_MAGIC` in bookclerk-model-pack).
+TOKENS_MAGIC = b"BCTOKS1\0"
+#: Most bytes of one token's text (`MAX_TOKEN_BYTES` in bookclerk-model-pack).
+MAX_TOKEN_BYTES = 128
+#: Frames of features in a Whisper model's window of 30 seconds, and the
+#: frames its encoder gives for them.
+WHISPER_FRAMES = 3000
+WHISPER_ENCODED_FRAMES = 1500
 GRAPH_NAME = "core.onnx"
 TOKENIZER_NAME = "tokenizer.spm.fb"
 BASE_ROWS_NAME = "base.rows"
@@ -320,8 +334,75 @@ class SpeechSpec:
         return _sources_digest(self.sources())
 
 
+@dataclasses.dataclass(frozen=True)
+class WhisperSpec:
+    """One Whisper model the packs are built for, as `models.json` describes it.
+
+    The published full-precision graphs are not the pack's: the build gives
+    both decoder graphs an output with the attention word times are worked
+    out from, and rounds the weights of all three to 8 bits.
+
+    Attributes:
+        model_id: Directory and artifact name; the plugin serves it as
+            `@transcriber/<model_id>`.
+        license: SPDX expression of the published model's license.
+        encoder: The published encoder graph.
+        encoder_data: The encoder's weights, a file the graph names.
+        decoder: The published decoder graph for the first step.
+        decoder_with_past: The published decoder graph for later steps.
+        tokenizer: The published tokenizer (`tokenizer.json`).
+        generation_config: The published decoding settings: control
+            tokens, language tokens and the tokens never written.
+        recordings: Short WAV recordings `check` transcribes.
+        max_audio_ms: Longest audio one run takes, in milliseconds.
+        word_times: Whether the pack gives each word a time.
+        shape: The model's sizes: `mel_bins`, `width`, `layers`,
+            `decoder_heads` and `max_tokens`.
+        alignment_heads: `(layer, head)` of each decoder attention head
+            whose attention follows the speech.
+        hints: Hints `check` passes with every recording.
+        model_json_sha256: Digest the built `model.json` must have.
+        manifest_sha256: Digest the built OCI manifest must have.
+    """
+
+    model_id: str
+    license: str
+    encoder: SourcePin
+    encoder_data: SourcePin
+    decoder: SourcePin
+    decoder_with_past: SourcePin
+    tokenizer: SourcePin
+    generation_config: SourcePin
+    recordings: tuple[SourcePin, ...]
+    max_audio_ms: int
+    word_times: bool
+    shape: dict[str, int]
+    alignment_heads: tuple[tuple[int, int], ...]
+    hints: tuple[str, ...]
+    model_json_sha256: str
+    manifest_sha256: str
+
+    @property
+    def kind(self) -> str:
+        """What the model does: `speech`."""
+        return "speech"
+
+    @property
+    def upstream(self) -> SourcePin:
+        """The upstream file whose repository the pack is described by."""
+        return self.encoder
+
+    def sources(self) -> list[SourcePin]:
+        """Every upstream file the build and the check read."""
+        return [self.encoder, self.encoder_data, self.decoder, self.decoder_with_past, self.tokenizer, self.generation_config, *self.recordings]
+
+    def sources_digest(self) -> str:
+        """A SHA-256 over every upstream file's address and pin (see `ModelSpec`)."""
+        return _sources_digest(self.sources())
+
+
 #: Any model `models.json` lists.
-AnySpec = ModelSpec | SpeechSpec
+AnySpec = ModelSpec | SpeechSpec | WhisperSpec
 
 
 @dataclasses.dataclass(frozen=True)
@@ -525,9 +606,6 @@ def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec
     for key in ("encoder", "decoder", "vocabulary", "features_graph"):
         if not isinstance(entry.get(key), dict):
             raise PackError(f"{where}.{key} must be an object")
-    recordings = entry.get("recordings")
-    if not isinstance(recordings, list) or not recordings or not all(isinstance(item, dict) for item in recordings):
-        raise PackError(f"{where}.recordings must be a list of upstream files")
     languages = entry.get("languages")
     if not isinstance(languages, list) or not languages or not all(isinstance(tag, str) and tag for tag in languages):
         raise PackError(f"{where}.languages must be a list of language tags")
@@ -544,7 +622,7 @@ def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec
         decoder=_source(entry["decoder"], f"{where}.decoder"),
         vocabulary=_source(entry["vocabulary"], f"{where}.vocabulary"),
         features_graph=_source(entry["features_graph"], f"{where}.features_graph"),
-        recordings=tuple(_source(item, f"{where}.recordings[{index}]") for index, item in enumerate(recordings)),
+        recordings=_recordings(entry, where),
         languages=tuple(languages),
         max_audio_ms=entry["max_audio_ms"],
         word_times=entry["word_times"],
@@ -553,6 +631,71 @@ def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec
         decoder_io=_shape(entry.get("decoder_io"), f"{where}.decoder_io", DECODER_NAMES, DECODER_PAIRS, DECODER_NUMBERS, ("durations",)),
         model_json_sha256=entry["pack"]["model_json_sha256"],
         manifest_sha256=entry["pack"]["manifest_sha256"],
+    )
+
+
+#: Integer fields of a Whisper model's `shape` object.
+WHISPER_SHAPE_KEYS = ("mel_bins", "width", "layers", "decoder_heads", "max_tokens")
+
+
+def _recordings(entry: dict[str, Any], where: str) -> tuple[SourcePin, ...]:
+    """Reads the recordings a speech model's check transcribes.
+
+    Args:
+        entry: The model's JSON object.
+        where: Path of the object in the file, for error messages.
+
+    Raises:
+        PackError: The list is missing, empty or holds something else.
+    """
+    recordings = entry.get("recordings")
+    if not isinstance(recordings, list) or not recordings or not all(isinstance(item, dict) for item in recordings):
+        raise PackError(f"{where}.recordings must be a list of upstream files")
+    return tuple(_source(item, f"{where}.recordings[{index}]") for index, item in enumerate(recordings))
+
+
+def _whisper_spec(model_id: str, entry: dict[str, Any], where: str) -> WhisperSpec:
+    """Reads one Whisper model's entry.
+
+    Args:
+        model_id: The model's id.
+        entry: Its JSON object, with `license` and `pack` already checked.
+        where: Path of the object in the file, for error messages.
+
+    Raises:
+        PackError: A field is missing or malformed.
+    """
+    files = ("encoder", "encoder_data", "decoder", "decoder_with_past", "tokenizer", "generation_config")
+    for key in files:
+        if not isinstance(entry.get(key), dict):
+            raise PackError(f"{where}.{key} must be an object")
+    if not _is_positive(entry.get("max_audio_ms")):
+        raise PackError(f"{where}.max_audio_ms must be a positive integer")
+    if not isinstance(entry.get("word_times"), bool):
+        raise PackError(f"{where}.word_times must be true or false")
+    heads = entry.get("alignment_heads")
+    is_head = lambda head: isinstance(head, list) and len(head) == 2 and all(isinstance(part, int) and not isinstance(part, bool) and part >= 0 for part in head)
+    if not isinstance(heads, list) or not heads or not all(is_head(head) for head in heads) or heads != sorted(heads) or len({tuple(head) for head in heads}) != len(heads):
+        raise PackError(f"{where}.alignment_heads must be ascending [layer, head] pairs without repeats")
+    hints = entry.get("hints")
+    if not isinstance(hints, list) or not all(isinstance(hint, str) and hint for hint in hints):
+        raise PackError(f"{where}.hints must be a list of texts")
+    pins = {key: _source(entry[key], f"{where}.{key}") for key in files}
+    # The graph names its weights file; both must keep their names side by side.
+    if pins["encoder_data"].local_name != pins["encoder"].local_name + "_data":
+        raise PackError(f"{where}.encoder_data must be the encoder's `_data` file")
+    return WhisperSpec(
+        model_id=model_id,
+        license=entry["license"],
+        recordings=_recordings(entry, where),
+        max_audio_ms=entry["max_audio_ms"],
+        word_times=entry["word_times"],
+        shape=_shape(entry.get("shape"), f"{where}.shape", (), (), WHISPER_SHAPE_KEYS, ()),
+        alignment_heads=tuple((head[0], head[1]) for head in heads),
+        hints=tuple(hints),
+        model_json_sha256=entry["pack"]["model_json_sha256"],
+        manifest_sha256=entry["pack"]["manifest_sha256"],
+        **pins,
     )
 
 
@@ -597,8 +740,12 @@ def parse_pins(text: str) -> Pins:
         kind = entry.get("kind", "embedding")
         if kind == "embedding":
             models[model_id] = _embedding_spec(model_id, entry, where)
-        elif kind == "speech":
+        elif kind == "speech" and entry.get("architecture", "tdt") == "whisper":
+            models[model_id] = _whisper_spec(model_id, entry, where)
+        elif kind == "speech" and entry.get("architecture", "tdt") == "tdt":
             models[model_id] = _speech_spec(model_id, entry, where)
+        elif kind == "speech":
+            raise PackError(f"{where}.architecture must be `tdt` or `whisper`")
         else:
             raise PackError(f"{where}.kind must be `embedding` or `speech`")
         names = [pin.local_name for pin in models[model_id].sources()]
@@ -1834,6 +1981,466 @@ def check_speech(spec: SpeechSpec, work: Path, out: Path, examples: Path) -> dic
 
 
 # ---------------------------------------------------------------------------
+# Whisper packs
+# ---------------------------------------------------------------------------
+
+#: Words of the context a run leaves unused (`CONTEXT_MARGIN` in the plugin).
+WHISPER_CONTEXT_MARGIN = 8
+#: Tokens of the context hints never take, on top of half of it
+#: (`HINT_MARGIN` in the plugin).
+WHISPER_HINT_MARGIN = 24
+
+
+def byte_level_table() -> dict[str, int]:
+    """Maps each character of a byte-level vocabulary to the byte it stands for.
+
+    A byte-level tokenizer writes its pieces as text: printable bytes as
+    themselves and every other byte as a character from U+0100 up, in byte
+    order.
+
+    Returns:
+        The byte of each of the 256 characters.
+    """
+    printable = [*range(ord("!"), ord("~") + 1), *range(0xA1, 0xAC + 1), *range(0xAE, 0xFF + 1)]
+    table = {chr(byte): byte for byte in printable}
+    others = [byte for byte in range(256) if byte not in set(printable)]
+    table.update({chr(256 + index): byte for index, byte in enumerate(others)})
+    return table
+
+
+def whisper_pieces(tokenizer: dict[str, Any]) -> list[bytes]:
+    """Reads the text of every token from a published `tokenizer.json`.
+
+    Args:
+        tokenizer: The parsed file: a byte-level BPE model and the control
+            tokens added to it.
+
+    Returns:
+        The bytes of each token, by token id. A control token's bytes are
+        its name.
+
+    Raises:
+        PackError: The file is not a byte-level BPE tokenizer, the ids
+            leave a gap, or a token is longer than the token table allows.
+    """
+    model = tokenizer.get("model") if isinstance(tokenizer, dict) else None
+    if not isinstance(model, dict) or model.get("type") != "BPE" or not isinstance(model.get("vocab"), dict):
+        raise PackError("the tokenizer is not a BPE model")
+    if (tokenizer.get("pre_tokenizer") or {}).get("type") != "ByteLevel":
+        raise PackError("the tokenizer does not split text by bytes")
+    table = byte_level_table()
+    pieces: dict[int, bytes] = {}
+    for piece, token in model["vocab"].items():
+        if not isinstance(token, int) or isinstance(token, bool) or token in pieces or not all(char in table for char in piece):
+            raise PackError(f"the tokenizer's piece {piece!r} is not bytes with one id")
+        pieces[token] = bytes(table[char] for char in piece)
+    for added in tokenizer.get("added_tokens") or []:
+        token, content = added.get("id"), added.get("content")
+        if not isinstance(token, int) or isinstance(token, bool) or not isinstance(content, str):
+            raise PackError("an added token has no id or no text")
+        pieces.setdefault(token, content.encode())
+    if sorted(pieces) != list(range(len(pieces))):
+        raise PackError("the tokenizer's ids leave a gap")
+    if any(len(piece) > MAX_TOKEN_BYTES for piece in pieces.values()):
+        raise PackError(f"a token is longer than {MAX_TOKEN_BYTES} bytes")
+    return [pieces[token] for token in range(len(pieces))]
+
+
+def encode_tokens(pieces: Sequence[bytes]) -> bytes:
+    """Writes a token table (`TokenTable` in bookclerk-model-pack).
+
+    Args:
+        pieces: The bytes of each token, by token id, each at most
+            `MAX_TOKEN_BYTES` long.
+
+    Returns:
+        The signature, the token count, then each token as one length byte
+        and its bytes.
+    """
+    return TOKENS_MAGIC + struct.pack("<I", len(pieces)) + b"".join(bytes([len(piece)]) + piece for piece in pieces)
+
+
+def whisper_manifest(spec: WhisperSpec, files: dict[str, FilePin], generation: dict[str, Any], vocabulary: int) -> bytes:
+    """Writes a Whisper pack's `model.json` (`SpeechManifest` in bookclerk-model-pack).
+
+    Args:
+        spec: The model.
+        files: Size and digest of the three graphs and the token table, by
+            file name.
+        generation: The published `generation_config.json`.
+        vocabulary: Tokens in the token table.
+
+    Returns:
+        The document's bytes; the same inputs always give the same bytes.
+
+    Raises:
+        PackError: The decoding settings lack a token or list this needs.
+    """
+    try:
+        languages = sorted((name.strip("<|>"), token) for name, token in generation["lang_to_id"].items())
+        controls = {
+            "end_of_text": generation["eos_token_id"],
+            "start_of_transcript": generation["decoder_start_token_id"],
+            "transcribe": generation["task_to_id"]["transcribe"],
+            "start_of_previous": generation["prev_sot_token_id"],
+            "no_timestamps": generation["no_timestamps_token_id"],
+            "first_timestamp": generation["no_timestamps_token_id"] + 1,
+        }
+        suppress, begin_suppress = list(generation["suppress_tokens"]), list(generation["begin_suppress_tokens"])
+        whole = [*controls.values(), *suppress, *begin_suppress, *(token for _, token in languages)]
+        if not languages or not all(isinstance(token, int) and not isinstance(token, bool) for token in whole):
+            raise PackError("the decoding settings list no language or a token that is not a number")
+        suppress, begin_suppress = sorted(set(suppress)), sorted(set(begin_suppress))
+    except (KeyError, TypeError, AttributeError) as error:
+        raise PackError(f"the decoding settings lack {error}") from error
+    document = {
+        "format": SPEECH_FORMAT,
+        "kind": "speech",
+        "model_id": spec.model_id,
+        "languages": [name for name, _ in languages],
+        "max_audio_ms": spec.max_audio_ms,
+        "word_times": spec.word_times,
+        "architecture": {
+            "type": "whisper",
+            "encoder": file_entry(ENCODER_NAME, files[ENCODER_NAME]),
+            "decoder": file_entry(DECODER_NAME, files[DECODER_NAME]),
+            "decoder_with_past": file_entry(DECODER_WITH_PAST_NAME, files[DECODER_WITH_PAST_NAME]),
+            "tokens": file_entry(TOKENS_NAME, files[TOKENS_NAME]),
+            "mel_bins": spec.shape["mel_bins"],
+            "width": spec.shape["width"],
+            "layers": spec.shape["layers"],
+            "vocabulary": vocabulary,
+            "max_tokens": spec.shape["max_tokens"],
+            "alignment_heads": len(spec.alignment_heads),
+            **controls,
+            "language_tokens": [token for _, token in languages],
+            "suppress": suppress,
+            "begin_suppress": begin_suppress,
+        },
+    }
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def attention_name(layer: int) -> str:
+    """Names the value of a decoder graph that holds a layer's attention to the audio."""
+    return f"/model/decoder/layers.{layer}/encoder_attn/Softmax_output_0"
+
+
+def add_alignment_output(model: Any, heads: Sequence[tuple[int, int]], decoder_heads: int) -> None:
+    """Gives a Whisper decoder graph the output `alignment_attention`.
+
+    The graph computes, in each layer, how much every head listened to
+    each encoder frame while it wrote each token, as one value of
+    `[batch * heads, tokens, frames]`. The new output gathers the listed
+    heads of the listed layers into `[batch, len(heads), tokens, frames]`,
+    in the order of `heads`. A program that does not ask for the output
+    pays nothing for it.
+
+    Args:
+        model: The ONNX model, changed in place.
+        heads: `(layer, head)` pairs, ascending.
+        decoder_heads: Attention heads per decoder layer.
+
+    Raises:
+        PackError: The graph lacks a listed layer's attention, or a head is
+            not one of the layer's.
+    """
+    from onnx import TensorProto, helper
+
+    graph = model.graph
+    produced = {name for node in graph.node for name in node.output}
+    constants = {"align_from": [1], "align_to": [2], "align_batch_heads": [-1, decoder_heads], "align_frames": [WHISPER_ENCODED_FRAMES]}
+    for name, values in constants.items():
+        graph.initializer.append(helper.make_tensor(name, TensorProto.INT64, [len(values)], values))
+    parts = []
+    for layer in sorted({layer for layer, _ in heads}):
+        of_layer = [head for at, head in heads if at == layer]
+        if attention_name(layer) not in produced or any(head >= decoder_heads for head in of_layer):
+            raise PackError(f"the decoder has no attention head {of_layer} in layer {layer}")
+        graph.initializer.append(helper.make_tensor(f"align_heads_{layer}", TensorProto.INT64, [len(of_layer)], of_layer))
+        # [batch * heads, tokens, frames] to [batch, heads, tokens, frames], then the listed heads.
+        graph.node.extend(
+            [
+                helper.make_node("Shape", [attention_name(layer)], [f"align_shape_{layer}"], f"align_shape_{layer}"),
+                helper.make_node("Slice", [f"align_shape_{layer}", "align_from", "align_to"], [f"align_rows_{layer}"], f"align_rows_{layer}"),
+                helper.make_node("Concat", ["align_batch_heads", f"align_rows_{layer}", "align_frames"], [f"align_split_{layer}"], f"align_split_{layer}", axis=0),
+                helper.make_node("Reshape", [attention_name(layer), f"align_split_{layer}"], [f"align_all_{layer}"], f"align_all_{layer}"),
+                helper.make_node("Gather", [f"align_all_{layer}", f"align_heads_{layer}"], [f"align_{layer}"], f"align_{layer}", axis=1),
+            ]
+        )
+        parts.append(f"align_{layer}")
+    graph.node.append(helper.make_node("Concat", parts, ["alignment_attention"], "align_concat", axis=1))
+    shape = ["batch_size", len(heads), "decoder_sequence_length", WHISPER_ENCODED_FRAMES]
+    graph.output.append(helper.make_tensor_value_info("alignment_attention", TensorProto.FLOAT, shape))
+
+
+def quantize_whisper_graph(source: Path, target: Path) -> None:
+    """Rounds the weights of a Whisper graph's matrix products to 8 bits.
+
+    The weights keep to 7 bits of range (`reduce_range`), as the embedding
+    packs' do: a processor without the exact 8-bit multiply-add instruction
+    saturates on full-range weights, and the published 8-bit files give
+    repeated dots there.
+
+    Args:
+        source: The full-precision graph; a weights file it names must be
+            beside it.
+        target: Where to write the 8-bit graph, as one file.
+    """
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    quantize_dynamic(
+        str(source),
+        str(target),
+        per_channel=True,
+        reduce_range=True,
+        weight_type=QuantType.QInt8,
+        op_types_to_quantize=["MatMul"],
+        use_external_data_format=False,
+        extra_options={"MatMulConstBOnly": True},
+    )
+
+
+def build_whisper(spec: WhisperSpec, source: str, work: Path, out: Path) -> Built:
+    """Builds one Whisper model's pack from the fetched upstream files.
+
+    Args:
+        spec: The model.
+        source: Repository written into the OCI manifest.
+        work: Directory holding the fetched files.
+        out: Directory to write `<model_id>/` and its manifest under.
+
+    Returns:
+        The digests of what was written.
+
+    Raises:
+        PackError: An upstream file is missing or not the pinned one, or
+            the tokenizer, the decoding settings or a graph is not what
+            the build reads.
+    """
+    verify_sources(spec, work)
+    import onnx
+
+    directory = out / spec.model_id
+    directory.mkdir(parents=True, exist_ok=True)
+    pieces = whisper_pieces(json.loads((work / spec.tokenizer.local_name).read_text(encoding="utf-8")))
+    generation = json.loads((work / spec.generation_config.local_name).read_text(encoding="utf-8"))
+    (directory / TOKENS_NAME).write_bytes(encode_tokens(pieces))
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        for name, pin in ((DECODER_NAME, spec.decoder), (DECODER_WITH_PAST_NAME, spec.decoder_with_past)):
+            model = onnx.load(str(work / pin.local_name))
+            add_alignment_output(model, spec.alignment_heads, spec.shape["decoder_heads"])
+            listening = Path(scratch) / name
+            onnx.save(model, str(listening))
+            del model
+            quantize_whisper_graph(listening, directory / name)
+            listening.unlink()
+    quantize_whisper_graph(work / spec.encoder.local_name, directory / ENCODER_NAME)
+    names = (ENCODER_NAME, DECODER_NAME, DECODER_WITH_PAST_NAME, TOKENS_NAME)
+    measured = {name: sha256_file(directory / name) for name in names}
+    model_json = whisper_manifest(spec, measured, generation, len(pieces))
+    (directory / MANIFEST_NAME).write_bytes(model_json)
+    files = ((MANIFEST_NAME, sha256_bytes(model_json)), *measured.items())
+    manifest = oci_manifest(spec, source, files)
+    (out / f"{spec.model_id}.{OCI_MANIFEST_NAME}").write_bytes(manifest)
+    return Built(directory, sha256_bytes(model_json), sha256_bytes(manifest), tuple(files), manifest)
+
+
+def whisper_features(samples: Any, mel_bins: int) -> Any:
+    """Computes a Whisper encoder's input, as OpenAI's program does.
+
+    Written apart from the plugin's (`whisper/mel.rs`) so `check` compares
+    two implementations.
+
+    Args:
+        samples: 16-bit samples at 16 kHz, at most 30 seconds.
+        mel_bins: Mel bands the model takes.
+
+    Returns:
+        32-bit floats `[1, mel_bins, 3000]`.
+    """
+    import numpy as np
+
+    window, hop = 400, 160
+    audio = np.zeros(WHISPER_FRAMES * hop, np.float32)
+    audio[: len(samples)] = np.asarray(samples, np.float32) / 32768
+    padded = np.pad(audio, window // 2, mode="reflect")
+    hann = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(window) / window)).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(padded, window)[::hop][:WHISPER_FRAMES]
+    power = np.abs(np.fft.rfft(frames * hann, axis=1)) ** 2
+
+    # Mel bands on the Slaney scale: linear to 1 kHz, logarithmic above.
+    def to_hz(mel: Any) -> Any:
+        return np.where(mel < 15, mel * 200 / 3, 1000 * np.exp((mel - 15) * (np.log(6.4) / 27)))
+
+    top = 15 + np.log(8000 / 1000) / (np.log(6.4) / 27)
+    edges = to_hz(np.linspace(0, top, mel_bins + 2))
+    bins = np.fft.rfftfreq(window, 1 / SPEECH_RATE)
+    rising = (bins[None, :] - edges[:-2, None]) / (edges[1:-1, None] - edges[:-2, None])
+    falling = (edges[2:, None] - bins[None, :]) / (edges[2:, None] - edges[1:-1, None])
+    bank = np.maximum(0, np.minimum(rising, falling)) * (2 / (edges[2:] - edges[:-2]))[:, None]
+
+    logs = np.log10(np.maximum(bank @ power.T, 1e-10))
+    logs = np.maximum(logs, logs.max() - 8)
+    return ((logs + 4) / 4).astype(np.float32)[None]
+
+
+def whisper_greedy(step: Callable[[Sequence[int]], Any], prompt: Sequence[int], writable: Sequence[bool], writable_first: Sequence[bool], end: int, limit: int) -> list[int]:
+    """Writes a transcript token by token, always the most likely one.
+
+    This is the published decoding rule, written apart from the plugin's
+    (`whisper/mod.rs`) so `check` compares two implementations.
+
+    Args:
+        step: Gives the logits after the tokens passed; called with the
+            prompt first and then with each token written.
+        prompt: The tokens before the transcript.
+        writable: For each token, whether it may be written.
+        writable_first: The same for the first token written.
+        end: The token that ends the transcript.
+        limit: Most tokens to write.
+
+    Returns:
+        The tokens written, without the end token.
+    """
+    tokens: list[int] = []
+    logits = step(prompt)
+    while len(tokens) < limit:
+        allowed = writable if tokens else writable_first
+        best = max((index for index, ok in enumerate(allowed) if ok), key=lambda index: logits[index], default=end)
+        if best == end:
+            break
+        tokens.append(best)
+        if len(tokens) < limit:
+            logits = step([best])
+    return tokens
+
+
+def check_whisper(spec: WhisperSpec, work: Path, out: Path, examples: Path) -> dict[str, Any]:
+    """Checks a built Whisper pack against the published model.
+
+    Two comparisons, both through the plugin's own code:
+
+    - Every check text and hint is turned into tokens by the plugin's
+      `hint_tokens` example and by the published tokenizer; the ids must
+      be the same.
+    - Every pinned recording is resampled to 16 kHz and transcribed twice:
+      by ONNX Runtime with this script's own features and decoding loop,
+      and by the plugin's `transcribe` example, both from the pack's
+      graphs, with the model's hints and without being told the language.
+      The language heard must be the same and the texts must agree as
+      `check_speech` asks. A pack with word times must give every word a
+      time inside the recording, in order.
+
+    Args:
+        spec: The model.
+        work: Directory holding the fetched upstream files.
+        out: Directory `build_whisper` wrote under.
+        examples: Directory holding the plugin's examples.
+
+    Returns:
+        A summary: texts tokenized, recording count, the words transcribed
+        and how many of them the plugin heard differently.
+
+    Raises:
+        PackError: An upstream file is not the pinned one, a recording is
+            not 16-bit mono, or an answer differs by more than is allowed.
+    """
+    verify_sources(spec, work)
+    import numpy as np
+    import onnxruntime
+    import tokenizers
+
+    directory = out / spec.model_id
+    whisper = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
+    languages, whisper = whisper["languages"], whisper["architecture"]
+    tokenizer = tokenizers.Tokenizer.from_file(str(work / spec.tokenizer.local_name))
+
+    texts = [*(entry["text"] for entry in load_check_texts()), *spec.hints, " " + ", ".join(spec.hints)]
+    done = subprocess.run([str(examples / "hint_tokens"), str(directory)], input=json.dumps(texts).encode(), capture_output=True, check=True)
+    expected_ids = [tokenizer.encode(text, add_special_tokens=False).ids for text in texts]
+    wrong = compare_ids(expected_ids, json.loads(done.stdout))
+    if wrong:
+        raise PackError(f"the plugin's tokens differ from the published tokenizer's for {texts[wrong[0]]!r}")
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 2
+
+    def session(name: str) -> Any:
+        return onnxruntime.InferenceSession(str(directory / name), options, providers=["CPUExecutionProvider"])
+
+    encoder, first, later = session(ENCODER_NAME), session(DECODER_NAME), session(DECODER_WITH_PAST_NAME)
+    layers = range(whisper["layers"])
+    kept = [f"{layer}.{side}.{part}" for side in ("decoder", "encoder") for layer in layers for part in ("key", "value")]
+    own = [name for name in kept if ".decoder." in name]
+    writable = [token <= whisper["end_of_text"] and token not in whisper["suppress"] for token in range(whisper["vocabulary"])]
+    writable_first = [ok and token not in whisper["begin_suppress"] for token, ok in enumerate(writable)]
+    hints = expected_ids[-1]
+    if len(hints) > whisper["max_tokens"] // 2 - WHISPER_HINT_MARGIN:
+        raise PackError("the check's hints are longer than a prompt holds")
+
+    words, slips = 0, 0
+    with tempfile.TemporaryDirectory() as scratch:
+        for recording in spec.recordings:
+            with wave.open(str(work / recording.local_name), "rb") as audio:
+                if audio.getnchannels() != 1 or audio.getsampwidth() != 2:
+                    raise PackError(f"{recording.local_name} must be 16-bit mono")
+                rate, heard = audio.getframerate(), np.frombuffer(audio.readframes(audio.getnframes()), "<i2").astype(np.float64)
+            count = len(heard) * SPEECH_RATE // rate
+            resampled = np.interp(np.arange(count) * (rate / SPEECH_RATE), np.arange(len(heard)), heard)
+            samples = np.clip(np.rint(resampled), -32768, 32767).astype("<i2")
+            audio_ms = count * 1000 // SPEECH_RATE
+            pcm = Path(scratch) / f"{recording.local_name}.pcm"
+            samples.tofile(pcm)
+
+            (frames,) = encoder.run(["last_hidden_state"], {"input_features": whisper_features(samples, whisper["mel_bins"])})
+            past: dict[str, Any] = {}
+
+            def step(tokens: Sequence[int], frames: Any = frames, past: dict[str, Any] = past) -> Any:
+                ids = np.array([tokens], np.int64)
+                if not past:
+                    logits, *values = first.run(["logits", *(f"present.{name}" for name in kept)], {"input_ids": ids, "encoder_hidden_states": frames})
+                    past.update(zip(kept, values))
+                else:
+                    feed = {"input_ids": ids, **{f"past_key_values.{name}": past[name] for name in kept}}
+                    logits, *values = later.run(["logits", *(f"present.{name}" for name in own)], feed)
+                    past.update(zip(own, values))
+                return logits[0, -1]
+
+            start = whisper["start_of_transcript"]
+            # One step, read for every language: a second step would
+            # read the first one's values.
+            heard_logits = step([start])
+            spoken = max(range(len(languages)), key=lambda index: heard_logits[whisper["language_tokens"][index]])
+            past.clear()
+            prompt = [whisper["start_of_previous"], *hints, start, whisper["language_tokens"][spoken], whisper["transcribe"], whisper["no_timestamps"]]
+            limit = whisper["max_tokens"] - len(prompt) - WHISPER_CONTEXT_MARGIN
+            tokens = whisper_greedy(step, prompt, writable, writable_first, whisper["end_of_text"], limit)
+            expected = " ".join(tokenizer.decode(tokens).split())
+
+            command = [str(examples / "transcribe"), str(directory), str(pcm), str(spec.max_audio_ms // 1000), "2", "-", *spec.hints]
+            done = subprocess.run(command, capture_output=True, check=True)
+            runs = [json.loads(line) for line in done.stdout.decode().splitlines()[:-1]]
+            found = " ".join(run["text"] for run in runs)
+            if [run["language"] for run in runs] != [languages[spoken]]:
+                raise PackError(f"{recording.local_name}: the plugin heard {runs[0]['language'] if runs else None}, the published model {languages[spoken]}")
+            apart = words_apart(found, expected)
+            if not expected or apart > 1:
+                raise PackError(f"{recording.local_name}: the plugin heard {found!r}, the published model {expected!r}")
+            if apart:
+                print(f"note: {recording.local_name}: the plugin heard {found!r}, the published model {expected!r}", file=sys.stderr)
+            timed = [word for run in runs for word in run["words"]]
+            in_order = all(0 <= start <= end <= audio_ms for _, start, end in timed) and all(a[1] <= b[1] for a, b in zip(timed, timed[1:]))
+            if spec.word_times and (len(timed) != len(found.split()) or not in_order):
+                raise PackError(f"{recording.local_name}: the plugin's word times are not one for each word, in order and inside the recording")
+            words += len(expected.split())
+            slips += apart
+    if slips > speech_slips_allowed(words):
+        raise PackError(f"the plugin heard {slips} of {words} words differently from the published model; {speech_slips_allowed(words)} are allowed")
+    return {"model": spec.model_id, "texts": len(texts), "recordings": len(spec.recordings), "words": words, "words_apart": slips}
+
+
+# ---------------------------------------------------------------------------
 # Registry (OCI distribution API)
 # ---------------------------------------------------------------------------
 
@@ -2280,12 +2887,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             for pin in spec.sources():
                 print(f"fetched {fetch(pin, work)}")
         elif args.command == "sources-digest":
-            _write_output({"sources_digest": spec.sources_digest()})
+            # The size lets the workflow leave very large downloads out of its cache.
+            _write_output({"sources_digest": spec.sources_digest(), "sources_bytes": str(sum(pin.pin.bytes for pin in spec.sources()))})
         elif args.command == "kind":
             _write_output({"kind": spec.kind})
         elif args.command == "build":
             if isinstance(spec, SpeechSpec):
                 built = build_speech(spec, pins.source, work, args.out)
+            elif isinstance(spec, WhisperSpec):
+                built = build_whisper(spec, pins.source, work, args.out)
             elif args.spm_to_fb is None:
                 raise PackError("build needs --spm-to-fb")
             else:
@@ -2298,6 +2908,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise PackError("check needs --examples")
             if isinstance(spec, SpeechSpec):
                 print(json.dumps(check_speech(spec, work, args.out, args.examples)))
+            elif isinstance(spec, WhisperSpec):
+                print(json.dumps(check_whisper(spec, work, args.out, args.examples)))
             else:
                 print(json.dumps(check(spec, work, args.out, args.examples)))
         elif args.command == "pin":

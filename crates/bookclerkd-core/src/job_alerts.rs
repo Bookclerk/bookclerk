@@ -229,6 +229,7 @@ fn work_name(kind: JobKind) -> Option<&'static str> {
         JobKind::FileFingerprint => "Fingerprinting stored audio",
         JobKind::Transcribe => "Transcribing stored audio",
         JobKind::EditionLookup => "Matching editions to books",
+        JobKind::EditionMatch => "Looking up book details",
         JobKind::PassageLookup => "Reading plot summaries",
         JobKind::PersonLookup => "Reading about authors and narrators",
         JobKind::PersonalSync => "Syncing a reading state with a store",

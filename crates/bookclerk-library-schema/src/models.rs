@@ -1988,6 +1988,13 @@ pub enum JobKind {
     /// Pinned by [`JobPayload::plugin_instance_id`] to the account's
     /// storefront; it runs only on a node that holds the library database.
     PersonalSync,
+    /// Match held editions with the metadata providers (`edition_match`):
+    /// find the Audible ASIN of the ones without one, then fill the details
+    /// they lack, a turn at a time. It covers the editions of the ingest
+    /// batch in [`JobPayload::ingest_batch`], or every held edition when
+    /// that is absent, and needs no store account. It runs only on a node
+    /// that holds the library database.
+    EditionMatch,
     /// Terminal placeholder after an unreadable persisted command is rejected.
     Invalid,
 }
@@ -1995,7 +2002,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -2023,6 +2030,7 @@ impl JobKind {
         Self::PassageLookup,
         Self::PersonLookup,
         Self::PersonalSync,
+        Self::EditionMatch,
         Self::Invalid,
     ];
 
@@ -2052,6 +2060,7 @@ impl JobKind {
             | Self::FileFingerprint
             | Self::Transcribe
             | Self::EditionLookup
+            | Self::EditionMatch
             | Self::PassageLookup
             | Self::PersonLookup => true,
             Self::Scan
@@ -2097,6 +2106,7 @@ impl JobKind {
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
             Self::PersonalSync => "personal_sync",
+            Self::EditionMatch => "edition_match",
             Self::Invalid => "invalid",
         }
     }
@@ -2132,6 +2142,7 @@ impl JobKind {
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
             "personal_sync" => Some(Self::PersonalSync),
+            "edition_match" => Some(Self::EditionMatch),
             "invalid" => Some(Self::Invalid),
             _ => None,
         }
@@ -2355,6 +2366,13 @@ impl JobKind {
                 payload.title.as_deref().unwrap_or("-"),
                 payload.plugin_id.as_deref().unwrap_or("-")
             ),
+            // One queued or running match per ingest batch, and one of the
+            // whole library. A batch's books do not wait behind the
+            // library's.
+            Self::EditionMatch => match payload.ingest_batch.as_deref() {
+                Some(batch) => format!("edition_match:batch={batch}"),
+                None => "edition_match".into(),
+            },
             Self::Invalid => "invalid".into(),
         }
     }
@@ -2615,7 +2633,8 @@ pub struct JobPayload {
     /// listing it was asked from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_request: Option<BranchRequestTarget>,
-    /// For [`JobKind::IngestBatch`]: the `ingest_batches.id` to run.
+    /// For [`JobKind::IngestBatch`]: the `ingest_batches.id` to run. For
+    /// [`JobKind::EditionMatch`]: the batch whose editions are matched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingest_batch: Option<String>,
     /// For [`JobKind::Acquire`]: instead of downloading, add this copy to

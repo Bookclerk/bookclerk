@@ -2305,7 +2305,9 @@ normalization, id and sign-in rules, and
 The plugin also contributes the fingerprints of store copies
 ([Contributing audio fingerprints](fingerprint-contribution.md)), which
 `tools/catalog/plugin-contribution.test.ts` checks against the intake
-routes. In the same hourly run it states what the library's stores say about
+routes. It offers them only under the ISBN or ASIN that is the copy's own
+store's number for the edition, since the library does not record who gave
+an edition its other identifiers. In the same hourly run it states what the library's stores say about
 their editions ([Edition claims](#edition-claims)). It reads them from
 `env.LIBRARY.listings`, which leaves out every identifier the store itself
 may not have given: the library keeps one set of identifiers for an edition,
