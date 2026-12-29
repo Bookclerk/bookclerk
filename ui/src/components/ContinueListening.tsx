@@ -52,7 +52,6 @@ export function ContinueListening({ format }: { format: WorkFormat | null }) {
               >
                 <CoverThumb
                   path={book.coverPath}
-                  size={360}
                   className="absolute inset-0 h-full w-full rounded-none shadow-none"
                 />
                 {/* Dark enough under the words for any cover, in both themes. */}

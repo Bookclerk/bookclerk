@@ -33,7 +33,7 @@ describe("coverArtwork", () => {
   it("offers the two processed sizes of a cover", () => {
     expect(coverArtwork("/api/covers/abc")).toEqual([
       { src: "/api/covers/abc/128", sizes: "128x128" },
-      { src: "/api/covers/abc/360", sizes: "360x360" },
+      { src: "/api/covers/abc/720", sizes: "720x720" },
     ]);
   });
 
@@ -97,6 +97,8 @@ describe("followBarInSession", () => {
       key: "k",
       title: "T",
       authors: null,
+      narrators: null,
+      book: null,
       coverPath: null,
       sample: { url: "/api/samples/x", kind: "store" },
     });

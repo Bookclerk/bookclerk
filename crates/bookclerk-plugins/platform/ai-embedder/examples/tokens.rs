@@ -17,7 +17,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use bookclerk_model_pack::{PackManifest, MANIFEST_FILE};
-use bookclerk_plugin_ai_embedder::text::{Role, TextEncoder};
+use bookclerk_text_model::text::{Role, TextEncoder};
 
 /// One text of the input.
 #[derive(serde::Deserialize)]

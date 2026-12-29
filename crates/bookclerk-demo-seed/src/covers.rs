@@ -42,7 +42,7 @@ use crate::VISITOR_LOGIN;
 /// Most covers a bake warms: room for the library and every card of the
 /// visitor's shelves (about 420 together). The store calls Discover caches
 /// name over a thousand, so the cap keeps the image from growing with
-/// covers nobody lands on (each is three JPEGs, about 180 KiB together).
+/// covers nobody lands on (each is a few JPEGs, about 200 KiB together).
 pub const MAX_BAKED_COVERS: usize = 500;
 
 /// Cards of each Discover shelf whose covers are baked ahead of anything
@@ -63,8 +63,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// for a container to fetch.
 pub const WARM_BUDGET: Duration = Duration::from_secs(300);
 
-/// Size requested for each cover. Processing any size writes all three
-/// (128 px, 360 px and full), so one request warms the entry.
+/// Size requested for each cover. Processing any size writes them
+/// all, so one request warms the entry.
 const WARM_SIZE: &str = "128";
 
 /// The cover URLs a new session's first pages can show, best first, without

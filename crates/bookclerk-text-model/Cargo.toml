@@ -1,0 +1,22 @@
+[package]
+name = "bookclerk-text-model"
+description = "Runs a text-embedding model pack: text to token ids, token rows through the cut graph, one unit vector out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+bookclerk-model-pack.workspace = true
+bookclerk-sentencepiece.workspace = true
+# Runs the graphs. Pinned exactly: a new version may give slightly different
+# vectors, and libraries that share vectors need the same ones.
+rten = { version = "=0.28.0", default-features = false, features = ["onnx_format"] }
+rten-tensor = "=0.28.0"
+thiserror.workspace = true
+
+[lints]
+workspace = true

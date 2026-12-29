@@ -430,7 +430,11 @@ export function MoreMenu({
   return (
     <div className="flex flex-col">
       {workId ? (
-        <button type="button" className={menuRow} onClick={() => actions.openBook(workId)}>
+        <button
+          type="button"
+          className={menuRow}
+          onClick={() => actions.openBook({ work: workId })}
+        >
           <BookOpen aria-hidden="true" className="h-5 w-5" />
           Go to the book
         </button>

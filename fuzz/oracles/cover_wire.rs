@@ -7,7 +7,8 @@
 //! (even: request, odd: reply), the rest is the frame body. The invariant:
 //! whatever a decoder accepts re-encodes to exactly the same bytes, so a
 //! frame has one reading, and an accepted reply's images all start with the
-//! JPEG signature and its size is nonzero.
+//! JPEG signature, or are empty for a size below the full one, and its size is
+//! nonzero.
 
 use bookclerk_cover::wire::{
     decode_reply, decode_request, encode_reply, encode_request, Reply, MAX_ERROR_BYTES,
@@ -51,9 +52,10 @@ pub fn check(data: &[u8]) {
                 set.source_width >= 1 && set.source_height >= 1,
                 "empty source size accepted"
             );
-            for image in [&set.thumb, &set.card, &set.full] {
+            for (at, image) in set.images.iter().enumerate() {
+                let stood_for = image.is_empty() && at + 1 < set.images.len();
                 assert!(
-                    image.starts_with(&[0xFF, 0xD8, 0xFF]),
+                    stood_for || image.starts_with(&[0xFF, 0xD8, 0xFF]),
                     "non-JPEG image accepted"
                 );
             }
