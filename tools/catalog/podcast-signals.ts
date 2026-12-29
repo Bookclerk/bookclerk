@@ -137,6 +137,9 @@ export const CHANGES_ORIGIN = "https://tracking.podcastindex.org";
 /** The newest change file. */
 export const NEWEST_CHANGES = `${CHANGES_ORIGIN}/current`;
 
+/** What the address of every numbered change file starts with. */
+const CHANGES_PREFIX = `${CHANGES_ORIGIN}/`;
+
 /** What the head of a change file says. */
 export interface ChangeFile {
   /** Start of the time it covers, seconds since the Unix epoch; names the file. */
@@ -167,12 +170,14 @@ export function parseChangeHead(text: string): ChangeFile | "malformed" | undefi
   if (!isCount(since) || !Array.isArray(feeds)) return "malformed";
   const link = field(head, "previousTrackingUrl");
   const previous =
-    typeof link === "string" && /^\/\d{1,12}$/.test(link.slice(CHANGES_ORIGIN.length))
+    typeof link === "string" &&
+    link.startsWith(CHANGES_PREFIX) &&
+    /^\d{1,12}$/.test(link.slice(CHANGES_PREFIX.length))
       ? link
       : undefined;
   return {
     since,
-    ...(previous?.startsWith(CHANGES_ORIGIN) === true ? { previous } : {}),
+    ...(previous === undefined ? {} : { previous }),
     feeds: [...new Set(list(feeds).map((feed) => field(feed, "feedId")))]
       .filter(isCount)
       .slice(0, MAX_SIGNALS),

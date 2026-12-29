@@ -189,6 +189,24 @@ describe("announcements fuzz", () => {
     assert.equal(parseSignals(seed("podcast_signals", "kept.json"))?.block, 112_936_664);
   });
 
+  it("follows only numbered change files of the site itself", () => {
+    const previous = (link: string): unknown => {
+      const text = `{"since":5,"previousTrackingUrl":${JSON.stringify(link)},"data":{"feeds":[],"items":[]}}`;
+      const head = parseChangeHead(text);
+      assert.ok(head !== undefined && head !== "malformed", link);
+      return head.previous;
+    };
+    assert.equal(previous(`${CHANGES_ORIGIN}/1798549200`), `${CHANGES_ORIGIN}/1798549200`);
+    for (const wrong of [
+      `${CHANGES_ORIGIN}.example/1`,
+      `${CHANGES_ORIGIN}@example.org/1`,
+      `${CHANGES_ORIGIN}/current`,
+      `${CHANGES_ORIGIN}/`,
+      `${CHANGES_ORIGIN.replace("tracking", "tracklng")}/1`,
+    ])
+      assert.equal(previous(wrong), undefined, wrong);
+  });
+
   it("survives seeded mutations", () => {
     const corpus = [...seeds("podcast_signals"), ["request", '{"after": 499587}'] as const];
     for (let s = 1; s <= 6000; s++) {
