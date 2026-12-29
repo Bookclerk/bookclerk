@@ -98,9 +98,10 @@ sample table comes before the audio, so a player can start the book from
 its first bytes. The sample table keeps 1 MiB of room for tags, a
 cover and chapters, so adding them later never moves the audio.
 
-A damaged book isn't tagged. An Ogg file with a broken page would lose the
-audio after it, and an MP4 with no timescale can't be tagged at all, so the
-worker refuses both and leaves the file unchanged.
+A damaged book isn't tagged. An Ogg file with a broken page, or an empty one
+in the middle, would lose the audio after it, and an MP4 with no timescale
+can't be tagged at all, so the worker refuses both and leaves the file
+unchanged.
 
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and

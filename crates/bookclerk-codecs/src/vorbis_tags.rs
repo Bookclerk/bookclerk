@@ -170,16 +170,19 @@ fn layout_of(path: &Path) -> Result<Layout> {
 ///
 /// `lofty` writes the tags and then copies the pages after them until one it
 /// cannot read, so everything a book holds after a damaged page would be
-/// gone. Only zeros after the last page are known not to be audio.
+/// gone. An empty page is allowed by the format, but `lofty` stops there too,
+/// so one is taken only when no page with data follows. Only zeros after the
+/// last page are known not to be audio.
 ///
 /// # Errors
 ///
-/// [`MediaError::Native`] when a page is damaged or cut short, or an I/O
-/// error when the file cannot be read.
+/// [`MediaError::Native`] when a page is damaged or cut short, or follows an
+/// empty one with data, or an I/O error when the file cannot be read.
 fn check_ogg_pages(mut file: impl BufRead) -> Result<()> {
     let damaged = || {
         MediaError::Native("the Ogg file is damaged: writing tags would drop its audio".to_owned())
     };
+    let mut after_empty = false;
     loop {
         // The start of a page: its magic, version 0, and at the end how many
         // sizes follow.
@@ -188,7 +191,7 @@ fn check_ogg_pages(mut file: impl BufRead) -> Result<()> {
         file.by_ref().take(wanted).read_to_end(&mut head)?;
         let sizes = head
             .get(OGG_HEAD_BYTES - 1)
-            .filter(|count| head.starts_with(b"OggS\0") && **count > 0);
+            .filter(|_| head.starts_with(b"OggS\0"));
         let Some(sizes) = sizes else {
             // Not a page: the end of the file, padding, or damage.
             let mut rest = head.as_slice().chain(file);
@@ -204,6 +207,16 @@ fn check_ogg_pages(mut file: impl BufRead) -> Result<()> {
                 rest.consume(read);
             }
         };
+        if *sizes == 0 {
+            after_empty = true;
+            continue;
+        }
+        if after_empty {
+            return Err(MediaError::Native(
+                "the Ogg file has an empty page: writing tags would drop the audio after it"
+                    .to_owned(),
+            ));
+        }
         let mut table = vec![0; usize::from(*sizes)];
         file.read_exact(&mut table).map_err(|_| damaged())?;
         let body: u64 = table.iter().map(|size| u64::from(*size)).sum();
@@ -469,6 +482,16 @@ mod tests {
                 "the file is as it was"
             );
         }
+        // An empty page is refused where audio follows it, and taken last.
+        let mut empty = whole[last..last + OGG_HEAD_BYTES].to_vec();
+        empty[OGG_HEAD_BYTES - 1] = 0;
+        let between = [&whole[..last], &empty, &whole[last..]].concat();
+        std::fs::write(file.path(), &between).expect("write");
+        let err = fixup_vorbis(&request(file.path(), None, &[])).expect_err("refused");
+        assert!(err.to_string().contains("empty page"), "{err}");
+        assert!(std::fs::read(file.path()).expect("read") == between);
+        std::fs::write(file.path(), [&whole[..], &empty].concat()).expect("write");
+        fixup_vorbis(&request(file.path(), None, &[])).expect("tagged");
         // Padding after the last page is not audio.
         let trailing = [&whole[..], &[0; 40]].concat();
         std::fs::write(file.path(), trailing).expect("write");

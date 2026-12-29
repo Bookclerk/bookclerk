@@ -78,7 +78,7 @@ type OggPage<'a> = (&'a [u8], &'a [u8], &'a [u8]);
 /// A stream's first two packets are its headers, the second one the tags. A
 /// page on which one of them ends holds no audio, whatever time it says, and
 /// neither does one that says time 0. A page on which no packet ends says no
-/// time at all, and may be either.
+/// time at all, and may be either. An empty page has none.
 fn ogg_audio(data: &[u8]) -> Option<Vec<OggPage<'_>>> {
     let mut pages = Vec::new();
     let mut headers: HashMap<&[u8], usize> = HashMap::new();
@@ -95,7 +95,7 @@ fn ogg_audio(data: &[u8]) -> Option<Vec<OggPage<'_>>> {
         let ended = headers.entry(stream).or_default();
         let header = *ended < 2;
         *ended += sizes.iter().filter(|size| **size < 255).count();
-        if !header && time != [0; 8] && time != [255; 8] {
+        if count > 0 && !header && time != [0; 8] && time != [255; 8] {
             pages.push((stream, time, body));
         }
         at = to;
