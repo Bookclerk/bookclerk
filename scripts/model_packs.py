@@ -105,6 +105,8 @@ OCI_FILE_TYPE = "application/vnd.bookclerk.model-pack.file.v1"
 #: OCI media types of the artifact that holds a model's own source files.
 OCI_SOURCE_ARTIFACT_TYPE = "application/vnd.bookclerk.model-source.v1"
 OCI_SOURCE_FILE_TYPE = "application/vnd.bookclerk.model-source.file.v1"
+#: Longest description GitHub's registry shows on a package page.
+MAX_DESCRIPTION_CHARS = 512
 #: The empty JSON object every artifact manifest names as its config.
 OCI_EMPTY_BLOB = b"{}"
 
@@ -206,6 +208,8 @@ class ModelSpec:
         model_id: Directory and artifact name; the plugin serves it as
             `@embedder/<model_id>`.
         license: SPDX expression of the published model's license.
+        summary: What the model is for, in the words its package page
+            shows (see `pack_description`).
         graph: The published ONNX graph.
         tokenizer: The published `tokenizer.json`.
         dimensions: Numbers in one vector.
@@ -225,6 +229,7 @@ class ModelSpec:
 
     model_id: str
     license: str
+    summary: str
     graph: SourcePin
     tokenizer: SourcePin
     dimensions: int
@@ -279,6 +284,8 @@ class SpeechSpec:
         model_id: Directory and artifact name; the plugin serves it as
             `@transcriber/<model_id>`.
         license: SPDX expression of the published model's license.
+        summary: What the model is for, in the words its package page
+            shows (see `pack_description`).
         encoder: The published encoder graph.
         decoder: The published decoder and joint graph.
         vocabulary: The published piece list, one `piece id` per line with
@@ -301,6 +308,7 @@ class SpeechSpec:
 
     model_id: str
     license: str
+    summary: str
     encoder: SourcePin
     decoder: SourcePin
     vocabulary: SourcePin
@@ -346,6 +354,8 @@ class WhisperSpec:
         model_id: Directory and artifact name; the plugin serves it as
             `@transcriber/<model_id>`.
         license: SPDX expression of the published model's license.
+        summary: What the model is for, in the words its package page
+            shows (see `pack_description`).
         encoder: The published encoder graph.
         encoder_data: The encoder's weights, a file the graph names.
         decoder: The published decoder graph for the first step.
@@ -367,6 +377,7 @@ class WhisperSpec:
 
     model_id: str
     license: str
+    summary: str
     encoder: SourcePin
     encoder_data: SourcePin
     decoder: SourcePin
@@ -487,7 +498,7 @@ def _embedding_spec(model_id: str, entry: dict[str, Any], where: str) -> ModelSp
 
     Args:
         model_id: The model's id.
-        entry: Its JSON object, with `license` and `pack` already checked.
+        entry: Its JSON object, with `license`, `summary` and `pack` already checked.
         where: Path of the object in the file, for error messages.
 
     Raises:
@@ -512,6 +523,7 @@ def _embedding_spec(model_id: str, entry: dict[str, Any], where: str) -> ModelSp
     return ModelSpec(
         model_id=model_id,
         license=entry["license"],
+        summary=entry["summary"],
         graph=_source(entry["graph"], f"{where}.graph"),
         tokenizer=_source(entry["tokenizer"], f"{where}.tokenizer"),
         dimensions=entry["dimensions"],
@@ -597,7 +609,7 @@ def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec
 
     Args:
         model_id: The model's id.
-        entry: Its JSON object, with `license` and `pack` already checked.
+        entry: Its JSON object, with `license`, `summary` and `pack` already checked.
         where: Path of the object in the file, for error messages.
 
     Raises:
@@ -618,6 +630,7 @@ def _speech_spec(model_id: str, entry: dict[str, Any], where: str) -> SpeechSpec
     return SpeechSpec(
         model_id=model_id,
         license=entry["license"],
+        summary=entry["summary"],
         encoder=_source(entry["encoder"], f"{where}.encoder"),
         decoder=_source(entry["decoder"], f"{where}.decoder"),
         vocabulary=_source(entry["vocabulary"], f"{where}.vocabulary"),
@@ -659,7 +672,7 @@ def _whisper_spec(model_id: str, entry: dict[str, Any], where: str) -> WhisperSp
 
     Args:
         model_id: The model's id.
-        entry: Its JSON object, with `license` and `pack` already checked.
+        entry: Its JSON object, with `license`, `summary` and `pack` already checked.
         where: Path of the object in the file, for error messages.
 
     Raises:
@@ -687,6 +700,7 @@ def _whisper_spec(model_id: str, entry: dict[str, Any], where: str) -> WhisperSp
     return WhisperSpec(
         model_id=model_id,
         license=entry["license"],
+        summary=entry["summary"],
         recordings=_recordings(entry, where),
         max_audio_ms=entry["max_audio_ms"],
         word_times=entry["word_times"],
@@ -731,6 +745,9 @@ def parse_pins(text: str) -> Pins:
             raise PackError(f"{where} must be an object")
         if not isinstance(entry.get("license"), str):
             raise PackError(f"{where}.license must be a string")
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip() or not summary.isprintable():
+            raise PackError(f"{where}.summary must be one line of text")
         pack = entry.get("pack")
         if not isinstance(pack, dict):
             raise PackError(f"{where}.pack must be an object")
@@ -748,6 +765,8 @@ def parse_pins(text: str) -> Pins:
             raise PackError(f"{where}.architecture must be `tdt` or `whisper`")
         else:
             raise PackError(f"{where}.kind must be `embedding` or `speech`")
+        if len(pack_description(models[model_id])) > MAX_DESCRIPTION_CHARS:
+            raise PackError(f"{where}.summary is too long for the package's description")
         names = [pin.local_name for pin in models[model_id].sources()]
         if len(set(names)) != len(names):
             raise PackError(f"{where}: two upstream files share a base name")
@@ -1057,6 +1076,15 @@ def oci_descriptor(media_type: str, pin: FilePin, title: str | None = None) -> d
     return descriptor
 
 
+def pack_description(spec: AnySpec) -> str:
+    """The text a pack's package page shows: its summary, then its source.
+
+    The page has no README of its own (GitHub shows the repository's), so
+    this one line says what the package is.
+    """
+    return f"{spec.summary} Built from {spec.upstream.page}"
+
+
 def oci_manifest(spec: AnySpec, source: str, files: Sequence[tuple[str, FilePin]]) -> bytes:
     """Writes the OCI manifest of a pack.
 
@@ -1072,7 +1100,6 @@ def oci_manifest(spec: AnySpec, source: str, files: Sequence[tuple[str, FilePin]
     Returns:
         The manifest's bytes.
     """
-    upstream = spec.upstream.page
     document = {
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_TYPE,
@@ -1083,7 +1110,7 @@ def oci_manifest(spec: AnySpec, source: str, files: Sequence[tuple[str, FilePin]
             "org.opencontainers.image.title": spec.model_id,
             "org.opencontainers.image.source": source,
             "org.opencontainers.image.licenses": spec.license,
-            "org.opencontainers.image.description": f"Bookclerk model pack built from {upstream}",
+            "org.opencontainers.image.description": pack_description(spec),
         },
     }
     return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()

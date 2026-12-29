@@ -78,6 +78,7 @@ def pins_document() -> dict[str, Any]:
         "models": {
             "tiny": {
                 "license": "MIT",
+                "summary": "A model for tests.",
                 "graph": source(),
                 "tokenizer": source("tokenizer.json"),
                 "dimensions": 4,
@@ -99,6 +100,7 @@ def speech_entry() -> dict[str, Any]:
     return {
         "kind": "speech",
         "license": "CC-BY-4.0",
+        "summary": "A model for tests.",
         "encoder": source("encoder-model.onnx", 7),
         "decoder": source("decoder-model.onnx", 7),
         "vocabulary": source("vocab.txt", 30),
@@ -143,6 +145,7 @@ def whisper_entry() -> dict[str, Any]:
         "kind": "speech",
         "architecture": "whisper",
         "license": "MIT",
+        "summary": "A model for tests.",
         "encoder": source("onnx/encoder_model.onnx", 7),
         "encoder_data": source("onnx/encoder_model.onnx_data", 7),
         "decoder": source("onnx/decoder_model.onnx", 7),
@@ -273,6 +276,18 @@ class PinsTest(unittest.TestCase):
             with self.subTest(broken=broken[-80:]), self.assertRaises(mp.PackError):
                 mp.rewrite_pack_pins(broken, "tiny", HEX_B, HEX_A)
 
+    def test_a_summary_is_one_line_that_fits_the_package_page(self) -> None:
+        def parsed(summary: Any) -> Any:
+            document = pins_document()
+            document["models"]["tiny"]["summary"] = summary
+            return mp.parse_pins(json.dumps(document)).models["tiny"]
+
+        room = mp.MAX_DESCRIPTION_CHARS - len(mp.pack_description(parsed("x"))) + 1
+        self.assertEqual(len(mp.pack_description(parsed("x" * room))), 512)
+        for summary in (None, "", " ", 7, "two\nlines", "bell\a", "x" * (room + 1)):
+            with self.subTest(summary=summary), self.assertRaisesRegex(mp.PackError, "summary"):
+                parsed(summary)
+
     def test_a_speech_model_lists_what_it_fetches(self) -> None:
         spec = speech_spec()
         self.assertEqual((spec.kind, tiny_spec().kind), ("speech", "embedding"))
@@ -342,7 +357,7 @@ class PinsTest(unittest.TestCase):
         manifest = json.loads(mp.oci_manifest(spec, "https://github.com/example/repo", [("model.json", mp.sha256_bytes(b"{}"))]))
         self.assertEqual(
             manifest["annotations"]["org.opencontainers.image.description"],
-            f"Bookclerk model pack built from registry.example/owner/models/tiny-weights@sha256:{HEX_A}",
+            f"A model for tests. Built from registry.example/owner/models/tiny-weights@sha256:{HEX_A}",
         )
 
     def test_malformed_registry_sources_are_refused(self) -> None:
