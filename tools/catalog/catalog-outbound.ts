@@ -10,6 +10,7 @@
 // which are the facts anyone may look up anyway. The Podcast Index job
 // (podcast-job.ts) may read the podcast manifest and the state it names.
 
+import { appleNumbers } from "./apple-claim.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { listKeys } from "./feed-parts.ts";
 import { PODCAST_MANIFEST_KEY } from "./podcast-files.ts";
@@ -77,6 +78,31 @@ export async function serveCatalogFile(
   return bytes === undefined
     ? new Response("not found\n", { status: 404 })
     : new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+}
+
+/** What the Podcast Index job reads the vested Apple numbers as. */
+export const APPLE_NUMBERS_KEY = "podcasts/apple.txt";
+
+/**
+ * Answers the Podcast Index job: the files podcastFileKey allows, and the
+ * vested Apple numbers, which are in no file.
+ *
+ * @param request - The job's request.
+ * @param bucket - The catalog bucket.
+ * @param db - The intake database, where it is bound; without it there are no numbers.
+ * @returns The file, the numbers (parseAppleNumbers reads them), or 404.
+ * @throws Error when the bucket or the database cannot be read; the job then asks again.
+ */
+export async function servePodcastFile(
+  request: Request,
+  bucket: Pick<CatalogBucket, "get">,
+  db: D1Database | undefined,
+): Promise<Response> {
+  if (request.method !== "GET" || request.url !== `${CATALOG_ORIGIN}/${APPLE_NUMBERS_KEY}`)
+    return serveCatalogFile(request, bucket, podcastFileKey);
+  let text = "";
+  if (db !== undefined) for await (const lines of appleNumbers(db)) text += lines;
+  return new Response(text);
 }
 
 /** A folder of a month's embedded episodes or of the shows, or a file in it (episode-set-build.ts). */

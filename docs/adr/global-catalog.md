@@ -1288,6 +1288,37 @@ run of half an hour is about 2 GiB-hours, so a month's four or five fit in the 2
 GiB-hours that the Workers plan includes (estimated; no run has been made on
 Cloudflare).
 
+#### Apple numbers
+
+Podcast Index has no Apple Podcasts number for about one listed show in nine
+(25,022 of 220,933 in December 2026). Libraries look shows up on Apple, so
+they can fill the gap. `POST /catalog/v1/podcasts/apple` takes up to 100 shows
+in a body of at most 256 KiB, signed with the key, headers and rate limit of a
+library's [fingerprints](#fingerprint-intake):
+
+```json
+{ "v": 1, "shows": [{ "apple": 1200361736, "feed": "https://feeds.example/daily" }] }
+```
+
+- `apple` and `feed` are the number and the feed address Apple gave, and
+  nothing else is taken: no title, no search, and not whether anyone follows
+  the show. An address that looks like one person's is refused.
+- The answer is `{"answers": [...]}`, one per show: `accepted`, `known`
+  (16 other keys, none younger, have stated the number), `later` (this key
+  has 50,000 numbers) or `refused`.
+
+A pair vests as an [edition claim](#edition-claims) does: two keys state the
+same feed for a number and their weights add up to one. The daily check that
+looks for a new export weighs the claims first (`apple-claim.ts`), whether or
+not the import is turned on. The import's Container asks the Worker for the vested
+numbers, and a listed show without a number gets the one of its feed or
+its former feed. A number Podcast Index has is never replaced. A claim
+nobody has stated for 400 days is deleted; the vested numbers name no library
+and stay.
+
+A contributed show is never put on the list. The filter is strict on purpose,
+and a search on Apple brings up many shows nobody chose.
+
 ### Feed checks
 
 A Workflow checks the listed shows' feeds for new, changed and removed

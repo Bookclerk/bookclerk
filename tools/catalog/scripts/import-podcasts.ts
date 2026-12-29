@@ -6,7 +6,8 @@
 //
 // The export is the SQLite file inside podcastindex_feeds.db.tgz and the
 // day is the one it was made on. The published folder holds the live
-// podcasts/manifest.json and the state file it names; without one every
+// podcasts/manifest.json, the state file it names and, if there are any, the
+// Apple numbers libraries agree on (podcasts/apple.txt); without one every
 // file is new.
 //
 // Under <out folder> it writes the changed files and the new manifest at
@@ -22,6 +23,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
+import { parseAppleNumbers } from "../apple-claim.ts";
+import { APPLE_NUMBERS_KEY } from "../catalog-outbound.ts";
 import {
   ACTIVE_SCORE,
   EXPORT_COLUMNS,
@@ -47,7 +50,13 @@ import {
   type ShowState,
 } from "../podcast-files.ts";
 import { FEED_PARTS, feedListText, partOf } from "../feed-state.ts";
-import { podcastWorkId, sharedGuids, showEntries, type ShowEntries } from "../podcast-records.ts";
+import {
+  podcastWorkId,
+  sharedGuids,
+  showEntries,
+  withAppleNumbers,
+  type ShowEntries,
+} from "../podcast-records.ts";
 import { recordKey } from "../records.ts";
 
 const { values: options, positionals } = parseArgs({
@@ -72,6 +81,8 @@ if (existsSync(join(outFolder, PODCAST_MANIFEST_KEY)))
 let before: PodcastManifest | undefined;
 /** The shows listed before, by Podcast Index number. */
 let held = new Map<number, ShowState>();
+/** The Apple numbers libraries agree on, by feedSpelling. */
+let found = new Map<string, number>();
 if (publishedFolder !== undefined) {
   const text = readFileSync(join(publishedFolder, PODCAST_MANIFEST_KEY), "utf8");
   before = parsePodcastManifest(JSON.parse(text));
@@ -80,6 +91,12 @@ if (publishedFolder !== undefined) {
   if (state?.size !== before.shows)
     throw new Error("the published state does not match its manifest");
   held = state;
+  const numbers = join(publishedFolder, APPLE_NUMBERS_KEY);
+  if (existsSync(numbers)) {
+    const parsed = parseAppleNumbers(readFileSync(numbers, "utf8"));
+    if (parsed === undefined) throw new Error("the Apple numbers are malformed");
+    found = parsed;
+  }
 }
 
 /**
@@ -126,7 +143,7 @@ function put(path: string, bytes: Uint8Array | string): void {
   writeFileSync(target, bytes);
 }
 
-const listed = selectShows(exportShows(exportPath), held, today, minScore);
+const listed = withAppleNumbers(selectShows(exportShows(exportPath), held, today, minScore), found);
 const problem = listChangeProblem(before?.shows ?? 0, listed.length);
 if (problem !== undefined && (listed.length === 0 || options["accept-change"] !== true))
   throw new Error(`${problem}; look at the export, then run again with --accept-change`);

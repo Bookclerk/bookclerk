@@ -19,7 +19,13 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
 /** The intake database's schema, which the tests apply to a fresh database. */
-const INTAKE_SCHEMA = ["0001_intake.sql", "0002_fold.sql", "0003_marks.sql", "0004_claims.sql"]
+const INTAKE_SCHEMA = [
+  "0001_intake.sql",
+  "0002_fold.sql",
+  "0003_marks.sql",
+  "0004_claims.sql",
+  "0005_apple.sql",
+]
   .map((name) => readFileSync(new URL(`migrations/${name}`, import.meta.url), "utf8"))
   .join("\n");
 

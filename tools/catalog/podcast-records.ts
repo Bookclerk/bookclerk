@@ -15,7 +15,7 @@ import { languageOfTag } from "./languages.ts";
 import { NAME_KINDS, nameForms, nameKeys } from "./names.ts";
 import type { NameEntry } from "./name-runs.ts";
 import type { IndexRow } from "./parquet-index.ts";
-import type { ExportShow } from "./podcast-export.ts";
+import type { ExportShow, ListedShow } from "./podcast-export.ts";
 import {
   descriptionJson,
   RECORD_KINDS,
@@ -93,6 +93,30 @@ export async function feedIdentifier(address: string): Promise<Identifier | unde
     value = `sha256:${recordKey(new Uint8Array(digest))}`;
   }
   return { scheme: PODCAST_LABELS.feed, value, level: "work" };
+}
+
+/**
+ * Gives listed shows the Apple numbers that libraries agree on.
+ *
+ * @param listed - The shows.
+ * @param found - The numbers by feedSpelling (apple-claim.ts).
+ * @returns The shows. One without a number gets that of its feed, else of
+ *   its former feed, unless another show has it. One that has a number
+ *   keeps it.
+ */
+export function withAppleNumbers(
+  listed: readonly ListedShow[],
+  found: ReadonlyMap<string, number>,
+): ListedShow[] {
+  const used = new Set(listed.map(({ show }) => show.apple));
+  return listed.map((own) => {
+    const { apple, feed, formerFeed = "" } = own.show;
+    if (apple !== undefined) return own;
+    const number = found.get(feedSpelling(feed) ?? "") ?? found.get(feedSpelling(formerFeed) ?? "");
+    if (number === undefined || used.has(number)) return own;
+    used.add(number);
+    return { ...own, show: { ...own.show, apple: number } };
+  });
 }
 
 /**

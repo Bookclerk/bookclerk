@@ -41,6 +41,7 @@ import {
   pauseOf,
   podcastWorkId,
   sharedGuids,
+  withAppleNumbers,
   showEntries,
   type ShowEntries,
 } from "./podcast-records.ts";
@@ -296,6 +297,30 @@ describe("a podcast's entries", () => {
     assert.equal(await value("not an address"), undefined);
     const long = await value(`https://a.example/${"x".repeat(200)}`);
     assert.match(long ?? "", /^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("gives a show without an Apple number the one libraries agree on", () => {
+    const { apple: _apple, ...bare } = show(1, { url: "https://f.example/one/" });
+    const moved = {
+      ...bare,
+      id: 2,
+      feed: "https://f.example/2",
+      formerFeed: "http://old.example/2",
+    };
+    const own = { ...bare, id: 3, apple: 30 };
+    const taken = { ...bare, id: 4, feed: "https://f.example/4" };
+    const found = new Map([
+      ["f.example/one", 10],
+      ["old.example/2", 20],
+      ["f.example/4", 30],
+    ]);
+    assert.deepEqual(
+      withAppleNumbers(
+        [bare, moved, own, taken].map((show) => ({ show })),
+        found,
+      ).map(({ show }) => show.apple),
+      [10, 20, 30, undefined],
+    );
   });
 
   it("does not look a show up by a GUID a host gives to all of its shows", () => {

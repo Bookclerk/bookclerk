@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, it } from "vitest";
 
-import { CATALOG_ORIGIN, podcastFileKey, serveCatalogFile } from "./catalog-outbound.ts";
+import { CATALOG_ORIGIN, servePodcastFile } from "./catalog-outbound.ts";
 import { EXPORT_COLUMNS } from "./podcast-export.ts";
 import { livePaths, PODCAST_MANIFEST_KEY, podcastManifestBytes } from "./podcast-files.ts";
 import {
@@ -44,6 +44,16 @@ const objects = new Map<string, Uint8Array>();
 const bucket = memoryBucket(objects);
 /** The archive served. */
 let archive = new Uint8Array();
+/** A database that holds one vested Apple number, of the new show 41. */
+const intake = {
+  prepare: () => ({
+    bind: (after: number) => ({
+      all: async () => ({
+        results: after === 0 ? [{ apple: 4100, feed: "feeds.example.com/41.xml" }] : [],
+      }),
+    }),
+  }),
+} as unknown as D1Database;
 /** Requests for the archive still to be refused. */
 let refusals = 0;
 /** Serves the archive at /export and the catalog's files under /catalog/. */
@@ -72,7 +82,15 @@ function makeExport(
   );
   for (const [id, title] of titles) {
     const url = `https://feeds.example.com/${id}.xml`;
-    const row = { ...ROW, id, title, url, originalUrl: "", itunesId: id, podcastGuid: "" };
+    const row = {
+      ...ROW,
+      id,
+      title,
+      url,
+      originalUrl: "",
+      itunesId: id > 40 ? "" : id,
+      podcastGuid: "",
+    };
     insert.run(...EXPORT_COLUMNS.map((column) => (row as typeof ROW)[column] ?? ""));
   }
   db.close();
@@ -98,7 +116,7 @@ beforeAll(async () => {
         return;
       }
       const asked = new Request(CATALOG_ORIGIN + path.slice("/catalog".length));
-      const answer = await serveCatalogFile(asked, bucket, podcastFileKey);
+      const answer = await servePodcastFile(asked, bucket, intake);
       response.writeHead(answer.status).end(new Uint8Array(await answer.arrayBuffer()));
     })();
   });
@@ -203,6 +221,11 @@ describe("weekly Podcast Index run", () => {
         [...live.filter((path) => !old.has(path)), PODCAST_MANIFEST_KEY].sort(),
       );
       assert.ok(live.some((path) => old.has(path)));
+      // Podcast Index has no Apple number for the new show; two libraries found it.
+      assert.equal(
+        readFileSync(join(work, "published/podcasts/apple.txt"), "utf8"),
+        "4100 feeds.example.com/41.xml\n",
+      );
       // What the live list gave up stays an hour; what an earlier one gave up goes.
       assert.ok(!objects.has(given));
       for (const { path } of after.retired) assert.ok(objects.has(path), path);

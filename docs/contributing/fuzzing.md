@@ -3643,6 +3643,15 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: a calendar counted by hand accepts exactly the same dates, their
     weekday included, and the same starts; a reading of the URL by its parts
     gives exactly the same key.
+- **Apple Podcasts numbers** (`parseAppleRequest` and `parseAppleNumbers` in
+  `apple-claim.ts`). They read the pairs of number and feed address that a
+  library posts, and the vested ones the weekly import gets from the Worker.
+  - Test and corpus: `apple-claim.fuzz.test.ts`, `corpus/apple_request/`,
+    `corpus/apple_numbers/`.
+  - Oracle: an independent reading refuses the same shows, each in its place,
+    and spells the feeds of the others the same; the import's text is taken
+    apart line by line and holds the same numbers. Every accepted pair
+    survives that text.
 - **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
   `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
   `episode-job.ts`, and `foundKey` in

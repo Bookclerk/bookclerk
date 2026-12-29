@@ -5,7 +5,7 @@
 // export costs one HEAD request and one read of the manifest; the Container
 // starts only for an export a week newer than the live list.
 
-import { CATALOG_HOST, podcastFileKey, serveCatalogFile } from "./catalog-outbound.ts";
+import { CATALOG_HOST, servePodcastFile } from "./catalog-outbound.ts";
 import { ImportObject, outboundBucket } from "./import-object.ts";
 import {
   EXPORT_URL,
@@ -63,5 +63,5 @@ export class PodcastImport extends ImportObject<unknown> {
 // Assigned rather than declared, as in wikidata-import.ts.
 PodcastImport.outboundByHost = {
   [CATALOG_HOST]: (request: Request, env: Env) =>
-    serveCatalogFile(request, outboundBucket(env), podcastFileKey),
+    servePodcastFile(request, outboundBucket(env), env.INTAKE),
 };

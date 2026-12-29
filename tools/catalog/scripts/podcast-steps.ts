@@ -10,6 +10,7 @@ import type { ReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { exportDay } from "../podcast-job.ts";
+import { APPLE_NUMBERS_KEY } from "../catalog-outbound.ts";
 import { parsePodcastManifest, PODCAST_MANIFEST_KEY } from "../podcast-files.ts";
 import type { RunScript } from "./wikidata-steps.ts";
 
@@ -49,7 +50,7 @@ export async function retried<T>(wait: number, run: () => Promise<T>): Promise<T
 }
 
 /**
- * Copies the live manifest and the state it names to a folder.
+ * Copies the live manifest, the state it names and the vested Apple numbers to a folder.
  *
  * @param origin - Where the catalog's files are read (catalog-outbound.ts).
  * @param folder - The folder.
@@ -67,6 +68,7 @@ async function fetchPublished(origin: string, folder: string): Promise<void> {
   const manifest = parsePodcastManifest(JSON.parse(await copy(PODCAST_MANIFEST_KEY)));
   if (manifest === undefined) throw new Error("the live manifest is malformed");
   await copy(manifest.state);
+  await copy(APPLE_NUMBERS_KEY);
 }
 
 /**

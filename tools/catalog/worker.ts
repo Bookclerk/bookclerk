@@ -96,6 +96,13 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import {
+  answerApple,
+  MAX_APPLE_BODY,
+  parseAppleRequest,
+  settleApple,
+  type AppleClaim,
+} from "./apple-claim.ts";
 import { changedAfter, parseChangedRequest } from "./feed-parts.ts";
 import { startFeedRun, type FeedRun } from "./feed-runs.ts";
 import { importEnabled } from "./import-switch.ts";
@@ -196,6 +203,9 @@ export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
 
 /** Path of edition claims, signed by a registered key. */
 export const CLAIMS_PATH = `${BASE_PATH}/v1/claims`;
+
+/** Path of the route that takes Apple Podcasts numbers (apple-claim.ts). */
+export const APPLE_PATH = `${BASE_PATH}/v1/podcasts/apple`;
 
 /** Path of the lookup of published prints by digest prefix. */
 export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
@@ -1315,6 +1325,30 @@ async function claims(request: Request, env: Env, deps: Deps): Promise<Response>
 }
 
 /**
+ * Takes what a library found on Apple about shows. Which shows is never logged.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: one answer per show, in order; `refused` for one
+ *   that is not valid by itself.
+ */
+async function appleShows(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_APPLE_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseAppleRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const good = parsed.claims.filter((claim): claim is AppleClaim => claim !== undefined);
+  const answered = await answerApple(sent.db, sent.key, good, now);
+  let next = 0;
+  const answers = parsed.claims.map((claim) =>
+    claim === undefined ? "refused" : answered[next++],
+  );
+  return json({ answers }, 200);
+}
+
+/**
  * Answers which published prints start with some digest prefixes. A node
  * sends the first 20 bits of the digests of files it holds and keeps the
  * rows that are its own, so the Worker learns a group of prints, not the
@@ -1516,6 +1550,7 @@ const POST_ROUTES: ReadonlyMap<
   [OFFER_PATH, offerFingerprints],
   [PRINTS_PATH, uploadFingerprint],
   [CLAIMS_PATH, claims],
+  [APPLE_PATH, appleShows],
   [PRINT_LOOKUP_PATH, lookupFingerprints],
   [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
@@ -1665,6 +1700,12 @@ export default {
     }
     if (controller.cron === PODCAST_CRON) {
       if (env.PODCAST_IMPORT === undefined) return;
+      // First, so that an import that starts now has the numbers that vested today.
+      // They can wait a day if the database fails; the import need not.
+      if (env.INTAKE !== undefined)
+        await settleApple(env.INTAKE, Math.floor(controller.scheduledTime / 1000)).catch(
+          console.error,
+        );
       const outcome = importEnabled(env.SCHEDULED_IMPORTS, "podcast-index")
         ? await env.PODCAST_IMPORT.getByName("podcast-index").check()
         : "off";
