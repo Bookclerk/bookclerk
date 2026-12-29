@@ -178,6 +178,9 @@ a later change supersedes one, its **Status** says so.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id, a work, a series or
   a co-author they share, never by name alone.
+- [Work formats and shared pages](work-formats.md): a format is worked out
+  from a title's records, every page has one row of format tabs, and one
+  card and one page show a book in all its formats.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.

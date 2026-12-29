@@ -7,14 +7,19 @@
 //! all of it: an exact scan of 10,000 vectors takes a few milliseconds, so
 //! there is no approximate index and no engine-specific vector type.
 //!
+//! A search by meaning also reads the vectors of what is said in the
+//! works' recordings; nothing else here does.
+//!
 //! The matrix is rebuilt from the table when the space's row count or its
-//! newest write changed ([`WorkVectors::current`] looks at most every
+//! newest write changed, or a transcript came or went
+//! ([`WorkVectors::current`] looks at most every
 //! `REVALIDATE_EVERY`, and less often where a rebuild is slow; the `discover_embed` job of this node asks for a
 //! look at once when it ends). The Library's search and "more like this" in
 //! `crate::library_works` read it. See `docs/internals/discovery.md`,
 //! *Searching by meaning*, and `docs/internals/library-search.md`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -81,14 +86,18 @@ pub struct WorkMatrix {
     /// Numbers in each vector; 0 when the space holds none.
     dims: usize,
     /// Work id of each row.
-    ids: Vec<String>,
+    ids: Arc<Vec<String>>,
     /// Stamp of each row's vector as it is stored, before it was scaled.
-    stamps: Vec<String>,
+    stamps: Arc<Vec<String>>,
     /// Row of each work id.
-    rows: HashMap<String, usize>,
+    rows: Arc<HashMap<String, usize>>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
-    data: Vec<f32>,
-    /// Tells this matrix from every other one this process built.
+    data: Arc<Vec<f32>>,
+    /// The rows of works whose recordings were listened to, in row order,
+    /// each with what a search by meaning scores instead of the row
+    /// ([`Self::with_transcripts`]).
+    heard: Vec<(usize, Vec<f32>)>,
+    /// Tells these work vectors from every other set this process read.
     generation: u64,
     /// Recent ordered searches in exactly this matrix generation.
     searches: std::sync::Mutex<RankingCache>,
@@ -212,39 +221,99 @@ impl WorkMatrix {
     fn build(space: VectorSpace, stored: Vec<(String, Vec<u8>)>) -> Self {
         /// Matrices built by this process so far.
         static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let mut matrix = Self {
-            generation: BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            space,
-            dims: 0,
-            ids: Vec::with_capacity(stored.len()),
-            stamps: Vec::with_capacity(stored.len()),
-            rows: HashMap::with_capacity(stored.len()),
-            data: Vec::new(),
-            searches: std::sync::Mutex::default(),
-        };
+        let mut dims = 0;
+        let mut ids: Vec<String> = Vec::with_capacity(stored.len());
+        let mut stamps = Vec::with_capacity(stored.len());
+        let mut rows = HashMap::with_capacity(stored.len());
+        let mut data: Vec<f32> = Vec::new();
         for (work_id, bytes) in stored {
             let mut vector = bookclerk_discover::bytes_to_vector(&bytes);
             if vector.is_empty() {
                 continue;
             }
-            if matrix.dims == 0 {
-                matrix.dims = vector.len();
-                matrix.data.reserve(matrix.dims * matrix.ids.capacity());
+            if dims == 0 {
+                dims = vector.len();
+                data.reserve(dims * ids.capacity());
             }
-            if vector.len() != matrix.dims {
+            if vector.len() != dims {
                 continue;
             }
             // Stamped as stored: a row is kept at unit length, which is
             // another vector to a stamp.
-            matrix
-                .stamps
-                .push(bookclerk_discover::vector_stamp(&vector));
+            stamps.push(bookclerk_discover::vector_stamp(&vector));
             unit(&mut vector);
-            matrix.rows.insert(work_id.clone(), matrix.ids.len());
-            matrix.ids.push(work_id);
-            matrix.data.extend(vector);
+            rows.insert(work_id.clone(), ids.len());
+            ids.push(work_id);
+            data.extend(vector);
         }
-        matrix
+        Self {
+            space,
+            dims,
+            ids: Arc::new(ids),
+            stamps: Arc::new(stamps),
+            rows: Arc::new(rows),
+            data: Arc::new(data),
+            heard: Vec::new(),
+            generation: BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            searches: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The same work vectors with what is said in the works' recordings
+    /// (`(work id, vector)`, a work once for each transcript) for searches
+    /// by meaning ([`Self::matches`]); everything else reads the works'
+    /// own vectors, so the generation stays.
+    ///
+    /// A search scores a work with a transcript by the mean of two
+    /// similarities: the query's to the work's own vector and to its
+    /// recordings'. That is the similarity to the mean of the two vectors as
+    /// it is, not scaled back to length 1: scaled, it would stand nearer to
+    /// every query and crowd out the works nobody listened to
+    /// (`docs/internals/taste-evaluation.md`).
+    fn with_transcripts(&self, stored: Vec<(String, Vec<u8>)>) -> Self {
+        let mut sums: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
+        for (work_id, bytes) in stored {
+            let Some(row) = self.rows.get(&work_id) else {
+                continue;
+            };
+            let mut vector = bookclerk_discover::bytes_to_vector(&bytes);
+            if vector.len() != self.dims {
+                continue;
+            }
+            unit(&mut vector);
+            match sums.entry(*row) {
+                Entry::Vacant(first) => {
+                    first.insert(vector);
+                }
+                Entry::Occupied(mut sum) => {
+                    for (into, x) in sum.get_mut().iter_mut().zip(vector) {
+                        *into += x;
+                    }
+                }
+            }
+        }
+        let heard = sums
+            .into_iter()
+            .map(|(row, mut said)| {
+                unit(&mut said);
+                let own = self.data.iter().skip(row * self.dims);
+                for (into, x) in said.iter_mut().zip(own) {
+                    *into = f32::midpoint(*into, *x);
+                }
+                (row, said)
+            })
+            .collect();
+        Self {
+            space: self.space.clone(),
+            dims: self.dims,
+            ids: Arc::clone(&self.ids),
+            stamps: Arc::clone(&self.stamps),
+            rows: Arc::clone(&self.rows),
+            data: Arc::clone(&self.data),
+            heard,
+            generation: self.generation,
+            searches: std::sync::Mutex::default(),
+        }
     }
 
     /// How many works have a vector.
@@ -252,13 +321,19 @@ impl WorkMatrix {
         self.ids.len()
     }
 
+    /// How many works a search also knows by what is said in them.
+    pub fn heard_works(&self) -> usize {
+        self.heard.len()
+    }
+
     /// The space every vector is in.
     pub fn space(&self) -> &VectorSpace {
         &self.space
     }
 
-    /// A number no other matrix of this process has: a rebuild gives the
-    /// new matrix another one. It means nothing after a restart.
+    /// A number that tells the works' vectors apart: reading them again
+    /// gives another one, and a transcript that came or went does not,
+    /// since only a search reads those. It means nothing after a restart.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -393,7 +468,7 @@ impl WorkMatrix {
         slots: &SearchSlots,
     ) -> Result<Arc<Vec<MeaningMatch>>, RankError> {
         self.get_or_score(text, slots, move |matrix| {
-            standing_out(matrix.ranked(&query, None), MATCH_STANDING)
+            standing_out(matrix.scored(&query, None, &matrix.heard), MATCH_STANDING)
         })
         .await
     }
@@ -407,15 +482,32 @@ impl WorkMatrix {
     ///   matrix's gives no rows.
     /// * `except` - A work to leave out (the one "more like this" is for).
     pub fn ranked(&self, query: &[f32], except: Option<&str>) -> Vec<Scored> {
+        self.scored(query, except, &[])
+    }
+
+    /// [`Self::ranked`] with `instead` in place of the rows it names, in
+    /// row order.
+    fn scored(
+        &self,
+        query: &[f32],
+        except: Option<&str>,
+        instead: &[(usize, Vec<f32>)],
+    ) -> Vec<Scored> {
         if self.dims == 0 || query.len() != self.dims {
             return Vec::new();
         }
         let mut query = query.to_vec();
         unit(&mut query);
+        let mut instead = instead.iter().peekable();
         let mut scored: Vec<Scored> = self
             .ids
             .iter()
             .zip(self.data.chunks_exact(self.dims))
+            .enumerate()
+            .map(|(at, (work_id, row))| {
+                let other = instead.next_if(|(row, _)| *row == at);
+                (work_id, other.map_or(row, |(_, vector)| vector.as_slice()))
+            })
             .filter(|(work_id, _)| except != Some(work_id.as_str()))
             .map(|(work_id, row)| Scored {
                 work_id: work_id.clone(),
@@ -464,6 +556,9 @@ struct Stamp {
     works: u64,
     /// When the newest of them was written.
     newest: Option<DateTime<Utc>>,
+    /// Transcript vectors the space held and how many had been stored
+    /// ([`LibraryStore::transcript_vector_coverage`]).
+    transcripts: (u64, i64),
 }
 
 /// The matrix in memory and when the table was last looked at.
@@ -605,6 +700,7 @@ impl WorkVectors {
                 return Ok(matrix);
             }
         }
+        let transcripts = library.transcript_vector_coverage(space).await?;
         let stamp = library
             .work_vector_spaces()
             .await?
@@ -614,31 +710,54 @@ impl WorkVectors {
                 Stamp {
                     works: 0,
                     newest: None,
+                    transcripts,
                 },
                 |coverage| Stamp {
                     works: coverage.works,
                     newest: coverage.newest,
+                    transcripts,
                 },
             );
         held.looked = Some(Instant::now());
-        if let Some((matrix, built_at)) = fits(&held) {
-            if built_at == stamp {
-                return Ok(matrix);
+        let kept = match fits(&held) {
+            Some((matrix, built_at)) if built_at == stamp => return Ok(matrix),
+            // Only a transcript came or went: the works' own vectors stay.
+            Some((matrix, built_at))
+                if (built_at.works, built_at.newest) == (stamp.works, stamp.newest) =>
+            {
+                Some(matrix)
             }
-        }
+            Some(_) | None => None,
+        };
         // Until this rebuild succeeds, the table is looked at as often as on
         // a fast host: a failed one is tried again soon.
         held.rebuilt_in = Duration::ZERO;
         let started = Instant::now();
-        let stored = library.work_vectors_in(space).await?;
+        let stored = match &kept {
+            Some(_) => Vec::new(),
+            None => library.work_vectors_in(space).await?,
+        };
+        let said = if transcripts.0 > 0 {
+            library.transcript_vectors_in(space).await?
+        } else {
+            Vec::new()
+        };
         // Scaling and stamping every vector is work for a processor, not
         // for the threads that answer requests.
         let built = {
             let space = space.clone();
-            bookclerk_config::task::spawn_blocking(move || WorkMatrix::build(space, stored)).await
+            bookclerk_config::task::spawn_blocking(move || {
+                let works = kept.unwrap_or_else(|| Arc::new(WorkMatrix::build(space, stored)));
+                if said.is_empty() && works.heard.is_empty() {
+                    works
+                } else {
+                    Arc::new(works.with_transcripts(said))
+                }
+            })
+            .await
         };
         let matrix = match built {
-            Ok(matrix) => Arc::new(matrix),
+            Ok(matrix) => matrix,
             Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
             Err(stopped) => {
                 return Err(bookclerk_library::LibraryError::Io(std::io::Error::other(
@@ -653,6 +772,7 @@ impl WorkVectors {
         tracing::debug!(
             model = %space.model,
             works = matrix.len(),
+            heard = matrix.heard_works(),
             "rebuilt the work vector index"
         );
         held.matrix = Some((Arc::clone(&matrix), stamp, library.clone()));
@@ -795,6 +915,54 @@ mod tests {
         assert!(WorkMatrix::build(space("m"), Vec::new())
             .ranked(&[1.0], None)
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_search_also_reads_what_is_said_in_a_book() {
+        let works = WorkMatrix::build(
+            space("m"),
+            vec![
+                stored("quiet", &[0.8, 0.6]),
+                stored("told", &[0.0, 2.0]),
+                stored("other", &[-1.0, 0.0]),
+            ],
+        );
+        let heard = Arc::new(works.with_transcripts(vec![
+            // Two episodes of a show, whose vectors count as one.
+            stored("told", &[3.0, 0.0]),
+            stored("told", &[0.5, 0.0]),
+            stored("gone", &[1.0, 0.0]),
+            stored("other", &[1.0]),
+        ]));
+        let scores = |matrix: &WorkMatrix| {
+            matrix
+                .scored(&[1.0, 0.0], None, &matrix.heard)
+                .into_iter()
+                .map(|found| (found.work_id, (found.score * 100.0).round()))
+                .collect::<Vec<_>>()
+        };
+        let named = |rows: &[(&str, f32)]| {
+            rows.iter()
+                .map(|(id, score)| ((*id).to_string(), *score))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            scores(&works),
+            named(&[("quiet", 80.0), ("told", 0.0), ("other", -100.0)])
+        );
+        // The mean of the two similarities: a book nobody listened to is
+        // not put behind one that was for being short of a transcript.
+        assert_eq!(
+            scores(&heard),
+            named(&[("quiet", 80.0), ("told", 50.0), ("other", -100.0)])
+        );
+        // What is alike, and every place that keeps a matrix's generation,
+        // goes by the works' own vectors.
+        assert_eq!(heard.ranked(&[1.0, 0.0], None)[1].score, 0.0);
+        assert_eq!(heard.vector_of("told"), works.vector_of("told"));
+        assert_eq!(heard.generation(), works.generation());
+        // The transcripts went.
+        assert_eq!(scores(&heard.with_transcripts(Vec::new())), scores(&works));
     }
 
     #[test]
@@ -967,7 +1135,7 @@ mod tests {
                 .unwrap();
         }
         let index = WorkVectors::default();
-        let ids = |matrix: &WorkMatrix| matrix.ids.clone();
+        let ids = |matrix: &WorkMatrix| matrix.ids.to_vec();
         assert_eq!(ids(&index.current(&old, &m).await.unwrap()), ["in-the-old"]);
         // The daemon swaps stores; no revalidation is due yet.
         assert_eq!(ids(&index.current(&new, &m).await.unwrap()), ["in-the-new"]);
@@ -1012,7 +1180,7 @@ mod tests {
                 .await
                 .matrix
                 .as_ref()
-                .map(|(matrix, _, _)| matrix.ids.clone())
+                .map(|(matrix, _, _)| matrix.ids.to_vec())
         };
         let mut waited = 0;
         while built().await.is_none() {

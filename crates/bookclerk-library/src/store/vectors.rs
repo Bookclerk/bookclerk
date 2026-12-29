@@ -25,6 +25,7 @@ use bookclerk_plugin_abi::TypedDbStatement;
 
 use super::library_model::find_chunked;
 use super::taste_inputs::{taste_input_bump, TasteInputKey};
+use super::transcripts::standing_writes;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
 use crate::entities::{embeddings, works};
@@ -139,6 +140,8 @@ impl LibraryStore {
     /// limits allow, each with the change to the taste inputs that work
     /// vectors make ([`TasteInputKey::Catalog`]): a taste built from the
     /// earlier vectors reads as stale as soon as the new ones are stored.
+    /// Those of transcripts move a counter of their own the same way
+    /// ([`Self::transcript_vector_coverage`]).
     ///
     /// # Arguments
     ///
@@ -163,10 +166,15 @@ impl LibraryStore {
     ) -> Result<()> {
         let caps = self.db_capabilities();
         let mut batches = WriteBatches::new(caps, "vector").folding_repeats(caps);
-        if target_kind == VECTOR_KIND_WORK {
-            for bump in taste_input_bump(TasteInputKey::Catalog) {
-                batches = batches.with_trailer(bump)?;
-            }
+        let counted = match target_kind {
+            VECTOR_KIND_WORK => Some(TasteInputKey::Catalog),
+            // A reader misses no vector that took the place of another,
+            // whatever the writer's clock says.
+            VECTOR_KIND_TRANSCRIPT => Some(TasteInputKey::Transcripts),
+            _ => None,
+        };
+        for bump in counted.into_iter().flat_map(taste_input_bump) {
+            batches = batches.with_trailer(bump)?;
         }
         for new in vectors {
             let now = now_str();
@@ -360,6 +368,94 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.target_id, row.vector))
             .collect())
+    }
+
+    /// What is said in each top-level work's recordings, as the vectors of
+    /// its editions' standing transcripts in one space.
+    ///
+    /// # Returns
+    ///
+    /// `(work id, little-endian f32 bytes)` for each transcript with a
+    /// vector there, in edition id order: a work with several transcribed
+    /// editions, or a show with several episodes, is named for each.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn transcript_vectors_in(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let rows = super::keyset::read_keyset(
+            self,
+            embeddings::Entity::find()
+                .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+                .filter(in_space(space))
+                .filter(embeddings::Column::TextHash.in_subquery(standing_writes())),
+            &[embeddings::Column::TargetId],
+        )
+        .await?;
+        let work_of = self
+            .works_of_editions(rows.iter().map(|row| row.target_id.clone()).collect())
+            .await?;
+        let mut work_ids: Vec<String> = work_of.values().cloned().collect();
+        work_ids.sort();
+        work_ids.dedup();
+        // An episode's words are its show's.
+        let show_of: HashMap<String, String> = find_chunked(self, &work_ids, |part| {
+            works::Entity::find()
+                .filter(works::Column::Id.is_in(part.iter().cloned()))
+                .filter(works::Column::ParentWorkId.is_not_null())
+        })
+        .await?
+        .into_iter()
+        .filter_map(|work| Some((work.id, work.parent_work_id?)))
+        .collect();
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let work = work_of.get(&row.target_id)?;
+                let work = show_of.get(work).unwrap_or(work);
+                Some((work.clone(), row.vector))
+            })
+            .collect())
+    }
+
+    /// How many vectors of standing transcripts one space holds, and how
+    /// many times a transcript's vector was stored in any space: when either
+    /// changed, a reader of [`Self::transcript_vectors_in`] reads again. The
+    /// second is a counter, not a time, so nodes whose clocks differ do not
+    /// hide a vector from each other.
+    ///
+    /// Read it before the vectors, so a write between the two is seen the
+    /// next time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn transcript_vector_coverage(
+        &self,
+        space: &VectorSpace,
+    ) -> Result<(u64, i64)> {
+        /// The count, decoded by column name.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Coverage {
+            /// Vectors of standing transcripts in the space.
+            n: i64,
+        }
+        let stored = self.taste_input_revision(TasteInputKey::Transcripts).await?;
+        let coverage = embeddings::Entity::find()
+            .select_only()
+            .column_as(embeddings::Column::Id.count(), "n")
+            .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TRANSCRIPT))
+            .filter(in_space(space))
+            .filter(embeddings::Column::TextHash.in_subquery(standing_writes()))
+            .into_model::<Coverage>()
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let held = coverage.map_or(0, |coverage| u64::try_from(coverage.n).unwrap_or(0));
+        Ok((held, stored))
     }
 
     /// The spaces that hold work vectors, with how many each holds.

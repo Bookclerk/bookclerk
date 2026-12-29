@@ -42377,38 +42377,26 @@
             }
           },
           {
-            "name": "media_kind",
+            "name": "format",
             "in": "query",
-            "description": "Only works with an edition on this carrier.",
+            "description": "Only works the library has in this format: one tab of the Library.",
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Carrier of an edition (`editions.media_kind`).",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
               "enum": [
-                "audio",
+                "audiobook",
+                "podcast",
                 "ebook",
+                "comic",
                 "print"
-              ]
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "description": "Only works of this kind.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "Book or podcast (`works.kind`).",
-              "enum": [
-                "book",
-                "podcast"
               ]
             }
           },
           {
             "name": "status",
             "in": "query",
-            "description": "Only works whose furthest acquire state is this one.",
+            "description": "Only works whose furthest acquire state is this one; with `format`,\nthat of their editions in it.",
             "required": false,
             "schema": {
               "type": "string",
@@ -42451,8 +42439,7 @@
                 "collection",
                 "progress",
                 "status",
-                "media_kind",
-                "kind"
+                "format"
               ]
             }
           },
@@ -47218,6 +47205,23 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
+            }
           }
         ],
         "responses": {
@@ -47392,6 +47396,23 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
+            }
           }
         ],
         "responses": {
@@ -47565,6 +47586,23 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Count only the works the library has in this format, and leave out\na series or person with none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+              "enum": [
+                "audiobook",
+                "podcast",
+                "ebook",
+                "comic",
+                "print"
+              ]
             }
           }
         ],
@@ -47996,8 +48034,7 @@
                 "collection",
                 "progress",
                 "status",
-                "media_kind",
-                "kind"
+                "format"
               ]
             }
           },
@@ -82247,7 +82284,9 @@
           "expression_kind",
           "abridgement",
           "media_kind",
+          "format",
           "title",
+          "narrators",
           "acquire_status",
           "listings",
           "identifiers",
@@ -82289,6 +82328,10 @@
             "$ref": "#/components/schemas/MediaKindJson",
             "description": "Carrier of the edition."
           },
+          "format": {
+            "$ref": "#/components/schemas/WorkFormatJson",
+            "description": "What the edition is read or listened to as."
+          },
           "title": {
             "type": "string",
             "description": "The edition's title.",
@@ -82318,6 +82361,24 @@
             "format": "int64",
             "description": "Running time in minutes, for audio.",
             "example": 682
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who reads it, in billing order; empty when no source says, and for\nan edition nobody reads aloud.",
+            "example": [
+              "George Guidall"
+            ]
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who published it, when known.",
+            "example": "Recorded Books"
           },
           "cover_path": {
             "type": [
@@ -106748,6 +106809,17 @@
           }
         }
       },
+      "WorkFormatJson": {
+        "type": "string",
+        "description": "What a work is read or listened to as: a tab of the Library, and a\nchoice on a book's page.",
+        "enum": [
+          "audiobook",
+          "podcast",
+          "ebook",
+          "comic",
+          "print"
+        ]
+      },
       "WorkGenreJson": {
         "type": "object",
         "description": "One genre vocabulary concept of a title.",
@@ -107073,7 +107145,8 @@
           "id",
           "kind",
           "title",
-          "media_kinds",
+          "formats",
+          "held_formats",
           "acquire_status",
           "edition_count",
           "holding_count",
@@ -107137,16 +107210,23 @@
             "description": "Same-origin path of that cover, when it has one.",
             "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
           },
-          "media_kinds": {
+          "formats": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MediaKindJson"
+              "$ref": "#/components/schemas/WorkFormatJson"
             },
-            "description": "Carriers of the work's editions."
+            "description": "The formats the work exists in, as far as the library knows, in the\norder of the Library's tabs."
+          },
+          "held_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFormatJson"
+            },
+            "description": "Those of `formats` the library has: someone holds an edition in it,\nor one was acquired."
           },
           "acquire_status": {
             "$ref": "#/components/schemas/AcquireStatus",
-            "description": "The furthest acquire state any edition reached."
+            "description": "The furthest acquire state any edition reached. A list asked for one\n`format` answers this, `acquirable_editions` and `length_minutes` for\nthe editions in it alone."
           },
           "edition_count": {
             "type": "integer",

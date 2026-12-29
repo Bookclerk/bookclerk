@@ -132,6 +132,13 @@ export type WorkKind = "book" | "podcast";
 /** How an edition is consumed. */
 export type MediaKind = "audio" | "ebook" | "print";
 
+/**
+ * What a work is read or listened to as: a tab of the Library, and a choice
+ * on a book's page. The server works it out from the kinds of the work, the
+ * expression and the media; see `lib/formats.ts` for their names and order.
+ */
+export type WorkFormat = "audiobook" | "podcast" | "ebook" | "comic" | "print";
+
 /** How an expression renders its work. */
 export type ExpressionKind = "text" | "narration" | "dramatisation" | "graphic" | "original_audio";
 
@@ -152,8 +159,8 @@ export type WorkSort = "for_you" | "title" | "author" | "series" | "purchased" |
  * What `facet` and `value` filter works by: a value list of the page index
  * (`library_tag` is a library tag everyone sees), the caller's own tags
  * (`tag`), their progress (see {@link ListeningStage}), the acquire state,
- * the format, book or podcast, or the lowest match with the caller's taste
- * (`match`: `60` or `80`, a percentage).
+ * or the lowest match with the caller's taste (`match`: `60` or `80`, a
+ * percentage). The format is asked for apart; see {@link WorksQuery.format}.
  */
 export type WorkFacet =
   | "author"
@@ -167,8 +174,6 @@ export type WorkFacet =
   | "collection"
   | "progress"
   | "status"
-  | "media_kind"
-  | "kind"
   | "match";
 
 /** The facets whose values are fixed, so the server lists none. */
@@ -255,8 +260,10 @@ export interface WorkSummary {
   cover_edition_id: string | null;
   /** Same-origin path of that cover's processed images; see {@link coverSrc}. */
   cover_path: string | null;
-  /** Media kinds the work's editions come in. */
-  media_kinds: MediaKind[];
+  /** The formats the work exists in, as far as the library knows. */
+  formats: WorkFormat[];
+  /** Those of them the library has. */
+  held_formats: WorkFormat[];
   /** The work's acquire state, summed over its editions. */
   acquire_status: AcquireStatus;
   /** Editions of the work in the library. */
@@ -392,6 +399,8 @@ export interface Edition {
   abridgement: Abridgement;
   /** How it is consumed. */
   media_kind: MediaKind;
+  /** What it is read or listened to as. */
+  format: WorkFormat;
   /** Edition title. */
   title: string;
   /** Subtitle, when known. */
@@ -400,6 +409,10 @@ export interface Edition {
   published_at: string | null;
   /** Runtime in minutes, when known. */
   duration_minutes: number | null;
+  /** Who reads it, in billing order. */
+  narrators?: string[];
+  /** Who published it, when known. */
+  publisher?: string | null;
   /** Same-origin path of its processed cover; see {@link coverSrc}. */
   cover_path: string | null;
   /** Its acquire state. */
@@ -4869,10 +4882,8 @@ export interface WorksQuery {
   q?: string;
   /** Page order without `q`. */
   sort?: WorkSort;
-  /** Only works with an edition of this media kind. */
-  media_kind?: MediaKind;
-  /** Only books or only podcasts. */
-  kind?: WorkKind;
+  /** Only works the library has in this format. */
+  format?: WorkFormat;
   /** Only works in this acquire state (`all` or omitted for every state). */
   status?: AcquireStatus | "all";
   /** Only works held on this account id. */
@@ -4899,8 +4910,7 @@ export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
   const sp = new URLSearchParams();
   if (query.q) sp.set("q", query.q);
   if (query.sort && !query.q) sp.set("sort", query.sort);
-  if (query.media_kind) sp.set("media_kind", query.media_kind);
-  if (query.kind) sp.set("kind", query.kind);
+  if (query.format) sp.set("format", query.format);
   if (query.status && query.status !== "all") sp.set("status", query.status);
   if (query.account) sp.set("account", query.account);
   if (query.facet) {
@@ -5328,12 +5338,13 @@ export async function resetTasteChoices(): Promise<MyTaste> {
 /**
  * Fetches one page of a facet's values across the library's held works.
  *
- * @param facet - The facet (not one of {@link FixedFacet}).
+ * @param facet - The facet (not one of {@link FixedFacet}), or `format` for
+ *   how many works the library has in each format.
  * @param cursor - The previous page's `next_cursor`; omitted for the first.
  * @returns The page and the next page's cursor.
  */
 export async function fetchFacetValues(
-  facet: Exclude<WorkFacet, FixedFacet>,
+  facet: Exclude<WorkFacet, FixedFacet> | "format",
   cursor?: string,
 ): Promise<FacetValuesPage> {
   const sp = new URLSearchParams({ limit: "500" });
@@ -8076,14 +8087,18 @@ export async function fetchSimilarEntities(kind: EntityKind, id: string): Promis
  * Reads one page of the Library's series, authors or narrators.
  *
  * @param kind - Which list.
+ * @param format - Count only the works the library has in this format;
+ *   `null` for every work.
  * @param cursor - The previous page's `next_cursor`.
  * @returns The page.
  */
 export async function fetchLibraryEntities(
   kind: EntityKind,
+  format: WorkFormat | null,
   cursor?: string,
 ): Promise<EntityBrowsePage> {
   const sp = new URLSearchParams({ limit: "60" });
+  if (format) sp.set("format", format);
   if (cursor) sp.set("cursor", cursor);
   const res = await fetchRetryingBusy(`/api/library/${kind}?${sp}`, {
     credentials: "include",

@@ -360,18 +360,20 @@ another.
 A `transcribe` job is pinned to one node too. Unless `media.transcripts`
 is `off`, the heartbeat queues a walk every other beat while a plugin on
 the node serves the library's speech-to-text model and a destination
-deployed on it holds a book with no transcript, or a plugin on it serves
-the text embedding model and a destination holds a transcript with no
-vectors in that model's space; with the default `idle`
+deployed on it holds a book with no transcript, while a destination holds a
+transcript whose words are not in the library's database, or while a plugin
+on it serves the text embedding model and a destination holds a transcript
+with no vectors in that model's space; with the default `idle`
 it does so only while other work uses under 35 % of the node's
 processors. The walk starts no further book after two minutes of work,
 and with `idle` it measures the processors every 20 seconds and stops in
 the middle of a book when they are busy. What it heard of that book is
 kept in a checkpoint file under the cache folder (`cache/transcribe/`,
 dropped after 30 days), and the next walk continues from it. A walk
-reads three lists in turn: the books a full transcript was asked of, the
-books with none, and the transcripts with no vectors; when it reaches
-the end it removes the vectors of transcripts that are gone. The
+reads four lists in turn: the books a full transcript was asked of, the
+books with none, the transcripts whose words are not counted, and those with
+no vectors; when it reaches the end it removes the words and vectors of
+transcripts that are gone. The
 node's heartbeat removes them too, once an hour and whatever
 `media.transcripts` says, since a book that left a library with nothing
 else to do would queue no walk. After a
@@ -396,7 +398,8 @@ Searches read a Tantivy works index on the node's own disk, so each
 daemon keeps its own copy current. `GET /api/library/works?q=` and
 `bookclerk library search` read it, under `search_index_works/`, with one
 document per held top-level work (its titles, authors, narrators, series,
-store identifiers and description). It is kept current two ways:
+store identifiers, description and spoken words). It is kept current two
+ways:
 
 - **From events.** Each node registers its own consumer,
   `host:search-index:{node id}`, on the `core.events` outbox for
@@ -588,8 +591,11 @@ values (`{"genre":["fantasy","horror"],"status":["acquired"]}`): a work
 passes when it has any value of every facet named. The first page of a
 browse says how many works pass in all (`total`).
 `GET /api/library/works/facets/{facet}` pages a facet's values with how
-many held works have each; `status`, `media_kind` and `kind` are counted
-from the rows themselves.
+many held works have each; `status` and `format` are counted from the rows
+themselves. `format` (`audiobook`, `podcast`, `ebook`, `comic` or `print`) is
+a parameter of its own on the works list, beside `filters`, and of the series,
+author and narrator lists: it keeps the works the library has in that format
+(see [Work formats and shared pages](../adr/work-formats.md)).
 
 Tags and progress are per person, so they are read from the caller's own
 rows instead: `user_work_tags`, `user_title_state` (finished),
