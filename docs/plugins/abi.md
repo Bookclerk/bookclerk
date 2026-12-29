@@ -3236,8 +3236,10 @@ as a `series` for a series, and as a `person` for an author or a narrator,
 since following someone covers all they do. Two people or two series can share a name.
 
 **One patron's view.** With `forPatron`, a lookup answers only what that
-patron may see, and a book they may not see is `not_found`. Without it, it
-answers the whole library. Always pass it when the answer goes to a patron.
+patron may see, and a book they may not see is `not_found`. A person or
+series hidden from them by name is in no answer's names, even when a book of
+theirs is, so a page of names can be short or empty and still have a next
+one. Without it, a lookup answers the whole library. Always pass it when the answer goes to a patron.
 
 **Downloads.** `downloads.list` answers editions as `queued`, `downloading`,
 `acquired` or `failed`, narrowed by `state` and `workId`. `downloads.request`

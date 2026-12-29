@@ -51,8 +51,9 @@ in a type of its own (`LibraryNameKind`).
 
 A [scope](patron-scopes.md) has separate rules for authors and narrators, and
 which books a rule hides does not change. The person's page, name and follow
-are hidden when a rule of either kind excludes them. One page cannot be half
-hidden, and showing a page somebody asked to hide is the worse mistake.
+are hidden when a rule of either kind excludes them, in the web app and in
+what a plugin looks up for the patron. One page cannot be half hidden, and
+showing a page somebody asked to hide is the worse mistake.
 
 ### 4. Similar people are compared in the main role
 

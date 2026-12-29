@@ -206,6 +206,16 @@ fn editions_of(work_id: &str) -> SelectStatement {
         .to_owned()
 }
 
+/// Whether `scope` hides a series or person by name: a person named in a
+/// rule about either role is hidden in both, though a book they are in by
+/// the other one may stay.
+fn hides_name(scope: Option<&WorkScope>, kind: LibraryNameKind, name: &str) -> bool {
+    scope.is_some_and(|scope| match kind {
+        LibraryNameKind::Series => scope.hides_series(name),
+        LibraryNameKind::Author | LibraryNameKind::Narrator => scope.hides_person(name),
+    })
+}
+
 impl LibraryStore {
     /// What a plugin's lookup for `patron` may show.
     ///
@@ -359,18 +369,22 @@ impl LibraryStore {
         {
             return Err(unknown_book());
         }
-        self.book_detail(&work_id)
+        self.book_detail(&work_id, scope)
             .await
             .map_err(refusal)?
             .ok_or_else(unknown_book)
     }
 
-    /// Everything a plugin learns of a work.
-    async fn book_detail(&self, work_id: &str) -> Result<Option<LibraryBook>> {
+    /// Everything a plugin learns of a work, without the names `scope` hides.
+    async fn book_detail(
+        &self,
+        work_id: &str,
+        scope: Option<&WorkScope>,
+    ) -> Result<Option<LibraryBook>> {
         let Some(work) = self.library_work_detail(work_id).await? else {
             return Ok(None);
         };
-        let names = self.names_of_work(&work).await?;
+        let names = self.names_of_work(&work, scope).await?;
         let held = !self
             .held_works_among(&[work_id.to_owned()], None)
             .await?
@@ -394,7 +408,12 @@ impl LibraryStore {
 
     /// The series, authors and narrators of a work, in that order: the
     /// series its position is in first, and authors as they are billed.
-    async fn names_of_work(&self, work: &WorkDetail) -> Result<Vec<LibraryName>> {
+    /// Without those `scope` hides by name.
+    async fn names_of_work(
+        &self,
+        work: &WorkDetail,
+        scope: Option<&WorkScope>,
+    ) -> Result<Vec<LibraryName>> {
         let one = [work.id.clone()];
         let mut names = Vec::new();
         let mut series = self.series_of_works(&one, None).await?;
@@ -418,11 +437,15 @@ impl LibraryStore {
                 name: entry.entity.name,
             }));
         }
+        names.retain(|name| !hides_name(scope, name.kind, &name.name));
         Ok(names)
     }
 
     /// One page of the series, authors or narrators of the library's books,
     /// by name.
+    ///
+    /// Those `scope` hides by name are left out, so a page can hold fewer
+    /// than its limit, or none, and still name a next one.
     ///
     /// # Arguments
     ///
@@ -461,6 +484,7 @@ impl LibraryStore {
             names: page
                 .rows
                 .into_iter()
+                .filter(|row| !hides_name(scope, kind, &row.entity.name))
                 .map(|row| LibraryName {
                     kind,
                     id: row.entity.id,

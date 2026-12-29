@@ -15,7 +15,7 @@ use sea_orm::{
 use crate::entities::{edition_acquisitions, holdings, works};
 use crate::models::{AcquireStatus, UserRole};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{LibraryStore, NewBook, WorkScope};
+use crate::{facet_key, LibraryStore, NewBook, WorkFacet, WorkScope};
 
 /// The plugin the tests look up as.
 const PLUGIN: &str = "local:discord";
@@ -351,6 +351,52 @@ async fn a_lookup_for_a_patron_shows_only_what_they_may_see_under_every_profile(
         assert_eq!(shelf.store.plugin_view(None).await.unwrap(), None);
         let unknown = shelf.store.plugin_view(Some(9_999)).await.unwrap_err();
         assert_eq!(unknown.code, PluginErrorCode::NotFound, "{name}");
+    }
+}
+
+/// A rule about one role hides the person in the other as well: their books
+/// stay, and nothing names them.
+#[tokio::test]
+async fn a_person_hidden_in_one_role_is_named_in_neither_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let name = profile.name();
+        for (facet, person, gone, kept) in [
+            (
+                WorkFacet::Narrator,
+                "Ann Author",
+                LibraryNameKind::Author,
+                LibraryNameKind::Narrator,
+            ),
+            (
+                WorkFacet::Author,
+                "Ned Narrator",
+                LibraryNameKind::Narrator,
+                LibraryNameKind::Author,
+            ),
+        ] {
+            let scope = WorkScope {
+                exclude: vec![(facet, facet_key(person))],
+                ..WorkScope::default()
+            };
+            assert_eq!(shelf.books(10, Some(&scope)).await.len(), 3, "{name}");
+            for (kind, listed) in [(gone, false), (kept, true), (LibraryNameKind::Series, true)] {
+                let read = shelf
+                    .store
+                    .plugin_names(kind, page(None, 10), Some(&scope))
+                    .await
+                    .unwrap();
+                assert_eq!(!read.names.is_empty(), listed, "{name}: {kind:?}");
+                assert!(read.names.iter().all(|named| named.name != person));
+            }
+            let book = shelf
+                .store
+                .plugin_book_detail(BookName::Work(&shelf.works[0]), PLUGIN, Some(&scope))
+                .await
+                .unwrap();
+            let kinds: Vec<_> = book.names.iter().map(|named| named.kind).collect();
+            assert_eq!(kinds, [LibraryNameKind::Series, kept], "{name}");
+        }
     }
 }
 
