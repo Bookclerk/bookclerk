@@ -29,6 +29,9 @@ function fakePlayer() {
     language: null,
     languages: [],
     movedFrom: null,
+    captioned: false,
+    captionsOn: false,
+    caption: null,
     finished: false,
     error: null,
   };

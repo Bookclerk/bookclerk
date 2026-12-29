@@ -230,6 +230,20 @@ export async function fetchPlaybackManifest(
   return answer(await send("GET", `/api/library/editions/${part(editionId)}/playback${query}`));
 }
 
+/**
+ * Reads a track's captions.
+ *
+ * @param path - The track's `captions` path from its session.
+ * @returns The WebVTT file.
+ * @throws ApiError when the track has no captions (`no_captions`) or its
+ *   session no longer streams.
+ */
+export async function fetchCaptions(path: string): Promise<string> {
+  const res = await send("GET", path);
+  if (res.ok) return res.text();
+  return answer(res);
+}
+
 /** Most languages a session body may list as preferred. */
 const MAX_PREFERRED_LANGUAGES = 8;
 

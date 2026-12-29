@@ -824,6 +824,10 @@ desktop/player-fullplayer--up-next--dark.png b98d3e649e3858e3400e13ad45c38e9ca06
 
 desktop/player-fullplayer--up-next--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
+desktop/player-fullplayer--with-captions--dark.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
+
+desktop/player-fullplayer--with-captions--light.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
+
 desktop/player-miniplayer--chapter--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
 desktop/player-miniplayer--chapter--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
@@ -852,9 +856,9 @@ desktop/player-miniplayer--whole-book--dark.png b98d3e649e3858e3400e13ad45c38e9c
 
 desktop/player-miniplayer--whole-book--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-desktop/player-playertools--more--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
+desktop/player-playertools--more--dark.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
 
-desktop/player-playertools--more--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
+desktop/player-playertools--more--light.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
 
 desktop/player-playertools--new-bookmark--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
@@ -2152,6 +2156,10 @@ phone/player-fullplayer--up-next--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b
 
 phone/player-fullplayer--up-next--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
+phone/player-fullplayer--with-captions--dark.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
+
+phone/player-fullplayer--with-captions--light.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
+
 phone/player-miniplayer--chapter--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
 
 phone/player-miniplayer--chapter--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
@@ -2180,9 +2188,9 @@ phone/player-miniplayer--whole-book--dark.png b98d3e649e3858e3400e13ad45c38e9ca0
 
 phone/player-miniplayer--whole-book--light.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 
-phone/player-playertools--more--dark.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
+phone/player-playertools--more--dark.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
 
-phone/player-playertools--more--light.png 2af6a51d1ca3af218009aa06e1f3bb1a869a3b1f
+phone/player-playertools--more--light.png 4cc3dbcff4c6cee9cccae3fbaa6582b409d7f24b
 
 phone/player-playertools--new-bookmark--dark.png b98d3e649e3858e3400e13ad45c38e9ca064b1a7
 

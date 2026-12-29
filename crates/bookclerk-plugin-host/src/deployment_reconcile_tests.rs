@@ -2393,13 +2393,42 @@ async fn wait_for_sleep(proxy: &dyn crate::OnDemandStatus) {
 
 #[tokio::test]
 async fn the_local_destination_sleeps_when_idle_and_wakes_on_its_next_call() {
+    drive_local_destination(Isolation::Off).await;
+}
+
+/// The jail must let the guest do everything storing books takes, on every
+/// system: a guest that works unconfined can still be refused a rename.
+#[tokio::test]
+async fn the_local_destination_stores_and_moves_books_in_its_jail() {
+    let caps = bookclerk_sandbox::capabilities();
+    if !caps.filesystem && !caps.spawn_filesystem {
+        let demanded = std::env::var("BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT")
+            .is_ok_and(|value| !value.trim().is_empty());
+        assert!(
+            !demanded,
+            "confinement demanded but unavailable: {}",
+            caps.detail
+        );
+        eprintln!(
+            "skipping: this host cannot confine a guest: {}",
+            caps.detail
+        );
+        return;
+    }
+    drive_local_destination(Isolation::Required).await;
+}
+
+/// Deploys the local destination under `isolation`, stores, reads and moves
+/// books through it, and checks that it sleeps when idle and wakes when
+/// called.
+async fn drive_local_destination(isolation: Isolation) {
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path();
     std::fs::write(files.join("config.toml"), "").unwrap();
     let mut config =
         Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
-    config.plugins.isolation = Isolation::Off;
+    config.plugins.isolation = isolation;
     let store = file_store(&files.join("library.db")).await;
     let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,

@@ -1086,12 +1086,8 @@ fn run_appcontainer_windows(
         if !granted_paths.insert(path.clone()) {
             continue;
         }
-        let access = AccessMask(
-            AccessMask::FILE_GENERIC_READ.0
-                | AccessMask::FILE_GENERIC_WRITE.0
-                | FILE_GENERIC_EXECUTE,
-        );
         let is_dir = path.is_dir();
+        let access = write_access(is_dir);
         let target = if is_dir {
             ResourcePath::Directory(path.clone())
         } else {
@@ -1723,6 +1719,33 @@ fn path_is_safe_appcontainer_folder(
 #[cfg(windows)]
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
 
+/// Right on a folder to delete and rename what is in it.
+#[cfg(windows)]
+const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+
+/// Access a write grant gives: read, write and execute and, in a folder,
+/// deleting and renaming the entries below it, as a write grant allows on
+/// Linux and macOS.
+///
+/// The folder itself gets no `DELETE`, so a guest cannot remove or move away
+/// the folder it was handed.
+///
+/// # Arguments
+///
+/// * `is_dir` - Whether the grant is for a folder rather than one file.
+#[cfg(windows)]
+fn write_access(is_dir: bool) -> rappct::acl::AccessMask {
+    use rappct::acl::AccessMask;
+
+    let access =
+        AccessMask::FILE_GENERIC_READ.0 | AccessMask::FILE_GENERIC_WRITE.0 | FILE_GENERIC_EXECUTE;
+    AccessMask(if is_dir {
+        access | FILE_DELETE_CHILD
+    } else {
+        access
+    })
+}
+
 /// Record one profile or DACL stage.
 ///
 /// The line is a tracing event and a byte-capped ring entry. Raw stderr is
@@ -2283,11 +2306,7 @@ fn grant_package_access(package_sid: &str, path: &Path, write: bool) -> Result<(
 
     let sid = AppContainerSid::from_sddl(package_sid);
     let access = if write {
-        AccessMask(
-            AccessMask::FILE_GENERIC_READ.0
-                | AccessMask::FILE_GENERIC_WRITE.0
-                | FILE_GENERIC_EXECUTE,
-        )
+        write_access(path.is_dir())
     } else {
         AccessMask(AccessMask::FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE)
     };

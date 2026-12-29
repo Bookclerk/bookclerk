@@ -166,7 +166,7 @@ bookclerk daemon scan [--account <id>]
 bookclerk daemon acquire [--asin <id>] [--account <id>]
 ```
 
-`bookclerk upload`, `bookclerk ingress`, `bookclerk events`,
+`bookclerk library upload`, `bookclerk ingress`, `bookclerk events`,
 `bookclerk queues` and the `bookclerk libraries` commands that call the
 daemon do too. `bookclerk daemon health` calls the daemon without the
 token, and `bookclerk daemon token` reads the token without calling it.
@@ -463,6 +463,9 @@ library's. On the library, `bookclerk nodes list` shows the host
 
 ## systemd
 
+[Install, update and remove](install.md) has every system's steps in short; this
+section explains the service.
+
 On Debian and Ubuntu, a package sets up the service for you. On other
 distributions, set it up [by hand](#set-up-the-service-by-hand).
 
@@ -524,8 +527,8 @@ The server answers on this computer only. To reach it from others, see
 The unit the package installs is in
 [`packaging/systemd/bookclerkd.service`](../../packaging/systemd/bookclerkd.service).
 
-1. Copy everything in a `cargo package-platform` bundle, and `ui/dist` as
-   `ui/dist`, to `/usr/lib/bookclerk`.
+1. Copy everything in a [platform archive](install.md#platform-archive), or in
+   the bundle `cargo package-platform` makes, to `/usr/lib/bookclerk`.
 2. Create the `bookclerk` system user and group, and install the unit in
    `/etc/systemd/system`. It creates `/var/lib/bookclerk` itself.
 3. Enable and start the service:
@@ -726,7 +729,10 @@ The image holds the same bundle as a platform release
 `local`, `embedder`, `media_download` and `metadata_files` platform plugins
 in `/opt/bookclerk/plugins/`. `LICENSE` and `THIRD-PARTY-NOTICES.txt` there
 give the license of Bookclerk and of the software it bundles; Debian's own
-packages keep theirs in `/usr/share/doc/`.
+packages keep theirs in `/usr/share/doc/`. Two bills of materials in CycloneDX
+form list the software for tools that look for known vulnerabilities:
+`SBOM.cdx.json` what Bookclerk was built from, and `SBOM-system.cdx.json` the
+Debian packages.
 
 ### Published images
 
@@ -887,6 +893,23 @@ The second command prints the sealed operator token.
 `BOOKCLERK_OPERATOR_TOKEN` (at least 32 characters) overrides it; pass it by name
 (`-e BOOKCLERK_OPERATOR_TOKEN`), never with its value on the command line.
 
+### Health check
+
+The image's health check runs `bookclerk daemon health`, which asks the daemon
+at its own listen address whether it still answers. It sends no token and opens
+no database, so it says that the process serves requests, not that the database
+behind it works.
+
+- Docker runs it every 5 seconds while the container starts, for up to three
+  minutes, then every 30 seconds. Three failures in a row make the container
+  `unhealthy`.
+- It follows `BOOKCLERK_DAEMON_LISTEN` and `daemon.listen`, so a changed port
+  needs no other setting.
+- A failed check is never sent as a [diagnostics report](diagnostics.md).
+- Kubernetes ignores it, and so does an image that Podman built in the OCI
+  format. See [Health check](install.md#health-check) for a probe to
+  configure instead.
+
 ### Platform plugins on start
 
 On every start, before it looks for the database plugin, `bookclerkd`
@@ -903,6 +926,9 @@ holds a trusted, byte-identical copy, and records each install in
   `media_download`, `metadata_files`) owned by another install, in
   `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
   with a warning.
+- A plugin whose `plugin.toml` this build can't make sense of, such as one that
+  only a newer build ships, is left out with a warning. The rest start. A
+  `plugin.toml` that can't be read from the disk at all still stops the start.
 
 The same applies to an unpacked platform archive run from its own folder.
 

@@ -27,6 +27,7 @@ others go deeper.
 ## Run a server
 
 - [Run a server](server/README.md): the shelf for whoever runs Bookclerk
+- [Install, update and remove](server/install.md): packages for each system, updating, going back and uninstalling
 - [Running Bookclerk](server/operations.md): the daemon, systemd, Docker and logs
 - [Configuration](server/configuration.md): `config.toml`, environment variables and plugin settings
 - [Security checklist](server/security.md): keys, TLS, sign-in and isolation before you expose a server

@@ -1030,6 +1030,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "folder_rules"
+path = "fuzz_targets/folder_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "destination_id"
 path = "fuzz_targets/destination_id.rs"
 test = false
