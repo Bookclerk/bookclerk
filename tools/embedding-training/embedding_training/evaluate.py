@@ -129,6 +129,12 @@ def novels(environment: Environment, embed: Embed) -> dict[str, float]:
         )
         result[f"same genre, introductions en-{other}"] = percent(score)
 
+    # Without the title, which a translation often keeps, the words count.
+    for other in LANGUAGES:
+        intros = [book["intros"] for book in books if {"en", other} <= set(book["intros"])]
+        found = scoring.finds(embed([i["en"] for i in intros]), embed([i[other] for i in intros]))
+        result[f"introduction alone en-{other}"] = percent(found.mean())
+
     spanish = spoken == "es"
     english = (spoken == "en") & np.isin(work, work[spanish])
     nearest = np.argmax(vectors[english] @ vectors[spanish].T, axis=1)

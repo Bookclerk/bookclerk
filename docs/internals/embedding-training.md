@@ -99,8 +99,16 @@ Some data is never used:
 Every test's books and authors are left out of training. The lists are in
 `tools/embedding-training/test-sets/`, with ids, titles and labels and
 without descriptions. The owned audiobooks' authors are matched by name and
-listed only in the work folder. `bookclerk-a8m-1` itself has
-[one exception](#limits).
+listed only in the work folder.
+
+The development sets (series, held-out translations, second descriptions
+and search phrases) are drawn from the catalog, each on its own. Both
+training stages leave out every work and author of all of them.
+
+> [!IMPORTANT]
+> `bookclerk-a8m-1` was made before the scripts did this. Some of its scores
+> were taken on books that another goal had trained on. See
+> [Books that were seen](#books-that-were-seen).
 
 | Test | What is asked |
 | --- | --- |
@@ -110,6 +118,7 @@ listed only in the work folder. `bookclerk-a8m-1` itself has
 | Description, other language | A description looks for the same work in another language |
 | Titles en-de, en-es, en-fr | A novel's title looks for its translation (up to 758 novels) |
 | Same work en-es | An English introduction looks for the Spanish one |
+| Introduction alone en-de, en-es, en-fr | The same without the titles; reported, not part of the bar |
 | 8-bit agreement | The least similarity of the two forms' vectors on the pack builder's check texts |
 
 A new model passes when it reaches 55% on the same genre, loses at most 2
@@ -133,6 +142,58 @@ development books, never on the 765.
 
 The [decision](../adr/own-embedding-model.md#consequences) has scores made
 through the plugin's own code, which differ by up to a point.
+
+### Books that were seen
+
+When `bookclerk-a8m-1` was made, each set was kept out of its own goal only.
+A work held out of the translations could still be a training book, or be
+in the second descriptions. This is how many works of each set another goal
+trained on:
+
+| Set | Works | Seen by another goal | Same author seen |
+| --- | --- | --- | --- |
+| Description, other language | 279 | 269 | 274 |
+| Held-out translations, titles and descriptions | 3,038 | 1,008 | 2,251 |
+| Next in series | 1,037 | 384 | most |
+| Another description | 1,912 | 1,255 | 1,718 |
+| Search phrases | 997 | 48 | 163 |
+
+The 765 same-genre books, the 758 translated novels and the 2,154
+development books were in no goal, by work or by author. The held-out
+audiobooks were not affected by this either; they have
+[a small overlap of their own](#limits).
+
+Scored again on the works that no goal had seen, with both models in 32
+bits:
+
+| Measure | Works or pairs | Bekko | bookclerk-a8m-1 | Difference, 95% range |
+| --- | --- | --- | --- | --- |
+| Next in series | 653 | 80.9% | 79.9% | -0.9 (-3.1 to +1.4) |
+| Another description | 657 | 78.8% | 78.1% | -0.8 (-3.2 to +1.5) |
+| Titles, all held-out pairs | 2,519 | 58.3% | 61.6% | +3.3 (+1.9 to +4.5) |
+| Search phrase, first ten | 2,820 phrases | 49.0% | 63.1% | +14.1 (+12.5 to +15.7) |
+| Description, other language | 17 | too few | too few | |
+
+- **The gains on search phrases and titles hold.** Leaving out seen authors
+  as well gives +14.1 and +3.8.
+- **The small gain on series does not.** On unseen books the two models
+  cannot be told apart.
+- **The line "Description, other language" shows nothing about unseen
+  books.** For 222 of its 373 pairs, the same two texts were a training pair
+  of the second descriptions.
+- **On unseen books that skill is probably a little worse than Bekko's.**
+  The nearest clean test is the novels' introductions without their titles:
+
+| Introduction alone, 8 bits | Bekko | bookclerk-a8m-1 |
+| --- | --- | --- |
+| English to German (371) | 99.5% | 97.0% |
+| English to Spanish (756) | 97.0% | 92.5% |
+| English to French (488) | 98.0% | 93.4% |
+
+With the title, as the catalog's vectors have it, the loss is under one
+point. The next model is trained with every set left out, which costs 1.8%
+of the books, 8.5% of the translations, 8.4% of the second descriptions and
+2% of the phrases.
 
 ## Train a model
 
@@ -273,6 +334,10 @@ run to run.
 differed by more than 0.8 points. The vectors of the two are not the same,
 though: for one description they agree to 0.99 on average. So never mix
 vectors of two trainings, and give a new training a new id.
+
+The scripts now also leave more out than they did for `bookclerk-a8m-1`
+([Books that were seen](#books-that-were-seen)), so a new run differs a
+little more.
 
 From the same weights, `graph` gives the same bytes every time.
 

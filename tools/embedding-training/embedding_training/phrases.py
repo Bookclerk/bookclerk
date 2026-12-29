@@ -153,7 +153,13 @@ def choose(
     """
     owned = owned_authors(environment)
     found = [
-        {"title": b["title"], "text": b["text"], "g": b["authors"][0], "work": b["id"]}
+        {
+            "title": b["title"],
+            "text": b["text"],
+            "g": b["authors"][0],
+            "authors": b["authors"],
+            "work": b["id"],
+        }
         for b in read_lines(books, DRAWN_FROM)
         if b["lang"] == "eng" and shortest <= b["chars"] <= 1600 and owned.isdisjoint(b["authors"])
     ]

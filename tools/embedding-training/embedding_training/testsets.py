@@ -11,6 +11,7 @@ import dataclasses
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from .catalog import Kind, open_library_key, parsed, printed_id, record_files, table, with_keys
 from .files import read_lines, write_json, write_lines
@@ -51,6 +52,18 @@ class LeftOut:
             or title.lower() in self.titles
             or not self.authors.isdisjoint(authors)
         )
+
+    def allows(self, row: dict[str, Any]) -> bool:
+        """Says whether a row of a data file may be trained on.
+
+        Args:
+            row: The row.
+
+        Returns:
+            False for a work or an author that is left out.
+        """
+        work = row.get("work") or row.get("id") or ""
+        return not self.covers(work, "", authors_of(row))
 
     def and_authors(self, authors: frozenset[str]) -> LeftOut:
         """Leaves out more authors.
@@ -136,6 +149,51 @@ def find_owned_authors(environment: Environment) -> str:
                     found.add(printed_id("P", key))
     write_json(environment.file(*OWNED_AUTHORS), sorted(found))
     return f"{len(names)} names, {len(found)} people left out"
+
+
+#: Files in ``data/`` that scores are taken on while a model is made. Each is
+#: drawn on its own, so a book of one can be a training row of another goal.
+DEVELOPMENT = (
+    "val.jsonl",
+    "series-dev.jsonl",
+    "pairs-dev.jsonl",
+    "second-dev.jsonl",
+    "phrases-dev.jsonl",
+)
+
+
+def authors_of(row: dict[str, Any]) -> list[str]:
+    """Gives a row's authors.
+
+    Args:
+        row: A row of any data file.
+
+    Returns:
+        Printed ids. Rows of pairs once named only the first author, ``g``;
+        general text has none.
+    """
+    return row.get("authors") or ([row["g"]] if row.get("g") else [])
+
+
+def not_trained_on(environment: Environment) -> LeftOut:
+    """Gathers what no goal of either stage may train on.
+
+    Args:
+        environment: Where the work folder is.
+
+    Returns:
+        The owned audiobooks' authors, and the works and all authors of every
+        development file. Files of steps that did not run are passed over.
+    """
+    authors = set(owned_authors(environment))
+    works: set[str] = set()
+    for name in DEVELOPMENT:
+        path = environment.file("data", name)
+        if path.exists():
+            for row in read_lines(path):
+                authors.update(authors_of(row))
+                works.update(row[key] for key in ("id", "work") if key in row)
+    return LeftOut(frozenset(authors), frozenset(works), frozenset())
 
 
 def write_test_books(environment: Environment) -> str:

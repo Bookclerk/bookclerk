@@ -24,7 +24,7 @@ from .files import read_lines
 from .models import LENGTHS, Embedder, contrast, drift, freeze_tokens, load
 from .settings import Environment, Recipe
 from .teachers import vectors_path
-from .testsets import owned_authors
+from .testsets import not_trained_on
 from .texts import body
 
 #: Where a book's text is cut in training, in tokens.
@@ -163,14 +163,14 @@ class Goals:
         self.student = student
         self.chance = chance
         self.weights = recipe.train.weights
-        owned = owned_authors(environment)
+        kept_out = not_trained_on(environment)
 
         def rows(name: str, weight: float) -> list[dict[str, Any]]:
-            """Reads one file without the owned audiobooks' authors."""
+            """Reads one file without the tests' works and authors."""
             if not weight:
                 return []
             found = read_lines(environment.file("data", name))
-            return [row for row in found if row.get("g") not in owned]
+            return [row for row in found if kept_out.allows(row)]
 
         self.general = [row["text"] for row in rows("general.jsonl", self.weights.general_anchor)]
         if self.general:
@@ -253,8 +253,8 @@ def train(environment: Environment, recipe: Recipe, name: str) -> str:
     books = list(read_lines(environment.file("data", "train.jsonl"), settings.books))
     watched = list(read_lines(environment.file("data", "val.jsonl"), WATCHED))
     texts = [book["text"] for book in books]
-    owned = owned_authors(environment)
-    used = np.array([i for i, book in enumerate(books) if owned.isdisjoint(book["authors"])])
+    kept_out = not_trained_on(environment)
+    used = np.array([i for i, book in enumerate(books) if kept_out.allows(book)])
     teachers = TeacherVectors(environment, recipe, "train", len(books))
     watching = TeacherVectors(environment, recipe, "val", len(watched))
     goals = Goals(environment, recipe, student, chance)

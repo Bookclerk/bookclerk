@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -294,6 +295,41 @@ class DataTests(unittest.TestCase):
         self.assertTrue(both.covers("W1", "Any", ["Ptest"]))
         self.assertTrue(both.covers("Wtest", "Any", []))
         self.assertTrue(both.covers("W1", "A Test", []))
+
+    def test_a_development_book_is_no_goals_training_row(self) -> None:
+        held = {
+            "val.jsonl": {"id": "W1", "authors": ["P1", "P2"]},
+            "series-dev.jsonl": {"text": "", "series": [], "authors": ["P3", "P4"]},
+            "pairs-dev.jsonl": {"work": "W5", "g": "P5", "authors": ["P5", "P6"]},
+            "second-dev.jsonl": {"work": "W7", "g": "P7"},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            environment = settings.read(
+                settings.Environment,
+                TOOL / "environment.example.toml",
+                [f"paths.work={folder}"],
+            )
+            for name, row in held.items():
+                files.write_lines(environment.file("data", name), [row])
+            files.write_json(environment.file(*testsets.OWNED_AUTHORS), ["P8"])
+            kept_out = testsets.not_trained_on(environment)
+        for number in range(1, 9):
+            author = f"P{number}"
+            with self.subTest(author=author):
+                self.assertFalse(kept_out.allows({"id": "W0", "authors": ["P0", author]}))
+                self.assertFalse(kept_out.allows({"work": "W0", "g": author}))
+        for work in ("W1", "W5", "W7"):
+            self.assertFalse(kept_out.allows({"id": work, "authors": ["P0"]}))
+            self.assertFalse(kept_out.allows({"work": work, "g": "P0"}))
+        self.assertTrue(kept_out.allows({"id": "W0", "authors": ["P0"]}))
+        self.assertTrue(kept_out.allows({"text": "general text"}))
+
+    def test_every_file_a_score_is_taken_on_is_kept_out_of_training(self) -> None:
+        source = (TOOL / "embedding_training" / "evaluate.py").read_text(encoding="utf-8")
+        read = set(re.findall(r'"([a-z-]+\.jsonl)"', source))
+        # These three come from the committed lists, which left_out covers.
+        listed = {"genre-test.jsonl", "genre-dev.jsonl", "wikipedia.jsonl"}
+        self.assertEqual(read - listed, set(testsets.DEVELOPMENT))
 
     def test_the_series_test_needs_two_books_of_a_series(self) -> None:
         rows = [

@@ -102,8 +102,17 @@ Scored through the plugin's own code from the published 8-bit pack, on
 | A description in another language finds the work | 63.5% | 65.7% |
 | A description finds its own audiobook's text first (109 test books) | 47.7% | 51.4% |
 | A search phrase finds its book in the first ten | 49% | 62% |
-| Titles never trained on find their translation first (3,872 pairs) | 57.2% | 59.8% |
+| Held-out pairs of titles find their translation first (3,872 pairs) | 57.2% | 59.8% |
 
+- **Some of these scores were taken on books the model had seen.** The sets
+  for series, descriptions in another language, titles and phrases were each
+  kept out of one training goal but not out of the others. On unseen books
+  the gains on phrases and titles hold, and the one on series does not. The
+  score for descriptions in another language says nothing about unseen
+  books (269 of its 279 works were seen), and a clean test without titles
+  puts the model 2 to 5 points under Bekko, outside the 2 points allowed
+  above. The same-genre test is clean
+  ([Books that were seen](../internals/embedding-training.md#books-that-were-seen)).
 - **A description finds the right series more often than the right
   volume.** For every model tried, about a third of misses are another
   volume of the same series. Search separates volumes by title, number and

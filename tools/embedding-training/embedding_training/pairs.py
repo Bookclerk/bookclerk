@@ -4,7 +4,7 @@
 languages. ``second_descriptions`` pairs two different descriptions of one
 work. Both write rows of the same shape::
 
-    {"kind", "a", "b", "la", "lb", "work", "g"}
+    {"kind", "a", "b", "la", "lb", "work", "g", "authors"}
 
 with the two texts, their languages, the work and its first author.
 """
@@ -188,6 +188,7 @@ def candidates(work: dict[str, Any], chance: random.Random) -> Iterator[dict[str
                     "lb": second,
                     "work": work["work"],
                     "g": work["authors"][0],
+                    "authors": work["authors"],
                 }
 
 
@@ -304,7 +305,7 @@ def second_descriptions(environment: Environment) -> str:
             for (a, la), (b, lb) in different(own.get(work, ""), others):
                 first = book_text(title, a)
                 row = {"kind": "second", "a": first, "b": b, "la": la, "lb": lb}
-                pairs.append(row | {"work": work, "g": authors[0]})
+                pairs.append(row | {"work": work, "g": authors[0], "authors": authors})
     held = [row for row in pairs if bucket("second", row["g"], 20) == 0]
     kept = [row for row in pairs if bucket("second", row["g"], 20) != 0]
     write_lines(environment.file("data", "second-dev.jsonl"), held)

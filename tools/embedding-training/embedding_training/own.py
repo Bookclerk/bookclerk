@@ -26,7 +26,7 @@ from .export import Groups
 from .files import read_lines, write_json
 from .scoring import shared, spread, unit
 from .settings import Environment, Recipe
-from .testsets import owned_authors
+from .testsets import not_trained_on
 from .texts import body, book_text
 
 if TYPE_CHECKING:
@@ -240,13 +240,14 @@ def tune(environment: Environment, recipe: Recipe, start: str, name: str) -> str
     texts, passages = zip(*map(texts_of, books), strict=True)
     authors = shared([book["authors"] for book in books])
     pairs: dict[str, list[dict[str, Any]]] = {"title": [], "desc": []}
+    kept_out = not_trained_on(environment)
     for row in read_lines(environment.file("data", "pairs.jsonl")):
-        pairs[row["kind"]].append(row)
-    owned = owned_authors(environment)
+        if kept_out.allows(row):
+            pairs[row["kind"]].append(row)
     catalog = [
         row["text"]
         for row in read_lines(environment.file("data", "train.jsonl"), 20_000)
-        if owned.isdisjoint(row["authors"])
+        if kept_out.allows(row)
     ]
 
     student = load(environment, recipe.base, weights=environment.file("models", f"{start}.pt"))
