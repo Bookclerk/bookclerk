@@ -239,6 +239,8 @@ per-container secret, so building the demo image needs outbound network
 ships as a layer of its own (`/opt/bookclerk/models`, 120 MB), which a
 seed refresh reuses, and the build fails when the model could not be
 installed, so a demo never ships without it.
+The bake ends by starting `bookclerkd` on a copy of the library in another
+folder, as a container does, and fails when a plugin does not start there.
 The hosted demo's deploy pulls the
 published demo image without signing in, so the package must be public.
 When the image for the deployed commit exists and its attestation
