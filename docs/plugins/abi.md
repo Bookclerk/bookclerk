@@ -1488,10 +1488,17 @@ Recording a store listing publishes these in the same batch as its rows:
   listing of any edition of that edition's work is held (a catalog answer
   that fills credits on a held work announces them too, even through an
   edition nobody holds);
+- `edition_updated` (`editionId`, `fields: ["description"]`) when a work
+  gets a new description, from a catalog or a metadata provider, while some
+  listing of it is held; it names one held edition of the work;
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
-  [Chapters](../server/playback.md#chapters)).
+  [Chapters](../server/playback.md#chapters));
+- `edition_updated` (`editionId`, `fields: ["transcript"]`) when the words of
+  an edition's [transcript](../server/media.md#words-of-a-transcript) are
+  stored, or removed because the transcript is gone. The words themselves
+  are in no event.
 
 ##### Holding events
 
@@ -1645,7 +1652,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
 | `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`), `companionPdf` (the PDF that comes with the title, sent when `fetch.downloadPdf` asks; see [Companion PDFs](#companion-pdfs)) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and so is a video with no audio track (a trailer named `.mkv` or `.webm`), and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord`, `annotations` and `companionPdf` file. `pdfUrl` is retired: the host ignores it and never requests an address a plugin names. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
-| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
+| `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, marking the rest `incomplete` (see [Price lookups](#price-lookups)), so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
@@ -1676,7 +1683,9 @@ demo).
 2. The guest answers `{ sessionId, url }`. `url` is a path under `path`
    to serve its own pages there (Audible proxies Amazon's sign-in this
    way), or the provider's own `https://` page when the provider redirects
-   back to `origin` + `path` + something. The host refuses any other URL.
+   back to `origin` + `path` + something. The provider must return with a
+   redirect: the host refuses a form another site posts. The host refuses
+   any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
    the answer `{ status, headers, body, finished }`, in the manner of a
@@ -1689,7 +1698,10 @@ demo).
    `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
    opaque origin, no referrer, no caching and no
    `Cross-Origin-Embedder-Policy` (so the store's own scripts and images
-   load); it sets no cookies, and logs show the path without its token.
+   load); it passes on no cookies, and logs show the path without its token.
+   Only the person who started the sign-in is shown its pages. A form's
+   answer page may reach the browser through a second request the guest
+   does not see, so each `loginRequest` still arrives once.
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
@@ -1732,11 +1744,20 @@ and keeps only the recording the card is about, so a store never has to
 tell a narration from a dramatisation of the same title. A bare hint is
 still accepted and carries no records.
 
-In Rust, a storefront returns records by overriding `purchase_hint_result`
-and `purchase_hints_results`. A store without a bulk price endpoint calls
-`purchase_hint_results_one_by_one` from `purchase_hints_results` to get the
-same four-at-a-time, 4 s default as `purchaseHints`. The default
-`purchase_hint_result` wraps `purchase_hint` and returns no records.
+An answer without a hint says the store does not sell the title, and the
+host keeps that for ten minutes. When the store could not finish looking,
+because its time ran out or one request failed, set `incomplete` on that
+answer: `{ hint: null, records: [], incomplete: true }` in TypeScript, the
+same dict in Python, `untried_result()` in Rust. An incomplete answer may
+carry the hint and records found so far. The page shows those, and the host
+asks this store about the title again a few seconds later, without asking
+the stores that did answer.
+
+In Rust, a storefront returns records by overriding `purchase_hint_result`.
+The default `purchase_hint_result` wraps `purchase_hint` and returns no
+records. The default `purchase_hints_results` asks `purchase_hint_result`
+for each query with the same four at a time and 4 s as `purchaseHints`; a
+store with a bulk price endpoint overrides it too.
 
 The host asks each store the strongest way it declared: by the store's
 own product when the card names one, then by exact ISBN, then by exact
@@ -1750,7 +1771,10 @@ When the store answers **429**, return a `PluginError` with code
 SDKs take the same shape). The host then leaves that store's price lookups
 alone for the time it said, else for a minute that doubles on each repeat
 up to fifteen minutes, and shows the cards without a price meanwhile. Any
-other failure of a price lookup is soft: the card simply has no price.
+other failure of a price lookup is soft: the card has no price from that
+store, and asks it again a few times. Fail `searchCatalog` the same way when
+the store does not answer. The search page then names the store, while an
+empty list says that nothing there matches.
 
 > [!IMPORTANT]
 > Plugins must not open `library.db` or read `master.key`. Don't put
@@ -1916,7 +1940,13 @@ go back to that library under the job's lease instead, and are never
 stored on the member's computer.
 
 The host registers the renewed values for log redaction as it receives
-them. A plugin should still never log them.
+them. A plugin should still never log them. In credentials that are a JSON
+object, every string under a name that says it is a secret, such as `token`,
+`password` or `api_key`, is registered. Under any other name a string is
+registered unless it is plainly words, an e-mail address or a link, and never
+under a name that describes the account or the store, such as `email`,
+`username`, `region`, `url` or `expires_at`. Name a secret as one. A setting
+the manifest declares secret is registered whole, whatever it holds.
 
 Implement **`refreshCredentials`** when the store's sign-in expires, and
 above all when each renewal replaces the refresh token: two calls that
@@ -2333,7 +2363,8 @@ Each `WantedTitle` has:
   The host remembers which wish it stands for. It must be the `storeRef`
   that `readPersonalState` answers for the same title.
 - `title`, `authors` (names, first author first) and an optional `https`
-  `coverUrl`.
+  `coverUrl`, on
+  [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
 - `identifiers`: those of the work and of its audiobook editions, best
   first. A wish names the first ISBN and the first ASIN.
 - `otherIdentifiers`: those of its print and ebook editions, which the
@@ -2418,8 +2449,8 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
-| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
-| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
+| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` or not on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
+| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)). It must be on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
 
 Every record names all three kinds. Each kind enum starts with
 `unspecified`, which is what a record that forgets the field sends, and
@@ -2637,7 +2668,9 @@ a rule:
   language that was asked, with the same language, control character and
   licence rules as a passage;
 - a picture is `{ imageUrl, sourceName, sourceUrl?, credit?, licence? }`:
-  an `https://` address the host downloads through the media downloader.
+  an `https://` address the host downloads through the media downloader,
+  on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
+  The host leaves out a picture on any other.
   `credit` names who made it, and `licence` is a short name such as
   `CC BY 2.0`, not an SPDX identifier;
 - `sourceName` and a picture's `licence` are at most
@@ -2923,7 +2956,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination, recipients })` → `{ providerId?, messageId?, state?, recipients? }`. Send one message and say how far it got; see [What a send answers](#what-a-send-answers) |
+| `send` | `({ message, destination, recipients })` → `{ providerId?, messageId?, place?, state?, recipients? }`. Send one message and say how far it got; see [What a send answers](#what-a-send-answers) |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 
@@ -2961,6 +2994,10 @@ hold secrets and is never logged).
   `destinationId`: a repeat of the same message then has the same id. Account
   mail with a link gets a new link, and so new ids, on each attempt. The host keeps the ids of every
   attempt, so a report may name any of them.
+- `place` is where it landed, as `service:kind:id` (`discord:channel:1234`),
+  when the service says. The library keeps it so another plugin that posts
+  there can tell what is already there. Never put a secret or the address in
+  it.
 - `state` says how far it got, `accepted` when left out. Answer `delivered`
   only when the recipient's own service confirmed it (a chat API that
   posted the message; never an SMTP server's `250`). Answer `ambiguous`
@@ -2974,9 +3011,9 @@ hold secrets and is never logged).
   ignored. The next attempt's `recipients` parameter lists the keys to
   send to; it is empty when everyone is due.
 
-An answer the host cannot read (a bad key, a repeated recipient, more than
-`MAX_NOTIFY_RECIPIENTS`) counts as `accepted` for the whole message, since
-sending again could deliver it twice.
+A row with a bad key, a repeated recipient or one past
+`MAX_NOTIFY_RECIPIENTS` is dropped. An answer left with none of the rows it
+had counts as `ambiguous` for the whole message.
 
 How `send` fails decides what happens next:
 
@@ -3012,13 +3049,13 @@ The host checks both directions:
   one line at its cap (256 bytes for names and titles, 1 KiB otherwise), a
   report link is dropped unless it is a credential-free `https` URL,
   `skipped` advice is shown as `warning`, and at most 8 sources are kept.
-- A provider id that is empty, longer than 1 KiB or not one line is
+- A provider id or place that is empty, longer than 1 KiB or not one line is
   dropped; the message still counts as accepted. An error's text is cut
   to one line of 512 bytes for the delivery log.
 
 ```ts
 export class Notifier extends NotifierEntrypoint<Env> {
-  async send({ message }: NotifySendParams): Promise<NotifySent> {
+  async send({ message }: NotifySendParams): Promise<NotifySendResult> {
     const res = await fetch(this.env.CONFIG.webhook_url, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -3256,6 +3293,72 @@ if (!patronId) {
 - 60 calls a minute for the plugin on each computer, over all its sessions,
   then `rate_limited`.
 
+#### Link codes (`[link_codes]`)
+
+With a [`[link_codes]`](manifest.md#link_codes-codes-people-type-elsewhere)
+table, the person starts in the web app instead. They get a code such as
+`7K3M-9QXT` and type it where you serve them. It needs no public address.
+
+```ts
+// Someone typed "/link 7K3M-9QXT".
+try {
+  const patronId = await env.PATRONS.redeemCode({
+    kind: "patron",
+    code: typed,
+    externalId: chatUser.id,
+    label: `@${chatUser.name}`,
+  });
+  await reply(chatUser, "Your library account is linked.");
+} catch (error) {
+  if (error instanceof PluginError && error.code === "not_found") {
+    await reply(chatUser, "That code doesn't work. Get a new one.");
+  } else throw error;
+}
+```
+
+- A code works once, for ten minutes, and only for your plugin. One that was
+  used, replaced, expired or mistyped is `not_found`.
+- Pass what the person typed as it is: letter case, spaces and hyphens don't
+  matter.
+- `kind: "patron"` links the account to whoever made the code and answers
+  their patron id. `externalId` and `label` are those of `linkUrl`.
+- `kind: "library"` takes a code an Administrator made and answers nothing.
+  Leave out `externalId` and `label`. Keep what you connected yourself. A
+  code of one kind is `not_found` as the other.
+- A call counts toward the same 60 a minute.
+
+**Before anyone types it**, each code is announced on the queue you named, as
+JSON. Only your plugin gets it, even if another one consumes a queue of the
+same name:
+
+```ts
+interface LinkCodeMade {
+  kind: "patron" | "library";
+  codeHash: string;         // SHA-256 of the 8 characters, unpadded base64url
+  expiresAtUnixMs: number;
+}
+```
+
+The message's `source` is empty, because the host sent it. Another plugin that
+may send to a queue of that name shows its own key there.
+
+A plugin that hears the code itself can acknowledge the message and do
+nothing. Use the hash when a service of yours hears the codes of many
+libraries: it hashes what was typed, finds the library that announced it, and
+your plugin there calls `redeemCode` with `codeHash` in place of `code`.
+Hash the capital characters without the hyphen, with `O` as `0`, and `I` and
+`L` as `1`.
+
+> [!WARNING]
+> Whoever types a code first uses it. Take one in private, and never repeat
+> it in a place others read. Don't log it either: Bookclerk can't always
+> recognize a code in your log lines.
+
+In Python it is `redeem_code("patron", code=..., external_id=...,
+label=...)`; in Rust, `Patrons::redeem_code` with `RedeemCodeParams`.
+
+#### When you don't need links
+
 Using links is up to you. A plugin that can tell its patrons apart in
 another way can call `env.ACTIVITY` with their ids directly.
 
@@ -3279,6 +3382,7 @@ if (book) {
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
 | `fingerprints` | `list`, `get` | |
+| `listings` | `list` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3326,6 +3430,30 @@ the whole: a byte with the algorithm's number, then every 32-bit hash,
 big-endian. Together they hash to `digest`. One the library no longer
 stores is `not_found`.
 
+**Listings.** `listings.list` walks what each store says about each edition
+of the books its accounts here hold, as the store wrote it: `title`,
+`subtitle`, `authors`, `narrators`, `series`, `publisher`, `publishedAt`,
+`lengthMinutes`, `language`, `abridgement` and `mediaKind`. An edition two
+stores sell has a listing of each. `sourcePackage` is the published package
+the store's plugin comes from, and is absent for a plugin installed from a
+folder or a registry of your own. No account or patron is named.
+
+A book that only a patron or their own branch reported for an account is left
+out until a scan by the library itself finds it, and an identifier only they
+gave is left out here and in `fingerprints.list`: a plugin may pass these on
+as the library's word.
+
+`identifiers` are only those the store itself gives. The library keeps one
+set of identifiers for an edition, whoever found them, so one that may come
+from another store or from a lookup by title is left out:
+
+- The store's own product id stays, as an ASIN, an ISBN or a
+  [source id](#source-ids).
+- The edition's ISBNs stay too, unless another store sells the edition as
+  well.
+- A store whose product ids are not among the edition's identifiers keeps
+  the ISBN only when the edition has exactly one.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3335,8 +3463,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
-and `fingerprint`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`,
+`fingerprint` and `listings`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 
@@ -4463,8 +4591,9 @@ Workers database binding):
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active
   adapter session (`DatabaseAdapterConfig` + `provision`), and doesn't
-  switch on sqlite or postgres crates. Adapters that don't advertise
-  support fail the job, rather than sharing a database.
+  switch on sqlite or postgres crates. With an adapter that doesn't
+  advertise support, a plugin with an approved binding doesn't start,
+  rather than sharing a database.
 
 **Consent.** Each binding appears as a `database:<NAME>` grant entry, and
 needs operator approval before enable, like other capabilities.
@@ -4572,6 +4701,23 @@ guest-denied.
 See the [SQL contract v1](sql-contract/v1.md).
 
 #### How bindings reach the guest
+
+The host opens a plugin's approved databases when its guest starts, creates
+them on first use and applies the pending migrations. Every later
+`PluginWorker.open` then carries them, so a scan, an event, a schedule, a
+webhook and a job all find the same `env.DB`. A guest that slept gets them
+again when it wakes.
+
+- An approved database that can't be opened stops the guest from starting.
+  Running without it would look to the plugin as if it remembered nothing.
+- A binding that isn't approved is absent from `env`, so check for it before
+  use.
+- A `stream_copy` job's statements also stop at the job's cancel and
+  deadline. In every other call they stop when the guest does.
+- Three starts carry no database, and one that can't be opened doesn't stop
+  them: a branch running a scan or acquire for another library, the check of
+  a plugin's settings before they are saved, and guided setup
+  (`setup.provision` and `setup.deprovision`).
 
 `PluginWorker.open` receives the bindings as the append-only
 `Bindings.databases :List(NamedDatabase)` field.

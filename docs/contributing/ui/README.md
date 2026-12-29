@@ -374,7 +374,8 @@ development files. Without it the binary only says how to build it. CI's
 #### Packages
 
 `cargo package-desktop` builds the desktop app's packages for the platform
-it runs on. They are **unsigned**, so the system warns before the first
+it runs on. They are **not signed with a certificate**
+([Signing](../packaging.md#signing)), so the system warns before the first
 start:
 
 | Platform | Packages                          | Before the first start                                                                                                         |
@@ -452,8 +453,9 @@ A command started through a link looks for its helpers beside the real file
 (`bookclerk_sandbox::current_host_exe`).
 
 The [Desktop packages](../packaging.md#desktop-packages) workflow builds
-missing platform archives nightly on `main`, and builds on demand. A published
-release builds all three platforms and attaches the packages. A Linux
+missing platform archives nightly on `main`, and builds on demand. A release
+builds all three platforms (see
+[Preparing a release](../packaging.md#preparing-a-release)). A Linux
 computer without a screen gets the [server package](../packaging.md#server-package)
 instead. Nothing is signed yet.
 
@@ -466,11 +468,13 @@ Everything that speaks D-Bus (the tray, opening the app again, the keyring,
 `mpris-server` and `notify-rust`) is on zbus 6, so the window adds no second
 D-Bus stack.
 
-The window has three exceptions of its own in
-[`osv-scanner.toml`](../../../osv-scanner.toml), for zbus 5's `zvariant`,
-`zbus_names` and `zvariant_derive`, which are unmaintained. They come from the
-Linux half of `tauri-plugin-single-instance`, which `Cargo.lock` lists although
-only Windows and macOS builds use the plugin, so no build contains them.
+The window has four exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml): one for zbus 5, which has no
+release that fixes RUSTSEC-2026-0724 (zbus 6.9 does), and three for its
+`zvariant`, `zbus_names` and `zvariant_derive`, which are unmaintained. They
+come from the Linux half of `tauri-plugin-single-instance`, which `Cargo.lock`
+lists although only Windows and macOS builds use the plugin, so no build
+contains them.
 
 Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
@@ -569,6 +573,7 @@ TypeScript under `ui/src/lib`, tested without a browser:
 | `playback.ts`       | The daemon's playback routes ([Playback reference](../../server/playback.md))           |
 | `player.ts`         | The engine: one audio element, one play session, position reports, the sleep timer      |
 | `playerTimeline.ts` | One timeline over an edition's files, clock text, speeds                                |
+| `captions.ts`       | Reading a track's captions (WebVTT) and finding the lines at a moment                   |
 | `playerNow.ts`      | The words and times both players show for the place being heard                         |
 | `playerSettings.ts` | Skip length, what the timeline covers and going on, kept in the browser                 |
 | `playerLayout.ts`   | Which kind of screen it is: phone, short, medium or wide                                |
@@ -592,6 +597,12 @@ Rules the engine keeps:
 - The audio element streams `GET /api/playback/sessions/{id}/tracks/{index}`
   from the same origin with the session cookie. No token goes in a URL,
   and the app's content security policy needs no exception.
+- Captions are text the engine reads, not a `<track>` element: an audio
+  element draws none, and the desktop window plays through no element.
+  With captions turned on, the engine reads the loaded track's `captions`
+  path once, and puts the lines for the element's place in its state
+  (`PlayerState.caption`) on each time update. A track without captions,
+  or whose captions cannot be read, shows none and plays on.
 - A report goes out every 15 seconds while playing, on pause and at the
   end of the book. Reports for one session go out one at a time, and
   never wait on a report for an earlier session.

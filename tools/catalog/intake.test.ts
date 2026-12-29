@@ -9,6 +9,7 @@ import {
   answerOffers,
   ASK_SECONDS,
   inboxKey,
+  keyTrust,
   keyWeight,
   MAX_KEY_PRINTS,
   MAX_OPEN_ASKS,
@@ -24,7 +25,7 @@ import { HASH_MICROS, printBytes } from "./prints.ts";
 import { base64Url, sessionKeyId } from "./session.ts";
 import { rng, seed } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { handle, KEYS_PATH, OFFER_PATH, PRINTS_PATH, type Deps, type Env } from "./worker.ts";
 
 /** Fixed clock: the time the seeds were signed at. */
@@ -293,6 +294,119 @@ describe("intake store", () => {
     await answerOffers(db, bucket, "e", [offerOf(late)], NOW);
     assert.equal(await takePrint(db, bucket, "e", late.digest, late.body, late.hashes, NOW), true);
     assert.equal((await rows(db, "SELECT * FROM fingerprint_comparisons")).length, 6);
+  });
+
+  it("gives a full subject's youngest print's place to an older key", async () => {
+    const bucket = memoryBucket();
+    const DAY = 86_400;
+    /**
+     * The prints the subject holds, with their keys.
+     *
+     * @param book - The subject's ISBN ending.
+     * @returns `digest key` lines, sorted.
+     */
+    const seated = async (book: string): Promise<string[]> =>
+      (
+        await rows(
+          db,
+          `SELECT digest, key_id FROM fingerprint_witnesses WHERE subject LIKE '%${book}#%' ORDER BY digest, key_id`,
+        )
+      ).map((row) => `${String(row["digest"])} ${String(row["key_id"])}`);
+    /**
+     * Offers a print and uploads it when asked.
+     *
+     * @param key - The key.
+     * @param print - The print.
+     * @param book - The subject's ISBN ending.
+     * @returns The answer to the offer.
+     */
+    const give = async (key: string, print: TestPrint, book: string): Promise<string> => {
+      const [answer] = await answerOffers(db, bucket, key, [offerOf(print, book)], NOW);
+      if (answer === "send")
+        await takePrint(db, bucket, key, print.digest, print.body, print.hashes, NOW);
+      return answer ?? "";
+    };
+    // Four keys made today fill an edition's file.
+    const young = await Promise.all([30, 31, 32, 33].map((s) => randomPrint(s)));
+    for (const [i, print] of young.entries()) {
+      await registerKey(db, `y${i}`, `y${i}`, NOW);
+      assert.equal(await give(`y${i}`, print, "88"), "send");
+    }
+    await registerKey(db, "peer", "peer", NOW);
+    await registerKey(db, "old", "old", NOW - 10 * DAY);
+    await registerKey(db, "older", "older", NOW - 20 * DAY);
+    // A key of the same day finds it full; an older one takes a place.
+    assert.equal(await give("peer", await randomPrint(34), "88"), "full");
+    const mine = await randomPrint(35);
+    assert.equal(await give("old", mine, "88"), "send");
+    const ordered = [...young].sort((a, b) => (a.digest < b.digest ? -1 : 1));
+    const first = ordered[0] as TestPrint;
+    const after = await seated("88");
+    assert.equal(after.length, MAX_SUBJECT_PRINTS);
+    assert.ok(after.includes(`${mine.digest} old`));
+    assert.ok(!after.some((line) => line.startsWith(first.digest)));
+    // A print the catalog holds takes a place the same way, without an upload.
+    const elsewhere = await randomPrint(36);
+    assert.equal(await give("older", elsewhere, "89"), "send");
+    assert.equal(await give("older", elsewhere, "88"), "counted");
+    assert.equal((await seated("88")).length, MAX_SUBJECT_PRINTS);
+    assert.ok((await seated("88")).includes(`${elsewhere.digest} older`));
+    // A young print an older key also witnessed keeps its place, and so
+    // does a published one: only the last young print alone gives way.
+    const [shared, published] = ordered.slice(2) as [TestPrint, TestPrint];
+    assert.equal(await give("older", shared, "88"), "counted");
+    const subject = String(
+      (await rows(db, "SELECT subject FROM fingerprint_witnesses WHERE key_id = 'old'"))[0]?.[
+        "subject"
+      ],
+    );
+    await db
+      .prepare("INSERT INTO fingerprint_folded (subject, digest, layer) VALUES (?, ?, 'l00000000')")
+      .bind(subject, published.digest)
+      .run();
+    await registerKey(db, "oldest", "oldest", NOW - 30 * DAY);
+    assert.equal(await give("oldest", await randomPrint(37), "88"), "send");
+    const last = await seated("88");
+    assert.ok(last.some((line) => line.startsWith(shared.digest)));
+    assert.ok(last.some((line) => line.startsWith(published.digest)));
+    assert.ok(!last.includes(`${mine.digest} old`));
+    // Now every place is an older key's or published: nobody else gets in.
+    await registerKey(db, "mid", "mid", NOW - 15 * DAY);
+    assert.equal(await give("mid", await randomPrint(38), "88"), "full");
+    // A subject the key's own first offer fills gives way to its second
+    // offer of the same request.
+    const three = await Promise.all([50, 51, 52].map((s) => randomPrint(s)));
+    for (const [i, print] of three.entries())
+      assert.equal(await give(`y${i}`, print, "91"), "send");
+    const fresh = await randomPrint(53);
+    assert.deepEqual(
+      await answerOffers(
+        db,
+        bucket,
+        "oldest",
+        [offerOf(elsewhere, "91"), offerOf(fresh, "91")],
+        NOW,
+      ),
+      ["counted", "send"],
+    );
+    // A print whose keys' weights add up to one can vest, and keeps its
+    // place: the fold may be publishing it.
+    const halves = await Promise.all([60, 61, 62, 63].map((s) => randomPrint(s)));
+    for (const [i, print] of halves.entries()) {
+      for (const half of [`h${i}a`, `h${i}b`]) {
+        await registerKey(db, half, half, NOW - (RAMP_DAYS / 2) * DAY);
+        assert.notEqual(await give(half, print, "92"), "full");
+      }
+    }
+    assert.equal(await give("oldest", await randomPrint(64), "92"), "full");
+    // A key at its full weight keeps its place whoever asks.
+    const grown = await Promise.all([40, 41, 42, 43].map((s) => randomPrint(s)));
+    for (const [i, print] of grown.entries()) {
+      await registerKey(db, `g${i}`, `g${i}`, NOW - RAMP_DAYS * DAY);
+      assert.equal(await give(`g${i}`, print, "90"), "send");
+    }
+    await registerKey(db, "ancient", "ancient", NOW - 300 * DAY);
+    assert.equal(await give("ancient", await randomPrint(44), "90"), "full");
   });
 
   it("bounds the prints of one subject, of one key, and a key's open asks", async () => {
@@ -694,9 +808,19 @@ describe("vesting", () => {
     const never = (): boolean => false;
     const full = (): number => 1;
     const one = [{ digest: "p", keyId: "a" }];
-    assert.deepEqual(standing(one, never, full), { vested: [], conflict: false });
+    assert.deepEqual(standing(one, never, full), {
+      vested: [],
+      conflict: false,
+      upheld: [],
+      contradicted: [],
+    });
     const two = [...one, { digest: "p", keyId: "b" }];
-    assert.deepEqual(standing(two, never, full), { vested: [["p"]], conflict: false });
+    assert.deepEqual(standing(two, never, full), {
+      vested: [["p"]],
+      conflict: false,
+      upheld: ["a", "b"],
+      contradicted: [],
+    });
     // Two new keys do not add up to one; a new key beside an old one does.
     assert.deepEqual(standing(two, never, () => 0.4).vested, []);
     // Thirtieths that make one whole but sum, as floats, to a hair less.
@@ -707,6 +831,56 @@ describe("vesting", () => {
     assert.deepEqual(standing(two, never, (key) => (key === "a" ? 1 : 0)).vested, [["p"]]);
     // One key twice is one witness.
     assert.deepEqual(standing([...one, { digest: "q", keyId: "a" }], () => true, full).vested, []);
+  });
+
+  it("cuts a key's weight by the share of its editions it was contradicted on", () => {
+    assert.equal(keyTrust(0, 0), 1);
+    assert.equal(keyTrust(500, 0), 1);
+    assert.equal(keyTrust(99, 1), 0.96);
+    assert.equal(keyTrust(7, 1), 0.5);
+    assert.equal(keyTrust(3, 1), 0);
+    assert.equal(keyTrust(0, 1), 0);
+    assert.equal(keyTrust(-5, 1), 0);
+    assert.equal(keyWeight(100, 100 + RAMP_DAYS, 0.5), 0.5);
+    assert.equal(keyWeight(100, 100 + RAMP_DAYS / 2, 0.5), 0.25);
+  });
+
+  it("marks as contradicted only keys a quorum outnumbers", () => {
+    const never = (): boolean => false;
+    const full = (): number => 1;
+    const on = (digest: string, ...keys: string[]): { digest: string; keyId: string }[] =>
+      keys.map((keyId) => ({ digest, keyId }));
+    // Two keys vest a print, but do not make a third key wrong.
+    const pair = standing([...on("p", "a", "b"), ...on("q", "z")], never, full);
+    assert.deepEqual([pair.upheld, pair.contradicted], [["a", "b"], []]);
+    // Three do, of keys whose own recording did not vest.
+    const young = (key: string): number => (["x", "y", "z"].includes(key) ? 0.1 : 1);
+    const three = standing([...on("p", "a", "b", "c"), ...on("q", "y", "z")], never, young);
+    assert.deepEqual(three.vested, [["p"]]);
+    assert.deepEqual(
+      [three.upheld, three.contradicted],
+      [
+        ["a", "b", "c"],
+        ["y", "z"],
+      ],
+    );
+    // Two recordings that both vest are two editions under one number.
+    const both = standing([...on("p", "a", "b", "c"), ...on("q", "x", "y", "z")], never, full);
+    assert.deepEqual(both.contradicted, []);
+    assert.equal(both.upheld.length, 6);
+    // A recording as widely witnessed as the vested one is not wrong for
+    // being young, nor is a key that also witnessed the vested one.
+    const even = standing([...on("p", "a", "b", "c"), ...on("q", "x", "y", "z")], never, young);
+    assert.deepEqual([even.vested, even.contradicted], [[["p"]], []]);
+    const half = (key: string): number => (key === "c" ? 0.5 : young(key));
+    const twice = standing([...on("p", "a", "b", "c"), ...on("q", "c", "z")], never, half);
+    assert.deepEqual(twice.contradicted, ["z"]);
+    // A barred key is not one of the two a recording needs, but what it
+    // witnessed can be upheld by others.
+    const barred = (key: string): boolean => key === "z";
+    assert.deepEqual(standing(on("p", "a", "z"), never, full, barred).vested, []);
+    const back = standing(on("p", "a", "b", "z"), never, full, barred);
+    assert.deepEqual([back.vested, back.upheld], [[["p"]], ["a", "b", "z"]]);
   });
 
   it("counts prints of one recording together and flags the rest", () => {
@@ -763,6 +937,7 @@ describe("contribution routes", () => {
   const bucket = memoryBucket();
   const deps: Deps = {
     bucket,
+    readRange: memoryRanges(),
     readBlock: async () => {
       throw new Error("no block is read");
     },

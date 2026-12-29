@@ -803,6 +803,10 @@ bookclerk plugins db drop <plugin> [binding]
 `drop` deletes the database itself (the SQLite file or `DROP DATABASE`),
 then the registry row. Unknown adapters fail closed.
 
+> [!IMPORTANT]
+> A running plugin keeps its databases open. Stop Bookclerk before you drop
+> one. The plugin makes a new, empty database when it next starts.
+
 For plugin authors, see
 [ABI → Isolated plugin database bindings](../plugins/abi.md#isolated-plugin-database-bindings).
 
@@ -855,8 +859,10 @@ file names. `master.key` has one of three formats:
 
 When a password is set and the key is a raw `BCK1` (in `master.key` or in
 its keychain item), Bookclerk re-wraps it as `BCK2` in the same place.
-That happens at startup, on `bookclerk config master-key wrap` or `config set auth.password`, or on a
+That happens at startup, on `bookclerk config master-key wrap`, or on a
 daemon reload (SIGHUP or `POST /api/config/reload`).
+`bookclerk config set auth.password` is refused, because other users of the
+machine can read a command's arguments.
 
 **Fail-closed:** if a record exists but can't be unsealed (a wrong master
 key, a corrupt nonce, or a missing DEK), Bookclerk returns an error rather
@@ -1505,9 +1511,8 @@ library holds as works, expressions and editions:
   [Catalog fill](../internals/discovery.md#catalog-fill));
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
-  join records into one person or series) and `entity_merges` (rows a
-  store id merged into another, and works an identifier joined into
-  another: an address that names the retired id opens the survivor). A
+  join records into one person or series) and `entity_merges` (rows merged
+  into another, and works joined into another: an address that names the retired id opens the survivor). A
   name alone never joins two records: see
   [Series and contributor identity](../adr/entity-identity.md), and
   [Library data model](../adr/library-data-model.md) for works;
@@ -1587,6 +1592,11 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
+  The same row names the branch the audio came from and the person who
+  owned it then (`supplied_by_node`, `supplied_by_user`). A copy made from
+  a branch's, by a convert or for another destination, names the same
+  branch. Both are empty for the library's own download, which clears them
+  when it replaces a branch's copy.
 - `edition_file_fingerprints`: the acoustic fingerprint of a stored audio
   file, one row per `(destination, storage_key, stream_index)`, made by
   the `file_fingerprint` job (see [Audio
@@ -1600,6 +1610,34 @@ library holds as works, expressions and editions:
   `edition_file_fingerprint_segments`, one row per run of at most 2,048
   hashes (`seq` from 0, `data` in Chromaprint's compressed form, at most
   25,348 bytes). Both tables' rows go with their file row.
+- `edition_file_transcripts`: the transcript of a stored audio file, one
+  row per `(destination, storage_key)`, made by the `transcribe` job (see
+  [Transcripts](media.md#transcripts)). A transcript is of a whole copy,
+  so the rows of a copy's files share a `write_id`, are written with
+  `complete = 0` and are all set to `complete = 1` in one statement; a
+  reader takes only complete rows. `mode` is `sample` or `full`, `status`
+  is `ok`, or `unreadable` for a copy the media worker could not decode.
+  A row holds the `model` and `revision` that wrote the text, the
+  `transcript_key` of the file beside the audio (empty when nothing was
+  said in what was listened to), where the file starts in the copy
+  (`offset_ms`), its `duration_ms`, how much of it was listened to
+  (`covered_ms`) and the number of `words`. `written_at` copies the file
+  row's stamp when the audio was read. Rows go with their file row.
+- `edition_transcript_requests`: the editions someone asked a full
+  transcript of, one row per edition, which the `transcribe` job reads
+  to decide how much of a copy to hear.
+- `edition_transcript_words`: the words of an edition's transcript for the
+  search index, one row per segment of at most 24 KiB (`seq` from 0): each
+  word once, in byte order, with how often it is said. `write_id` names the
+  transcript they are of. Segment 0 is written last, so words without one
+  are an unfinished write, and words whose `write_id` no complete
+  transcript has are not read and removed within the hour.
+- A transcript's vectors are rows of `embeddings` with `target_kind`
+  `transcript` (the book, `target_id` the edition's id) and `section`
+  (one two-minute window, `target_id` `<edition id>:<write_id>:<start_ms>`), in the
+  space of the library's text-embedding model. Their `text_hash` holds
+  the transcript's `write_id`, so the job finds the transcripts that
+  have no vectors yet and removes the vectors of a write that is gone.
 - `edition_copies`: each output copy of an edition on each destination,
   one row per copy (`copy_format` and `copy_quality`, spelled as in
   `edition_files`; both empty when the row names none, as for an upload
@@ -1845,7 +1883,11 @@ listings of the same book can find it. The matching key ignores a trailing
 edition marker in the title (`First Family - Abridged` keys as
 `First Family`). A title's series and contributors are the rows its
 store ids name, else the rows of the same name already on its work, else
-new rows; a name alone never reaches another work's row (see
+new rows; a name alone never reaches another work's row. After a scan that
+brought titles, and hourly, the library looks for rows that turned out to be
+one: people of one name in one store's series or with one co-author, series of
+one name by one author, and books two stores title differently at one place in
+a series (see
 [Series and contributor identity](../adr/entity-identity.md)). Series
 names are compared with `&` read as `and` after a trailing edition marker
 and the word "Series" are removed, so on one work `King and Maxwell` and

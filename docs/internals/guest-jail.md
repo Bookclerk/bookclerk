@@ -471,7 +471,9 @@ System32 / WinSxS / Program Files / ProgramData\Microsoft, resolved via
 `GetWindowsDirectoryW` / `GetSystemDirectoryW` / Known Folders). Ambient OS
 runtime access (loading system DLLs / `cmd.exe`) comes from existing OS ACLs
 such as ALL APPLICATION PACKAGES. Explicit policy paths are temporarily ACLed
-for the Package SID. Cross-process DACL read/modify/write is serialized with the
+for the Package SID. A write grant on a folder includes deleting and renaming
+what is in it, as on Linux and macOS, but not removing the folder itself.
+Cross-process DACL read/modify/write is serialized with the
 named mutex `Local\bookclerk-dacl-tx` (plus an in-process lock; 120s fail-closed
 wait). Ancestor traverse ACEs (`FILE_TRAVERSE`, no inheritance) are written
 with `SetKernelObjectSecurity` so Windows does not propagate inheritable ACEs
@@ -519,8 +521,15 @@ The host keeps the guest from acting as the person on the library:
   scripts cannot read the library's cookies or storage, and its requests to
   the library carry no session. It also sends no referrer, since the path
   carries the token.
-- The token (128 random bits) admits a request, and the path stops
+- The token (128 random bits) names the sign-in, and the path stops
   answering a minute after the login ends or times out.
+- A page is shown only to the session of the person who started the
+  sign-in, or to the browser that carries the sign-in's own cookie, which
+  their first page (or the one-use address a clerk or the desktop app
+  opens) sets. A form from the sandbox carries no cookie, so its answer is
+  kept, and the browser is sent to fetch it with a request that does (see
+  the [ADR](../adr/sign-ins-finish-where-they-started.md)). The guest sees
+  neither the cookie nor the second request.
 
 The checks live in `bookclerk-plugin-abi::sign_in`, which the
 `sign_in_answer` fuzz target drives. `--external` paste flows remain

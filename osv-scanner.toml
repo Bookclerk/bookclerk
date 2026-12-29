@@ -101,3 +101,16 @@ not enabled, so it is not compiled into any Bookclerk binary
 lockfile lists it because Cargo records every optional dependency.
 Re-evaluate at expiry or when object_store drops it.
 """
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+ignoreUntil = 2027-02-23
+reason = """
+A denial of service in zbus before 6.9.0: a message with an unknown header
+field ends the D-Bus connection. Everything we build uses zbus 6.9.0 or later:
+our manifests require it, and Cargo keeps one zbus 6. What still matches is
+zbus 5.19.0, which has no fixed release. In Cargo.lock only; no build of ours
+contains it (`cargo tree --workspace --all-features -i zbus@5.19.0` finds
+nothing for our Linux, Windows and macOS targets). Same dependency path and
+same exit as RUSTSEC-2026-0370.
+"""

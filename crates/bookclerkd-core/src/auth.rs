@@ -19,17 +19,17 @@ use axum::Json;
 use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::identity_from_session;
 use bookclerk_library::{
-    hash_token, portal_prefs_key, user_prefs_key, PortalIdentity, UserRole, UserStatus,
-    OPERATOR_PREFS_KEY,
+    hash_token, portal_prefs_key, user_prefs_key, LibraryStore, PortalIdentity, UserRole,
+    UserStatus, OPERATOR_PREFS_KEY,
 };
-use chrono::Duration as ChronoDuration;
+use chrono::{Duration as ChronoDuration, Utc};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::account_throttle::{
-    AccountAttempt, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
+    AccountAttempt, AccountRefusal, AccountThrottle, CountRun, Limits, SignInAccount, SignInStep,
 };
 use crate::api::AppState;
 
@@ -158,9 +158,9 @@ pub struct OperatorAuthState {
     /// Shared with the state a reload replaces, so an attempt that began
     /// before the reload settles in the counts that are in use after it.
     login_attempts: Arc<Mutex<HashMap<String, LoginThrottleBucket>>>,
-    /// Sign-in misses per account, whichever client they come from. Shared
-    /// across reloads like [`Self::login_attempts`].
-    account_throttle: Arc<Mutex<AccountThrottle>>,
+    /// Counts sign-in misses per account in the library, whichever client
+    /// they come from. Shared across reloads like [`Self::login_attempts`].
+    account_throttle: Arc<AccountThrottle>,
 }
 
 impl OperatorAuthState {
@@ -322,10 +322,11 @@ impl OperatorAuthState {
 
     /// Counts an attempt to sign in to `account` as a miss before it is
     /// verified. It adds to the account's count for `step`, whichever client
-    /// it comes from; see [`crate::account_throttle`].
+    /// and host it comes from; see [`crate::account_throttle`].
     ///
     /// # Arguments
     ///
+    /// * `library` - The library that keeps the count.
     /// * `account` - The account the attempt names.
     /// * `step` - The step of signing in it is for.
     /// * `client` - The client's throttle key.
@@ -336,59 +337,58 @@ impl OperatorAuthState {
     ///
     /// # Errors
     ///
-    /// Returns the time left while the account is locked; the attempt must
-    /// not be verified then.
+    /// Returns the time left while the account is locked, or that the
+    /// library could not count the attempt; it must not be verified then.
     pub async fn begin_account_attempt(
         &self,
+        library: &LibraryStore,
         account: SignInAccount<'_>,
         step: SignInStep,
         client: &str,
-    ) -> Result<AccountAttempt, Duration> {
+    ) -> Result<AccountAttempt, AccountRefusal> {
         let limits = Limits {
             max_failures: self.login_max_failures,
             first_lockout: self.login_lockout,
         };
         self.account_throttle
-            .lock()
+            .begin(library, limits, account, step, client, Utc::now())
             .await
-            .begin(limits, account, step, client, Instant::now())
     }
 
     /// Clears the count `attempt` went to, once what it presented was right.
-    pub async fn account_attempt_succeeded(&self, attempt: &AccountAttempt) {
-        self.account_throttle.lock().await.succeed(attempt);
+    pub async fn account_attempt_succeeded(
+        &self,
+        library: &LibraryStore,
+        attempt: &AccountAttempt,
+    ) {
+        self.account_throttle.succeed(library, attempt).await;
     }
 
     /// Takes back `attempt`, which a fault kept from being verified.
-    pub async fn withdraw_account_attempt(&self, attempt: &AccountAttempt) {
-        self.account_throttle.lock().await.withdraw(attempt);
+    pub async fn withdraw_account_attempt(&self, library: &LibraryStore, attempt: &AccountAttempt) {
+        self.account_throttle.withdraw(library, attempt).await;
     }
 
     /// Remembers that `client` completed a sign-in to `account`, so that
     /// strangers' misses do not lock it out of that account.
-    pub async fn remember_sign_in_client(&self, account: SignInAccount<'_>, client: &str) {
+    pub async fn remember_sign_in_client(
+        &self,
+        library: &LibraryStore,
+        account: SignInAccount<'_>,
+        client: &str,
+    ) {
         self.account_throttle
-            .lock()
-            .await
-            .remember_client(account, client, Instant::now());
+            .remember_client(library, account, client, Utc::now())
+            .await;
     }
 
-    /// Whether an authenticator code of time step `step` is new for
-    /// `user_id`. It is then used up, so nobody who saw it can use it again.
-    pub async fn use_code_step(&self, user_id: i64, step: u64) -> bool {
-        self.account_throttle
-            .lock()
-            .await
-            .use_code_step(user_id, step)
-    }
-
-    /// [`Self::use_code_step`] for a confirmation counted under
-    /// `client_key`: a new code also clears that count. Both or neither
-    /// happen when the caller gives up on it, so a request that is dropped
-    /// here has not used the code up for nothing.
+    /// Uses up the authenticator code of a confirmation counted under
+    /// `client_key`; a new code also clears that count. Both happen even when
+    /// the caller gives up on it.
     ///
     /// # Arguments
     ///
+    /// * `library` - The library that remembers used codes.
     /// * `client_key` - The throttle bucket of the confirmation.
     /// * `user_id` - The user whose code it is.
     /// * `step` - The code's time step.
@@ -396,38 +396,38 @@ impl OperatorAuthState {
     /// # Returns
     ///
     /// Whether the code was new.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library could not tell; the code confirms
+    /// nothing then.
     pub async fn use_confirming_code_step(
         &self,
+        library: &LibraryStore,
         client_key: &str,
         user_id: i64,
         step: u64,
-    ) -> bool {
-        // Both locks are held before anything changes.
-        let mut attempts = self.login_attempts.lock().await;
-        let mut accounts = self.account_throttle.lock().await;
-        let new = accounts.use_code_step(user_id, step);
-        if new {
-            attempts.remove(client_key);
-        }
-        new
+    ) -> bookclerk_library::Result<bool> {
+        let attempts = Arc::clone(&self.login_attempts);
+        let library = library.clone();
+        let client_key = client_key.to_string();
+        bookclerk_config::task::spawn(async move {
+            let new = library.use_sign_in_code_step(user_id, step).await?;
+            if new {
+                attempts.lock().await.remove(&client_key);
+            }
+            Ok(new)
+        })
+        .await
+        .map_err(|err| bookclerk_library::LibraryError::Unavailable(err.to_string()))?
     }
 
-    /// Makes a code [`Self::use_code_step`] used up usable again, when what
-    /// it was for could not be completed.
-    pub async fn release_code_step(&self, user_id: i64, step: u64) {
-        self.account_throttle
-            .lock()
-            .await
-            .release_code_step(user_id, step);
-    }
-
-    /// Lifts every lockout of a user whose password was just set: sign-in,
-    /// password reset and password re-checks. The clients the account knew
-    /// are forgotten too.
-    pub async fn clear_account_lockouts(&self, user_id: i64) {
+    /// Lifts the lockout for password re-checks, which this host keeps in
+    /// memory, of a user whose password was just set. The write that set it
+    /// also ended the account's sign-in and password-reset lockouts.
+    pub async fn clear_recheck_lockout(&self, user_id: i64) {
         self.clear_login_failures(&password_throttle_key(user_id))
             .await;
-        self.account_throttle.lock().await.forget_user(user_id);
     }
 
     /// Drops the client's throttle bucket after a successful login.
@@ -1384,7 +1384,7 @@ async fn read_session_user(
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
 ) -> Result<Option<bookclerk_library::UserRecord>, CallerRefusal> {
-    match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+    match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
         Ok(Ok(user)) => Ok(user),
         Ok(Err(err)) => {
             tracing::warn!(user_id, error = %err, "session user lookup failed");
@@ -1570,9 +1570,10 @@ static PORTAL_IN_FLIGHT: std::sync::LazyLock<
 /// Runs one HTTP request with an empty per-request memo of portal session
 /// lookups, so the request's handlers and guards look its session up once.
 ///
-/// Only `GET` and `HEAD` requests get a memo: they change no session, user
-/// or identity, so nothing the memo holds goes stale while they run. Other
-/// methods read the library on every lookup. The memo lives only as long as
+/// Only `GET` and `HEAD` requests and the [`READING_POSTS`] get a memo: they
+/// change no session, user or identity, so nothing the memo holds goes stale
+/// while they run. Every other request reads the library on every lookup.
+/// The user row a lookup reads is kept the same way ([`request_user`]). The memo lives only as long as
 /// the request and only answers for the same cookie or card; a failed or
 /// timed-out lookup is never kept. Work a request spawns onto another task
 /// does not see it and reads the library.
@@ -1582,12 +1583,63 @@ pub async fn with_request_memo(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let method = request.method();
-    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
+    let reads = method == axum::http::Method::GET
+        || method == axum::http::Method::HEAD
+        || (method == axum::http::Method::POST && READING_POSTS.contains(&request.uri().path()));
+    if !reads {
         return next.run(request).await;
     }
     PORTAL_MEMO
-        .scope(std::cell::RefCell::new(None), next.run(request))
+        .scope(
+            std::cell::RefCell::new(None),
+            USER_MEMO.scope(std::cell::RefCell::new(None), next.run(request)),
+        )
         .await
+}
+
+/// Routes that only read, asked with `POST` because their question is too
+/// long for a query string. A page sends several of each. A route belongs
+/// here only while its handler changes no session, user or identity.
+const READING_POSTS: [&str; 6] = [
+    "/api/discover/purchase-hints",
+    "/api/discover/purchase-hints/batch",
+    "/api/discover/taste/matches",
+    "/api/discover/taste/radar",
+    "/api/discover/title-meta",
+    "/api/discover/title-meta/batch",
+];
+
+/// The user `user_id`, read once per request: the session lookup, the
+/// second-factor rule and the patron's scope each ask for the row.
+///
+/// Inside a request with a memo ([`with_request_memo`]) the first read
+/// answers the later ones; anywhere else every call reads the library. A
+/// failed read is never kept.
+///
+/// # Errors
+///
+/// Returns the store's error when the read fails.
+#[doc(hidden)]
+pub async fn request_user(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> bookclerk_library::Result<Option<bookclerk_library::UserRecord>> {
+    let key = (library.browse_epoch(), user_id);
+    let kept = USER_MEMO
+        .try_with(|memo| {
+            memo.borrow()
+                .as_ref()
+                .filter(|(of, _)| *of == key)
+                .map(|(_, user)| user.clone())
+        })
+        .ok()
+        .flatten();
+    if let Some(user) = kept {
+        return Ok(user);
+    }
+    let user = library.get_user(user_id).await?;
+    let _ = USER_MEMO.try_with(|memo| *memo.borrow_mut() = Some((key, user.clone())));
+    Ok(user)
 }
 
 /// What this request already found for the credential hashed as `key`.
@@ -1684,7 +1736,7 @@ async fn portal_lookup_uncached(
         }
     };
     if let Some(user_id) = identity.user_id {
-        match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+        match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {
                 tracing::info!(user_id, "rejecting disabled user session");
                 return PortalLookup::SignedOut;
@@ -1713,12 +1765,17 @@ async fn clerk_identity_from_token(
     library: &bookclerk_library::LibraryStore,
     token: &str,
 ) -> bookclerk_integrations::Result<Option<PortalIdentity>> {
-    Ok(library
+    let identity = library
         .get_clerk_session_identity(
             &hash_token(token),
             ChronoDuration::days(bookclerk_node_proto::CLERK_IDLE_DAYS),
         )
-        .await?)
+        .await?;
+    if identity.is_some() {
+        // The session outlives one claim, so each use renews it.
+        bookclerk_config::register_temporary_secret(token);
+    }
+    Ok(identity)
 }
 
 /// What a library card turned out to mean on a route that takes nothing
@@ -1842,8 +1899,9 @@ async fn patron_link_identity(
             return PortalLookup::Unavailable;
         }
     };
+    bookclerk_config::register_temporary_secret(token);
     if let Some(user_id) = identity.user_id {
-        match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+        match timeout(AUTH_DB_TIMEOUT, request_user(library, user_id)).await {
             Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {
                 return PortalLookup::SignedOut;
             }
@@ -2388,12 +2446,68 @@ tokio::task_local! {
     /// same question four times (preferences, scope, prices, the route's
     /// own guard), each a session, identity and user read.
     static PORTAL_MEMO: std::cell::RefCell<Option<(String, Option<PortalIdentity>)>>;
+
+    /// The user row the current HTTP request read last, by library and user
+    /// id ([`request_user`]).
+    static USER_MEMO: std::cell::RefCell<Option<((Uuid, i64), Option<bookclerk_library::UserRecord>)>>;
 }
 
 /// The auth test helpers, under the path the moved tests name them by.
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A request that only reads asks for its user row once, whichever
+    /// method it uses; one that writes sees every change at once.
+    #[tokio::test]
+    async fn only_requests_that_read_keep_their_user_row() {
+        use tower::ServiceExt as _;
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Owner, Some("Olive"), None)
+            .await
+            .unwrap();
+        // Reads the row, changes it, and answers the name read after that.
+        let handler = {
+            let library = library.clone();
+            move || async move {
+                let first = request_user(&library, user.id).await.unwrap().unwrap();
+                let next = format!("{}+", first.display_name.clone().unwrap_or_default());
+                library
+                    .set_user_display_name(user.id, Some(&next))
+                    .await
+                    .unwrap();
+                let second = request_user(&library, user.id).await.unwrap().unwrap();
+                if first.display_name == second.display_name {
+                    "kept"
+                } else {
+                    "read again"
+                }
+            }
+        };
+        let app = axum::Router::new()
+            .fallback(handler)
+            .layer(axum::middleware::from_fn(with_request_memo));
+        for (method, path, expected) in [
+            ("GET", "/api/library/works", "kept"),
+            ("POST", "/api/discover/taste/radar", "kept"),
+            ("POST", "/api/discover/taste/radar/", "read again"),
+            ("POST", "/api/jobs/scan", "read again"),
+            ("DELETE", "/api/discover/taste/radar", "read again"),
+        ] {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body, expected.as_bytes(), "{method} {path}");
+        }
+    }
 
     /// An attempt from before a reload that raised the cap lifts a lockout
     /// that needed it, by the cap the lockout started at.
@@ -2411,30 +2525,36 @@ pub(crate) mod tests {
         assert!(new.login_throttle_check("client").await.is_none());
     }
 
-    /// A confirmation given up on while it waits for either lock leaves the
-    /// authenticator code usable and the count as it was.
+    /// A confirmation given up on half way still uses the code up and clears
+    /// the count together.
     #[tokio::test]
-    async fn a_dropped_confirmation_does_not_use_the_code_up() {
+    async fn a_dropped_confirmation_is_not_left_half_done() {
+        let library = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .expect("sqlite memory"),
+        );
+        let user = library
+            .create_user(bookclerk_library::UserRole::Owner, Some("Morgan"), None)
+            .await
+            .expect("user")
+            .id;
         let auth = OperatorAuthState::new(String::new(), 1, true, 5, 60);
+        let confirm = || auth.use_confirming_code_step(&library, "confirm:7", user, 100);
+        let counted = || async { auth.login_attempts.lock().await.contains_key("confirm:7") };
         let _ = auth.record_login_failure("confirm:7").await;
-        let wait = Duration::from_millis(20);
         {
             let _held = auth.login_attempts.lock().await;
-            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
-            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+            let wait = Duration::from_millis(200);
+            assert!(tokio::time::timeout(wait, confirm()).await.is_err());
         }
-        {
-            let _held = auth.account_throttle.lock().await;
-            let dropped = auth.use_confirming_code_step("confirm:7", 7, 100);
-            assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        while counted().await {
+            tokio::task::yield_now().await;
         }
-        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
-        assert!(auth.use_confirming_code_step("confirm:7", 7, 100).await);
-        assert!(!auth.login_attempts.lock().await.contains_key("confirm:7"));
 
         // A used code confirms nothing, so it clears nothing.
         let _ = auth.record_login_failure("confirm:7").await;
-        assert!(!auth.use_confirming_code_step("confirm:7", 7, 100).await);
-        assert!(auth.login_attempts.lock().await.contains_key("confirm:7"));
+        assert!(!confirm().await.expect("checked"));
+        assert!(counted().await);
     }
 }

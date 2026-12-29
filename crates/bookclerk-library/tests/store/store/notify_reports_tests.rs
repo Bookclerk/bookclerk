@@ -77,6 +77,7 @@ impl Fixture {
                 &[PatronOffer {
                     plugin_instance_id: INSTANCE.into(),
                     default_on: true,
+                    min_role: UserRole::Member,
                 }],
             )
             .await
@@ -131,7 +132,7 @@ impl Fixture {
     /// The delivery-log row of `delivery`.
     async fn record(&self, delivery: &str) -> DeliveryRecord {
         self.store
-            .notify_deliveries(Some(&self.destination), None, 50)
+            .notify_deliveries(Some(&self.destination), None, None, 50)
             .await
             .unwrap()
             .items
@@ -201,6 +202,7 @@ fn split(results: &[(&str, NotifySendState)]) -> SentMessage {
     SentMessage {
         provider_id: Some("split-1".into()),
         message_id: None,
+        place: None,
         result: SentResult::Recipients(
             results
                 .iter()
@@ -849,6 +851,8 @@ async fn a_report_that_answers_for_a_send_starts_the_failure_count_over_under_ev
 
 #[tokio::test]
 async fn a_send_with_no_answer_goes_out_once_more_to_a_channel_only_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let channel = Fixture::channel(profile).await;
@@ -889,6 +893,8 @@ async fn a_send_with_no_answer_goes_out_once_more_to_a_channel_only_under_every_
 
 #[tokio::test]
 async fn reports_apply_once_in_any_order_to_their_own_instance_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let fx = Fixture::personal(profile).await;
@@ -961,6 +967,8 @@ async fn reports_apply_once_in_any_order_to_their_own_instance_under_every_profi
 
 #[tokio::test]
 async fn an_address_resumed_after_the_message_stays_on_under_every_profile() {
+    let _dek = crate::master_key::master_key_test_read_lock_async().await;
+    crate::master_key::ensure_shared_test_dek();
     for profile in Profile::ALL {
         let name = profile.name();
         let fx = Fixture::personal(profile).await;

@@ -68,11 +68,12 @@ Commands:
 - [`bookclerk library upload`](#bookclerk-library-upload): Upload files, folders or ZIP / tar archives to a running bookclerkd as one upload, then wait for the ingest job
 - [`bookclerk library set-status`](#bookclerk-library-set-status): Match storage files to library rows and update acquire status
 - [`bookclerk library get-license`](#bookclerk-library-get-license): Fetch a content license for an ASIN
-- [`bookclerk library search`](#bookclerk-library-search): Search the library's works by title, people, series or store id
+- [`bookclerk library search`](#bookclerk-library-search): Search the library's works by title, people, series, store id or description
 - [`bookclerk library export`](#bookclerk-library-export): Export library titles as CSV / JSON / XLSX (alias of `export library`): the whole library, or with `--user` that person's view
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
 - [`bookclerk library convert`](#bookclerk-library-convert): Add another copy of stored books, made from the copy the library holds and kept beside it (queued for the daemon, like acquire)
 - [`bookclerk library fill`](#bookclerk-library-fill): Give each destination the stored books it lacks, copied from another destination and never downloaded: after adding a destination, or widening its filter (queued for the daemon, like acquire)
+- [`bookclerk library transcribe`](#bookclerk-library-transcribe): Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
 - [`bookclerk library filters`](#bookclerk-library-filters): Manage saved quick filters
 - [`bookclerk library tags`](#bookclerk-library-tags): Read or set a work's library tags, which everyone sees, the Library filters by, and a patron scope can include or exclude
 - [`bookclerk library collections`](#bookclerk-library-collections): Read or set the library's collections: named parts of the library, each defined by storage key prefixes, which the Library filters by and a patron scope can include or exclude
@@ -279,7 +280,7 @@ Options:
 
 ### `bookclerk library search`
 
-Search the library's works by title, people, series or store id
+Search the library's works by title, people, series, store id or description
 
 ```text
 bookclerk library search [OPTIONS] <QUERY>
@@ -364,6 +365,24 @@ Arguments:
 Options:
 
 - `--account <ACCOUNT>`: Only the books of this account id, stem, or nickname, which leaves out the ones only a branch shares
+- `--no-wait`: Queue the jobs and print their ids without waiting
+
+### `bookclerk library transcribe`
+
+Write transcripts of stored books with the library's speech-to-text model (queued for the daemon on the node that holds the audio). It runs now, whatever `media.transcripts` says and however busy the node is
+
+```text
+bookclerk library transcribe [OPTIONS] [ID]...
+```
+
+Arguments:
+
+- `[ID]...`: Edition or title ids (uuid, ASIN, ISBN, product id) of stored books. When none is named: every stored book that has no transcript, except audio written within the last hour, which may still be arriving
+
+Options:
+
+- `--full`: Listen to the whole of each book named instead of sixteen two-minute samples. The wish is kept with the edition: its transcript is made in full again when its audio is replaced, and not for another copy while a full transcript stands
+- `--node <NODE>`: The node that holds the audio. This install when not given
 - `--no-wait`: Queue the jobs and print their ids without waiting
 
 ### `bookclerk library filters`
@@ -1276,7 +1295,9 @@ Options:
 
 ### `bookclerk config set`
 
-Set a configuration value and write `config.toml`
+Set a configuration value and write `config.toml`.
+
+Secrets are refused, since other users of this machine can read a command's arguments: set `auth.password` through `BOOKCLERK_AUTH_PASSWORD_FILE`, `BOOKCLERK_AUTH_PASSWORD` or `[auth].password` in `config.toml`, then run `bookclerk config master-key wrap`.
 
 ```text
 bookclerk config set [OPTIONS] <KEY> <VALUE>
@@ -1485,7 +1506,9 @@ Commands:
 
 ### `bookclerk export native`
 
-Write a portable Bookclerk `.tar.gz` backup of the files directory
+Write a portable Bookclerk `.tar.gz` backup of the files directory.
+
+The archive holds what `config.toml` and the library hold, passwords included, so only you can read it. The library is copied as of one moment; a running `bookclerkd` may go on writing.
 
 ```text
 bookclerk export native [OPTIONS] --path <PATH>
@@ -1497,7 +1520,7 @@ Options:
 - `--include-plugin-manifests`: Include `plugins/**/plugin.toml` (not binaries)
 - `--include-cache`: Include `cache/` (large)
 - `--include-logs`: Include `logs/`
-- `--include-plugin-databases`: Include `plugin-databases/` (SQLite binding files)
+- `--include-plugin-databases`: Include `plugin-databases/` (SQLite binding files). Stop `bookclerkd` first: the export fails if one changes meanwhile
 
 ### `bookclerk export libation`
 
@@ -1564,7 +1587,9 @@ Commands:
 
 ### `bookclerk import native`
 
-Restore a native Bookclerk `.tar.gz` backup into the files directory
+Restore a native Bookclerk `.tar.gz` backup into the files directory.
+
+Stop `bookclerkd` first. An archive that holds anything `export native` doesn't write, such as a key file or a link, is refused before a file changes.
 
 ```text
 bookclerk import native [OPTIONS] --from <ARCHIVE>

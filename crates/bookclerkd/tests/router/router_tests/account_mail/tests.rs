@@ -617,6 +617,7 @@ async fn the_logs_say_what_sending_came_to_and_what_was_reported_later() {
     let split = SentMessage {
         provider_id: None,
         message_id: None,
+        place: None,
         result: SentResult::Recipients(vec![
             recipient("a", NotifySendState::Accepted),
             recipient("b", NotifySendState::Rejected),

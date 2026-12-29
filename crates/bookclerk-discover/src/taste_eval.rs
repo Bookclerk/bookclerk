@@ -2390,6 +2390,9 @@ fn the_librarys_blended_search_is_measured() {
             .ranking(&bookclerk_search::SearchText::parse(text))
             .unwrap();
         bookclerk_search::blend(&words, &meant(&books, vector))
+            .into_iter()
+            .map(|found| found.work_id)
+            .collect()
     };
     let by_id: BTreeMap<&str, &Item> = books.iter().map(|b| (b.id.as_str(), b)).collect();
     let wanted = |query: &SearchQuery, book: &Item| match &query.judged {

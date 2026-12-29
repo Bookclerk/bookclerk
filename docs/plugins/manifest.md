@@ -191,6 +191,10 @@ supports_suspend = true
   `[capabilities.host_files]` (`paths`, `reason`) ask for read-only values
   from the computer the plugin runs on. See
   [Values from the host](capabilities.md#values-from-the-host).
+- `[capabilities.media_hosts]` (`hosts`, `reason`) lists the hosts, beyond
+  the plugin's network grant, that serve the covers, pictures and samples
+  its replies name. See
+  [Covers and samples on other hosts](capabilities.md#covers-and-samples-on-other-hosts).
 
 ### `credentials` (storefronts)
 
@@ -745,8 +749,8 @@ reason = "Answers /book in your chat."
 - The parts of `activity` are `wishlist`, `follows`, `progress`, `ratings`
   and `reviews`. `patrons` has no parts, and no `identity`: it always names
   someone.
-- The parts of `library` are `books`, `downloads`, `holdings` and
-  `fingerprints`, and those
+- The parts of `library` are `books`, `downloads`, `holdings`,
+  `fingerprints` and `listings`, and those
   of `discover` are `search` and `shelves`. All of them only take `read`,
   except `library.downloads`, whose `write` asks for downloads.
 - A row and an [event](#events-events-a-plugin-receives-and-sends) of the
@@ -756,6 +760,43 @@ reason = "Answers /book in your chat."
   made in an unusual way, so the rows are what counts.
 - While a row is there, no other binding can have its name: `ACTIVITY`,
   `PATRONS`, `LIBRARY` or `DISCOVER`.
+
+### `[link_codes]` (codes people type elsewhere)
+
+A plugin that serves people outside the library can have the web app make
+[link codes](abi.md#link-codes-link_codes) for it:
+
+```toml
+[[queues.consumers]]
+queue = "link-codes"
+
+[bindings.patrons]
+access = ["write"]
+reason = "Links chat accounts to patrons who type a code."
+
+[link_codes]
+queue = "link-codes"
+
+[link_codes.patron]
+name = "Example Chat"
+hint = "In Example Chat, type /link and the code."
+
+[link_codes.library]
+name = "a chat server"
+hint = "On the server, type /pair and the code."
+```
+
+| Key | Meaning |
+| --- | --- |
+| `queue` | Where the host announces each code. One of the plugin's own `[[queues.consumers]]`. |
+| `patron` | Take codes that link a patron's account. |
+| `library` | Take codes that connect a shared place to the library. |
+| `name` | What is connected, at most 40 characters. The web app writes "Link" before a patron's and "Connect" before the library's. |
+| `hint` | Where to type the code: one line of at most 200 characters. |
+
+At least one of `patron` and `library` is there, and `[bindings.patrons]`
+has `write`. The web app offers a code only while the plugin runs and both
+its queue and `patrons:write` were approved.
 
 ### `[events]` (events a plugin receives and sends)
 

@@ -1,7 +1,7 @@
 //! Page index tests against a store under the kit; the paging and
 //! rebuild tests run under every database profile.
 
-use bookclerk_resolve::{MediaKind, WorkKind};
+use bookclerk_resolve::{MediaKind, WorkFormat, WorkKind};
 
 use super::{
     facet_key, FacetValuesOf, WorkCursor, WorkFacet, WorkFilter, WorkPageQuery, WorkScope, WorkSort,
@@ -10,6 +10,7 @@ use crate::models::AcquireStatus;
 use crate::store::holdings::HoldingSelection;
 use crate::store::{LibraryStore, NewBook};
 use crate::test_support::Profile;
+use crate::Reporter;
 
 /// A store under the kit.
 async fn store() -> LibraryStore {
@@ -43,6 +44,16 @@ async fn scan(
     let mut book = NewBook::minimal(asin, account, "us", title);
     book.authors = Some(author.into());
     let saved = store.upsert_book(&book).await.unwrap();
+    store
+        .mark_holdings_seen(
+            "audible",
+            account,
+            "scan",
+            &[asin.to_string()],
+            Reporter::Library,
+        )
+        .await
+        .unwrap();
     store
         .work_of_holding(&saved.holding_id)
         .await
@@ -205,7 +216,15 @@ async fn a_refresh_writes_one_row_per_held_work_and_pages_by_title_under(profile
     let row = &rows[2];
     assert_eq!(row.work_id, hobbit);
     assert_eq!(row.kind, WorkKind::Book);
-    assert_eq!(row.media_kinds, vec![MediaKind::Audio]);
+    assert_eq!(row.formats, vec![WorkFormat::Audiobook]);
+    assert_eq!(
+        row.held_formats,
+        [super::HeldFormat {
+            format: WorkFormat::Audiobook,
+            acquire_status: AcquireStatus::NotAcquired,
+            acquirable_editions: 1,
+        }]
+    );
     assert_eq!(row.holding_count, 2);
     assert_eq!(row.acquire_status, AcquireStatus::NotAcquired);
     assert!(
@@ -294,19 +313,19 @@ async fn filters_narrow_the_page() {
     assert_eq!(walk(&store, held_by("acct-2")).await, ["Beta"]);
     assert!(walk(&store, held_by("nobody")).await.is_empty());
     let audio = WorkPageQuery {
-        media_kind: Some(MediaKind::Audio),
+        format: Some(WorkFormat::Audiobook),
         limit: 10,
         ..WorkPageQuery::default()
     };
     assert_eq!(walk(&store, audio).await.len(), 2);
     let ebooks = WorkPageQuery {
-        media_kind: Some(MediaKind::Ebook),
+        format: Some(WorkFormat::Ebook),
         limit: 10,
         ..WorkPageQuery::default()
     };
     assert!(walk(&store, ebooks).await.is_empty());
     let podcasts = WorkPageQuery {
-        kind: Some(WorkKind::Podcast),
+        format: Some(WorkFormat::Podcast),
         limit: 10,
         ..WorkPageQuery::default()
     };
@@ -1341,6 +1360,7 @@ async fn a_works_cover_comes_from_its_edition_listing_or_work() {
                 cover_url: Some("https://img.example/store.jpg".into()),
                 ..crate::ListingDetail::default()
             },
+            Reporter::Library,
         )
         .await
         .unwrap();
@@ -1873,6 +1893,7 @@ async fn a_work_names_the_narrators_of_its_held_recordings_only() {
             crate::BrowseKind::Person(crate::PersonRole::Narrator),
             None,
             10,
+            None,
             None,
         )
         .await
@@ -2433,8 +2454,7 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
         ),
         (
             WorkFilter::All(vec![
-                WorkFilter::AnyMedia(vec![MediaKind::Audio, MediaKind::Ebook]),
-                WorkFilter::AnyKind(vec![WorkKind::Book]),
+                WorkFilter::AnyFormat(vec![WorkFormat::Audiobook, WorkFormat::Ebook]),
                 WorkFilter::Any(vec![
                     any(WorkFacet::Publisher, &["Bloomsbury"]),
                     any(WorkFacet::Genre, &["classics"]),
@@ -2442,8 +2462,8 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
             ]),
             vec!["Dune Messiah", "Piranesi"],
         ),
-        (WorkFilter::AnyMedia(vec![MediaKind::Print]), vec![]),
-        (WorkFilter::AnyKind(vec![WorkKind::Podcast]), vec![]),
+        (WorkFilter::AnyFormat(vec![WorkFormat::Print]), vec![]),
+        (WorkFilter::AnyFormat(vec![]), vec![]),
         (WorkFilter::Any(vec![]), vec![]),
     ] {
         assert_eq!(
@@ -2492,13 +2512,8 @@ async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profi
         "{profile:?}"
     );
     assert_eq!(
-        counts(FacetValuesOf::Media).await,
-        [("audio".to_string(), 4)],
-        "{profile:?}"
-    );
-    assert_eq!(
-        counts(FacetValuesOf::Kind).await,
-        [("book".to_string(), 4)],
+        counts(FacetValuesOf::Format).await,
+        [("audiobook".to_string(), 4)],
         "{profile:?}"
     );
 
@@ -2849,4 +2864,99 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
 /// [`filtered`] over a filter the future owns.
 async fn filtered_owned(store: &LibraryStore, filter: WorkFilter) -> Vec<String> {
     filtered(store, filter).await
+}
+
+/// A holding only the patron's own branch reported does not open its book
+/// against their reading limit, whichever way the page reads what they own;
+/// once the library lists it, it does, and a conditional read is told.
+#[tokio::test]
+async fn a_holding_the_library_never_listed_opens_no_hidden_book() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        store
+            .link_account(identity.id, "audible", "acct-2", "test")
+            .await
+            .unwrap();
+        let mut book = NewBook::minimal("B001", "acct-2", "us", "Dune");
+        book.authors = Some("Frank Herbert".into());
+        let saved = store.upsert_book(&book).await.unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store.refresh_library_works(&[work]).await.unwrap();
+        let query = WorkPageQuery {
+            scope: Some(WorkScope {
+                exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
+                owner: Some(user.id),
+                ..WorkScope::default()
+            }),
+            limit: 5,
+            ..WorkPageQuery::default()
+        };
+        let shown = |store: LibraryStore, query: WorkPageQuery| async move {
+            let mut pinned = query.clone();
+            assert!(store.pin_browse_accounts(&mut pinned).await.unwrap());
+            [
+                walk_rows(&store, query).await.len(),
+                walk_rows(&store, pinned).await.len(),
+            ]
+        };
+        let listed = ["B001".to_string()];
+        store
+            .mark_holdings_seen("audible", "acct-2", "p1", &listed, Reporter::Outside)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [0, 0],
+            "{profile:?}: only their branch says so"
+        );
+
+        let before = store.browse_revision().await.unwrap();
+        store
+            .mark_holdings_seen("audible", "acct-2", "p2", &listed, Reporter::Library)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [1, 1],
+            "{profile:?}"
+        );
+        let vouched = store.browse_revision().await.unwrap();
+        assert!(vouched > before, "{profile:?}: a kept page is stale");
+
+        // Listing it again changes nothing.
+        store
+            .mark_holdings_seen("audible", "acct-2", "p3", &listed, Reporter::Library)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown(store.clone(), query.clone()).await,
+            [1, 1],
+            "{profile:?}"
+        );
+        assert_eq!(
+            store.browse_revision().await.unwrap(),
+            vouched,
+            "{profile:?}"
+        );
+
+        // The branch may have rewritten the listing, so its word takes the
+        // library's back.
+        store
+            .mark_holdings_seen("audible", "acct-2", "p4", &listed, Reporter::Outside)
+            .await
+            .unwrap();
+        assert_eq!(shown(store.clone(), query).await, [0, 0], "{profile:?}");
+    }
 }

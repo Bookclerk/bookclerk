@@ -900,11 +900,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 265;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 269;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 266;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 270;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 267;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 271;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -3000,6 +3000,21 @@ fn notifier_reply_seeds_are_current() {
             }),
         ),
         ("delivered_no_id.bin", Ok(NotifySent::default())),
+        (
+            "delivered_place.bin",
+            Ok(NotifySent {
+                provider_id: Some("1234".into()),
+                place: Some("discord:channel:5678".into()),
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "delivered_bad_place.bin",
+            Ok(NotifySent {
+                place: Some("discord:channel:\u{202e}5678".into()),
+                ..NotifySent::default()
+            }),
+        ),
         (
             "ambiguous.bin",
             Ok(NotifySent {

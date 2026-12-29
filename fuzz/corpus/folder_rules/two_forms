@@ -1,0 +1,9 @@
+s/private/etc
+s/etc
+a/data/plugins
+a/real/data/plugins
+f/data
+f/real/data
+?/real/data/books
+?/data/../etc/./x
+?/real/data/plugins

@@ -76,6 +76,8 @@ CLIPPY_LINTS = (
 CARGO_DENY_WARNINGS = {"CARGO_BUILD_WARNINGS": "deny"}
 PUBLISH_CRATES_ARGS = (
     "-p",
+    "bookclerk-paths",
+    "-p",
     "bookclerk-plugin-abi",
     "-p",
     "bookclerk-plugin-abi-sql",
@@ -148,7 +150,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # `workerd_tail_consumer` a fixture tail consumer, and
 # `workerd_listening_history` a fixture remote library,
 # `workerd_storefront_settings` the GraphicAudio plugin against loopback
-# stores, `workerd_durable_state` a fixture with a KV namespace and a
+# stores, `workerd_remote_library_state` the Audiobookshelf plugin against a
+# loopback server, `workerd_durable_state` a fixture with a KV namespace and a
 # database, and `workerd_python_storefront` a fixture Python storefront.
 E2E_STAGED_TARGETS = (
     "--lib",
@@ -172,6 +175,8 @@ E2E_STAGED_TARGETS = (
     "workerd_listening_history",
     "--test",
     "workerd_storefront_settings",
+    "--test",
+    "workerd_remote_library_state",
     "--test",
     "workerd_durable_state",
     "--test",
@@ -1398,8 +1403,21 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             Command("workerd pin sync", ["python3", "scripts/sync-workerd-pin.py", "--check"]),
             Command("npm ci (plugin-sdk)", ["npm", "ci"], cwd=sdk),
             Command("npm run build (plugin-sdk)", ["npm", "run", "build"], cwd=sdk),
-            # The isolate embed is bundled from src/; a stale committed bundle is drift.
-            Command("embed drift", ["git", "diff", "--exit-code", "--", "embed/bookclerk_plugin.js"], cwd=sdk),
+            # The isolate embeds are bundled from src/; a stale committed bundle is drift.
+            # One that was never committed is untracked, which `git diff` ignores.
+            Command(
+                "embeds are committed",
+                [
+                    "git",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    "embed/bookclerk_plugin.js",
+                    "embed/bookclerk_plugin.min.js",
+                ],
+                cwd=sdk,
+            ),
+            Command("embed drift", ["git", "diff", "--exit-code", "--", "embed"], cwd=sdk),
         ]
         for script in (
             "lint",
@@ -1564,6 +1582,18 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             _worker_test("discord", "tools/discord", discord),
             *_worker_bundle("discord", "tools/discord", discord),
             *_worker_startup("discord"),
+        ]
+    if check == "search_words_test":
+        words = str(ctx.workspace / "tools" / "search-words")
+        return [
+            Command("npm ci (tools/search-words)", ["npm", "ci"], cwd=words),
+            # The Wasm module and the test model, which the Worker imports.
+            Command("npm run build (tools/search-words)", ["npm", "run", "build"], cwd=words),
+            Command("tsc (tools/search-words)", ["npm", "run", "typecheck"], cwd=words),
+            Command("oxlint (tools/search-words)", ["npm", "run", "lint"], cwd=words),
+            _worker_test("search-words", "tools/search-words", words),
+            *_worker_bundle("search-words", "tools/search-words", words),
+            *_worker_startup("search-words"),
         ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from

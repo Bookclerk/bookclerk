@@ -310,9 +310,6 @@ async fn account_secrets(
             continue;
         };
         let value = Zeroizing::new(unseal_secret(&record)?);
-        // This process now holds the plaintext to send it: register it so
-        // no log line or diagnostics report here can carry it.
-        bookclerk_config::register_secret_bytes(&value);
         secrets.push(CarriedSecret {
             kind: record.kind,
             name: record.name,

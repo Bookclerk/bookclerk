@@ -5,13 +5,16 @@
 //! its own database and receives a job's secrets from the owner, so what it
 //! may claim follows the role of the user who owns it:
 //!
-//! - an active Owner or Administrator's Host may claim every job, though
+//! - an active Owner or Administrator's Host, once confirmed for them
+//!   (`nodes.owner_confirmed`: a second factor, or the operator), may claim
+//!   every job, though
 //!   a Host's claim filter can narrow that to its owner's own work
 //!   ([`node_trust_in_scope`], `ClaimScope::Own`, a branch's default);
 //! - any other active user's Host may claim a job only when every secret
 //!   the job needs belongs to that user. For a scan or acquire that means a
 //!   named store account, every `accounts` row of which (within the pinned
-//!   plugin) is linked to the user through `account_links`;
+//!   plugin) is linked to the user through `account_links`. A scan is not
+//!   given to it while the user has a reading limit;
 //! - everything else is ineligible: a scan-all or acquire with no account,
 //!   a job pinned to or requiring a plugin instance (instances carry no
 //!   owner yet, so their settings belong to the operator), listen-sync,
@@ -45,6 +48,7 @@ use super::enrollment::load_node_credential;
 use super::instances::{default_instance_for_key, load_plugin_instance, PluginInstanceId};
 use super::job_routing::{JobClaimRequest, RoutedJobClaim};
 use super::semaphore::release_permits;
+use crate::config_documents::patron_is_limited;
 use crate::entities::{account_links, accounts, nodes, portal_identities, users};
 use crate::error::{LibraryError, Result};
 use crate::models::{JobKind, JobPayload, JobRecord, JobState, UserRole, UserStatus};
@@ -68,7 +72,7 @@ pub enum Claimant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeTrust {
     /// Every job: a shared node, or a Host owned by an active Owner or
-    /// Administrator.
+    /// Administrator that was confirmed for them (`nodes.owner_confirmed`).
     All,
     /// Only jobs whose secrets all belong to this user.
     OwnedBy(i64),
@@ -92,6 +96,27 @@ pub enum ScanRequester {
     Operator,
     /// A signed-in user; their role is read from the database.
     User(i64),
+}
+
+/// Whose word node `node_id`'s rows about titles are: what it scanned, the
+/// catalog it shares and its lookup answers. A node trusted with every
+/// patron's work speaks for this library. A branch trusted only with its
+/// owner's work reports that patron's word, which never changes a title the
+/// library vouches for and never opens a book a reading limit hides.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub(crate) async fn node_reporter(
+    store: &LibraryStore,
+    node_id: &str,
+) -> Result<bookclerk_library::Reporter> {
+    Ok(match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => bookclerk_library::Reporter::Library,
+        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
+            bookclerk_library::Reporter::Outside
+        }
+    })
 }
 
 /// A store account, keyed as in `accounts`: `(plugin_key, account_id)`.
@@ -136,7 +161,9 @@ pub async fn node_trust(
         return Ok(NodeTrust::Nothing);
     };
     Ok(match active_role(store, owner).await? {
-        Some(role) if role.is_privileged() => NodeTrust::All,
+        // A branch that joined while its owner was a Member stays one of a
+        // Member's until someone confirms it.
+        Some(role) if role.is_privileged() && row.owner_confirmed == 1 => NodeTrust::All,
         Some(_) => NodeTrust::OwnedBy(owner),
         None => NodeTrust::Nothing,
     })
@@ -164,7 +191,8 @@ async fn active_role(store: &LibraryStore, user_id: i64) -> Result<Option<UserRo
 ///
 /// A node trusted only with one user's work receives a scan or acquire
 /// that names an account (`owned_job_account`) only when every store
-/// account the name reaches is linked to that user.
+/// account the name reaches is linked to that user. It receives no scan
+/// while that user has a reading limit ([`patron_is_limited`]).
 ///
 /// # Errors
 ///
@@ -175,6 +203,12 @@ pub async fn job_trusted(store: &LibraryStore, trust: &NodeTrust, job: &JobRecor
         NodeTrust::Nothing => Ok(false),
         NodeTrust::OwnedBy(user_id) => match owned_job_account(job) {
             Some(account) => {
+                // What a patron with a reading limit owns decides which
+                // hidden books they see, so the library or a node trusted
+                // with everything reads their stores, never their own branch.
+                if job.kind == JobKind::Scan && patron_is_limited(store, *user_id).await? {
+                    return Ok(false);
+                }
                 account_owned(store, *user_id, account, job.payload.account_match).await
             }
             None => Ok(false),
@@ -318,6 +352,11 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     }
     // A fingerprint walk reads the same rows and writes their prints.
     if job.kind == JobKind::FileFingerprint {
+        return claimant == Claimant::Local;
+    }
+    // A transcript walk reads the same rows and audio and records what it
+    // wrote.
+    if job.kind == JobKind::Transcribe {
         return claimant == Claimant::Local;
     }
     // A store sync merges the patron's reading state in the library

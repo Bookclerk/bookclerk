@@ -230,6 +230,11 @@ const maxWishTextBytes :UInt32 = 1024;
 const maxPatronExternalIdBytes :UInt32 = 256;
 # Longest `PatronLinkParams.label`, in UTF-8 bytes.
 const maxPatronLinkLabelBytes :UInt32 = 128;
+# Characters of a link code (`[link_codes]`), in Crockford's base 32 and
+# without the hyphen the web app shows in the middle.
+const linkCodeChars :UInt32 = 8;
+# How long a link code works, in milliseconds (ten minutes).
+const linkCodeLifetimeMs :UInt32 = 600000;
 # Most `Library` calls one plugin session may make in a minute; later calls
 # answer `rate_limited`.
 const libraryCallsPerMinute :UInt32 = 120;
@@ -2211,7 +2216,8 @@ interface ContentSource {
   # Purchase links / price hints for several titles in one call, so a guest
   # whose backend prices many products per request makes one request for a
   # page of cards. A guest that cannot batch answers each query as
-  # `purchaseHint` would.
+  # `purchaseHint` would, and marks the ones it had no time for
+  # `incomplete`.
   purchaseHints @14 (
       params :PurchaseHintsParams  # The titles to price, in order.
   ) -> (result :PurchaseHintsReply);
@@ -2552,13 +2558,22 @@ interface Patrons {
   unlink @3 (
       externalId :Text  # `PatronLinkParams.externalId` of the link.
   ) -> (result :EmptyReply);
+  # Use up a link code someone made in the web app and typed elsewhere. A
+  # patron's code links the outside account to that patron; a library's code
+  # says that an Administrator wants the plugin connected there. A code that
+  # was used, has expired or was made for another plugin is `not_found`.
+  # Needs `patrons:write`.
+  redeemCode @4 (
+      params :RedeemCodeParams  # The code, and who typed it.
+  ) -> (result :RedeemCodeReply);
 }
 
 # `LIBRARY` binding: looks up the books the library knows, how far their
-# downloads are, who has them and what their stored audio sounds like, and asks
-# for a download. Each part belongs to one consent scope (`library.books`,
-# `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
-# scope the operator did not approve answers `forbidden`.
+# downloads are, who has them, what their stored audio sounds like and what the
+# stores say about them, and asks for a download. Each part belongs to one
+# consent scope (`library.books`, `library.downloads`, `library.holdings`,
+# `library.fingerprints`, `library.listings`); a call whose scope the operator
+# did not approve answers `forbidden`.
 interface Library {
   # Find books by words, or walk all of them. Needs `library.books:read`.
   search @0 (
@@ -2597,6 +2612,11 @@ interface Library {
   fingerprint @7 (
       params :FingerprintRead  # Which one, and from where.
   ) -> (result :FingerprintBytesReply);
+  # What the stores say about the editions the library's store accounts hold,
+  # store by store. Needs `library.listings:read`.
+  listings @8 (
+      params :ListingQuery  # The page.
+  ) -> (result :ListingPageReply);
 }
 
 # `DISCOVER` binding: books in the stores the library is connected to, and
@@ -4292,6 +4312,12 @@ struct PurchaseHintResult {
   # lookups and for guests that do not return records; `hint` then stays
   # the answer.
   records @2 :List(PricedRecord);
+  # True when the guest did not finish looking this title up: it ran out of
+  # time before starting, or the store did not answer. Not the same as
+  # `found = false`, which says the store does not sell the title. The host
+  # shows what is here and asks again later. A batch answers the titles it
+  # did not reach with `incomplete` alone set.
+  incomplete @3 :Bool;
 }
 
 # One priced listing returned by a title search.
@@ -5591,16 +5617,21 @@ struct NotifySent {
   # The service's id for the message, when it gives one. Delivery reports
   # name the message by it or by `messageId`.
   providerId @0 :Text $optional;
+  # Where the message landed, as `service:kind:id`
+  # (`discord:channel:1234`), when the service says. The library keeps it so
+  # another plugin that posts there can tell what is already there. Never a
+  # secret, and never the address the message was sent through.
+  place @1 :Text $optional;
   # How far the message got. Ignored when `recipients` is not empty.
   # `deferred` and `rejected` are not valid here.
-  state @1 :NotifySendState;
+  state @2 :NotifySendState;
   # The id the plugin itself gave the message (an email's `Message-ID`), the
   # same on every attempt with one `notificationId`. It correlates copies and
   # reports; it does not stop a service from delivering twice.
-  messageId @2 :Text $optional;
+  messageId @3 :Text $optional;
   # One entry per recipient tried, at most `maxNotifyRecipients`; empty when
   # the destination is a single recipient the plugin does not name.
-  recipients @3 :List(NotifyRecipientResult);
+  recipients @4 :List(NotifyRecipientResult);
 }
 
 # What a service reported about a message after it was accepted.
@@ -6458,6 +6489,61 @@ struct PatronLinkedReply {
   union {
     # The link, or none.
     ok @0 :PatronLinked;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Whom a link code is for.
+enum LinkCodeKind {
+  # The patron who made it, to link an account elsewhere to them.
+  patron @0;
+  # The library, made by an Administrator, to connect something the plugin
+  # serves for everyone, such as a chat server.
+  library @1;
+}
+
+# JSON body of the message the host puts on the queue `[link_codes]` names
+# when someone makes a code. It never carries the code itself: a plugin whose
+# service must recognize the code compares hashes.
+struct LinkCodeMade {
+  # Whom the code is for.
+  kind @0 :LinkCodeKind;
+  # SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+  # base64url.
+  codeHash @1 :Text;
+  # When the code stops working.
+  expiresAtUnixMs @2 :UInt64;
+}
+
+# Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set.
+struct RedeemCodeParams {
+  # Whom the code must be for; one for the other is `not_found`.
+  kind @0 :LinkCodeKind;
+  # The code as the person typed it: spaces, hyphens and small letters do not
+  # matter, and `O`, `I` and `L` read as digits.
+  code @1 :Text $optional;
+  # The code's hash instead, as `LinkCodeMade.codeHash`.
+  codeHash @2 :Text $optional;
+  # For a patron's code, the own id of the account it was typed from
+  # (`PatronLinkParams.externalId`); absent for a library's.
+  externalId @3 :Text $optional;
+  # For a patron's code, how the patron knows that account
+  # (`PatronLinkParams.label`); absent for a library's.
+  label @4 :Text $optional;
+}
+
+# Success payload of `Patrons.redeemCode`.
+struct CodeRedeemed {
+  # The patron the account is now linked to; absent for a library's code.
+  patronId @0 :Text $optional;
+}
+
+# Result union of `Patrons.redeemCode`.
+struct RedeemCodeReply {
+  union {
+    # The code was used up.
+    ok @0 :CodeRedeemed;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
@@ -7942,6 +8028,73 @@ struct FingerprintBytesReply {
   union {
     # The bytes asked for.
     ok @0 :FingerprintBytes;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.listings`.
+struct ListingQuery {
+  # The page's cursor of the call before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most listings to return, at most `maxActivityPage`; 0 means that many.
+  limit @1 :UInt32 $optional;
+}
+
+# What one store says about an edition of a book. It says neither who holds
+# the edition nor when they got it.
+struct EditionListing {
+  # The book; absent only while the edition moves between works.
+  workId @0 :Text $optional;
+  # The edition. An edition several stores sell has a listing of each, and one
+  # of each marketplace of a store.
+  editionId @1 :Text;
+  # The edition's identifiers this store gives. One the library may have from
+  # another store or a lookup is left out.
+  identifiers @2 :List(Identifier);
+  # The published package the store's plugin comes from:
+  # `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+  # `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from
+  # a folder or from another registry, whose name says something about this
+  # library.
+  sourcePackage @3 :Text $optional;
+  # Audio, ebook or print.
+  mediaKind @4 :MediaKind;
+  # Title as the store lists it.
+  title @5 :Text;
+  # Subtitle as the store lists it.
+  subtitle @6 :Text $optional;
+  # Authors as the store credits them, in its order.
+  authors @7 :List(Text);
+  # Narrators as the store credits them, in its order.
+  narrators @8 :List(Text);
+  # The series the store lists it in.
+  series @9 :List(SeriesEntry);
+  # Publisher or imprint.
+  publisher @10 :Text $optional;
+  # When it was published, as the store writes it.
+  publishedAt @11 :Text $optional;
+  # Length in minutes.
+  lengthMinutes @12 :UInt64 $optional;
+  # Language code as the store gives it.
+  language @13 :Text $optional;
+  # Whether the store marks it abridged.
+  abridgement @14 :Abridgement;
+}
+
+# Success payload of `Library.listings`.
+struct ListingPage {
+  # The listings, in an order that says nothing about them.
+  listings @0 :List(EditionListing);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.listings`.
+struct ListingPageReply {
+  union {
+    # One page.
+    ok @0 :ListingPage;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

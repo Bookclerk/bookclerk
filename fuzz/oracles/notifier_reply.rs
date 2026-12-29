@@ -110,6 +110,11 @@ fn check_send_reply(bytes: &[u8]) {
                 usable_id(sent.message_id.as_deref()),
                 "message id kept wrongly"
             );
+            assert_eq!(
+                message.place.as_deref(),
+                usable_id(sent.place.as_deref()),
+                "place kept wrongly"
+            );
             check_result(sent, &message.result);
         }
         (Ok(sent), SendOutcome::Retry { after, .. }) => {

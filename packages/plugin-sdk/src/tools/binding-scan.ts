@@ -23,6 +23,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "library.downloads": ["list", "request"],
   "library.holdings": ["list"],
   "library.fingerprints": ["list", "get"],
+  "library.listings": ["list"],
   "activity.wishlist": ["list", "add", "remove"],
   "activity.follows": ["list", "add", "remove"],
   "activity.progress": [
@@ -39,7 +40,7 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "activity.ratings": ["list", "save", "remove"],
   "activity.reviews": ["list", "save", "remove"],
   "discover.shelves": ["list", "get"],
-  patrons: ["list", "linkUrl", "link_url", "linked", "unlink"],
+  patrons: ["list", "linkUrl", "link_url", "linked", "unlink", "redeemCode", "redeem_code"],
 };
 
 /**

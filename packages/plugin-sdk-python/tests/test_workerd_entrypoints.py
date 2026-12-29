@@ -455,7 +455,8 @@ class PurchaseHintsDefaultTests(unittest.IsolatedAsyncioTestCase):
         store = Store.__new__(Store)
         with mock.patch.object(workerd_module, "PURCHASE_HINTS_BUDGET_SECONDS", 0.0):
             out = await store.purchaseHints({"queries": [{"title": "late"}]})
-        self.assertEqual(out, [None])
+        # Not looked up is not the same as not sold (``None``).
+        self.assertEqual(out, [{"hint": None, "records": [], "incomplete": True}])
 
     async def test_a_few_lookups_overlap_and_a_failure_fails_the_batch(self) -> None:
         running = 0
@@ -1155,6 +1156,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append((await library.holdings.list(patron_id="7"))["method"])
                 seen.append((await library.fingerprints.list(limit=3))["method"])
                 seen.append(await library.fingerprints.get("ab", 4))
+                seen.append((await library.listings.list(cursor="c"))["method"])
                 seen.append((await discover.search("wolf", cursor="c"))["method"])
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
@@ -1166,6 +1168,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "library.downloads:write",
             "library.holdings:read",
             "library.fingerprints:read",
+            "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
         ]
@@ -1183,6 +1186,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "holdings",
                 "fingerprints",
                 {"bytes": b"\x01\x00", "size": 9},
+                "listings",
                 "stores",
                 ["shelves"],
                 "shelf",
@@ -1201,6 +1205,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("holdings", {"patronId": "7"}),
                 ("fingerprints", {"limit": 3}),
                 ("fingerprint", {"digest": "ab", "offset": 4}),
+                ("listings", {"cursor": "c"}),
                 ("stores", {"query": "wolf", "cursor": "c"}),
                 ("shelves", "7"),
                 ("shelf", {"patronId": "7", "shelfId": "new"}),
@@ -1230,6 +1235,10 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("linked", external_id))
                 return {"patronId": "7"} if external_id == "known" else {"patronId": None}
 
+            async def redeemCode(self, params: dict) -> dict:
+                self.calls.append(("redeemCode", params))
+                return {"patronId": "7" if params["kind"] == "patron" else None}
+
         stub = _ActivityStub()
         seen: list = []
 
@@ -1247,6 +1256,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append(await env.PATRONS.linked("known"))
                 seen.append(await env.PATRONS.linked("other"))
                 seen.append((await env.PATRONS.link_url("9", "@riley"))["url"])
+                account = {"external_id": "9", "label": "@riley"}
+                seen.append(await env.PATRONS.redeem_code("patron", code="ABCD-2345", **account))
+                seen.append(await env.PATRONS.redeem_code("library", code_hash="h"))
                 return {}
 
         scopes = [
@@ -1268,6 +1280,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "7",
                 None,
                 "https://l/#t",
+                "7",
+                None,
                 "no ACTIVITY",
             ],
         )
@@ -1282,6 +1296,16 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("linked", "known"),
                 ("linked", "other"),
                 ("linkUrl", {"externalId": "9", "label": "@riley"}),
+                (
+                    "redeemCode",
+                    {
+                        "kind": "patron",
+                        "code": "ABCD-2345",
+                        "externalId": "9",
+                        "label": "@riley",
+                    },
+                ),
+                ("redeemCode", {"kind": "library", "codeHash": "h"}),
             ],
         )
 
@@ -1299,14 +1323,17 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
 
         class Chat(NotifierEntrypoint):
             async def send(self, params: dict) -> dict:
-                return {"providerId": params["destination"]["destinationId"]}
+                return {
+                    "providerId": params["destination"]["destinationId"],
+                    "place": "chat:room:1",
+                }
 
         sent = await Chat().bookclerkInvoke(
             {},
             "send",
             {"message": {"title": "Hi"}, "destination": {"kind": "channel", "destinationId": "d1"}},
         )
-        self.assertEqual(sent, {"providerId": "d1"})
+        self.assertEqual(sent, {"providerId": "d1", "place": "chat:room:1"})
 
     async def test_events_binding_returns_the_abi_reply_unions(self) -> None:
         """``env.EVENTS`` sends the ABI request dicts and maps settled replies onto the unions."""

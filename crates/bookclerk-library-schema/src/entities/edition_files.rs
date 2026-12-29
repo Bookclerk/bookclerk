@@ -75,6 +75,14 @@ pub struct Model {
     /// from 1 (`bookclerk_library::PlayingPosition`); `None` for a file that is no
     /// audio or whose writer did not know.
     pub play_order: Option<i64>,
+    /// The branch (`nodes.node_id`) that sent this library the copy whose
+    /// primary audio this is, or the copy it was made from; `None` for a
+    /// copy this node downloaded itself, and for every file that is not a
+    /// copy's primary audio.
+    pub supplied_by_node: Option<String>,
+    /// The user (`users.id`) who owned that branch when it sent the copy;
+    /// `None` when it had no owner or [`Self::supplied_by_node`] is.
+    pub supplied_by_user: Option<i64>,
 }
 
 /// Declared SeaORM relations (none).

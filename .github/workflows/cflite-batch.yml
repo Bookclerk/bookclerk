@@ -5,6 +5,12 @@
 # the schedule is daily to keep each target's share useful as targets are
 # added (docs/adr/untrusted-input-fuzzing.md).
 #
+# All targets together outgrow one runner's disk, so `batch`, `triage` and
+# `prune` each split them over the same three shards: a job builds and runs
+# only the targets CFL_EXTRA_FUZZ_SHARD names
+# (docs/contributing/fuzzing.md#build-disk-use). `coverage` makes one report
+# out of every target, and its binaries are small enough for one job.
+#
 # Job logs and artifacts of this public repository are readable by anyone, so
 # nothing about a crash is published in the clear (docs/contributing/fuzzing.md#fuzz-crash-triage):
 # - `batch` fuzzes through .clusterfuzzlite/actions/private-run, which keeps
@@ -20,7 +26,7 @@
 #   and files each new crash with the automation App token as a private draft
 #   security advisory (before the first release too, with no proposed range).
 #   It alone holds the App key, and builds and runs no fuzzer. Logs never say
-#   what reproduced.
+#   what reproduced; they do show which shards kept crash files.
 # - `prune` and `coverage` replay the corpus, which can start crashing after a
 #   regression lands on main, so they run through the same private action;
 #   `batch` reports such a crash, because libFuzzer replays the corpus first.
@@ -47,20 +53,29 @@ cache-mode: none
 
 jobs:
   batch:
-    name: batch (${{ matrix.sanitizer }})
+    name: batch (${{ matrix.sanitizer }}, shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       # The identity token the collector authenticates sealed uploads with.
       id-token: write
-    # One sanitizer, so one value; a second sanitizer needs an output each.
+    # A finished job takes about an hour; a stalled one would hold a runner
+    # for six.
+    timeout-minutes: 150
+    # An output per shard, because jobs of one matrix share them; a second
+    # sanitizer needs outputs of its own.
     outputs:
-      crashes-id: ${{ steps.seal.outputs.id }}
+      crashes-1: ${{ matrix.shard == 1 && steps.seal.outputs.id || '' }}
+      crashes-2: ${{ matrix.shard == 2 && steps.seal.outputs.id || '' }}
+      crashes-3: ${{ matrix.shard == 3 && steps.seal.outputs.id || '' }}
     strategy:
       fail-fast: false
       matrix:
         sanitizer: [address]
+        shard: [1, 2, 3]
+    env:
+      CFL_EXTRA_FUZZ_SHARD: ${{ matrix.shard }}/3
     steps:
       # The private batch action runs the triage script from the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +100,8 @@ jobs:
         uses: ./.clusterfuzzlite/actions/private-run
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 2700
+          # Each shard's own time, split across its targets.
+          fuzz-seconds: 1200
           mode: batch
           sanitizer: ${{ matrix.sanitizer }}
 
@@ -107,7 +123,7 @@ jobs:
           python3 scripts/sealed_report.py upload --kind fuzz-crashes --dir "$dir"
 
   triage:
-    name: triage crashes (${{ matrix.sanitizer }})
+    name: triage crashes (${{ matrix.sanitizer }}, shard ${{ matrix.shard }}/3)
     needs: batch
     # Also after a failed batch job, which may still have sent crashes.
     if: ${{ !cancelled() }}
@@ -117,18 +133,23 @@ jobs:
       actions: read
       # Reads the batch job's crashes back and sends the triage output.
       id-token: write
-    # One sanitizer, so one value; a second sanitizer needs an output each.
+    # An output per shard, as in `batch`.
     outputs:
-      report-id: ${{ steps.seal.outputs.id }}
+      report-1: ${{ matrix.shard == 1 && steps.seal.outputs.id || '' }}
+      report-2: ${{ matrix.shard == 2 && steps.seal.outputs.id || '' }}
+      report-3: ${{ matrix.shard == 3 && steps.seal.outputs.id || '' }}
     strategy:
       fail-fast: false
       matrix:
         sanitizer: [address]
+        shard: [1, 2, 3]
+    env:
+      CFL_EXTRA_FUZZ_SHARD: ${{ matrix.shard }}/3
     steps:
       - name: Look for sealed crashes
         id: find
         env:
-          CRASHES_ID: ${{ needs.batch.outputs.crashes-id }}
+          CRASHES_ID: ${{ needs.batch.outputs[format('crashes-{0}', matrix.shard)] }}
         run: |
           set -euo pipefail
           if [[ -n "$CRASHES_ID" ]]; then
@@ -163,7 +184,7 @@ jobs:
       - name: Read back sealed crashes
         if: steps.find.outputs.found == 'true'
         env:
-          CRASHES_ID: ${{ needs.batch.outputs.crashes-id }}
+          CRASHES_ID: ${{ needs.batch.outputs[format('crashes-{0}', matrix.shard)] }}
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
         run: python3 scripts/sealed_report.py download --id "$CRASHES_ID" --out "$RUNNER_TEMP/fuzz-crashes"
@@ -211,9 +232,11 @@ jobs:
   # data (docs/contributing/automation.md#where-the-app-key-may-be-used).
   file:
     name: file crashes
-    needs: triage
+    needs: [batch, triage]
     # Also after a failed triage job, whose logs are still worth keeping.
-    if: ${{ !cancelled() && needs.triage.outputs.report-id != '' }}
+    if: >-
+      ${{ !cancelled() && (needs.triage.outputs.report-1 != '' ||
+      needs.triage.outputs.report-2 != '' || needs.triage.outputs.report-3 != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -225,39 +248,68 @@ jobs:
         with:
           persist-credentials: false
 
+      # One folder per shard that kept crashes, empty when its triage sent
+      # nothing back.
       - name: Read back the triage output
         env:
-          REPORT_ID: ${{ needs.triage.outputs.report-id }}
+          CRASHES: ${{ toJSON(needs.batch.outputs) }}
+          REPORTS: ${{ toJSON(needs.triage.outputs) }}
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
-        run: python3 scripts/sealed_report.py download --id "$REPORT_ID" --out "$RUNNER_TEMP/fuzz-triage"
+        run: |
+          set -euo pipefail
+          status=0
+          for shard in 1 2 3; do
+            crashes="$(jq -r --arg key "crashes-$shard" '.[$key] // ""' <<< "$CRASHES")"
+            report="$(jq -r --arg key "report-$shard" '.[$key] // ""' <<< "$REPORTS")"
+            [ -n "$crashes$report" ] || continue
+            mkdir -p "$RUNNER_TEMP/fuzz-triage/$shard"
+            if [ -n "$report" ]; then
+              python3 scripts/sealed_report.py download --id "$report" --out "$RUNNER_TEMP/fuzz-triage/$shard" || status=1
+            fi
+          done
+          exit "$status"
 
-      # The collector keeps it while a draft advisory it backs is open (90
-      # days at most), drops it when nothing reproduced, and takes this run's
-      # crashes reports off the list; those stay readable to the run for
-      # a re-run and are deleted after 7 days
-      # (docs/adr/sealed-report-lifetimes.md). Advisories link
-      # to it for the stack, logs and reproducer.
+      # A report per shard. The collector keeps it while a draft advisory it
+      # backs is open (90 days at most), drops it when nothing reproduced,
+      # and, once every shard's crashes were tried, takes this run's crashes
+      # reports off the list; those stay readable to the run for a re-run and
+      # are deleted after 7 days (docs/adr/sealed-report-lifetimes.md).
+      # Advisories link to it for the stack, logs and reproducer.
+      # One shard's error must not keep another's crashes from being sealed
+      # or filed, so each step goes through all of them, then fails.
       - name: Seal triage output
+        if: ${{ !cancelled() }}
         env:
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
         run: |
           set -euo pipefail
-          meta="$RUNNER_TEMP/fuzz-triage-meta.json"
-          python3 scripts/fuzz-crash-triage.py meta --triage "$RUNNER_TEMP/fuzz-triage" --out "$meta"
-          # The URL is empty when the report was not kept, so it stays in a
-          # private file: a step output shown in a later step's env would
-          # tell the public log whether a crash reproduced.
-          python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$RUNNER_TEMP/fuzz-triage" \
-            --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report.txt"
+          status=0
+          for triage in "$RUNNER_TEMP"/fuzz-triage/*/; do
+            triage="${triage%/}"
+            [ -n "$(ls -A "$triage" 2> /dev/null)" ] || continue
+            shard="$(basename "$triage")"
+            meta="$RUNNER_TEMP/fuzz-triage-meta-$shard.json"
+            if ! python3 scripts/fuzz-crash-triage.py meta --triage "$triage" \
+              --run "$RUNNER_TEMP/fuzz-triage" --out "$meta"; then
+              status=1
+              continue
+            fi
+            # The URL is empty when the report was not kept, so it stays in a
+            # private file: a step output shown in a later step's env would
+            # tell the public log whether a crash reproduced.
+            python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$triage" \
+              --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report-$shard.txt" || status=1
+          done
+          exit "$status"
 
       # Filing only from main: a manual run on another branch still
-      # reproduces and seals, which is how a change here is tried out. A failed
-      # reproduce step has nothing to file.
+      # reproduces and seals, which is how a change here is tried out. A shard
+      # whose reproduce step failed has nothing to file.
       - name: Mint filing token
         id: app
-        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         # The pinned action does not declare a repository-advisories input
         # (it would warn "Unexpected input"), but it reads every
         # INPUT_PERMISSION-* variable, so the permission goes in as one.
@@ -274,22 +326,36 @@ jobs:
       # publishes); nothing about it goes in a public issue. Already-recorded
       # signatures are skipped.
       - name: File new crashes
-        if: needs.triage.result == 'success' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
-          report_url=""
-          if [ -f "$RUNNER_TEMP/fuzz-triage-report.txt" ]; then
-            report_url="$(sed -n 's/^url=//p' "$RUNNER_TEMP/fuzz-triage-report.txt")"
-          fi
-          python3 scripts/fuzz-crash-triage.py file \
-            --triage "$RUNNER_TEMP/fuzz-triage" --report-url "$report_url"
+          status=0
+          for triage in "$RUNNER_TEMP"/fuzz-triage/*/; do
+            triage="${triage%/}"
+            [ -f "$triage/findings.json" ] || continue
+            report="$RUNNER_TEMP/fuzz-triage-report-$(basename "$triage").txt"
+            report_url=""
+            if [ -f "$report" ]; then
+              report_url="$(sed -n 's/^url=//p' "$report")"
+            fi
+            python3 scripts/fuzz-crash-triage.py file \
+              --triage "$triage" --report-url "$report_url" || status=1
+          done
+          exit "$status"
 
   prune:
-    name: prune corpus
+    name: prune corpus (shard ${{ matrix.shard }}/3)
     needs: batch
     runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      CFL_EXTRA_FUZZ_SHARD: ${{ matrix.shard }}/3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

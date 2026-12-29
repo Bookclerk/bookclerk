@@ -15,7 +15,8 @@ use crate::activity::{
 use crate::generated::{
     BookLookup, BookPage, BookSearch, DownloadAsk, DownloadFilter, DownloadPage, DownloadQuery,
     DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, NamePage, NameQuery, ShelfQuery, StoreBookPage, StoreSearch,
+    HoldingPage, HoldingQuery, ListingPage, ListingQuery, NamePage, NameQuery, ShelfQuery,
+    StoreBookPage, StoreSearch,
 };
 use crate::limits::{
     MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
@@ -34,6 +35,8 @@ pub enum LibraryArea {
     Holdings,
     /// What the stored audio sounds like.
     Fingerprints,
+    /// What the stores say about the editions held.
+    Listings,
     /// Books in the stores.
     Search,
     /// What the library recommends to a patron.
@@ -42,11 +45,12 @@ pub enum LibraryArea {
 
 impl LibraryArea {
     /// The areas of `env.LIBRARY`.
-    pub const LIBRARY: [Self; 4] = [
+    pub const LIBRARY: [Self; 5] = [
         Self::Books,
         Self::Downloads,
         Self::Holdings,
         Self::Fingerprints,
+        Self::Listings,
     ];
 
     /// The areas of `env.DISCOVER`.
@@ -61,6 +65,7 @@ impl LibraryArea {
             Self::Downloads => "library.downloads",
             Self::Holdings => "library.holdings",
             Self::Fingerprints => "library.fingerprints",
+            Self::Listings => "library.listings",
             Self::Search => "discover.search",
             Self::Shelves => "discover.shelves",
         }
@@ -507,6 +512,52 @@ pub fn check_fingerprint_page(page: &FingerprintPage, asked: u32) -> Result<()> 
     } else {
         Err(PluginError::internal("malformed library page"))
     }
+}
+
+/// Checks a lookup of store listings.
+///
+/// # Errors
+///
+/// `invalid_params` for a limit over `maxActivityPage`; `invalid_cursor` for
+/// a malformed cursor.
+pub fn check_listing_query(params: &ListingQuery) -> Result<CheckedPage<'_>> {
+    check_page(params.cursor.as_ref(), params.limit)
+}
+
+/// Checks a page of store listings.
+///
+/// # Errors
+///
+/// `internal` for more listings than `asked`, one without a title or an
+/// edition, or one whose package is a plugin key or a path, which would say
+/// where the library's files are.
+pub fn check_listing_page(page: &ListingPage, asked: u32) -> Result<()> {
+    check_len(page.listings.len(), asked)?;
+    let well_formed = page.listings.iter().all(|listing| {
+        !listing.edition_id.is_empty()
+            && !listing.title.is_empty()
+            && listing
+                .source_package
+                .as_deref()
+                .is_none_or(is_public_package)
+    });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(PluginError::internal("malformed library page"))
+    }
+}
+
+/// Whether `name` has the form of [`crate::EditionListing::source_package`]:
+/// a registry, then the package's name there.
+#[must_use]
+pub fn is_public_package(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(registry, package)| {
+        matches!(registry, "bookclerk" | "cargo" | "npm" | "pypi")
+            && !package.is_empty()
+            && !package.contains([':', '#', '\\'])
+            && package.split('/').count() <= if registry == "npm" { 2 } else { 1 }
+    })
 }
 
 /// Checks the bytes a read of a fingerprint answers.

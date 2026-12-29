@@ -11,6 +11,16 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, author: &str) -> 
     book.authors = Some(author.into());
     let saved = library.upsert_book(&book).await.expect("book");
     library
+        .mark_holdings_seen(
+            "audible",
+            "acct",
+            "scan",
+            &[asin.to_owned()],
+            bookclerk_library::Reporter::Library,
+        )
+        .await
+        .expect("seen by the library's scan");
+    library
         .work_of_holding(&saved.holding_id)
         .await
         .expect("work read")
@@ -481,7 +491,7 @@ async fn a_member_writes_edits_and_removes_their_review() {
 
 /// Sends `GET uri` with `cookie` (or the operator token) through the
 /// router; returns the status and decoded body.
-async fn get_json(
+pub(crate) async fn get_json(
     app: &axum::Router,
     cookie: Option<&str>,
     uri: &str,

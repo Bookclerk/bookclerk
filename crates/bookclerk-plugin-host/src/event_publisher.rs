@@ -53,6 +53,7 @@ fn manifest_event_subscriptions(manifest: &PluginManifest) -> Vec<EventCatalogSu
             message_retention_secs: s.message_retention_period,
             identity: false,
             from: s.from.clone(),
+            link_codes: None,
         })
         .collect()
 }

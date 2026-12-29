@@ -39,7 +39,7 @@ import {
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
 import { rng, seed } from "./test-support/fuzz.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import { indexKey } from "./identifiers.ts";
@@ -164,6 +164,8 @@ const vectorManifestJson = {
   models: {
     "test-model": {
       dims: 16,
+      text_format: 4,
+      revision: "00112233445566778899aabbccddeeff",
       files: [
         {
           path: vectorPath,
@@ -269,6 +271,7 @@ let blocksRead = 0;
 /** Test dependencies: blocks from memory, fixed clock. */
 const deps: Deps = {
   bucket: manifests(),
+  readRange: memoryRanges(files),
   readBlock: async (path, index) => {
     blocksRead++;
     const bytes = files.get(path);
@@ -569,7 +572,7 @@ describe("worker", () => {
     assert.equal(list.headers.get("mcp-session-id"), null);
     const listed = (await list.json()) as { id: number; result: { tools: { name: string }[] } };
     assert.equal(listed.id, 1);
-    assert.equal(listed.result.tools.length, 4);
+    assert.equal(listed.result.tools.length, 5);
     const search = await post({
       jsonrpc: "2.0",
       id: "s",
@@ -636,11 +639,15 @@ describe("worker", () => {
       generation: string;
       model: string;
       dims: number;
+      text_format: number | null;
+      revision: string | null;
       vectors: Record<string, [string, string, number][]>;
       truncated: string[];
     };
     assert.equal(got.generation, "v1");
     assert.equal(got.dims, 16);
+    assert.equal(got.text_format, 4);
+    assert.equal(got.revision, "00112233445566778899aabbccddeeff");
     assert.deepEqual(got.truncated, []);
     assert.deepEqual(got.vectors["99999"], []);
     const found = got.vectors["abcde"] ?? [];
@@ -655,6 +662,17 @@ describe("worker", () => {
       const vector = Int8Array.from(atob(bytes), (c) => (c.charCodeAt(0) << 24) >> 24);
       assert.deepEqual(dequantize({ vector, scale }), dequantize(row ?? { vector, scale: 0 }));
     }
+    // A manifest that does not state them is served, and says so.
+    const { dims, files: list } = vectorManifestJson.models["test-model"];
+    const bare = { ...vectorManifestJson, models: { "test-model": { dims, files: list } } };
+    const unstated = (await (
+      await ask(
+        { model: "test-model", prefixes: ["abcde"] },
+        NOW + 5_000,
+        manifests(manifestJson, bare),
+      )
+    ).json()) as { text_format: unknown; revision: unknown };
+    assert.deepEqual([unstated.text_format, unstated.revision], [null, null]);
     assert.equal((await ask({ model: "nope", prefixes: ["abcde"] })).status, 404);
     assert.equal((await ask({ model: "constructor", prefixes: ["abcde"] })).status, 404);
     assert.equal((await ask({ model: "test-model", prefixes: [] })).status, 400);

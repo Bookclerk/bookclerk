@@ -1,0 +1,106 @@
+{
+  "generation": "ol-2026-12-01",
+  "sources": {
+    "contributed": "3"
+  },
+  "records": {
+    "76456": [
+      {
+        "id": "E3P8NNBJTAPJSFZJJVJ7TQN33X4",
+        "type": "edition",
+        "source": "contributed",
+        "data": {
+          "title": "The Hobbit",
+          "publishers": [
+            "Recorded Books"
+          ],
+          "published": "2012-10-08",
+          "media": "audio",
+          "work": "W14JV21GZ8C7CH9FMVD3RCS3HB9",
+          "authors": [],
+          "series": [
+            "Middle-earth"
+          ],
+          "inSeries": [
+            {
+              "name": "Middle-earth",
+              "position": "1"
+            }
+          ],
+          "languages": [
+            "eng"
+          ],
+          "covers": [],
+          "identifiers": [
+            [
+              "asin",
+              "B0036I54I6"
+            ]
+          ]
+        },
+        "contributed": {
+          "facts": {
+            "title": "The Hobbit",
+            "authors": [
+              "J. R. R. Tolkien"
+            ],
+            "narrators": [
+              "Rob Inglis"
+            ],
+            "minutes": 683,
+            "abridged": false
+          },
+          "identifiers": [
+            [
+              "asin",
+              "B0036I54I6"
+            ]
+          ],
+          "sources": [
+            "bookclerk/bookclerk-plugin-source-audible"
+          ]
+        },
+        "resolved": {
+          "series": [
+            {
+              "value": {
+                "name": "Middle-earth",
+                "place": "1"
+              },
+              "source": "contributed"
+            }
+          ],
+          "published": {
+            "value": "2012-10-08",
+            "source": "contributed"
+          },
+          "media": {
+            "value": "audio",
+            "source": "contributed"
+          },
+          "seconds": {
+            "value": 40980,
+            "source": "contributed"
+          },
+          "narrators": [
+            {
+              "value": "Rob Inglis",
+              "source": "contributed"
+            }
+          ],
+          "authors": [
+            {
+              "value": "J. R. R. Tolkien",
+              "source": "contributed"
+            }
+          ],
+          "abridged": {
+            "value": false,
+            "source": "contributed"
+          }
+        }
+      }
+    ]
+  },
+  "truncated": []
+}

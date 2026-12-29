@@ -6,6 +6,8 @@ import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
 import type { AccountMailView, DeliveryReportKind, DeliveryView } from "@/lib/deliveries";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
+import { LIVE_MARKS_HEADER, liveClient, noteReadFailed, parseLiveMarks } from "@/lib/live";
+import { liveFetch as fetch } from "@/lib/liveFetch";
 import { languageName } from "@/lib/recording";
 
 /**
@@ -133,6 +135,13 @@ export type WorkKind = "book" | "podcast";
 /** How an edition is consumed. */
 export type MediaKind = "audio" | "ebook" | "print";
 
+/**
+ * What a work is read or listened to as: a tab of the Library, and a choice
+ * on a book's page. The server works it out from the kinds of the work, the
+ * expression and the media; see `lib/formats.ts` for their names and order.
+ */
+export type WorkFormat = "audiobook" | "podcast" | "ebook" | "comic" | "print";
+
 /** How an expression renders its work. */
 export type ExpressionKind = "text" | "narration" | "dramatisation" | "graphic" | "original_audio";
 
@@ -153,8 +162,8 @@ export type WorkSort = "for_you" | "title" | "author" | "series" | "purchased" |
  * What `facet` and `value` filter works by: a value list of the page index
  * (`library_tag` is a library tag everyone sees), the caller's own tags
  * (`tag`), their progress (see {@link ListeningStage}), the acquire state,
- * the format, book or podcast, or the lowest match with the caller's taste
- * (`match`: `60` or `80`, a percentage).
+ * or the lowest match with the caller's taste (`match`: `60` or `80`, a
+ * percentage). The format is asked for apart; see {@link WorksQuery.format}.
  */
 export type WorkFacet =
   | "author"
@@ -168,8 +177,6 @@ export type WorkFacet =
   | "collection"
   | "progress"
   | "status"
-  | "media_kind"
-  | "kind"
   | "match";
 
 /** The facets whose values are fixed, so the server lists none. */
@@ -256,8 +263,10 @@ export interface WorkSummary {
   cover_edition_id: string | null;
   /** Same-origin path of that cover's processed images; see {@link coverSrc}. */
   cover_path: string | null;
-  /** Media kinds the work's editions come in. */
-  media_kinds: MediaKind[];
+  /** The formats the work exists in, as far as the library knows. */
+  formats: WorkFormat[];
+  /** Those of them the library has. */
+  held_formats: WorkFormat[];
   /** The work's acquire state, summed over its editions. */
   acquire_status: AcquireStatus;
   /** Editions of the work in the library. */
@@ -393,6 +402,8 @@ export interface Edition {
   abridgement: Abridgement;
   /** How it is consumed. */
   media_kind: MediaKind;
+  /** What it is read or listened to as. */
+  format: WorkFormat;
   /** Edition title. */
   title: string;
   /** Subtitle, when known. */
@@ -401,6 +412,10 @@ export interface Edition {
   published_at: string | null;
   /** Runtime in minutes, when known. */
   duration_minutes: number | null;
+  /** Who reads it, in billing order. */
+  narrators?: string[];
+  /** Who published it, when known. */
+  publisher?: string | null;
   /** Same-origin path of its processed cover; see {@link coverSrc}. */
   cover_path: string | null;
   /** Its acquire state. */
@@ -1038,6 +1053,7 @@ export async function fetchWithTimeout(
     return await fetch(input, { ...init, signal: controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
+      if ((init?.method ?? "GET") === "GET") noteReadFailed();
       throw new ApiError(504, `${label} timed out`);
     }
     throw err;
@@ -1152,6 +1168,8 @@ export async function authMe(): Promise<AuthSession> {
     fetchWithTimeout(input, init, 8_000, "Session check"),
   );
   if (res.status === 401) return ANON_SESSION;
+  const marks = res.headers.get(LIVE_MARKS_HEADER);
+  if (marks) liveClient().knownBefore(parseLiveMarks(marks));
   const body = await parseJson<{
     authenticated: boolean;
     role?: string;
@@ -2988,6 +3006,8 @@ export interface PluginGrant {
   hostEnvReason?: string;
   /** The plugin's `[capabilities.host_files]` reason, from `plugin.toml`. */
   hostFilesReason?: string;
+  /** The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`. */
+  mediaHostsReason?: string;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]>;
   /**
@@ -3752,6 +3772,11 @@ export interface ConfigNodeView {
    * reports a public address) or `local_branch` (a branch with none).
    */
   relationship: BranchRelationship;
+  /**
+   * True for a branch that joined before its owner became an Owner or Administrator:
+   * it runs only their own work until `confirmBranch`.
+   */
+  needs_confirmation: boolean;
   /** User who administers this node, when one is assigned. */
   owner: { user_id: number; display_name: string | null; role: string } | null;
 }
@@ -3995,6 +4020,8 @@ export interface LibraryLinkView {
   node_id: string;
   /** True when the link pins the owner's self-signed certificate. */
   pinned: boolean;
+  /** The library's own identity key this host accepts answers from. */
+  library_key?: string | null;
   /** `active`, `revoked` (by the owner), or `left` (by this host). */
   state: string;
   /** RFC 3339 time of the latest enrollment (a re-enrollment resets it). */
@@ -4042,6 +4069,8 @@ export interface RemoteGrantView {
   hostEnvReason?: string | null;
   /** The plugin's `[capabilities.host_files]` reason. */
   hostFilesReason?: string | null;
+  /** The plugin's `[capabilities.media_hosts]` reason. */
+  mediaHostsReason?: string | null;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]> | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */
@@ -4858,10 +4887,8 @@ export interface WorksQuery {
   q?: string;
   /** Page order without `q`. */
   sort?: WorkSort;
-  /** Only works with an edition of this media kind. */
-  media_kind?: MediaKind;
-  /** Only books or only podcasts. */
-  kind?: WorkKind;
+  /** Only works the library has in this format. */
+  format?: WorkFormat;
   /** Only works in this acquire state (`all` or omitted for every state). */
   status?: AcquireStatus | "all";
   /** Only works held on this account id. */
@@ -4888,8 +4915,7 @@ export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
   const sp = new URLSearchParams();
   if (query.q) sp.set("q", query.q);
   if (query.sort && !query.q) sp.set("sort", query.sort);
-  if (query.media_kind) sp.set("media_kind", query.media_kind);
-  if (query.kind) sp.set("kind", query.kind);
+  if (query.format) sp.set("format", query.format);
   if (query.status && query.status !== "all") sp.set("status", query.status);
   if (query.account) sp.set("account", query.account);
   if (query.facet) {
@@ -5317,12 +5343,13 @@ export async function resetTasteChoices(): Promise<MyTaste> {
 /**
  * Fetches one page of a facet's values across the library's held works.
  *
- * @param facet - The facet (not one of {@link FixedFacet}).
+ * @param facet - The facet (not one of {@link FixedFacet}), or `format` for
+ *   how many works the library has in each format.
  * @param cursor - The previous page's `next_cursor`; omitted for the first.
  * @returns The page and the next page's cursor.
  */
 export async function fetchFacetValues(
-  facet: Exclude<WorkFacet, FixedFacet>,
+  facet: Exclude<WorkFacet, FixedFacet> | "format",
   cursor?: string,
 ): Promise<FacetValuesPage> {
   const sp = new URLSearchParams({ limit: "500" });
@@ -5431,6 +5458,64 @@ export interface WorkTags {
  */
 export async function getWorkTags(id: string): Promise<WorkTags> {
   const res = await fetch(`/api/library/works/${encodeURIComponent(id)}/tags`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/** The branch a stored copy came from. */
+export interface CopySupplier {
+  /** The branch. */
+  node_id: string;
+  /** The branch's name; `null` when it has none, or is gone. */
+  branch_name: string | null;
+  /** The person who owned the branch when it sent the copy. */
+  user_id: number | null;
+  /** That person's name; `null` when they have none or no account now. */
+  person_name: string | null;
+}
+
+/** One copy of an edition at one destination. */
+export interface StoredCopy {
+  /** The edition it is a copy of. */
+  edition_id: string;
+  /** The destination that holds it. */
+  destination: string;
+  /** Its format (`m4b`, `mp3`, …); `null` for audio the library can't name. */
+  format: string | null;
+  /** Its quality (`original`, `64k`, …); `null` exactly when `format` is. */
+  quality: string | null;
+  /** The language of a copy made once per language. */
+  language: string | null;
+  /** Where its main audio file is on the destination. */
+  storage_key: string | null;
+  /** The store the audio was downloaded from, when known. */
+  source_store: string | null;
+  /** Average audio bitrate in kilobits per second, once measured. */
+  bitrate_kbps: number | null;
+  /** When the main audio file was last written (RFC 3339). */
+  written_at: string | null;
+  /** The branch it came from; `null` when this library downloaded it. */
+  supplied_by: CopySupplier | null;
+}
+
+/** A work's copies as `GET /api/library/works/{id}/copies` reports them. */
+export interface WorkCopies {
+  /** The work. */
+  work_id: string;
+  /** Every stored copy, by edition, destination and format. */
+  copies: StoredCopy[];
+}
+
+/**
+ * Reads a work's stored copies and who supplied each (operator, Owner or
+ * Administrator).
+ *
+ * @param id - A work.
+ * @returns The copies.
+ */
+export async function getWorkCopies(id: string): Promise<WorkCopies> {
+  const res = await fetch(`/api/library/works/${encodeURIComponent(id)}/copies`, {
     credentials: "include",
   });
   return parseJson(res);
@@ -5782,8 +5867,11 @@ export function editionSampleUrl(editionId: string): string {
   return `/api/library/editions/${encodeURIComponent(editionId)}/sample`;
 }
 
-/** A processed cover size the daemon serves: thumbnail, card, or full size. */
-export type CoverSize = 128 | 360 | "full";
+/** The longest sides the daemon makes covers in, in pixels, smallest first. */
+export const COVER_EDGES = [128, 240, 360, 540, 720, 1080] as const;
+
+/** A processed cover size the daemon serves: one of {@link COVER_EDGES}, or the full image. */
+export type CoverSize = (typeof COVER_EDGES)[number] | "full";
 
 /**
  * The same-origin URL of one processed size of a remote cover.
@@ -5838,11 +5926,12 @@ export interface PurchaseHintsResponse {
    */
   member_stores?: string[];
   /**
-   * True when the server's batch deadline cut the lookup short: the hints are
-   * links without prices, so the answer is not cached and should be asked
-   * for again later.
+   * True while some store has not answered: the hints are good to show, but
+   * a cheaper one may be missing. Asking again asks only those stores.
    */
   incomplete?: boolean;
+  /** The ids of those stores. Absent when every store answered. */
+  unanswered?: string[];
 }
 
 /**
@@ -6406,6 +6495,11 @@ export interface CatalogSearchPage {
   next_cursor?: string | null;
   sort: string;
   sort_dir?: string;
+  /**
+   * The ids of the stores that did not answer, so the page may lack their
+   * books. Absent when every store did.
+   */
+  unanswered?: string[];
 }
 
 /** Stored state of the caller's Discover shelves (`GET /api/discover/status`). */
@@ -7666,7 +7760,7 @@ export interface SeriesTrack {
   key: string;
   /** The kind of recording. */
   recording: RecordingTrack;
-  /** Entries with a recording of this kind. */
+  /** How many books the series has in this kind, counted as the page's `books`. */
   entries: number;
   /** How many of those the library holds in this kind. */
   held: number;
@@ -7690,8 +7784,16 @@ export interface SeriesPage {
   track?: string;
   /** The entries the caller may see in the shown track, in reading order. */
   entries: SeriesEntry[];
-  /** How many of `entries` the library holds (in the shown track). */
+  /** How many of `books` the library holds (in the shown track). */
   held: number;
+  /**
+   * How many books the series has in the shown track. Copies of one book
+   * count once, so it can be less than `entries` lists. A box set is none,
+   * unless the series is sold only in box sets; the books only a held one
+   * contains count. A book that is not out yet is none until the library
+   * holds it. The statistics count the same way.
+   */
+  books: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */
@@ -8089,14 +8191,18 @@ export async function fetchSimilarEntities(kind: EntityKind, id: string): Promis
  * Reads one page of the Library's series, authors or narrators.
  *
  * @param kind - Which list.
+ * @param format - Count only the works the library has in this format;
+ *   `null` for every work.
  * @param cursor - The previous page's `next_cursor`.
  * @returns The page.
  */
 export async function fetchLibraryEntities(
   kind: EntityKind,
+  format: WorkFormat | null,
   cursor?: string,
 ): Promise<EntityBrowsePage> {
   const sp = new URLSearchParams({ limit: "60" });
+  if (format) sp.set("format", format);
   if (cursor) sp.set("cursor", cursor);
   const res = await fetchRetryingBusy(`/api/library/${kind}?${sp}`, {
     credentials: "include",

@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { ShelfHeading } from "@/components/LibraryShelf";
-import { fetchWork } from "@/lib/api";
+import { fetchWork, type WorkFormat } from "@/lib/api";
 import { useLiveRefresh } from "@/lib/live";
 import { fetchPlaybackProgress } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
@@ -15,17 +15,20 @@ import { useLoad } from "@/lib/hooks";
  * through, most recent first, as wide cards that play when pressed.
  * Renders nothing when there are none, or for a caller with no listening
  * state (the operator token).
+ *
+ * @param props - The only format to show, `null` for every one. Give it a
+ *   `key` with the format, so another format starts empty.
  */
-export function ContinueListening() {
+export function ContinueListening({ format }: { format: WorkFormat | null }) {
   const [items, setItems] = useState<ShelfItem[]>([]);
   const { speed, target } = usePlayerState();
   const refresh = useCallback(async () => {
     try {
-      setItems(await readShelf(fetchPlaybackProgress, fetchWork));
+      setItems(await readShelf(fetchPlaybackProgress, fetchWork, format));
     } catch {
       // The shelf is a convenience: a failed read leaves what it showed.
     }
-  }, []);
+  }, [format]);
   useLoad(refresh);
   useLiveRefresh(["playback"], refresh, { pollMs: 120_000 });
 
@@ -49,7 +52,6 @@ export function ContinueListening() {
               >
                 <CoverThumb
                   path={book.coverPath}
-                  size={360}
                   className="absolute inset-0 h-full w-full rounded-none shadow-none"
                 />
                 {/* Dark enough under the words for any cover, in both themes. */}

@@ -45,7 +45,8 @@ is not.
 
 One wildcard DNS record and one Worker route cover every library, so a new
 library needs no DNS change. The relay answers only for names the account
-site has marked active.
+site has marked active. Section 3 covers the form of a name and its
+certificate.
 
 ### 2. The install serves the web app
 
@@ -66,7 +67,31 @@ the account site.
 Libraries on one domain can still set cookies for each other's parent. The
 host therefore names its session cookies with the `__Host-` prefix on
 every `https` address, which a browser accepts only from the exact host.
-The domain is offered to the Public Suffix List once it qualifies.
+The domain is offered to the Public Suffix List once it qualifies, as
+`*.<LIBRARY_DOMAIN>`, so that browsers also keep apart two libraries with
+the same number.
+
+A library's address is a name and a number, such as
+`smith.2.<LIBRARY_DOMAIN>`:
+
+- **The Owner picks the name; the account site gives the number.** It is
+  the lowest number that name has never had, starting at 1. Names can
+  therefore repeat and stay easy to remember, and every library has a
+  number, the first one included.
+- **A name and number are given out once.** When a library leaves, its
+  number stays taken for that name.
+- **A name is one DNS label** of lowercase letters, digits and hyphens. It
+  may not be only digits, or start with `xn--`, which could be made to look
+  like another name. The account site keeps a list of names it refuses.
+- **The number has a certificate before it is used.** A wildcard
+  certificate covers one level, so each number needs its own entry
+  (`*.2.<LIBRARY_DOMAIN>`), which every library with that number shares.
+  [One certificate holds up to 50 entries](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/),
+  so numbers are prepared in blocks ahead of need. The account site gives
+  out a number only when its certificate is active. The entries are
+  wildcards, so public certificate logs show no library's name. How many
+  certificates the domain may hold is checked before the service opens, and
+  the account site refuses a name that has run out of numbers.
 
 ### 4. Two sign-ins
 
@@ -95,7 +120,8 @@ requests that are not audio, so streams cannot crowd out pages.
 1. The install makes a 32-byte secret, registers its SHA-256 with the
    relay and gets a random library id.
 2. The install shows a short code, good for one use and ten minutes.
-3. The Owner types the code at the account site and picks a name.
+3. The Owner types the code at the account site and picks a name, and the
+   site adds the number.
 4. The install signs in with its id and secret when it dials out.
 
 The id, the secret check and their parsers are the ones the Discord bot's
@@ -203,9 +229,9 @@ them, because the library can no longer collect them. The account site and
 the clerk's pages say so before the end date.
 
 The install keeps working at home, with every file and setting, and the
-Owner can switch to any other ingress provider. A host name is never given
-to another library, so nobody inherits links, sign-ins or branches meant
-for the first one.
+Owner can switch to any other ingress provider. A name and number are
+never given to another library, so nobody inherits links, sign-ins or
+branches meant for the first one.
 
 The free ingress providers stay, and get every improvement the hosted
 relay brings to shared code.
@@ -222,6 +248,13 @@ screen in the web app, shared by every provider.
 - **Serving the web app from the account site.** One address, but it needs
   a copy of the app for each supported version, a new sign-in, and
   isolation between libraries that share an origin.
+- **A name and number in one label** (`smith-2.<LIBRARY_DOMAIN>`). It keeps
+  libraries apart just as well, and one ordinary wildcard certificate covers
+  every library. The two-level form was preferred for how it reads.
+- **The number as the host and the name as a path**
+  (`2.<LIBRARY_DOMAIN>/smith/`). Libraries with the same number would share
+  one origin, so one library's pages could act as a person signed in to
+  another.
 - **Extending the sign-in relay.** It is deliberately small and sees one
   callback at a time. Sessions and audio would change what a fault in it
   exposes.
@@ -254,6 +287,15 @@ screen in the web app, shared by every provider.
   ships sans-IO parsers, a seed corpus, a replay test and fuzzing, and is
   listed in [Fuzzing](../contributing/fuzzing.md).
 - Renaming the session cookies signs everyone out once.
-- A name, once used, is spent.
+- A name and number, once used, are spent. A popular name reaches higher
+  numbers, and the highest number in use sets how many certificate entries
+  are needed.
+- Two addresses can differ only in their number, so a mistyped number can
+  open another library's sign-in page. A passkey cannot be used there,
+  because the host ties it to one full host name. A password can: until the
+  domain is on the Public Suffix List, many password managers treat every
+  library as one site and may offer a password saved for another. The
+  sign-in page therefore shows the library's own address, and setup
+  recommends passkeys.
 - Payment runs on the payment provider's own pages. The account site
   accepts only signed notices from it.

@@ -67,6 +67,10 @@ reason = "Names who has a book."
 access = ["read"]
 reason = "Answers /sound."
 
+[bindings.library.listings]
+access = ["read"]
+reason = "Answers /said."
+
 [bindings.discover.search]
 access = ["read"]
 reason = "Answers /find."
@@ -132,6 +136,16 @@ const COMMANDS = {
     const { bytes, size } = await env.LIBRARY.fingerprints.get({ digest });
     const rest = await env.LIBRARY.fingerprints.get({ digest, offset: 5 });
     return { digest, size, bytes: [...bytes], rest: [...rest.bytes] };
+  },
+  async said(env) {
+    const titles = [];
+    let cursor;
+    do {
+      const page = await env.LIBRARY.listings.list({ limit: 1, cursor });
+      titles.push(...page.listings.map(({ title, authors }) => [title, ...authors]));
+      cursor = page.cursor;
+    } while (cursor);
+    return titles.sort();
   },
   async find(env, { query }) {
     return (await env.DISCOVER.search({ query })).books.map((book) => book.title);
@@ -384,7 +398,7 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
         (
             json!({"command": "parts"}),
             json!([
-                ["books", "downloads", "fingerprints", "holdings"],
+                ["books", "downloads", "fingerprints", "holdings", "listings"],
                 ["search", "shelves"]
             ]),
         ),
@@ -402,6 +416,10 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
                 "bytes": [1, 0, 0, 0, 1, 2, 3, 4, 5],
                 "rest": [2, 3, 4, 5],
             }),
+        ),
+        (
+            json!({"command": "said"}),
+            json!([["Alpha", "Ann Author"], ["Beta", "Ann Author"]]),
         ),
         (
             json!({"command": "download", "asin": "B0BETA0001"}),
@@ -451,7 +469,10 @@ async fn a_bot_gets_only_what_was_approved() {
     let parts = ask(&bot, json!({"command": "parts"})).await;
     assert_eq!(
         parts["ok"],
-        json!([["books", "downloads", "fingerprints", "holdings"], []])
+        json!([
+            ["books", "downloads", "fingerprints", "holdings", "listings"],
+            []
+        ])
     );
     let who = ask(&bot, json!({"command": "who"})).await;
     assert_eq!(who["ok"], json!([null, null]));

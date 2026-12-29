@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
@@ -55,6 +55,7 @@ paths = [
     "assets/brand/png/mark/bookclerk-mark-256.png",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
+    "crates/bookclerk-desktop/tauri.packaging.macos.json",
     "packaging/desktop/**",
     "packaging/notices/**",
     "packaging/server/**",
@@ -77,6 +78,14 @@ paths = [
 ]
 
 # The store's tests run the web app's built-in observability dashboards.
+[[test_input]]
+package = "bookclerk-integrations"
+# The oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/sign_in_visit/**",
+    "fuzz/oracles/sign_in_visit.rs",
+]
+
 [[test_input]]
 package = "bookclerk-plugin-observability-store"
 paths = ["ui/src/lib/observability-dashboards.json"]
@@ -293,6 +302,8 @@ package = "bookclerk-plugin-e2e"
 paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-discord-webhook/modules/**",
 ]
 
 # The otlp destination test spawns the shipped bundle.
@@ -303,11 +314,14 @@ paths = [
     "crates/bookclerk-plugins/optional/observability-otlp/modules/**",
 ]
 
-# The storefront settings test spawns GraphicAudio's committed bundle, and
-# the durable state test opens its databases through the sqlite guest.
+# The storefront settings test spawns GraphicAudio's committed bundle and the
+# remote library test Audiobookshelf's; both, and the durable state test, open
+# their databases through the sqlite guest.
 [[test_input]]
 package = "bookclerk-plugin-e2e"
 paths = [
+    "crates/bookclerk-plugins/optional/integration-audiobookshelf/plugin.toml",
+    "crates/bookclerk-plugins/optional/integration-audiobookshelf/modules/**",
     "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
     "crates/bookclerk-plugins/optional/source-graphicaudio/modules/**",
     "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
@@ -327,6 +341,7 @@ paths = [
     "crates/bookclerk-plugin-e2e/tests/workerd_listening_history.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_otlp_destination.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_python_storefront.rs",
+    "crates/bookclerk-plugin-e2e/tests/workerd_remote_library_state.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_storefront_settings.rs",
     "crates/bookclerk-plugin-e2e/tests/workerd_tail_consumer.rs",
     "crates/bookclerk-plugin-host/src/activity_binding_tests.rs",
@@ -554,12 +569,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt and widevine_device oracles are shared with the replay
-# tests through `#[path]`.
+# The audible_decrypt, audible_library_item and widevine_device oracles are
+# shared with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
+    "fuzz/corpus/audible_library_item/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
+    "fuzz/oracles/audible_library_item.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
 
@@ -602,16 +619,19 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-manifest"
-# The cron, setting destination and host file target oracles are shared
-# with the replay test through `#[path]`.
+# The cron, setting destination, media address and host file target oracles
+# are shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/egress_policy/**",
     "fuzz/corpus/plugin_manifest/**",
     "fuzz/corpus/cron_schedule/**",
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
+    "fuzz/oracles/link_codes.rs",
     "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
+    "fuzz/corpus/media_address/**",
+    "fuzz/oracles/media_address.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",
 ]
@@ -628,6 +648,8 @@ paths = [
     "fuzz/oracles/destination_filter.rs",
     "fuzz/corpus/intake_settings/**",
     "fuzz/oracles/intake_settings.rs",
+    "fuzz/corpus/folder_rules/**",
+    "fuzz/oracles/folder_rules.rs",
     "fuzz/corpus/destination_id/**",
     "fuzz/oracles/destination_id.rs",
     "fuzz/corpus/cookie_write/**",
@@ -642,6 +664,16 @@ paths = [
     "fuzz/oracles/diagnostics_lookup_reply.rs",
     "fuzz/corpus/relayed_log_line/**",
     "fuzz/oracles/relayed_log_line.rs",
+]
+
+[[test_input]]
+package = "bookclerk-transcript"
+# The transcript oracles are shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/transcript_file/**",
+    "fuzz/oracles/transcript_file.rs",
+    "fuzz/corpus/transcript_words/**",
+    "fuzz/oracles/transcript_words.rs",
 ]
 
 [[test_input]]
@@ -700,6 +732,20 @@ paths = [
 package = "bookclerk-plugin-ai-embedder"
 # The tiny tokenizer the plugin's tests load.
 paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
+
+[[test_input]]
+package = "bookclerk-text-model"
+# The tiny tokenizer its tests load.
+paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
+
+[[test_input]]
+package = "bookclerk-search-words"
+# Its tests run the embedder's tiny model (shared through `#[path]`).
+paths = [
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-sentencepiece/tests/fixtures/**",
+]
 
 [[test_input]]
 package = "bookclerk-plugin-e2e"
@@ -770,6 +816,16 @@ paths = [
     "fuzz/oracles/archive_extract.rs",
     "fuzz/corpus/archive_report/**",
     "fuzz/oracles/archive_report.rs",
+    "fuzz/corpus/native_backup/**",
+    "fuzz/oracles/native_backup.rs",
+]
+
+[[test_input]]
+package = "bookclerk-migrate"
+# The libation_db oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/libation_db/**",
+    "fuzz/oracles/libation_db.rs",
 ]
 
 [[test_input]]
@@ -808,7 +864,12 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-resolve"
-paths = ["fuzz/corpus/library_resolve/**"]
+# The book_title oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/library_resolve/**",
+    "fuzz/corpus/book_title/**",
+    "fuzz/oracles/book_title.rs",
+]
 
 [[test_input]]
 package = "bookclerk-audible-catalog"
@@ -862,10 +923,20 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The join oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/node_enroll/**",
+  "fuzz/oracles/node_enroll.rs",
+  "fuzz/oracles/plain_object.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The branch confirmation oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/branch_confirm_request/**",
   "fuzz/oracles/branch_confirm_request.rs",
+  "fuzz/oracles/plain_object.rs",
 ]
 
 [[test_input]]
@@ -1034,6 +1105,21 @@ paths = [
     "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
 ]
 checks = ["catalog_test"]
+
+[[check_input]]
+# The search-words Worker's Wasm module is built from these crates, its tests
+# run the embedder's tiny model, and one test holds the model it pins to the
+# embedder's list (tools/search-words/worker.test.ts).
+paths = [
+    "crates/bookclerk-search-words/**",
+    "crates/bookclerk-text-model/**",
+    "crates/bookclerk-model-pack/**",
+    "crates/bookclerk-sentencepiece/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/models.json",
+]
+checks = ["search_words_test"]
 
 [[check_input]]
 # The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's
@@ -1354,7 +1440,7 @@ reason = "PluginSession::spawn_with launches bookclerk-jail; the native_gateway 
 [[reviewed]]
 package = "bookclerk-plugin-e2e"
 reference = "bookclerk-plugin-database-sqlite"
-reason = "workerd_durable_state opens its databases through the sqlite guest; the staged suite's platform prerequisites build it, and this crate is excluded from rust_test"
+reason = "workerd_durable_state, workerd_remote_library_state and workerd_storefront_settings open databases through the sqlite guest (tests/support/sqlite_guest.rs); the staged suite's platform prerequisites build it, and this crate is excluded from rust_test"
 
 # The player API's oracles are shared by the fuzz targets and the
 # bookclerk-player-api replay test through `#[path]`.

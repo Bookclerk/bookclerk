@@ -26,6 +26,13 @@
 # port, override explicitly, e.g.:
 #   -e BOOKCLERK_DAEMON_LISTEN=0.0.0.0:8787 -p 8787:8787
 #
+# HEALTHCHECK asks the daemon itself (`bookclerk daemon health`), so `docker
+# ps`, Compose's `depends_on: condition: service_healthy` and an orchestrator
+# know when the library answers. It signs in to nothing and opens no database.
+#
+# Bills of materials: /opt/bookclerk/SBOM.cdx.json lists what Bookclerk was
+# built from, SBOM-system.cdx.json the Debian packages below it.
+#
 # Base images are pinned by digest; Dependabot (docker ecosystem) bumps them.
 # The node major must equal the `nodejs` pin in /.tool-versions.
 
@@ -42,7 +49,7 @@ COPY tools/diagnostics-collector/package.json /src/tools/diagnostics-collector/p
 COPY tools/diagnostics-collector/visual/pages.ts /src/tools/diagnostics-collector/visual/pages.ts
 RUN npm run build
 
-FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
+FROM rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends capnproto \
     && rm -rf /var/lib/apt/lists/*
@@ -80,9 +87,11 @@ RUN CARGO_PROFILE_RELEASE_LTO="$RELEASE_LTO" \
     && test -s /opt/bookclerk/LICENSE \
     && test -s /opt/bookclerk/TRADEMARK.md \
     && test -s /opt/bookclerk/THIRD-PARTY-NOTICES.txt \
+    && test -s /opt/bookclerk/SBOM.cdx.json \
+    && test -s /opt/bookclerk/ui/dist/index.html \
     && test "$(find /opt/bookclerk/plugins -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -ge 5
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -92,7 +101,9 @@ RUN apt-get update \
 # Root-owned and read-only to the service user. The helpers and plugins/ must
 # stay beside the host binaries: that is where the hosts look for them.
 COPY --from=builder /opt/bookclerk /opt/bookclerk
-COPY --from=ui /src/ui/dist /opt/bookclerk/ui/dist
+COPY packaging/docker/system-sbom.sh /tmp/system-sbom.sh
+RUN sh /tmp/system-sbom.sh > /opt/bookclerk/SBOM-system.cdx.json \
+    && rm /tmp/system-sbom.sh
 COPY config/config.example.toml /etc/bookclerk/config.example.toml
 RUN ln -s /opt/bookclerk/bookclerk /usr/local/bin/bookclerk \
     && ln -s /opt/bookclerk/bookclerkd /usr/local/bin/bookclerkd
@@ -103,4 +114,8 @@ VOLUME ["/config", "/data"]
 EXPOSE 8787
 USER bookclerk
 WORKDIR /config
+# A first start installs the platform plugins and creates the library, which
+# takes a while on a small machine; failures count only after that.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --start-interval=5s --retries=3 \
+    CMD ["/opt/bookclerk/bookclerk", "daemon", "health"]
 ENTRYPOINT ["/opt/bookclerk/bookclerkd"]

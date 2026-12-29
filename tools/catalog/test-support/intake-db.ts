@@ -21,6 +21,12 @@ const TABLES = [
   "fingerprint_comparisons",
   "fingerprint_folded",
   "fold_queue",
+  "fingerprint_key_marks",
+  "edition_claims",
+  "claim_queue",
+  "claimed_editions",
+  "claim_rows",
+  "claim_shards",
 ];
 
 /**

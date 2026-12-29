@@ -40,14 +40,17 @@ fn scope_of(binding: &str, first: &str, second: Option<&str>) -> Option<String> 
     const WRITE: &str = "write";
     let access = match (binding, first, second.unwrap_or_default()) {
         ("PATRONS", "list", _) => return Some("patrons:read".to_owned()),
-        ("PATRONS", "linkUrl" | "link_url" | "linked" | "unlink", _) => {
-            return Some("patrons:write".to_owned())
-        }
+        (
+            "PATRONS",
+            "linkUrl" | "link_url" | "linked" | "unlink" | "redeemCode" | "redeem_code",
+            _,
+        ) => return Some("patrons:write".to_owned()),
         ("DISCOVER", "search", _)
         | ("DISCOVER", "shelves", "list" | "get")
         | ("LIBRARY", "books", "search" | "get" | "names")
         | ("LIBRARY", "downloads" | "holdings", "list")
         | ("LIBRARY", "fingerprints", "list" | "get")
+        | ("LIBRARY", "listings", "list")
         | ("ACTIVITY", "wishlist" | "follows" | "progress" | "ratings" | "reviews", "list")
         | ("ACTIVITY", "progress", "listStatuses" | "list_statuses") => READ,
         ("LIBRARY", "downloads", "request")

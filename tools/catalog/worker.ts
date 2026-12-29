@@ -6,7 +6,20 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
+import { WorkerEntrypoint } from "cloudflare:workers";
+
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
+import {
+  DEFAULT_SUGGESTIONS,
+  findBooks,
+  getBooks,
+  inTime,
+  suggestBooks,
+  type Book,
+  type BookFiles,
+  type BookLine,
+  type BookReply,
+} from "./book-reads.ts";
 import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
@@ -18,6 +31,18 @@ import {
 import type { NameFile } from "./name-files.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
+import {
+  CenterCache,
+  DEFAULT_FOUND,
+  MAX_FOUND,
+  MAX_SEARCH,
+  searchBooks,
+  type Found,
+  type RangeReader,
+  type SearchVector,
+} from "./search.ts";
+import { parseSearchManifest, SEARCH_MANIFEST_KEY, type SearchManifest } from "./search-files.ts";
+import { checkSearch, MAX_SEARCH_BODY, parseSearchRequest } from "./search-request.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
 import {
@@ -46,12 +71,27 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import { importEnabled } from "./import-switch.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
   parseFingerprintManifest,
   type FingerprintManifest,
 } from "./fingerprint-files.ts";
 import { mergeFingerprints, type MergeResult } from "./fingerprint-merge.ts";
+import { MAX_CLAIM_BODY, parseClaimRequest, type EditionClaim } from "./edition-claim.ts";
+import { answerClaims } from "./claim-intake.ts";
+import {
+  CLAIMS_MANIFEST_KEY,
+  lookupIdentifiers,
+  parseClaimManifest,
+  type ClaimManifest,
+} from "./claim-files.ts";
+import {
+  CLAIM_LEASE,
+  CLAIM_LEASE_SECONDS,
+  foldClaims,
+  type ClaimFoldResult,
+} from "./claim-fold.ts";
 import {
   FOLD_LEASE,
   FOLD_LEASE_SECONDS,
@@ -66,12 +106,12 @@ import {
   FooterCache,
   lookupFacts,
   lookupNames,
-  lookupPrefixes,
   lookupRecords,
   lookupVectors,
   MANIFEST_KEY,
   parseManifest,
   bucketBlocks,
+  bucketRanges,
   type BlockReader,
   type Manifest,
 } from "./storage.ts";
@@ -97,6 +137,9 @@ export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
 /** Path of the Wikidata facts route. */
 export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
 
+/** Path of the search by words and meaning. */
+export const SEARCH_PATH = `${BASE_PATH}/v1/search`;
+
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
 
@@ -109,6 +152,9 @@ export const OFFER_PATH = `${BASE_PATH}/v1/fingerprints/offer`;
 /** Path of fingerprint uploads, signed by a registered key. */
 export const PRINTS_PATH = `${BASE_PATH}/v1/fingerprints`;
 
+/** Path of edition claims, signed by a registered key. */
+export const CLAIMS_PATH = `${BASE_PATH}/v1/claims`;
+
 /** Path of the lookup of published prints by digest prefix. */
 export const PRINT_LOOKUP_PATH = `${BASE_PATH}/v1/fingerprints/lookup`;
 
@@ -117,6 +163,12 @@ export const MATCH_PATH = `${BASE_PATH}/v1/fingerprints/match`;
 
 /** The cron in wrangler.toml that runs the fingerprint fold, every hour. */
 export const FOLD_CRON = "17 * * * *";
+
+/**
+ * The cron in wrangler.toml that runs the fold of edition claims, every hour
+ * in an invocation of its own: either fold may use up what one is given.
+ */
+export const CLAIM_CRON = "47 * * * *";
 
 /**
  * The cron that merges layers of the published fingerprint set between
@@ -133,6 +185,17 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** The Worker that turns search words into a vector (tools/search-words, `SearchWords`). */
+export interface SearchWordsService {
+  /** The words' vector and the model that made it, or why there is none. */
+  vector(
+    text: string,
+  ): Promise<
+    | { ok: true; model: string; revision: string; vector: Float32Array }
+    | { ok: false; reason: string }
+  >;
+}
+
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
   /** The token signing secret, at least 32 characters. */
@@ -143,8 +206,15 @@ export interface Env extends BucketEnv {
   readonly LIMIT_CONTRIBUTOR: RateLimiter;
   /** Rate limit for steward tokens. */
   readonly LIMIT_STEWARD: RateLimiter;
+  /** Makes a search's vector; without it a search compares words only. */
+  readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /**
+   * The sources whose scheduled import may start, separated by commas
+   * (import-switch.ts). Unset or empty, none does.
+   */
+  readonly SCHEDULED_IMPORTS?: string;
   /**
    * The intake database (migrations/), bound where contributions are
    * taken. Without it the contribution routes answer 503.
@@ -174,6 +244,8 @@ export interface Deps {
   readonly bucket: CatalogBucket;
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
+  /** Reads file ranges, for the search files. */
+  readonly readRange: RangeReader;
   /** Current time, whole seconds since the Unix epoch. */
   readonly now: () => number;
 }
@@ -333,6 +405,34 @@ async function liveVectorManifest(
   return manifest;
 }
 
+/** The search manifest last read, and when. */
+let searchCache: { manifest: SearchManifest | undefined; at: number } | undefined;
+
+/**
+ * The live search manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveSearchManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<SearchManifest | undefined> {
+  if (searchCache !== undefined && now - searchCache.at < MANIFEST_TTL) return searchCache.manifest;
+  let manifest: SearchManifest | undefined;
+  const bytes = await bucket.get(SEARCH_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseSearchManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  searchCache = { manifest, at: now };
+  return manifest;
+}
+
 /** The facts manifest last read, and when. */
 let factCache: { manifest: FactManifest | undefined; at: number } | undefined;
 
@@ -390,18 +490,51 @@ async function liveFingerprintManifest(
   return manifest;
 }
 
+/** The manifest of contributed files last read, and when. */
+let claimCache: { manifest: ClaimManifest | undefined; at: number } | undefined;
+
+/**
+ * The live manifest of contributed files, read again after MANIFEST_TTL
+ * seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveClaimManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<ClaimManifest | undefined> {
+  if (claimCache !== undefined && now - claimCache.at < MANIFEST_TTL) return claimCache.manifest;
+  let manifest: ClaimManifest | undefined;
+  const bytes = await bucket.get(CLAIMS_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseClaimManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  claimCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * The other sources' record files, read beside Open Library's.
  *
  * @param wikidata - The live Wikidata manifest.
  * @param librivox - The live LibriVox manifest.
+ * @param contributed - The live manifest of contributed files.
  * @returns Each source's files.
  */
 function recordLayers(
   wikidata: FactManifest | undefined,
   librivox: LibrivoxManifest | undefined,
+  contributed: ClaimManifest | undefined,
 ): (readonly NameFile[])[] {
-  return [wikidata?.records, librivox?.records].filter((files) => files !== undefined);
+  return [wikidata?.records, librivox?.records, contributed?.records].filter(
+    (files) => files !== undefined,
+  );
 }
 
 /**
@@ -450,7 +583,14 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const results = await lookupPrefixes(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const contributed = await liveClaimManifest(deps.bucket, now);
+  const results = await lookupIdentifiers(
+    parsed.request.prefixes,
+    manifest,
+    contributed?.index ?? [],
+    deps.readBlock,
+    footers,
+  );
   const rows: Record<string, [string, number, string][]> = {};
   for (const [prefix, found] of results)
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
@@ -477,16 +617,18 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   // The other sources' own rows of the records, when their imports have published any.
   const wikidata = await liveFactManifest(deps.bucket, now);
   const librivox = await liveLibrivoxManifest(deps.bucket, now);
+  const contributed = await liveClaimManifest(deps.bucket, now);
   const sources = {
     ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
     ...(librivox === undefined ? {} : { librivox: librivox.generation }),
+    ...(contributed === undefined ? {} : { contributed: String(contributed.sequence) }),
   };
   const results = await lookupRecords(
     parsed.request.prefixes,
     manifest,
     deps.readBlock,
     footers,
-    recordLayers(wikidata, librivox),
+    recordLayers(wikidata, librivox, contributed),
   );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
@@ -535,7 +677,8 @@ async function facts(request: Request, env: Env, deps: Deps): Promise<Response> 
 /**
  * Answers a batch of vector reads: one model and the first 20 bits of
  * work ids. Each vector comes back as the work's id, its int8 bytes in
- * base64 and the scale that turns them back into floats.
+ * base64 and the scale that turns them back into floats. The answer states
+ * the text format and model revision the manifest gives, or null.
  *
  * @param request - The POST request.
  * @param env - Bindings.
@@ -571,11 +714,80 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
       generation: manifest.generation,
       model: parsed.request.model,
       dims: model.dims,
+      text_format: model.textFormat ?? null,
+      revision: model.revision ?? null,
       vectors: out,
       truncated,
     },
     200,
   );
+}
+
+/** The search set's centers, kept by this isolate. */
+const centers = new CenterCache();
+
+/** Longest a search waits for its vector, in milliseconds, before it goes by words alone. */
+const VECTOR_MS = 1500;
+
+/**
+ * A search's vector.
+ *
+ * @param text - The search.
+ * @param service - The Worker that makes it, where one is bound.
+ * @returns The vector, or undefined when there is none in time: a search
+ *   by words is better than no answer.
+ */
+async function searchVector(
+  text: string,
+  service: SearchWordsService | undefined,
+): Promise<SearchVector | undefined> {
+  if (service === undefined) return undefined;
+  try {
+    const made = await inTime(service.vector(text), VECTOR_MS);
+    return made?.ok === true ? { revision: made.revision, vector: made.vector } : undefined;
+  } catch {
+    // The error could quote the search, so only the fact is logged.
+    console.warn("search words: no vector");
+    return undefined;
+  }
+}
+
+/**
+ * Searches the live search set.
+ *
+ * @param text - The search, already checked.
+ * @param limit - Most works wanted.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The works found, or undefined while no search set is published.
+ */
+async function searchLive(
+  text: string,
+  limit: number,
+  env: Pick<Env, "SEARCH_WORDS">,
+  deps: Deps,
+): Promise<Found | undefined> {
+  const manifest = await liveSearchManifest(deps.bucket, deps.now());
+  if (manifest === undefined) return undefined;
+  const set = { manifest, readRange: deps.readRange, centers };
+  return searchBooks(text, limit, searchVector(text, env.SEARCH_WORDS), set);
+}
+
+/**
+ * Answers a search.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The response: the works, best first.
+ */
+async function search(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSearchRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
+  return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
 }
 
 /**
@@ -686,10 +898,13 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       const manifest = await liveManifest(deps.bucket, now);
       const wikidata = await liveFactManifest(deps.bucket, now);
       const librivox = await liveLibrivoxManifest(deps.bucket, now);
+      const contributed = await liveClaimManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
         fingerprints: await liveFingerprintManifest(deps.bucket, now),
-        layers: recordLayers(wikidata, librivox),
+        contributed: contributed?.index ?? [],
+        layers: recordLayers(wikidata, librivox, contributed),
+        search: (text, limit) => searchLive(text, limit, env, deps),
         readBlock: deps.readBlock,
         footers,
       });
@@ -862,6 +1077,30 @@ async function uploadFingerprint(request: Request, env: Env, deps: Deps): Promis
 }
 
 /**
+ * Takes what a library's stores say about editions (edition-claim.ts,
+ * claim-intake.ts).
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - The clock.
+ * @returns The response: one answer per claim, in order; `refused` for a
+ *   claim that is not valid by itself.
+ */
+async function claims(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const sent = await contribution(request, env, now, "application/json", MAX_CLAIM_BODY);
+  if (sent instanceof Response) return sent;
+  const parsed = parseClaimRequest(new TextDecoder().decode(sent.body));
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const good = parsed.claims.filter((claim): claim is EditionClaim => !("fault" in claim));
+  const answered = await answerClaims(sent.db, sent.key, good, now);
+  // A claim refused by itself is answered in its place among the rest.
+  let next = 0;
+  const answers = parsed.claims.map((claim) => ("fault" in claim ? "refused" : answered[next++]));
+  return json({ answers }, 200);
+}
+
+/**
  * Answers which published prints start with some digest prefixes. A node
  * sends the first 20 bits of the digests of files it holds and keeps the
  * rows that are its own, so the Worker learns a group of prints, not the
@@ -939,33 +1178,37 @@ async function matchFingerprint(request: Request, env: Env, deps: Deps): Promise
 }
 
 /**
- * The fold's lease as one run holds it.
+ * A lease as one run holds it.
  *
  * @param env - Bindings; the claims object must be bound.
  * @param deps - The clock.
  * @param holder - A name for this run, which no other run uses.
+ * @param name - The lease's name.
+ * @param seconds - How long a run may hold it.
  * @returns `take`, which takes the lease the first time it is called and
  *   after that only renews it, so a run whose lease ended while another
  *   run came and went does not write over that run's manifest; and
  *   `release`, which gives the lease up so the next run need not wait for
  *   it to end. Undefined when the claims object is not bound.
  */
-function foldLease(
+function runLease(
   env: Env,
   deps: Pick<Deps, "now">,
   holder: string,
+  name: string,
+  seconds: number,
 ): { take: () => Promise<boolean>; release: () => Promise<void> } | undefined {
   if (env.CLAIMS === undefined) return undefined;
   const claims = env.CLAIMS.getByName("claims");
   let taken = false;
   return {
     take: async () => {
-      if (taken) return claims.renew(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
-      taken = await claims.lease(FOLD_LEASE, holder, deps.now(), FOLD_LEASE_SECONDS);
+      if (taken) return claims.renew(name, holder, deps.now(), seconds);
+      taken = await claims.lease(name, holder, deps.now(), seconds);
       return taken;
     },
     release: async () => {
-      if (taken) await claims.renew(FOLD_LEASE, holder, deps.now(), 0);
+      if (taken) await claims.renew(name, holder, deps.now(), 0);
     },
   };
 }
@@ -983,7 +1226,7 @@ export async function runFold(
   deps: Pick<Deps, "bucket" | "now">,
   holder: string,
 ): Promise<FoldResult | undefined> {
-  const lease = foldLease(env, deps, holder);
+  const lease = runLease(env, deps, holder, FOLD_LEASE, FOLD_LEASE_SECONDS);
   if (env.INTAKE === undefined || lease === undefined) return undefined;
   try {
     return await foldFingerprints({
@@ -1010,10 +1253,40 @@ export async function runMerge(
   deps: Pick<Deps, "bucket" | "now">,
   holder: string,
 ): Promise<MergeResult | undefined> {
-  const lease = foldLease(env, deps, holder);
+  const lease = runLease(env, deps, holder, FOLD_LEASE, FOLD_LEASE_SECONDS);
   if (lease === undefined) return undefined;
   try {
     return await mergeFingerprints({ bucket: deps.bucket, now: deps.now(), lease: lease.take });
+  } finally {
+    await lease.release();
+  }
+}
+
+/**
+ * Runs the fold of edition claims once, under its lease.
+ *
+ * @param env - Bindings; the intake database and the claims object must be bound.
+ * @param deps - The bucket, the block reader and the clock.
+ * @param holder - A name for this run, which no other run uses.
+ * @returns What the run did, or undefined when a binding is missing.
+ */
+export async function runClaimFold(
+  env: Env,
+  deps: Deps,
+  holder: string,
+): Promise<ClaimFoldResult | undefined> {
+  const lease = runLease(env, deps, holder, CLAIM_LEASE, CLAIM_LEASE_SECONDS);
+  if (env.INTAKE === undefined || lease === undefined) return undefined;
+  try {
+    return await foldClaims({
+      db: env.INTAKE,
+      bucket: deps.bucket,
+      now: deps.now(),
+      base: await liveManifest(deps.bucket, deps.now()),
+      readBlock: deps.readBlock,
+      footers,
+      lease: lease.take,
+    });
   } finally {
     await lease.release();
   }
@@ -1028,6 +1301,7 @@ const POST_ROUTES: ReadonlyMap<
   [KEYS_PATH, registerContributor],
   [OFFER_PATH, offerFingerprints],
   [PRINTS_PATH, uploadFingerprint],
+  [CLAIMS_PATH, claims],
   [PRINT_LOOKUP_PATH, lookupFingerprints],
   [MATCH_PATH, matchFingerprint],
   [LOOKUP_PATH, lookup],
@@ -1035,6 +1309,7 @@ const POST_ROUTES: ReadonlyMap<
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
   [FACTS_PATH, facts],
+  [SEARCH_PATH, search],
   [MCP_PATH, mcp],
 ]);
 
@@ -1107,6 +1382,7 @@ function deployedDeps(env: Env): Deps {
       deps: {
         bucket,
         readBlock: bucketBlocks(bucket, caches.default),
+        readRange: bucketRanges(bucket, caches.default),
         now: () => Math.floor(Date.now() / 1000),
       },
     };
@@ -1146,10 +1422,16 @@ export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, env);
   },
-  // The cron in wrangler.toml fires every four months; the object ignores
-  // a start while a run is going, apart from giving a run whose ticks
-  // stopped a new one.
+  // The import's cron fires every four months and starts a run only when
+  // SCHEDULED_IMPORTS names the source; the object ignores a start while a
+  // run is going, apart from giving a run whose ticks stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // Edition claims two libraries agree on are published by a cron of
+    // their own.
+    if (controller.cron === CLAIM_CRON) {
+      await runClaimFold(env, deployedDeps(env), crypto.randomUUID());
+      return;
+    }
     // The hourly cron folds vested fingerprints into the published set,
     // and it and the ten-minute cron merge that set's layers.
     if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
@@ -1159,6 +1441,10 @@ export default {
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
+    if (!importEnabled(env.SCHEDULED_IMPORTS, "wikidata")) {
+      console.log(JSON.stringify({ import: "wikidata", started: false }));
+      return;
+    }
     await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
       WIKIDATA_DUMP_URL,
       wikidataGeneration(controller.scheduledTime),
@@ -1166,6 +1452,106 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+/**
+ * Runs a book read over the live files.
+ *
+ * @param deps - Bucket, block reader and clock.
+ * @param read - The read.
+ * @returns Its answer, or `not_loaded` while no generation is published.
+ */
+export async function withBookFiles<T>(
+  deps: Omit<Deps, "readRange">,
+  read: (files: BookFiles) => Promise<BookReply<T>>,
+): Promise<BookReply<T>> {
+  const now = deps.now();
+  // Side by side: suggestions have to come back while someone types.
+  const [manifest, wikidata, librivox, contributed] = await Promise.all([
+    liveManifest(deps.bucket, now),
+    liveFactManifest(deps.bucket, now),
+    liveLibrivoxManifest(deps.bucket, now),
+    liveClaimManifest(deps.bucket, now),
+  ]);
+  if (manifest === undefined) return { ok: false, reason: "not_loaded" };
+  const layers = recordLayers(wikidata, librivox, contributed);
+  const index = contributed?.index ?? [];
+  return read({ manifest, layers, contributed: index, readBlock: deps.readBlock, footers });
+}
+
+/**
+ * Searches for one of our own Workers.
+ *
+ * @param text - What someone typed; the start of it when it is too long.
+ * @param limit - Most works wanted, held within 1 to MAX_FOUND.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The works found, `invalid` for a text without a letter or digit, or
+ *   `not_loaded` while no search set is published.
+ */
+export async function searchForWorker(
+  text: string,
+  limit: number,
+  env: Pick<Env, "SEARCH_WORDS">,
+  deps: Deps,
+): Promise<BookReply<Found>> {
+  const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;
+  const checked = checkSearch(text.slice(0, MAX_SEARCH), wanted);
+  if (!checked.ok) return { ok: false, reason: "invalid" };
+  const found = await searchLive(checked.request.text, checked.request.limit, env, deps);
+  return found === undefined ? { ok: false, reason: "not_loaded" } : { ok: true, value: found };
+}
+
+/**
+ * Book reads for Bookclerk's own Workers, reached only through a service
+ * binding that names this entrypoint; no address leads here. It takes no
+ * token and counts against no limit, so a caller limits its own users
+ * before it calls (docs/adr/global-catalog.md#reads-by-our-own-workers).
+ */
+export class CatalogBooks extends WorkerEntrypoint<Env> {
+  /**
+   * Books whose title starts with the typed text.
+   *
+   * @param text - The text typed so far.
+   * @param limit - Most suggestions wanted, at most 25.
+   * @returns The suggestions, title and authors each.
+   */
+  suggest(text: string, limit: number = DEFAULT_SUGGESTIONS): Promise<BookReply<BookLine[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => suggestBooks(text, limit, files));
+  }
+
+  /**
+   * The books a pasted ISBN, ASIN or catalog id names.
+   *
+   * @param text - What was pasted.
+   * @returns The books, usually one.
+   */
+  find(text: string): Promise<BookReply<Book[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => findBooks(text, files));
+  }
+
+  /**
+   * Books that fit a theme in anyone's words, by those words and by meaning.
+   *
+   * @param text - The theme.
+   * @param limit - Most books wanted, at most 50.
+   * @returns The books, best first, title and authors each.
+   */
+  search(text: string, limit: number = DEFAULT_FOUND): Promise<BookReply<Found>> {
+    return searchForWorker(text, limit, this.env, deployedDeps(this.env));
+  }
+
+  /**
+   * Books by catalog id.
+   *
+   * @param ids - Work ids, at most 25.
+   * @returns The books found, in the order asked for.
+   */
+  books(ids: readonly string[]): Promise<BookReply<Book[]>> {
+    return withBookFiles(deployedDeps(this.env), (files) => getBooks(ids, files));
+  }
+}
+
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { WikidataImport } from "./wikidata-import.ts";
+// Answers what the import's Container asks of catalog-outbound.ts's host.
+export { ContainerProxy } from "@cloudflare/containers";

@@ -823,6 +823,15 @@ class Ai extends AiEntrypoint {
           link: await PATRONS.linkUrl({ externalId: "9", label: "@riley" }),
           linked: [await PATRONS.linked("known"), await PATRONS.linked("other")],
           unlinked: await PATRONS.unlink("9"),
+          redeemed: [
+            await PATRONS.redeemCode({
+              kind: "patron",
+              code: "ABCD-2345",
+              externalId: "9",
+              label: "@riley",
+            }),
+            await PATRONS.redeemCode({ kind: "library", codeHash: "h" }),
+          ],
         };
       }
       // So do `env.LIBRARY` and `env.DISCOVER`.
@@ -838,6 +847,7 @@ class Ai extends AiEntrypoint {
           failed: await LIBRARY.downloads.list({ state: "failed" }),
           asked: await LIBRARY.downloads.request({ book, forPatron: "7" }),
           prints: await LIBRARY.fingerprints.list(),
+          listings: await LIBRARY.listings.list({ limit: 3 }),
           print: await LIBRARY.fingerprints.get({ digest: "ab" }),
           printEnd: await LIBRARY.fingerprints.get({ digest: "ab", offset: 9 }),
           stores: await DISCOVER.search({ query: "wolf" }),
@@ -989,7 +999,10 @@ class Notifier extends NotifierEntrypoint {
     }
     if (message.title === "lost") return { state: "ambiguous" };
     if (message.title === "silent") return undefined;
-    return { providerId: `${destination.kind}:${destination.destinationId}:${message.text}` };
+    return {
+      providerId: `${destination.kind}:${destination.destinationId}:${message.text}`,
+      ...(message.title === "placed" ? { place: "chat:room:1" } : {}),
+    };
   }
   async validateDestination(params) {
     const address = JSON.parse(params.addressJson);
@@ -1190,6 +1203,7 @@ const granted = {
           "/library/downloads": { downloads: [] },
           "/library/request": { outcome: "queued" },
           "/library/fingerprints": { copies: [{ editionId: "e1" }] },
+          "/library/listings": { listings: [{ editionId: "e1" }] },
           // Bytes travel as base64, and no bytes may be left out.
           "/library/fingerprint":
             JSON.parse(init.body).offset === 0 ? { bytes: "AQD/", size: 9 } : { size: 9 },
@@ -1222,6 +1236,7 @@ const granted = {
           "/patrons/link": { url: "https://l/#t", expiresAtUnixMs: 1 },
           "/patrons/linked": { patronId: body.externalId === "known" ? "7" : null },
           "/patrons/unlink": {},
+          "/patrons/redeem": { patronId: body.kind === "patron" ? "7" : null },
         }[u.pathname],
       );
     }
@@ -3446,6 +3461,7 @@ const jobParams = (commandType) => ({
     link: { url: "https://l/#t", expiresAtUnixMs: 1 },
     linked: ["7", undefined],
     unlinked: undefined,
+    redeemed: ["7", undefined],
   });
   assert.ok(granted.activity.every((r) => r.auth === "Bearer bindtok"));
   const book = { asin: "B0X" };
@@ -3463,6 +3479,8 @@ const jobParams = (commandType) => ({
       ["/patrons/linked", { externalId: "known" }],
       ["/patrons/linked", { externalId: "other" }],
       ["/patrons/unlink", { externalId: "9" }],
+      ["/patrons/redeem", { kind: "patron", code: "ABCD-2345", externalId: "9", label: "@riley" }],
+      ["/patrons/redeem", { kind: "library", codeHash: "h" }],
     ],
   );
 
@@ -3475,6 +3493,7 @@ const jobParams = (commandType) => ({
       "library.books:read",
       "library.downloads:write",
       "library.fingerprints:read",
+      "library.listings:read",
       "discover.search:read",
       "discover.shelves:read",
     ],
@@ -3482,7 +3501,7 @@ const jobParams = (commandType) => ({
   assert.equal((await run("tiny", ["call"], libraryCtx)).kind, "ok");
   assert.deepEqual(calls.library, {
     parts: [
-      ["books", "downloads", "fingerprints"],
+      ["books", "downloads", "fingerprints", "listings"],
       ["search", "shelves"],
     ],
     walked: { books: [{ title: "/library/search" }] },
@@ -3492,6 +3511,7 @@ const jobParams = (commandType) => ({
     failed: { downloads: [] },
     asked: "queued",
     prints: { copies: [{ editionId: "e1" }] },
+    listings: { listings: [{ editionId: "e1" }] },
     print: { bytes: Uint8Array.of(1, 0, 255), size: 9 },
     printEnd: { bytes: new Uint8Array(), size: 9 },
     stores: { books: [{ title: "/discover/search" }] },
@@ -3509,6 +3529,7 @@ const jobParams = (commandType) => ({
       ["/library/downloads", { state: "failed" }],
       ["/library/request", { book, forPatron: "7" }],
       ["/library/fingerprints", {}],
+      ["/library/listings", { limit: 3 }],
       ["/library/fingerprint", { digest: "ab", offset: 0 }],
       ["/library/fingerprint", { digest: "ab", offset: 9 }],
       ["/discover/search", { query: "wolf" }],
@@ -3775,6 +3796,8 @@ const jobParams = (commandType) => ({
     kind: "ok",
     value: { providerId: "channel:dst-1:body", state: "accepted", recipients: [] },
   });
+  const placed = await send("placed");
+  assert.equal(placed.value.place, "chat:room:1", "the place reaches the host");
   const silent = await send("silent");
   assert.equal(silent.kind, "ok", "no provider id is still delivered");
   assert.equal(silent.value.providerId ?? "", "");

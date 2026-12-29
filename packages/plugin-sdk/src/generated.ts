@@ -59,6 +59,7 @@ import type {
   ActivityKind,
   ActivityFollowKind,
   ActivityOutcome,
+  LinkCodeKind,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
@@ -121,6 +122,7 @@ export type {
   ActivityKind,
   ActivityFollowKind,
   ActivityOutcome,
+  LinkCodeKind,
   ProvisionGrantKind,
   ObservabilitySignal,
   ObservabilityEncoding,
@@ -2187,7 +2189,8 @@ export interface ContentSource {
    * Purchase links / price hints for several titles in one call, so a guest
    * whose backend prices many products per request makes one request for a
    * page of cards. A guest that cannot batch answers each query as
-   * `purchaseHint` would.
+   * `purchaseHint` would, and marks the ones it had no time for
+   * `incomplete`.
    *
    * @param params - The titles to price, in order.
    * @returns {@link PurchaseHintsReply}
@@ -2720,14 +2723,26 @@ export interface Patrons {
    * @returns {@link EmptyReply}
    */
   unlink(externalId: string): Promise<EmptyReply>;
+  /**
+   * Use up a link code someone made in the web app and typed elsewhere. A
+   * patron's code links the outside account to that patron; a library's code
+   * says that an Administrator wants the plugin connected there. A code that
+   * was used, has expired or was made for another plugin is `not_found`.
+   * Needs `patrons:write`.
+   *
+   * @param params - The code, and who typed it.
+   * @returns {@link RedeemCodeReply}
+   */
+  redeemCode(params: RedeemCodeParams): Promise<RedeemCodeReply>;
 }
 
 /**
  * `LIBRARY` binding: looks up the books the library knows, how far their
- * downloads are, who has them and what their stored audio sounds like, and asks
- * for a download. Each part belongs to one consent scope (`library.books`,
- * `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
- * scope the operator did not approve answers `forbidden`.
+ * downloads are, who has them, what their stored audio sounds like and what the
+ * stores say about them, and asks for a download. Each part belongs to one
+ * consent scope (`library.books`, `library.downloads`, `library.holdings`,
+ * `library.fingerprints`, `library.listings`); a call whose scope the operator
+ * did not approve answers `forbidden`.
  */
 export interface Library {
   /**
@@ -2791,6 +2806,14 @@ export interface Library {
    * @returns {@link FingerprintBytesReply}
    */
   fingerprint(params: FingerprintRead): Promise<FingerprintBytesReply>;
+  /**
+   * What the stores say about the editions the library's store accounts hold,
+   * store by store. Needs `library.listings:read`.
+   *
+   * @param params - The page.
+   * @returns {@link ListingPageReply}
+   */
+  listings(params: ListingQuery): Promise<ListingPageReply>;
 }
 
 /**
@@ -4436,6 +4459,14 @@ export interface PurchaseHintResult {
    * the answer.
    */
   records: PricedRecord[];
+  /**
+   * True when the guest did not finish looking this title up: it ran out of
+   * time before starting, or the store did not answer. Not the same as
+   * `found = false`, which says the store does not sell the title. The host
+   * shows what is here and asks again later. A batch answers the titles it
+   * did not reach with `incomplete` alone set.
+   */
+  incomplete: boolean;
 }
 
 /** One priced listing returned by a title search. */
@@ -5842,6 +5873,14 @@ export interface NotifySent {
    */
   providerId?: string;
   /**
+   * Where the message landed, as `service:kind:id`
+   * (`discord:channel:1234`), when the service says. The library keeps it so
+   * another plugin that posts there can tell what is already there. Never a
+   * secret, and never the address the message was sent through.
+   * Omitted when absent (wire zero value).
+   */
+  place?: string;
+  /**
    * How far the message got. Ignored when `recipients` is not empty.
    * `deferred` and `rejected` are not valid here.
    */
@@ -6810,6 +6849,66 @@ export interface PatronLinked {
 /** Result union of `Patrons.linked`. */
 export type PatronLinkedReply =
   | { kind: "ok"; value: PatronLinked } // The link, or none.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/**
+ * JSON body of the message the host puts on the queue `[link_codes]` names
+ * when someone makes a code. It never carries the code itself: a plugin whose
+ * service must recognize the code compares hashes.
+ */
+export interface LinkCodeMade {
+  /** Whom the code is for. */
+  kind: LinkCodeKind;
+  /**
+   * SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+   * base64url.
+   */
+  codeHash: string;
+  /** When the code stops working. */
+  expiresAtUnixMs: number;
+}
+
+/** Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set. */
+export interface RedeemCodeParams {
+  /** Whom the code must be for; one for the other is `not_found`. */
+  kind: LinkCodeKind;
+  /**
+   * The code as the person typed it: spaces, hyphens and small letters do not
+   * matter, and `O`, `I` and `L` read as digits.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * The code's hash instead, as `LinkCodeMade.codeHash`.
+   * Omitted when absent (wire zero value).
+   */
+  codeHash?: string;
+  /**
+   * For a patron's code, the own id of the account it was typed from
+   * (`PatronLinkParams.externalId`); absent for a library's.
+   * Omitted when absent (wire zero value).
+   */
+  externalId?: string;
+  /**
+   * For a patron's code, how the patron knows that account
+   * (`PatronLinkParams.label`); absent for a library's.
+   * Omitted when absent (wire zero value).
+   */
+  label?: string;
+}
+
+/** Success payload of `Patrons.redeemCode`. */
+export interface CodeRedeemed {
+  /**
+   * The patron the account is now linked to; absent for a library's code.
+   * Omitted when absent (wire zero value).
+   */
+  patronId?: string;
+}
+
+/** Result union of `Patrons.redeemCode`. */
+export type RedeemCodeReply =
+  | { kind: "ok"; value: CodeRedeemed } // The code was used up.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
@@ -8420,6 +8519,104 @@ export interface FingerprintBytes {
  */
 export type FingerprintBytesReply =
   | { kind: "ok"; value: FingerprintBytes } // The bytes asked for.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.listings`. */
+export interface ListingQuery {
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most listings to return, at most `maxActivityPage`; 0 means that many.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/**
+ * What one store says about an edition of a book. It says neither who holds
+ * the edition nor when they got it.
+ */
+export interface EditionListing {
+  /**
+   * The book; absent only while the edition moves between works.
+   * Omitted when absent (wire zero value).
+   */
+  workId?: string;
+  /**
+   * The edition. An edition several stores sell has a listing of each, and one
+   * of each marketplace of a store.
+   */
+  editionId: string;
+  /**
+   * The edition's identifiers this store gives. One the library may have from
+   * another store or a lookup is left out.
+   */
+  identifiers: Identifier[];
+  /**
+   * The published package the store's plugin comes from:
+   * `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+   * `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from
+   * a folder or from another registry, whose name says something about this
+   * library.
+   * Omitted when absent (wire zero value).
+   */
+  sourcePackage?: string;
+  /** Audio, ebook or print. */
+  mediaKind: MediaKind;
+  /** Title as the store lists it. */
+  title: string;
+  /**
+   * Subtitle as the store lists it.
+   * Omitted when absent (wire zero value).
+   */
+  subtitle?: string;
+  /** Authors as the store credits them, in its order. */
+  authors: string[];
+  /** Narrators as the store credits them, in its order. */
+  narrators: string[];
+  /** The series the store lists it in. */
+  series: SeriesEntry[];
+  /**
+   * Publisher or imprint.
+   * Omitted when absent (wire zero value).
+   */
+  publisher?: string;
+  /**
+   * When it was published, as the store writes it.
+   * Omitted when absent (wire zero value).
+   */
+  publishedAt?: string;
+  /**
+   * Length in minutes.
+   * Omitted when absent (wire zero value).
+   */
+  lengthMinutes?: number;
+  /**
+   * Language code as the store gives it.
+   * Omitted when absent (wire zero value).
+   */
+  language?: string;
+  /** Whether the store marks it abridged. */
+  abridgement: Abridgement;
+}
+
+/** Success payload of `Library.listings`. */
+export interface ListingPage {
+  /** The listings, in an order that says nothing about them. */
+  listings: EditionListing[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.listings`. */
+export type ListingPageReply =
+  | { kind: "ok"; value: ListingPage } // One page.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `Discover.search`. */

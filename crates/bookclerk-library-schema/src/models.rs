@@ -225,6 +225,21 @@ impl UserRole {
         }
     }
 
+    /// Whether this role is `min` or above it: an Owner is above an
+    /// Administrator, who is above a Member.
+    ///
+    /// # Arguments
+    ///
+    /// * `min` - The lowest role that passes.
+    #[must_use]
+    pub fn reaches(self, min: Self) -> bool {
+        match min {
+            Self::Member => true,
+            Self::Administrator => self.is_privileged(),
+            Self::Owner => self == Self::Owner,
+        }
+    }
+
     /// Whether this role may provision users and manage the host library.
     #[must_use]
     pub fn is_privileged(self) -> bool {
@@ -602,7 +617,8 @@ pub struct WorkRecord {
     pub title: String,
     /// The show a podcast episode belongs to.
     pub parent_work_id: Option<String>,
-    /// Names credited on the work itself (authors, …), in billing order.
+    /// Its authors, in billing order. Whoever adapted the work is credited
+    /// on it too and is not named here.
     pub credits: Vec<String>,
     /// Narrators credited on the work's expressions, each named once.
     pub narrators: Vec<String>,
@@ -1941,6 +1957,14 @@ pub enum JobKind {
     /// [`JobPayload::node_id`] to the node whose destinations it reads; it
     /// runs only on a node that holds the library database.
     FileFingerprint,
+    /// Transcribe the editions on one node's destinations that have no
+    /// transcript, or one edition an operator named (`transcribe`): a
+    /// copy's audio is decoded by the confined media worker, cut at
+    /// pauses and run through the library's speech-to-text model
+    /// (`docs/adr/transcripts.md`). Pinned by [`JobPayload::node_id`] to
+    /// the node whose destinations it reads; it runs only on a node that
+    /// holds the library database.
+    Transcribe,
     /// Place the ISBNs of store feed entries under their works
     /// (`edition_lookup`): asks the metadata providers'
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
@@ -1971,7 +1995,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1994,12 +2018,53 @@ impl JobKind {
         Self::ChapterAlign,
         Self::FileProbe,
         Self::FileFingerprint,
+        Self::Transcribe,
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
         Self::PersonalSync,
         Self::Invalid,
     ];
+
+    /// True for upkeep nobody waits for. On a small server such a job gives
+    /// way to page loads (`bookclerk_config::foreground`).
+    ///
+    /// Work a person asked for and watches (an acquire, an upload, an
+    /// outgoing message) is not background, nor is a scan: connecting an
+    /// account starts one.
+    #[must_use]
+    pub fn is_background(self) -> bool {
+        match self {
+            Self::ListenSync
+            | Self::IntegrationScan
+            | Self::PluginScheduled
+            | Self::DiscoverCandidates
+            | Self::DiscoverFeed
+            | Self::DiscoverRequestQueue
+            | Self::CatalogFill
+            | Self::FollowCheck
+            | Self::DiscoverEmbed
+            | Self::CacheSweep
+            | Self::SearchIndexRebuild
+            | Self::LibraryIndexRebuild
+            | Self::ChapterAlign
+            | Self::FileProbe
+            | Self::FileFingerprint
+            | Self::Transcribe
+            | Self::EditionLookup
+            | Self::PassageLookup
+            | Self::PersonLookup => true,
+            Self::Scan
+            | Self::Acquire
+            | Self::PluginCopy
+            | Self::IntakeDrain
+            | Self::BranchRequest
+            | Self::IngestBatch
+            | Self::NotifySend
+            | Self::PersonalSync
+            | Self::Invalid => false,
+        }
+    }
 
     /// Returns the canonical snake_case wire string.
     #[must_use]
@@ -2027,6 +2092,7 @@ impl JobKind {
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
             Self::FileFingerprint => "file_fingerprint",
+            Self::Transcribe => "transcribe",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
@@ -2061,6 +2127,7 @@ impl JobKind {
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
             "file_fingerprint" => Some(Self::FileFingerprint),
+            "transcribe" => Some(Self::Transcribe),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
@@ -2267,6 +2334,19 @@ impl JobKind {
             Self::FileFingerprint => format!(
                 "file_fingerprint:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
+            ),
+            // One queued or running transcript walk per node, and one job
+            // per edition an operator named. A walk someone asked for is
+            // a job of its own: folded into a scheduled walk it would
+            // stop when that one gives way.
+            Self::Transcribe => format!(
+                "transcribe:node={}:edition={}{}",
+                payload.node_id.as_deref().unwrap_or("-"),
+                payload.title.as_deref().unwrap_or("-"),
+                match payload.trigger {
+                    JobTrigger::Api => ":asked",
+                    JobTrigger::Scheduler => "",
+                }
             ),
             // One queued or running sync per work and store account: the
             // edits made while one waits are read by it.
@@ -3129,6 +3209,42 @@ pub struct EventCatalogSubscription {
     /// Plugin keys whose events are accepted; empty accepts any publisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<String>,
+    /// Set on the queue the host announces the plugin's link codes on, with
+    /// what the web app says about them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_codes: Option<LinkCodeCatalog>,
+}
+
+/// Starts [`DomainEventRecord::source`] of a message that announces a link
+/// code; the key of the plugin the code is for follows. No plugin's own key
+/// starts like this, so a plugin's message is never taken for one.
+pub const LINK_CODE_SOURCE: &str = "link-code>";
+
+/// The link codes a subscriber takes, as its manifest's `[link_codes]`
+/// declares them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkCodeCatalog {
+    /// Key of the plugin. Another plugin may consume a queue of the same
+    /// name; a code's announcement goes to this one only.
+    #[serde(default)]
+    pub plugin_key: String,
+    /// Codes that link a patron's account elsewhere to them; `None` when the
+    /// plugin takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patron: Option<LinkCodeText>,
+    /// Codes that connect something for the whole library; `None` when the
+    /// plugin takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LinkCodeText>,
+}
+
+/// What the web app says about one kind of link code.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkCodeText {
+    /// What is linked, such as `Discord`.
+    pub name: String,
+    /// Where to type the code, in one sentence.
+    pub hint: String,
 }
 
 /// Serde skip predicate for zero delays.
@@ -3158,6 +3274,7 @@ impl EventCatalogSubscription {
             message_retention_secs: None,
             identity: false,
             from: Vec::new(),
+            link_codes: None,
         }
     }
 
@@ -3177,6 +3294,7 @@ impl EventCatalogSubscription {
             message_retention_secs: None,
             identity: false,
             from: Vec::new(),
+            link_codes: None,
         }
     }
 
@@ -3570,7 +3688,15 @@ pub fn subscription_matches_event(
     }
     if sub.is_queue() {
         // Plugin-owned queues carry opaque messages: the name is the contract.
-        return true;
+        // The host's own announcement of a link code is for one plugin.
+        return event
+            .source
+            .strip_prefix(LINK_CODE_SOURCE)
+            .is_none_or(|plugin_key| {
+                sub.link_codes
+                    .as_ref()
+                    .is_some_and(|codes| codes.plugin_key == plugin_key)
+            });
     }
     bus_subscription_matches(sub, &event.facts())
 }

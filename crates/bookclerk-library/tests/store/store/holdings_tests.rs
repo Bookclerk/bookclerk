@@ -4,7 +4,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use super::*;
 use crate::entities::{accounts, domain_events};
 use crate::test_support::{sqlite, Profile};
-use crate::{HOLDING_ADDED, HOLDING_REMOVED};
+use crate::{Reporter, HOLDING_ADDED, HOLDING_REMOVED};
 
 /// The plugin every test listing is sold by.
 const PLUGIN: &str = "plugin:audible";
@@ -346,12 +346,18 @@ async fn a_full_pass_removes_what_it_did_not_list() {
     for profile in Profile::ALL {
         let store = library(profile, &["B1", "B2", "B3", "B4"]).await;
         store
-            .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&[" B1", "B3 "]))
+            .mark_holdings_seen(
+                PLUGIN,
+                "a1",
+                "pass-1",
+                &ids(&[" B1", "B3 "]),
+                Reporter::Library,
+            )
             .await
             .unwrap();
         // A concurrent pass listed B4 after this pass read it.
         store
-            .mark_holdings_seen(PLUGIN, "a1", "pass-2", &ids(&["B4"]))
+            .mark_holdings_seen(PLUGIN, "a1", "pass-2", &ids(&["B4"]), Reporter::Library)
             .await
             .unwrap();
         let n = store
@@ -383,7 +389,7 @@ async fn a_holding_stamped_after_the_read_is_kept() {
         .unwrap()
         .unwrap();
     store
-        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]))
+        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), Reporter::Library)
         .await
         .unwrap();
     let doomed = [Doomed {
@@ -437,7 +443,7 @@ async fn long_product_ids_fit_the_payload_cap_under_every_profile() {
         listed.push("B1".into());
         listed.push("B3".into());
         store
-            .mark_holdings_seen(PLUGIN, "a1", "pass-1", &listed)
+            .mark_holdings_seen(PLUGIN, "a1", "pass-1", &listed, Reporter::Library)
             .await
             .unwrap();
         store
@@ -529,7 +535,10 @@ async fn a_metadata_update_does_not_hold_a_removed_title() {
             .unwrap();
         let mut book = crate::NewBook::minimal("B1", "a1", "us", "Title B1");
         book.plugin_key = PLUGIN.into();
-        store.update_book_metadata(&book).await.unwrap();
+        store
+            .update_book_metadata(&book, crate::Reporter::Library)
+            .await
+            .unwrap();
         assert!(held(&store).await.is_empty(), "{profile:?}");
         store.upsert_book(&book).await.unwrap();
         assert_eq!(held(&store).await.len(), 1, "{profile:?}: upsert holds it");
@@ -590,7 +599,7 @@ async fn stamping_is_scoped_to_the_account() {
         .await
         .unwrap();
     store
-        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]))
+        .mark_holdings_seen(PLUGIN, "a1", "pass-1", &ids(&["B1"]), Reporter::Library)
         .await
         .unwrap();
     let rows = holdings::Entity::find()
@@ -622,5 +631,54 @@ async fn holding_events_name_the_book_under_every_profile() {
             assert_eq!(payload["asin"], "B1", "{profile:?} {event_type}");
             assert!(payload["editionId"].is_string(), "{profile:?} {event_type}");
         }
+    }
+}
+
+/// An account is read whole again only while it belongs to a patron with a
+/// reading limit and holds a title the library never listed itself.
+#[tokio::test]
+async fn a_limited_patrons_unconfirmed_titles_ask_for_a_full_scan() {
+    use crate::config_documents::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    for profile in Profile::ALL {
+        let store = library(profile, &["B1", "B2"]).await;
+        let needs = || store.account_needs_full_scan(PLUGIN, "a1");
+        assert!(!needs().await.unwrap(), "{profile:?}: nobody's account");
+        let user = store
+            .create_user(crate::UserRole::Member, Some("Patron"), None)
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        store
+            .link_account(identity.id, PLUGIN, "a1", "test")
+            .await
+            .unwrap();
+        assert!(!needs().await.unwrap(), "{profile:?}: no limit");
+        let limit = PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Genre,
+                value: "Horror".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            explicit: Default::default(),
+        };
+        set_patron_scope(&store, user.id, Some(limit))
+            .await
+            .unwrap();
+        assert!(needs().await.unwrap(), "{profile:?}: limited");
+        store
+            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B1"]), Reporter::Library)
+            .await
+            .unwrap();
+        assert!(needs().await.unwrap(), "{profile:?}: B2 is left");
+        store
+            .mark_holdings_seen(PLUGIN, "a1", "p1", &ids(&["B2"]), Reporter::Library)
+            .await
+            .unwrap();
+        assert!(!needs().await.unwrap(), "{profile:?}: all listed");
     }
 }

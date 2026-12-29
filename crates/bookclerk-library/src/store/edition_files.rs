@@ -276,6 +276,53 @@ impl FileRole {
     }
 }
 
+/// The branch a stored copy came from.
+///
+/// A file a branch sends is checked for size and format, but that it is
+/// the book is the branch's word, so the library keeps whose word it was.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CopySupplier {
+    /// The branch (`nodes.node_id`).
+    pub node_id: String,
+    /// The user (`users.id`) who owned the branch when it sent the copy.
+    pub user_id: Option<i64>,
+}
+
+/// Where the audio of a stored copy came from, as its primary audio's row
+/// records it ([`LibraryStore::set_written_file_origin`]). The default says
+/// nothing: an unknown cut, and a copy no branch sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileOrigin {
+    /// How much of the store's timeline the copy leaves out; `None` when
+    /// unknown.
+    pub cut: Option<CopyTimelineCut>,
+    /// The branch that sent the copy, or the copy this one was made from;
+    /// `None` for one this node downloaded.
+    pub supplier: Option<CopySupplier>,
+}
+
+impl FileOrigin {
+    /// The origin a stored row holds.
+    pub(super) fn of_row(file: edition_files::Model) -> Self {
+        Self {
+            cut: CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms),
+            supplier: file.supplied_by_node.map(|node_id| CopySupplier {
+                node_id,
+                user_id: file.supplied_by_user,
+            }),
+        }
+    }
+}
+
+impl From<Option<CopyTimelineCut>> for FileOrigin {
+    fn from(cut: Option<CopyTimelineCut>) -> Self {
+        Self {
+            cut,
+            supplier: None,
+        }
+    }
+}
+
 /// Who holds a recorded file key, and what the file is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionFile {
@@ -1190,11 +1237,13 @@ impl LibraryStore {
             writer: Set(writer.to_string()),
             written_at: Set(now.clone()),
             write_complete: Set(complete),
-            // The write that makes the copy records its cut once the bytes
-            // are there (`Self::set_written_file_cut`).
+            // The write that makes the copy records where it came from
+            // (`Self::set_written_file_origin`).
             lead_in_cut_ms: Set(None),
             tail_cut_ms: Set(None),
             play_order: Set(play_order),
+            supplied_by_node: Set(None),
+            supplied_by_user: Set(None),
         })
         .on_conflict(
             OnConflict::columns([
@@ -1226,8 +1275,9 @@ impl LibraryStore {
         let mut take_over = edition_files::Entity::update_many();
         if complete == 1 {
             // The new bytes are there already, and nothing says what they
-            // cut. A take-over ahead of its write keeps the earlier cut, as
-            // it keeps the language, until the write lands.
+            // cut or who sent them. A take-over ahead of its write keeps the
+            // earlier origin, as it keeps the language, until the write
+            // lands.
             take_over = take_over
                 .col_expr(
                     edition_files::Column::LeadInCutMs,
@@ -1235,6 +1285,14 @@ impl LibraryStore {
                 )
                 .col_expr(
                     edition_files::Column::TailCutMs,
+                    Expr::value(Option::<i64>::None),
+                )
+                .col_expr(
+                    edition_files::Column::SuppliedByNode,
+                    Expr::value(Option::<String>::None),
+                )
+                .col_expr(
+                    edition_files::Column::SuppliedByUser,
                     Expr::value(Option::<i64>::None),
                 );
         }
@@ -1508,11 +1566,12 @@ impl LibraryStore {
         Ok(updated.rows_affected > 0)
     }
 
-    /// Records how much of the store's timeline the copy whose primary
-    /// audio `writer` just wrote at `key` on `destination` leaves out: what
-    /// the store fetch that made it cut, or `None` when unknown (a copy
-    /// taken from another library). [`Self::set_copy_stored`] reads it from
-    /// there, so a copy recorded again after a failed write still has it.
+    /// Records where the copy whose primary audio `writer` writes at `key`
+    /// on `destination` came from: what the store fetch that made it cut
+    /// from the store's timeline (`None` when unknown, as for a copy taken
+    /// from another library) and the branch that sent it.
+    /// [`Self::set_copy_stored`] reads the cut from there, so a copy
+    /// recorded again after a failed write still has it.
     ///
     /// # Returns
     ///
@@ -1521,18 +1580,27 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the write fails.
-    pub async fn set_written_file_cut(
+    pub async fn set_written_file_origin(
         &self,
         destination: &str,
         key: &str,
         owner: &FileOwner,
         writer: &AcquireWriter,
-        cut: Option<CopyTimelineCut>,
+        origin: &FileOrigin,
     ) -> Result<bool> {
-        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
+        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(origin.cut);
+        let supplier = origin.supplier.as_ref();
         let updated = edition_files::Entity::update_many()
             .col_expr(edition_files::Column::LeadInCutMs, Expr::value(lead_in_cut))
             .col_expr(edition_files::Column::TailCutMs, Expr::value(tail_cut))
+            .col_expr(
+                edition_files::Column::SuppliedByNode,
+                Expr::value(supplier.map(|supplier| supplier.node_id.clone())),
+            )
+            .col_expr(
+                edition_files::Column::SuppliedByUser,
+                Expr::value(supplier.and_then(|supplier| supplier.user_id)),
+            )
             .filter(edition_files::Column::Destination.eq(destination))
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
@@ -1544,25 +1612,24 @@ impl LibraryStore {
         Ok(updated.rows_affected > 0)
     }
 
-    /// How much of the store's timeline the copy whose primary audio is
-    /// `key` on `destination` leaves out ([`Self::set_written_file_cut`]).
+    /// Where the copy whose primary audio is `key` on `destination` came
+    /// from ([`Self::set_written_file_origin`]).
     ///
     /// # Returns
     ///
-    /// `None` when the key has no record or the cut is unknown.
+    /// The default when the key has no record.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the read fails.
-    pub async fn file_cut(&self, destination: &str, key: &str) -> Result<Option<CopyTimelineCut>> {
+    pub async fn file_origin(&self, destination: &str, key: &str) -> Result<FileOrigin> {
         Ok(
             edition_files::Entity::find_by_id((destination.to_owned(), key.to_owned()))
                 .one(self.db())
                 .await
                 .map_err(LibraryError::Orm)?
-                .and_then(|file| {
-                    CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms)
-                }),
+                .map(FileOrigin::of_row)
+                .unwrap_or_default(),
         )
     }
 

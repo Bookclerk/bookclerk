@@ -268,7 +268,7 @@ The daemon offers the same operations to an operator session:
 | --- | --- |
 | `GET` / `POST` | `/api/config/plugin-instances` (list; create `{plugin_key, display_name, node_id?}`) |
 | `DELETE` | `/api/config/plugin-instances/{id}` (no deployments left) |
-| `GET` / `PUT` | `/api/config/plugin-instances/{id}/config` (`{expected_revision, settings, secret_refs, secrets}`; `secrets` are sealed server-side) |
+| `GET` / `PUT` | `/api/config/plugin-instances/{id}/config` (`{expected_revision, settings, secret_refs, secrets}`; `secrets` are sealed server-side and saved together with the document, so a refused request changes neither) |
 | `GET` / `PUT` | `/api/config/plugin-instances/{id}/filter` (a storage destination's filter: `PUT` takes `{rules: [{field, value, effect}]}`, and both answer `{plugin_instance_id, revision, filter}` with the rules under `filter`; see [Output](output.md#choosing-which-books-a-destination-takes)) |
 | `GET` / `PUT` / `DELETE` | `/api/config/plugin-instances/{id}/intake` (whether a storage instance is a drop folder: `PUT` takes the settings, `DELETE` makes it a destination again, and both `GET` and `PUT` answer `{plugin_instance_id, revision, intake}`; see [Drop folders](drop-folders.md)) |
 | `PUT` | `/api/config/plugin-instances/{id}/deployments/{node_id}` (`{desired, expected_revision}`) |
@@ -457,6 +457,11 @@ patron a request is for, and Bookclerk makes the change as that patron.
 
 - The plugin can do no more than the patron could, and nothing while the
   patron is disabled.
+- A plugin can take **link codes**. The patron opens **Settings → Devices
+  and apps → Connected services**, chooses **Get a code** beside the plugin,
+  and types the code where the page says, such as in a chat. The code works
+  once, for ten minutes, and the page shows the account as soon as it is
+  linked. This needs no public address.
 - A plugin can ask Bookclerk to link an account elsewhere to a patron. It
   hands the person an address that works once, for 15 minutes. They sign in,
   see which plugin and which account ask, and choose **Link account**.
@@ -465,9 +470,17 @@ patron a request is for, and Bookclerk makes the change as that patron.
 
 A patron finds both under **Settings → Devices and apps → Connected services**: the
 linked accounts, each with **Remove**, and what plugins changed for them in
-the last 90 days. The section is hidden when there is neither. An
+the last 90 days. The section is hidden when there is neither and no plugin
+takes codes. An
 Administrator can't link accounts for someone else, also not while acting as
 them.
+
+Some plugins also serve a place that people share, such as a chat server.
+To connect one, open the plugin's page under **Settings → Plugins**, choose
+**Get a code** under **Connect to this library**, and type the code there.
+Whoever types it connects that place for everyone in it, so treat the code
+like a password for the ten minutes it works. An Administrator can make one
+through the web API (`POST /api/plugins/link-codes`).
 
 Such a plugin may also look up your books, read what Discover recommends to
 a patron, or **ask for downloads**. A download it asks for is one you could

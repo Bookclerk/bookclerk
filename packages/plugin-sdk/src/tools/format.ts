@@ -519,6 +519,14 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
       ),
     ],
   ]);
+  const linkCodes = tableAt(m, "link_codes");
+  const linkCodeKind = (row: Source | undefined): Table | undefined =>
+    row
+      ? table([
+          ["name", str(row, "name")],
+          ["hint", str(row, "hint")],
+        ])
+      : undefined;
   const media = tableAt(m, "media");
   const sourceIds = tableAt(m, "source_ids");
   const acquire = tableAt(m, "acquire");
@@ -561,6 +569,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const network = tableAt(tableAt(m, "capabilities") ?? {}, "network") ?? {};
   const ownUserAgent = tableAt(network, "own_user_agent");
   const hostEnv = tableAt(tableAt(m, "capabilities") ?? {}, "host_env");
+  const mediaHosts = tableAt(tableAt(m, "capabilities") ?? {}, "media_hosts");
   const hostFiles = tableAt(tableAt(m, "capabilities") ?? {}, "host_files");
   const cli = tableAt(m, "cli");
   const oidc = tableAt(m, "oidc") ?? {};
@@ -630,6 +639,16 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ],
     ["buckets", nonEmptyTables(m, "buckets", (b) => table([["binding", str(b, "binding")]]))],
     ["queues", nonEmpty(queuesTable)],
+    [
+      "link_codes",
+      linkCodes
+        ? table([
+            ["queue", str(linkCodes, "queue")],
+            ["patron", linkCodeKind(tableAt(linkCodes, "patron"))],
+            ["library", linkCodeKind(tableAt(linkCodes, "library"))],
+          ])
+        : undefined,
+    ],
     ["work_fs", tableAt(m, "work_fs") ? namedBinding(tableAt(m, "work_fs") ?? {}) : undefined],
     ["oauth", tableAt(m, "oauth") ? namedBinding(tableAt(m, "oauth") ?? {}) : undefined],
     ["sockets", tableAt(m, "sockets") ? namedBinding(tableAt(m, "sockets") ?? {}) : undefined],
@@ -833,6 +852,15 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ? table([
                 ["paths", strings(hostFiles, "paths")],
                 ["reason", str(hostFiles, "reason")],
+              ])
+            : undefined,
+        ],
+        [
+          "media_hosts",
+          mediaHosts
+            ? table([
+                ["hosts", strings(mediaHosts, "hosts")],
+                ["reason", str(mediaHosts, "reason")],
               ])
             : undefined,
         ],

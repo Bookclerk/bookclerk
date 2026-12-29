@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_library::{
-    LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
-    VECTOR_KIND_WORK,
+    plain_description, LibraryStore, NewVector, SpaceCoverage, VectorSpace, WorkRecord,
+    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };
 use sha2::{Digest, Sha256};
 
@@ -513,38 +513,6 @@ fn added(mut base: Vec<f32>, other: &[f32], weight: f32) -> Vec<f32> {
     }
     l2_normalize(&mut base);
     base
-}
-
-/// A description as the model reads it: markup dropped (everything
-/// between `<` and `>`), the common entities decoded, and runs of white
-/// space and control characters made one space. Stores send descriptions
-/// as HTML, and the tags would otherwise fill the pieces a description is
-/// cut into; a control character could be taken for a mark that parts a
-/// text.
-pub(crate) fn plain_description(description: &str) -> String {
-    let mut text = String::with_capacity(description.len());
-    let mut in_tag = false;
-    for c in description.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                text.push(' ');
-            }
-            _ if !in_tag && c.is_control() => text.push(' '),
-            _ if !in_tag => text.push(c),
-            _ => {}
-        }
-    }
-    let text = text
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What a wish knows of the book it is for, from the store it was made
@@ -1077,26 +1045,31 @@ pub async fn embed_dirty_works_from(
 ///
 /// Returns the library read error.
 pub async fn serving_space(library: &LibraryStore, current: &VectorSpace) -> Result<VectorSpace> {
-    let works = library.count_works().await?;
-    let mut covering: Vec<_> = library
-        .work_vector_spaces()
-        .await?
-        .into_iter()
+    let (works, spaces) = tokio::try_join!(library.count_works(), library.work_vector_spaces())?;
+    Ok(serving_of(works, &spaces, current))
+}
+
+/// [`serving_space`], given how many works the library has and the spaces
+/// that hold work vectors: for a caller that asks more of the same reads.
+#[must_use]
+pub fn serving_of(works: u64, spaces: &[SpaceCoverage], current: &VectorSpace) -> VectorSpace {
+    let mut covering: Vec<_> = spaces
+        .iter()
         .filter(|coverage| coverage.works >= works)
         .collect();
     if works == 0 {
-        return Ok(current.clone());
+        return current.clone();
     }
     if let Some(found) = covering.iter().find(|c| c.space.same_as(current)) {
         if !is_stand_in(current) {
-            return Ok(found.space.clone());
+            return found.space.clone();
         }
     }
     covering.sort_by_key(|cover| std::cmp::Reverse(cover.newest));
     if let Some(model) = covering.iter().find(|c| !is_stand_in(&c.space)) {
-        return Ok(model.space.clone());
+        return model.space.clone();
     }
-    Ok(stand_in_space())
+    stand_in_space()
 }
 
 /// Removes vectors nobody reads any more: text vectors unused for

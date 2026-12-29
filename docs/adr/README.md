@@ -48,6 +48,9 @@ a later change supersedes one, its **Status** says so.
 - [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
   MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
   references.
+- [Responsive on small servers](responsive-small-servers.md): background
+  jobs give way to pages, reads are made once, and repeated work is paced
+  by what it costs.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
@@ -133,6 +136,9 @@ a later change supersedes one, its **Status** says so.
 - [The embedder in Rust](rust-embedder.md): the embedder plugin runs one
   8-bit model with a Rust runtime and a Rust tokenizer, without C or C++,
   to use less time and memory.
+- [Bookclerk's own embedding model](own-embedding-model.md): the embedder
+  runs a model the project trained from Bekko on catalog descriptions,
+  published in the project's registry.
 - [Transcripts](transcripts.md): speech to text is a task of the `ai`
   entrypoint, served by an optional plugin and run by a background job;
   a transcript stays with its audio, and only vectors leave the library.
@@ -145,6 +151,9 @@ a later change supersedes one, its **Status** says so.
 - [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
   up and changes what patrons do with books through `env.ACTIVITY`, and a
   patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin link codes](plugin-link-codes.md): a person makes a short code in
+  the web app and types it where a plugin serves them, to link their account
+  or connect a shared place to the library.
 - [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through
@@ -170,8 +179,11 @@ a later change supersedes one, its **Status** says so.
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.
 - [Series and contributor identity](entity-identity.md): a series or a
-  person joins another record only through a store id or a work they
-  share, never by name alone, and a store id merges what names made.
+  person joins another record only through a store id, a work, a series or
+  a co-author they share, never by name alone.
+- [Work formats and shared pages](work-formats.md): a format is worked out
+  from a title's records, every page has one row of format tabs, and one
+  card and one page show a book in all its formats.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.
@@ -187,6 +199,10 @@ a later change supersedes one, its **Status** says so.
   bookmarks, ratings, follows and taste choices travel to every library
   their account is linked to as versioned records; events stay in their
   library.
+- [Sign-ins finish where they started](sign-ins-finish-where-they-started.md):
+  a finish code typed into the person's own library ends every relay
+  sign-in, the relay no longer redirects to a library, and a store's sign-in
+  pages open only for the person who started them.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.

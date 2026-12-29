@@ -83,6 +83,7 @@ GET /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
 GET /api/config/branches OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branches OperatorOrUser require_operator_or_user_auth
+POST /api/config/branches/confirm OperatorOrUser require_operator_or_user_auth
 PUT /api/config/branches/members-books OperatorOrUser require_operator_or_user_auth
 POST /api/config/branches/titles/remove OperatorOrUser require_operator_or_user_auth
 GET /api/config/clerk OperatorOrUser require_operator_or_user_auth
@@ -216,12 +217,16 @@ DELETE /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_o
 PUT /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator_or_user_auth
 GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/editions/{id}/ebook OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/evidence OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/evidence/reviewed OperatorOrUser require_operator_or_user_auth
 GET /api/library/editions/{id}/history OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/patrons OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/editions/{id}/transcript OperatorOrUser require_operator_or_user_auth
+POST /api/library/editions/{id}/transcript OperatorOrUser require_operator_or_user_auth
+POST /api/library/editions/{id}/transcript/full OperatorOrUser require_operator_or_user_auth
 GET /api/library/evidence/review OperatorOrUser require_operator_or_user_auth
 POST /api/library/fill OperatorOrAdministrator require_operator_or_administrator_auth
 DELETE /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
@@ -233,6 +238,7 @@ GET /api/library/works OperatorOrPortal admit_clerk_token > require_operator_or_
 GET /api/library/works/facets/{facet} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/meaning OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id}/copies OperatorOrUser require_operator_or_user_auth
 GET /api/library/works/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/library/works/{id}/split OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/state OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -242,6 +248,7 @@ GET /api/live Public -
 POST /api/local/identity Public -
 POST /api/local/wake Public -
 GET /api/me/connected-services OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/code OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/pending OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/remove OperatorOrUser require_operator_or_user_auth
@@ -296,6 +303,9 @@ POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operato
 POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/playback/sessions/{id}/tracks/{index} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/playback/sessions/{id}/tracks/{index}/captions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/plugins/link-codes OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/plugins/link-codes OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/names OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/{id}/consent Operator require_operator_auth
 POST /api/plugins/{id}/consent Operator require_operator_auth

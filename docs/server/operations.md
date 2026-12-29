@@ -95,8 +95,9 @@ them in.
 | `POST /api/library/acquire` (also `/acquire`) | Yes | Queue an acquire. Any user may call `/api/library/acquire`; a Member or an Administrator whose library-wide switch is off acquires only from the store accounts linked to them. `editions` queues editions from a work's detail. The `/acquire` alias stays with Administrators |
 | `POST /api/library/convert` | Yes | Queue a convert: add a copy (`copy`, such as `{"format": "mp3", "quality": "64k-mono"}`) to stored books named by `titles` or `editions`, beside the original (see [Adding a copy to a stored book](output.md#adding-a-copy-to-a-stored-book)). Operator, Owners and Administrators only |
 | `POST /api/library/fill` | Yes | Queue a fill: give each destination the stored books it lacks, copied from another destination (all of them, or `titles`, or one `account`; see [Filling a destination added later](output.md#filling-a-destination-added-later)). Operator, Owners and Administrators only |
-| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series and store identifiers and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
+| `GET /api/library/works` | Yes | The library's works, one row per work, paged by cursor and filterable by media kind, kind, acquire status, account, any facet, or several facets at once (`filters`); each carries its narrators, stores and the caller's place in it; `q` searches titles, people, series, store identifiers, descriptions and spoken words and, with an embedding model, what the works are about ([Library search](../internals/library-search.md)) |
 | `GET /api/library/works/{id}` | Yes | One work with its editions, store listings, holdings and the caller's own state |
+| `GET /api/library/works/{id}/copies` | Provisioner | The copies each destination holds of a work, with the store each was downloaded from and the branch and person who [sent it](branches.md#who-sent-a-copy) |
 | `GET`/`PUT /api/library/works/{id}/tags` | Provisioner | A work's library tags, or replace the ones set in Bookclerk (sidecar tags stay); `facet=library_tag` filters the works list by one |
 | `GET`/`PUT /api/library/collections` | Provisioner | The library's collections (names and storage folder prefixes), or replace them; a change re-indexes the Library, and `facet=collection` filters the works list by one |
 | `PUT`/`DELETE /api/library/listings/{id}/pin` | Provisioner | Pin a store listing to the edition it sells (it moves there at once, with its holdings and offers, and later scans keep it there), or remove the pin (the listing stays where it is) |
@@ -165,7 +166,7 @@ bookclerk daemon scan [--account <id>]
 bookclerk daemon acquire [--asin <id>] [--account <id>]
 ```
 
-`bookclerk upload`, `bookclerk ingress`, `bookclerk events`,
+`bookclerk library upload`, `bookclerk ingress`, `bookclerk events`,
 `bookclerk queues` and the `bookclerk libraries` commands that call the
 daemon do too. `bookclerk daemon health` calls the daemon without the
 token, and `bookclerk daemon token` reads the token without calling it.
@@ -462,6 +463,9 @@ library's. On the library, `bookclerk nodes list` shows the host
 
 ## systemd
 
+[Install, update and remove](install.md) has every system's steps in short; this
+section explains the service.
+
 On Debian and Ubuntu, a package sets up the service for you. On other
 distributions, set it up [by hand](#set-up-the-service-by-hand).
 
@@ -523,8 +527,8 @@ The server answers on this computer only. To reach it from others, see
 The unit the package installs is in
 [`packaging/systemd/bookclerkd.service`](../../packaging/systemd/bookclerkd.service).
 
-1. Copy everything in a `cargo package-platform` bundle, and `ui/dist` as
-   `ui/dist`, to `/usr/lib/bookclerk`.
+1. Copy everything in a [platform archive](install.md#platform-archive), or in
+   the bundle `cargo package-platform` makes, to `/usr/lib/bookclerk`.
 2. Create the `bookclerk` system user and group, and install the unit in
    `/etc/systemd/system`. It creates `/var/lib/bookclerk` itself.
 3. Enable and start the service:
@@ -542,8 +546,28 @@ What the unit sets:
 
 - `Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk`
 - `ProtectSystem=strict` with `StateDirectory=bookclerk`, so the service
-  writes only under `/var/lib/bookclerk`
+  writes only under `/var/lib/bookclerk`, a folder other users can't open
 - `ProtectHome=true`, so it can't read home folders
+- No capabilities, no hardware devices, no kernel settings, modules, logs or
+  clock, and only Unix, IPv4, IPv6 and netlink sockets
+
+To listen on a port below 1024, prefer a [reverse proxy](#reverse-proxy--tls).
+Otherwise give the service that one capability back with `sudo systemctl edit
+bookclerkd`:
+
+```ini
+[Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+```
+
+The unit sets no `UMask=`. Bookclerk itself makes its configuration, keys
+and backups readable by its own user only, and leaves your books readable by
+other programs, as the system's default does. A `config.toml` you made keeps
+the permissions you gave it, so close it with `chmod 600` if other users can
+read it; `bookclerkd` warns about that when it starts. The default books folder is
+inside `/var/lib/bookclerk`, though, which other users can't enter. To share
+books with a media server, [keep them outside it](#books-outside-the-files-directory).
 
 Give `master.key` a password with `BOOKCLERK_AUTH_PASSWORD`,
 `BOOKCLERK_AUTH_PASSWORD_FILE` or a systemd credential (see
@@ -646,12 +670,47 @@ themselves when `BOOKCLERK_AUTH_PASSWORD` and
 but empty or unreadable stops them from starting, so a fresh key is never
 minted unwrapped by mistake.
 
-If your books live outside the files directory, set an absolute root and
-add it to `ReadWritePaths`:
+### Books outside the files directory
 
-```sh
-bookclerk plugins config set local root /srv/audiobooks
-```
+A media server that runs as another user can't open the files directory, so
+give it books in a folder of their own:
+
+1. Create the folder for the service's user:
+
+   ```sh
+   sudo install -d -o bookclerk -g bookclerk -m 0755 /srv/audiobooks
+   ```
+
+2. Let the service write there, with `sudo systemctl edit bookclerkd`:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/srv/audiobooks
+   ```
+
+3. Set it as the books root while the service runs, so that the command can
+   use the service's credentials, then stop the service:
+
+   ```sh
+   sudo bookclerk plugins config set local root /srv/audiobooks
+   sudo systemctl stop bookclerkd
+   ```
+
+4. If the library already has books, copy them there. Changing the root does
+   not move them:
+
+   ```sh
+   sudo cp -a /var/lib/bookclerk/Audiobooks/. /srv/audiobooks/
+   sudo chmod -R go+rX /srv/audiobooks
+   ```
+
+   Delete the old folder once the books open from the new one.
+
+5. Start the service:
+
+   ```sh
+   sudo systemctl start bookclerkd
+   ```
 
 ## Docker
 
@@ -670,7 +729,10 @@ The image holds the same bundle as a platform release
 `local`, `embedder`, `media_download` and `metadata_files` platform plugins
 in `/opt/bookclerk/plugins/`. `LICENSE` and `THIRD-PARTY-NOTICES.txt` there
 give the license of Bookclerk and of the software it bundles; Debian's own
-packages keep theirs in `/usr/share/doc/`.
+packages keep theirs in `/usr/share/doc/`. Two bills of materials in CycloneDX
+form list the software for tools that look for known vulnerabilities:
+`SBOM.cdx.json` what Bookclerk was built from, and `SBOM-system.cdx.json` the
+Debian packages.
 
 ### Published images
 
@@ -831,6 +893,23 @@ The second command prints the sealed operator token.
 `BOOKCLERK_OPERATOR_TOKEN` (at least 32 characters) overrides it; pass it by name
 (`-e BOOKCLERK_OPERATOR_TOKEN`), never with its value on the command line.
 
+### Health check
+
+The image's health check runs `bookclerk daemon health`, which asks the daemon
+at its own listen address whether it still answers. It sends no token and opens
+no database, so it says that the process serves requests, not that the database
+behind it works.
+
+- Docker runs it every 5 seconds while the container starts, for up to three
+  minutes, then every 30 seconds. Three failures in a row make the container
+  `unhealthy`.
+- It follows `BOOKCLERK_DAEMON_LISTEN` and `daemon.listen`, so a changed port
+  needs no other setting.
+- A failed check is never sent as a [diagnostics report](diagnostics.md).
+- Kubernetes ignores it, and so does an image that Podman built in the OCI
+  format. See [Health check](install.md#health-check) for a probe to
+  configure instead.
+
 ### Platform plugins on start
 
 On every start, before it looks for the database plugin, `bookclerkd`
@@ -847,6 +926,9 @@ holds a trusted, byte-identical copy, and records each install in
   `media_download`, `metadata_files`) owned by another install, in
   `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
   with a warning.
+- A plugin whose `plugin.toml` this build can't make sense of, such as one that
+  only a newer build ships, is left out with a warning. The rest start. A
+  `plugin.toml` that can't be read from the disk at all still stops the start.
 
 The same applies to an unpacked platform archive run from its own folder.
 

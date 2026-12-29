@@ -49,6 +49,7 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
+bookclerk-transcript = { path = "../crates/bookclerk-transcript" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
 bookclerk-model-pack = { path = "../crates/bookclerk-model-pack" }
@@ -57,6 +58,8 @@ bookclerk-sentencepiece = { path = "../crates/bookclerk-sentencepiece" }
 bookclerk-storage = { path = "../crates/bookclerk-storage" }
 bookclerk-plugin-catalog = { path = "../crates/bookclerk-plugin-catalog" }
 bookclerk-archive = { path = "../crates/bookclerk-archive" }
+# libation_db reads each input as an import reads a LibationContext.db.
+bookclerk-migrate = { path = "../crates/bookclerk-migrate" }
 # media_decode drives the media worker's demux and decode path.
 bookclerk-codecs = { path = "../crates/bookclerk-codecs" }
 bookclerk-media = { path = "../crates/bookclerk-media" }
@@ -66,7 +69,8 @@ bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes,
-# widevine_device its check of provisioned Widevine device files.
+# widevine_device its check of provisioned Widevine device files,
+# audible_library_item its reading of a library item.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 # local_identity makes a library key from known bytes.
@@ -75,6 +79,8 @@ bookclerk-search = { path = "../crates/bookclerk-search" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan, acquire and fill planners over an in-memory library.
 bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
+# sign_in_visit drives the portal's rules for who may open a sign-in page.
+bookclerk-integrations = { path = "../crates/bookclerk-integrations" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
@@ -172,6 +178,13 @@ bench = false
 [[bin]]
 name = "setting_destination"
 path = "fuzz_targets/setting_destination.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_address"
+path = "fuzz_targets/media_address.rs"
 test = false
 doc = false
 bench = false
@@ -506,6 +519,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sign_in_visit"
+path = "fuzz_targets/sign_in_visit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "socket_broker"
 path = "fuzz_targets/socket_broker.rs"
 test = false
@@ -564,6 +584,13 @@ bench = false
 [[bin]]
 name = "abi_roundtrip"
 path = "fuzz_targets/abi_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "book_title"
+path = "fuzz_targets/book_title.rs"
 test = false
 doc = false
 bench = false
@@ -725,6 +752,13 @@ bench = false
 [[bin]]
 name = "clerk_token_request"
 path = "fuzz_targets/clerk_token_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "node_enroll"
+path = "fuzz_targets/node_enroll.rs"
 test = false
 doc = false
 bench = false
@@ -1003,6 +1037,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "folder_rules"
+path = "fuzz_targets/folder_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "destination_id"
 path = "fuzz_targets/destination_id.rs"
 test = false
@@ -1040,6 +1081,13 @@ bench = false
 [[bin]]
 name = "audible_decrypt"
 path = "fuzz_targets/audible_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audible_library_item"
+path = "fuzz_targets/audible_library_item.rs"
 test = false
 doc = false
 bench = false
@@ -1131,6 +1179,20 @@ bench = false
 [[bin]]
 name = "archive_extract"
 path = "fuzz_targets/archive_extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "native_backup"
+path = "fuzz_targets/native_backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "libation_db"
+path = "fuzz_targets/libation_db.rs"
 test = false
 doc = false
 bench = false
@@ -1389,6 +1451,20 @@ bench = false
 [[bin]]
 name = "fingerprint_segment"
 path = "fuzz_targets/fingerprint_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_file"
+path = "fuzz_targets/transcript_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_words"
+path = "fuzz_targets/transcript_words.rs"
 test = false
 doc = false
 bench = false

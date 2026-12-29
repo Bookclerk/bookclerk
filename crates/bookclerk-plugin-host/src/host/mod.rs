@@ -10,19 +10,20 @@ mod fetch_archive;
 mod fetch_drain;
 pub(crate) mod integration;
 pub(crate) mod lookup_account;
+mod named_media;
 mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;
 mod scratch_remove;
 mod sign_in_refresh;
-mod source;
+pub(crate) mod source;
 pub(crate) mod statement_trace;
 mod store_download;
 
 pub use database::{
     backup_adapter_id, database_connect_bindings, load_external_database, migrate_database_plugin,
     migrate_library_schema, open_library_store, open_library_store_for_plugin, DatabaseRegistry,
-    ExternalDatabase, MigrationPreviewError,
+    ExternalDatabase, MigrationPreviewError, PluginDatabases,
 };
 pub(crate) use destination::{
     spawn_deployed_storage, spawn_deployed_storage_with, SpawnedDestination,
@@ -71,6 +72,8 @@ pub(crate) async fn bounded_health(
     }
 }
 
+#[cfg(test)]
+mod plugin_database_tests;
 #[cfg(test)]
 mod rpc_proxy_insert;
 #[cfg(test)]

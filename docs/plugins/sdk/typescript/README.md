@@ -125,8 +125,7 @@ The host grants bindings per invocation on `this.env`: `CONFIG` (`[vars]`
 plus operator settings), `SECRETS` (`[secrets]`), `EVENTS`
 (`[[events.producers]]` and `[[events.consumers]]`; its `granted(scope)`
 says [what the operator approved](../../abi.md#asking-what-was-approved-enveventsgranted)),
-`WORK_FS` (`[work_fs]`), and one
-`DatabaseBinding` per `[[databases]]` entry under its `binding` name.
+and one `DatabaseBinding` per `[[databases]]` entry under its `binding` name.
 A binding's `limits()` returns the `DbCapabilities` its session negotiated
 (`maxRequestBytes`, `maxStatements`, `maxResultBytes`, `maxResultRows`,
 …); a request or result over one of them rejects with a `PluginError`
@@ -314,6 +313,9 @@ async print(digest: string): Promise<Uint8Array> {
   return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
 }
 ```
+
+`this.env.LIBRARY.listings.list()` walks what each store says about each
+edition its accounts hold.
 
 See [What the library has](../../abi.md#what-the-library-has-envlibrary) and
 [Stores and recommendations](../../abi.md#stores-and-recommendations-envdiscover).

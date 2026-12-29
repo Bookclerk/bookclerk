@@ -478,6 +478,11 @@ export interface NotifySendResult {
   /** The id the plugin itself gave the message, the same on every attempt. */
   messageId?: string;
   /**
+   * Where the message landed, as `service:kind:id` (`discord:channel:1234`),
+   * when the service says. Never a secret, and never the address.
+   */
+  place?: string;
+  /**
    * How far the message got; `accepted` when left out. `deferred` and
    * `rejected` are for {@link recipients} only: throw an error when the
    * whole message was put off or refused.

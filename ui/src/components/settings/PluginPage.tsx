@@ -4,6 +4,7 @@ import { DeliverabilityPanel } from "@/components/DeliverabilityPanel";
 import { GuidedSetupPanel } from "@/components/GuidedSetupPanel";
 import { PlacementPanel } from "@/components/PlacementPanel";
 import { FillRow } from "@/components/settings/FillRow";
+import { LibraryCodeGroup } from "@/components/settings/LibraryCodeGroup";
 import { PluginLogo } from "@/components/settings/PluginLogo";
 import { PluginOptionRow } from "@/components/settings/PluginOptionRow";
 import {
@@ -248,6 +249,7 @@ function PluginDetail({
       )}
       {instance ? (
         <>
+          {plugin.plugin_key ? <LibraryCodeGroup pluginKey={plugin.plugin_key} /> : null}
           <GuidedSetupPanel
             plugin={plugin}
             onChanged={changed}

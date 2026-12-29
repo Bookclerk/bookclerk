@@ -14,7 +14,7 @@ use crate::entities::library_identity;
 use crate::error::{LibraryError, Result};
 use crate::host_schema::current_schema_state;
 use crate::master_key::{
-    configure_master_key_with, discard_minted_master_key, master_key_fingerprint,
+    cache_master_key, discard_minted_master_key, master_key_fingerprint,
     resolve_master_key_detailed, uncache_master_key, MasterKey,
 };
 use crate::store::LibraryStore;
@@ -25,7 +25,7 @@ const LIBRARY_ROW_ID: i64 = 1;
 
 /// Library id and fingerprint of the secret root aligned for this process.
 ///
-/// The unwrapped DEK stays in the process cache (`configure_master_key_with`).
+/// The unwrapped DEK stays in the process cache (`cache_master_key`).
 /// Callers that need the key use [`crate::require_master_key`].
 #[derive(Clone, Debug)]
 pub struct LibrarySecret {
@@ -71,7 +71,7 @@ pub async fn align_library_root(
         Some(row) => verify_existing(&row, &fingerprint, files_dir, &resolved)?,
         None => initialize_root(store, files_dir, &resolved, &fingerprint).await?,
     };
-    configure_master_key_with(files_dir, password)?;
+    cache_master_key(&resolved.key);
     Ok(outcome)
 }
 

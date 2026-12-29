@@ -13,6 +13,9 @@
 //!   headers.
 //! - [`ExtractReport::validate`] re-checks a report that crossed a process
 //!   boundary, because the code that produced it parsed untrusted bytes.
+//! - [`read_backup`] reads the `.tar.gz` that `bookclerk import native`
+//!   restores, and refuses it whole when it holds anything else than an
+//!   export writes.
 //!
 //! The same code runs in the confined media worker's `extract` job, in the
 //! `archive_extract` fuzz target (over an in-memory sink) and in the unit
@@ -27,6 +30,7 @@
 pub mod fixtures;
 mod format;
 mod limits;
+mod native_backup;
 mod path;
 mod policy;
 mod report;
@@ -37,6 +41,9 @@ mod zip_walk;
 
 pub use format::{ArchiveFormat, SNIFF_BYTES};
 pub use limits::Limits;
+pub use native_backup::{
+    read_backup, BackupError, BackupFile, BackupKind, BackupLimits, BackupNames, BackupRefusal,
+};
 pub use path::{EntryPath, FoldedNames, NameClash, PathRefusal, MAX_DEPTH, MAX_PATH_BYTES};
 pub use policy::Policy;
 pub use report::{

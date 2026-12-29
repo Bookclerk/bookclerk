@@ -74,7 +74,7 @@ test_results = "catalog/junit.xml"
 root = "tools/catalog"
 paths = ["tools/catalog/"]
 suffixes = [".ts"]
-floor = 97
+floor = 98
 
 [areas.link]
 report = "link/lcov.info"
@@ -89,6 +89,14 @@ report = "discord/lcov.info"
 test_results = "discord/junit.xml"
 root = "tools/discord"
 paths = ["tools/discord/"]
+suffixes = [".ts"]
+floor = 98
+
+[areas.search-words]
+report = "search-words/lcov.info"
+test_results = "search-words/junit.xml"
+root = "tools/search-words"
+paths = ["tools/search-words/"]
 suffixes = [".ts"]
 floor = 98
 

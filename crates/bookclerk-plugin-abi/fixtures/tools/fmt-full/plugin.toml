@@ -107,6 +107,20 @@ dead_letter_queue = "jobs-dlq"
 retry_delay = 30
 max_concurrency = 2
 
+[bindings.patrons]
+access = ["write"]
+
+[link_codes]
+queue = "jobs"
+
+[link_codes.library]
+hint = "Type /pair and the code."
+name = "Chat server"
+
+[link_codes.patron]
+hint = "Type /link and the code."
+name = "Chat"
+
 [[metrics.datasets]]
 dataset = "downloads"
 binding = "DOWNLOADS"
@@ -120,9 +134,6 @@ aggregation = "histogram"
 [[metrics.datasets.doubles]]
 name = "count"
 
-[work_fs]
-binding = "WORK"
-
 [oauth]
 binding = "AUTH"
 
@@ -133,6 +144,10 @@ domains = ["api.example.com", "cdn.example.com"]
 [capabilities.host_files]
 reason = "Shared credentials."
 paths = ["~/.example"]
+
+[capabilities.media_hosts]
+reason = "Cover images."
+hosts = ["img.example.com"]
 
 [capabilities.host_env]
 reason = "Credential chain."

@@ -5783,17 +5783,6 @@ impl ContentSource for ContentSourceClient {
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_purchase_hint_reply(reply_result!(reply)).map_err(from_capnp)?
     }
-    async fn purchase_hints(
-        &self,
-        params: PurchaseHintsParams,
-    ) -> Result<Vec<Option<PurchaseHint>>> {
-        Ok(self
-            .purchase_hints_results(params)
-            .await?
-            .into_iter()
-            .map(|r| r.found.then_some(r.hint))
-            .collect())
-    }
     async fn purchase_hints_results(
         &self,
         params: PurchaseHintsParams,
@@ -9514,12 +9503,14 @@ mod tests {
                         ..PurchaseHintParams::default()
                     },
                 ];
-                let hints = client
-                    .purchase_hints(PurchaseHintsParams { queries })
+                let answers = client
+                    .purchase_hints_results(PurchaseHintsParams { queries })
                     .await
                     .expect("a batch");
-                let ids: Vec<Option<String>> =
-                    hints.into_iter().map(|h| h.map(|h| h.product_id)).collect();
+                let ids: Vec<Option<String>> = answers
+                    .into_iter()
+                    .map(|r| r.found.then_some(r.hint.product_id))
+                    .collect();
                 assert_eq!(ids, vec![Some("a".into()), None, Some("c".into())]);
 
                 let limited = ContentSourceClient {
@@ -9528,7 +9519,7 @@ mod tests {
                     }),
                 };
                 let err = limited
-                    .purchase_hints(PurchaseHintsParams {
+                    .purchase_hints_results(PurchaseHintsParams {
                         queries: vec![PurchaseHintParams::default()],
                     })
                     .await
@@ -10236,8 +10227,8 @@ mod tests {
             .await;
     }
 
-    /// Answers a title lookup with two priced records, anything else with
-    /// a bare hint.
+    /// Answers a title lookup with two priced records, a query naming nothing
+    /// as not finished, and anything else with a bare hint.
     struct TitleStore;
 
     #[async_trait::async_trait(?Send)]
@@ -10246,6 +10237,9 @@ mod tests {
             &self,
             params: PurchaseHintParams,
         ) -> Result<PurchaseHintResult> {
+            if params == PurchaseHintParams::default() {
+                return Ok(crate::untried_result());
+            }
             let priced = |id: &str| crate::PricedRecord {
                 record: CatalogHit {
                     product_id: id.into(),
@@ -10268,23 +10262,14 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                incomplete: false,
             })
-        }
-
-        async fn purchase_hints_results(
-            &self,
-            params: PurchaseHintsParams,
-        ) -> Result<Vec<PurchaseHintResult>> {
-            let mut out = Vec::new();
-            for query in params.queries {
-                out.push(self.purchase_hint_result(query).await?);
-            }
-            Ok(out)
         }
     }
 
-    /// Title-search records cross the wire for one query and for a batch,
-    /// and the bare-hint methods still answer with the store's pick.
+    /// Title-search records and the mark of an unfinished lookup cross the
+    /// wire for one query and for a batch, and the bare-hint method still
+    /// answers with the store's pick.
     #[tokio::test(flavor = "current_thread")]
     async fn purchase_hint_records_round_trip_over_capnp() {
         let local = tokio::task::LocalSet::new();
@@ -10320,6 +10305,9 @@ mod tests {
                     .expect("batch");
                 let counts: Vec<usize> = batch.iter().map(|r| r.records.len()).collect();
                 assert_eq!(counts, vec![0, 2]);
+                let unfinished: Vec<bool> = batch.iter().map(|r| r.incomplete).collect();
+                assert_eq!(unfinished, vec![true, false]);
+                assert!(!batch[0].found);
 
                 let bare = client.purchase_hint(by_title).await.expect("bare");
                 assert_eq!(bare.map(|h| h.product_id).as_deref(), Some("pick"));
@@ -10363,11 +10351,14 @@ mod tests {
                 ..PurchaseHintParams::default()
             })
             .collect();
-        let hints = store
-            .purchase_hints(PurchaseHintsParams { queries })
+        let answers = store
+            .purchase_hints_results(PurchaseHintsParams { queries })
             .await
             .expect("a batch");
-        let ids: Vec<Option<String>> = hints.into_iter().map(|h| h.map(|h| h.product_id)).collect();
+        let ids: Vec<Option<String>> = answers
+            .into_iter()
+            .map(|r| r.found.then_some(r.hint.product_id))
+            .collect();
         let want: Vec<Option<String>> = (0..10)
             .map(|n| (n % 3 != 0).then(|| format!("p{n}")))
             .collect();
@@ -11780,6 +11771,7 @@ mod tests {
             }
             Ok(crate::NotifySent {
                 provider_id: Some(format!("sent:{}", params.message.title)),
+                place: Some("chat:room:1".into()),
                 state: crate::NotifySendState::Delivered,
                 message_id: Some("<n_1@example.com>".into()),
                 recipients: params
@@ -11836,6 +11828,7 @@ mod tests {
         assert!(client.health().await.expect("health").ok);
         let sent = client.send(notify_params("d_1")).await.expect("send");
         assert_eq!(sent.provider_id.as_deref(), Some("sent:Job failed"));
+        assert_eq!(sent.place.as_deref(), Some("chat:room:1"));
         assert_eq!(sent.state, crate::NotifySendState::Delivered);
         assert_eq!(sent.message_id.as_deref(), Some("<n_1@example.com>"));
         assert!(sent.recipients.is_empty());

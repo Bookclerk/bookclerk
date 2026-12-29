@@ -765,7 +765,6 @@ pub async fn persist_oidc_secret_named(
         .upsert(&record)
         .await
         .map_err(|e| format!("could not store secret: {e}"))?;
-    bookclerk_config::register_secret(plaintext);
     Ok(())
 }
 
@@ -1787,7 +1786,7 @@ pub async fn finish_callback(
             state
                 .auth_snapshot()
                 .await
-                .remember_sign_in_client(SignInAccount::User(user.id), client)
+                .remember_sign_in_client(&library, SignInAccount::User(user.id), client)
                 .await;
             if let Some(cookie) = issued.headers().get(header::SET_COOKIE).cloned() {
                 return Ok((

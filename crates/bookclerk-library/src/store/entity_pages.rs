@@ -22,6 +22,7 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Quer
 use super::keyset::after_key;
 use super::library_index::held_works_in_scope;
 use super::library_model::find_chunked_paged;
+use super::series_books::{entries_by_work, of_held_recordings};
 use super::store_entities::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
 use super::LibraryStore;
 use crate::entities::{
@@ -29,7 +30,7 @@ use crate::entities::{
     series_entries, series_identifiers, store_entities, store_listings, title_requests,
 };
 use crate::error::{LibraryError, Result};
-use crate::{RequestStatus, WorkPageQuery, WorkScope};
+use crate::{RequestStatus, WorkFormat, WorkPageQuery, WorkScope};
 
 /// The role a person page lists a contributor in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -105,10 +106,55 @@ pub struct EntityStoreText {
 pub struct SeriesEntryRow {
     /// The entry's work.
     pub work_id: String,
-    /// Its position as the stores give it (`1`, `2.5`, `Prequel`).
+    /// The languages whose recordings of the work the series lists, each
+    /// with the work's place there: translations can be numbered otherwise
+    /// than the original. An empty language stands for every one.
+    pub places: BTreeMap<String, SeriesPlace>,
+}
+
+/// Where in its series a work stands.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeriesPlace {
+    /// The position as the stores give it (`1`, `2.5`, `Prequel`).
     pub position: Option<String>,
     /// That position as a number, when it reads as one.
     pub sort_position: Option<f64>,
+}
+
+impl SeriesEntryRow {
+    /// Whether the series lists the recordings of the work in `language`.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - The recordings' language; `None` when it is unknown,
+    ///   which every series may list.
+    #[must_use]
+    pub fn covers(&self, language: Option<&str>) -> bool {
+        self.places.contains_key("")
+            || language.is_none_or(|language| self.places.contains_key(language))
+    }
+
+    /// The work's place among the recordings in `language`.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - The recordings' language; `None` when it is unknown.
+    ///
+    /// # Returns
+    ///
+    /// The place the series gives it in that language, else in every
+    /// language, else in the first (by code) that numbers it.
+    #[must_use]
+    pub fn place_in(&self, language: Option<&str>) -> SeriesPlace {
+        let numbered = |place: &&SeriesPlace| place.position.is_some();
+        language
+            .and_then(|language| self.places.get(language))
+            .filter(numbered)
+            .or_else(|| self.places.get("").filter(numbered))
+            .or_else(|| self.places.values().find(numbered))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 /// What a series page reads.
@@ -320,10 +366,17 @@ pub struct EntityWorks {
 /// Credit levels a person is found at, from the work down.
 const CREDIT_LEVELS: [&str; 3] = ["work", "expression", "edition"];
 
-/// The rows ordered by reading position: numbered ones by number, then
-/// the rest; ties by work id.
-fn reading_order(a: &SeriesEntryRow, b: &SeriesEntryRow) -> std::cmp::Ordering {
-    match (a.sort_position, b.sort_position) {
+/// The rows ordered by reading position among the recordings in
+/// `language`: numbered ones by number, then the rest; ties by work id.
+pub(super) fn reading_order(
+    a: &SeriesEntryRow,
+    b: &SeriesEntryRow,
+    language: Option<&str>,
+) -> std::cmp::Ordering {
+    match (
+        a.place_in(language).sort_position,
+        b.place_in(language).sort_position,
+    ) {
         (Some(x), Some(y)) => x.total_cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -419,20 +472,21 @@ impl LibraryStore {
             return Ok(None);
         };
         let one = [series.id.clone()];
-        let mut entries: Vec<SeriesEntryRow> =
-            find_chunked_paged(self, &one, &[series_entries::Column::WorkId], |chunk| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|e| SeriesEntryRow {
-                work_id: e.work_id,
-                position: e.position,
-                sort_position: e.sort_position,
-            })
-            .collect();
-        entries.sort_by(reading_order);
+        let entries = entries_by_work(
+            find_chunked_paged(
+                self,
+                &one,
+                &[
+                    series_entries::Column::WorkId,
+                    series_entries::Column::Language,
+                ],
+                |chunk| {
+                    series_entries::Entity::find()
+                        .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
+                },
+            )
+            .await?,
+        );
         let keys: Vec<StoreEntityKey> = find_chunked_paged(
             self,
             &one,
@@ -775,6 +829,15 @@ impl LibraryStore {
 
     /// The series of `work_ids`, each with the works of the list it has.
     ///
+    /// A work shows the series of the recordings the library holds of it.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works.
+    /// * `languages` - The languages the reader wants. Of a work the library
+    ///   does not hold but knows in one of them, only the series of those
+    ///   recordings are given. `None` gives the series of all of them.
+    ///
     /// # Returns
     ///
     /// The series by name, then id.
@@ -782,22 +845,13 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn series_of_works(&self, work_ids: &[String]) -> Result<Vec<EntityWorks>> {
+    pub async fn series_of_works(
+        &self,
+        work_ids: &[String],
+        languages: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<EntityWorks>> {
         let mut works_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for entry in find_chunked_paged(
-            self,
-            work_ids,
-            &[
-                series_entries::Column::SeriesId,
-                series_entries::Column::WorkId,
-            ],
-            |chunk| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(chunk.iter().cloned()))
-            },
-        )
-        .await?
-        {
+        for entry in self.series_rows_in(work_ids, languages).await? {
             works_of
                 .entry(entry.series_id)
                 .or_default()
@@ -920,13 +974,14 @@ impl LibraryStore {
         &self,
         series_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>> {
-        let mut entries: BTreeMap<String, Vec<SeriesEntryRow>> = BTreeMap::new();
+        let mut entries: BTreeMap<String, Vec<series_entries::Model>> = BTreeMap::new();
         for entry in find_chunked_paged(
             self,
             series_ids,
             &[
                 series_entries::Column::SeriesId,
                 series_entries::Column::WorkId,
+                series_entries::Column::Language,
             ],
             |chunk| {
                 series_entries::Entity::find()
@@ -936,23 +991,16 @@ impl LibraryStore {
         .await?
         {
             entries
-                .entry(entry.series_id)
+                .entry(entry.series_id.clone())
                 .or_default()
-                .push(SeriesEntryRow {
-                    work_id: entry.work_id,
-                    position: entry.position,
-                    sort_position: entry.sort_position,
-                });
+                .push(entry);
         }
         Ok(entries
             .into_iter()
-            .map(|(id, mut entries)| {
-                entries.sort_by(reading_order);
-                let mut seen = BTreeSet::new();
-                let works = entries
+            .map(|(id, rows)| {
+                let works = entries_by_work(rows)
                     .into_iter()
                     .map(|entry| entry.work_id)
-                    .filter(|work| seen.insert(work.clone()))
                     .collect();
                 (id, works)
             })
@@ -1154,6 +1202,7 @@ impl LibraryStore {
     ///   result-row limit.
     /// * `scope` - Count only the works inside this patron scope; `None`
     ///   for a caller who sees the whole library.
+    /// * `format` - Count only the works the library has in this format.
     ///
     /// # Errors
     ///
@@ -1165,6 +1214,7 @@ impl LibraryStore {
         after: Option<&EntityBrowseCursor>,
         limit: u64,
         scope: Option<&WorkScope>,
+        format: Option<WorkFormat>,
     ) -> Result<EntityBrowsePage> {
         self.ensure_scope_keys(scope).await?;
         let cap = self.result_row_cap();
@@ -1181,7 +1231,7 @@ impl LibraryStore {
         let mut entities: Vec<(String, String, String)> = match kind {
             BrowseKind::Series => {
                 let mut select = series::Entity::find()
-                    .filter(series::Column::Id.in_subquery(series_of_held(scope)));
+                    .filter(series::Column::Id.in_subquery(series_of_held(scope, format)));
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[series::Column::NameKey, series::Column::Id],
@@ -1203,8 +1253,9 @@ impl LibraryStore {
                     .collect()
             }
             BrowseKind::Person(role) => {
+                let people = people_of_held(role, scope, format);
                 let mut select = contributors::Entity::find()
-                    .filter(contributors::Column::Id.in_subquery(people_of_held(role, scope)));
+                    .filter(contributors::Column::Id.in_subquery(people));
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[contributors::Column::NameKey, contributors::Column::Id],
@@ -1237,7 +1288,9 @@ impl LibraryStore {
                 .map(|(id, _, key)| EntityBrowseCursor::after(key, id))
         });
         let ids: Vec<String> = entities.iter().map(|(id, _, _)| id.clone()).collect();
-        let held = self.held_works_of_entities(kind, &ids, scope).await?;
+        let held = self
+            .held_works_of_entities(kind, &ids, scope, format)
+            .await?;
         let rows = entities
             .into_iter()
             .map(|(id, name, _)| {
@@ -1255,13 +1308,14 @@ impl LibraryStore {
         })
     }
 
-    /// The held works inside `scope` of each of `ids` (series, or people in
-    /// a role).
+    /// The held works inside `scope`, and in `format` when one is given, of
+    /// each of `ids` (series, or people in a role).
     async fn held_works_of_entities(
         &self,
         kind: BrowseKind,
         ids: &[String],
         scope: Option<&WorkScope>,
+        format: Option<WorkFormat>,
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         match kind {
@@ -1272,14 +1326,16 @@ impl LibraryStore {
                     &[
                         series_entries::Column::SeriesId,
                         series_entries::Column::WorkId,
+                        series_entries::Column::Language,
                     ],
                     |chunk| {
                         series_entries::Entity::find()
                             .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
                             .filter(
                                 series_entries::Column::WorkId
-                                    .in_subquery(held_works_in_scope(scope)),
+                                    .in_subquery(held_works_in_scope(scope, format)),
                             )
+                            .filter(of_held_recordings())
                     },
                 )
                 .await?
@@ -1305,7 +1361,7 @@ impl LibraryStore {
                             .filter(
                                 credits::Column::Role.is_in(role.credit_roles().iter().copied()),
                             )
-                            .filter(credited_on_held(role, scope))
+                            .filter(credited_on_held(role, scope, format))
                     },
                 )
                 .await?;
@@ -1401,17 +1457,19 @@ fn named_groups(
     out
 }
 
-/// The series of the held works inside `scope`, as a subquery.
-fn series_of_held(scope: Option<&WorkScope>) -> SelectStatement {
+/// The series of the held works inside `scope`, and in `format` when one is
+/// given, as a subquery.
+fn series_of_held(scope: Option<&WorkScope>, format: Option<WorkFormat>) -> SelectStatement {
     Query::select()
         .column(series_entries::Column::SeriesId)
         .from(series_entries::Entity)
-        .and_where(series_entries::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .and_where(series_entries::Column::WorkId.in_subquery(held_works_in_scope(scope, format)))
+        .cond_where(of_held_recordings())
         .to_owned()
 }
 
 /// The recordings with a listing somebody holds, as a subquery.
-fn held_recordings() -> SelectStatement {
+pub(super) fn held_recordings() -> SelectStatement {
     let held_listings = Query::select()
         .column(holdings::Column::ListingId)
         .from(holdings::Entity)
@@ -1431,12 +1489,17 @@ fn held_recordings() -> SelectStatement {
 /// A credit on a held work inside `scope`, on one of its recordings, or on
 /// one of those recordings' editions. A narrator counts only for the
 /// recordings the library holds, as in the works index's filter values: a
-/// store also lists others, such as a translation.
-fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
+/// store also lists others, such as a translation. With `format`, only the
+/// works the library has in it count.
+fn credited_on_held(
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    format: Option<WorkFormat>,
+) -> Condition {
     let mut recordings = Query::select()
         .column(expressions::Column::Id)
         .from(expressions::Entity)
-        .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope, format)))
         .to_owned();
     if role == PersonRole::Narrator {
         recordings.and_where(expressions::Column::Id.in_subquery(held_recordings()));
@@ -1450,7 +1513,7 @@ fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
         .add(
             Condition::all()
                 .add(credits::Column::TargetKind.eq("work"))
-                .add(credits::Column::TargetId.in_subquery(held_works_in_scope(scope))),
+                .add(credits::Column::TargetId.in_subquery(held_works_in_scope(scope, format))),
         )
         .add(
             Condition::all()
@@ -1464,13 +1527,17 @@ fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
         )
 }
 
-/// The people credited in `role` on the held works inside `scope`, as a
-/// subquery.
-pub(super) fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
+/// The people credited in `role` on the held works inside `scope`, and in
+/// `format` when one is given, as a subquery.
+pub(super) fn people_of_held(
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    format: Option<WorkFormat>,
+) -> SelectStatement {
     Query::select()
         .column(credits::Column::ContributorId)
         .from(credits::Entity)
         .and_where(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
-        .cond_where(credited_on_held(role, scope))
+        .cond_where(credited_on_held(role, scope, format))
         .to_owned()
 }

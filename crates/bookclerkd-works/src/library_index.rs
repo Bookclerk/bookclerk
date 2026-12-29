@@ -37,6 +37,7 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use crate::api::AppState;
+use crate::index_changes::{changed_works, Change};
 use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
@@ -117,17 +118,6 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
     }
 }
 
-/// What an event changed, in the terms the index refreshes by.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Change {
-    /// An edition's metadata, links or acquire state (`edition_linked`,
-    /// `edition_updated`, and the acquire events).
-    Edition(String),
-    /// One listing's holders (`holding_added`, `holding_removed`,
-    /// `holding_access_ended`, `holding_access_restored`).
-    Listing(String),
-}
-
 /// The edition events' payload.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,34 +161,9 @@ fn parse_change(event: &DomainEventRecord) -> Result<Change, String> {
     }
 }
 
-/// The work a change touched; `None` when the model no longer has it (an
-/// edition or listing deleted since, whose work's row the next event or
-/// rebuild settles).
-///
-/// # Errors
-///
-/// Returns the library error of a failed read.
-async fn changed_work(
-    library: &LibraryStore,
-    change: &Change,
-) -> bookclerk_library::Result<Option<String>> {
-    match change {
-        Change::Edition(edition_id) => library.work_of_edition(edition_id).await,
-        Change::Listing(listing_id) => library.work_of_listing(listing_id).await,
-    }
-}
-
-/// Most deliveries the page index consumer handles together: the claimed
-/// one and up to this many minus one more it claims while they are ready.
-const DRAIN_BATCH: u32 = 64;
-
-/// Lease length of the deliveries the consumer claims for a batch, as the
-/// delivery workers lease theirs.
-const DRAIN_LEASE_SECS: u64 = 60;
-
 /// Handles a claimed delivery for the page index consumer, together with
 /// the consumer's other deliveries that are ready now (up to
-/// `DRAIN_BATCH`): refreshes every work they touched once, then acks
+/// [`crate::event_worker::HOST_BATCH`]): refreshes every work they touched once, then acks
 /// them; retries them all when the refresh fails; dead-letters a body this
 /// consumer cannot read.
 ///
@@ -221,47 +186,7 @@ pub async fn run_library_index_deliveries(
     event: DomainEventRecord,
     delivery: EventDeliveryRecord,
 ) {
-    let mut batch = vec![(event, delivery)];
-    let owner = format!("library-index-{}", uuid::Uuid::new_v4());
-    let consumer = [LIBRARY_INDEX_CONSUMER_ID.to_string()];
-    while batch.len() < usize::try_from(DRAIN_BATCH).unwrap_or(usize::MAX) {
-        let claimed = library
-            .lease_next_event_delivery(
-                &owner,
-                DRAIN_LEASE_SECS,
-                &uuid::Uuid::new_v4().to_string(),
-                &consumer,
-                DRAIN_BATCH,
-                node_id,
-            )
-            .await;
-        let delivery = match claimed {
-            Ok(Some(delivery)) => {
-                crate::event_worker::note_batched_delivery(&delivery);
-                delivery
-            }
-            Ok(None) => break,
-            Err(err) => {
-                debug!(error = %err, "library index consumer stopped claiming more deliveries");
-                break;
-            }
-        };
-        match library.get_domain_event(&delivery.event_id).await {
-            Ok(Some(event)) => batch.push((event, delivery)),
-            Ok(None) => {
-                let _ = library
-                    .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
-                    .await;
-            }
-            Err(err) => {
-                // Let the lease lapse; the delivery comes back.
-                crate::event_worker::delivery_span(&delivery).in_scope(|| {
-                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
-                });
-                break;
-            }
-        }
-    }
+    let batch = crate::event_worker::claim_host_batch(library, node_id, event, delivery).await;
     handle_library_index_batch(library, &batch).await;
 }
 
@@ -297,10 +222,13 @@ pub(crate) async fn handle_library_index_batch(
     }
     // Each delivery's lookup stands alone: one that fails is retried by
     // itself and does not hold back the works the others found.
+    let lookups = {
+        let changes: Vec<&Change> = readable.iter().map(|(_, _, change)| change).collect();
+        changed_works(library, &changes).await
+    };
     let mut works = std::collections::BTreeSet::new();
     let mut looked_up = Vec::with_capacity(readable.len());
-    for (event, delivery, change) in readable {
-        let lookup = changed_work(library, &change).await;
+    for ((event, delivery, change), lookup) in readable.into_iter().zip(lookups) {
         if let Ok(Some(work_id)) = &lookup {
             works.insert(work_id.clone());
         }
@@ -313,31 +241,36 @@ pub(crate) async fn handle_library_index_batch(
     } else {
         library.refresh_library_works(&works).await
     };
+    let mut done = Vec::with_capacity(looked_up.len());
     for (event, delivery, change, lookup) in &looked_up {
-        async {
-        let fence = delivery.fence();
         // A delivery that found no work has nothing the refresh could
         // fail for it.
         let failure = match (lookup, &refreshed) {
             (Err(err), _) | (Ok(true), Err(err)) => Some(err),
             (Ok(true), Ok(_)) | (Ok(false), _) => None,
         };
-        let result = match failure {
-            None => {
+        let span = crate::event_worker::delivery_span(delivery);
+        let Some(err) = failure else {
+            span.in_scope(|| {
                 debug!(event_id = %event.id, ?change, works = works.len(), "library index refreshed");
-                library.ack_event_delivery(&fence).await
-            }
-            Some(err) => {
-                warn!(event_id = %event.id, error = %err, "library index refresh failed");
-                library.fail_event_delivery(&fence, &err.to_string()).await
-            }
+            });
+            done.push(delivery.fence());
+            continue;
         };
-        if let Err(err) = result {
-            warn!(delivery_id = %delivery.id, error = %err, "library index delivery update failed");
+        async {
+            warn!(event_id = %event.id, error = %err, "library index refresh failed");
+            if let Err(err) = library
+                .fail_event_delivery(&delivery.fence(), &err.to_string())
+                .await
+            {
+                warn!(delivery_id = %delivery.id, error = %err, "library index delivery update failed");
+            }
         }
-        }
-        .instrument(crate::event_worker::delivery_span(delivery))
+        .instrument(span)
         .await;
+    }
+    if let Err(err) = library.ack_event_deliveries(&done).await {
+        warn!(deliveries = done.len(), error = %err, "library index deliveries could not be acked");
     }
 }
 
@@ -495,6 +428,7 @@ mod tests {
     use bookclerk_library::{catalog_subscribers_for_event, NewBook, WorkPageQuery};
 
     use super::*;
+    use crate::index_changes::changed_work;
 
     /// An outbox record with `event_type` and `payload`, for the parser.
     fn event(event_type: &str, payload: &str) -> DomainEventRecord {
@@ -774,7 +708,7 @@ mod tests {
                     60,
                     &uuid::Uuid::new_v4().to_string(),
                     std::slice::from_ref(&consumer),
-                    DRAIN_BATCH,
+                    64,
                     node,
                 )
                 .await

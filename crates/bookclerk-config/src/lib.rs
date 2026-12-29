@@ -29,6 +29,7 @@ mod diagnostics;
 mod error;
 mod events;
 mod extras;
+pub mod foreground;
 mod install_id;
 mod intake;
 pub mod invocation;
@@ -50,7 +51,9 @@ mod paths;
 mod pipeline_opts;
 mod placement;
 mod platform;
+mod plugin_folders;
 mod plugins;
+mod private_file;
 mod redact;
 mod relayed_log;
 mod report_history;
@@ -58,6 +61,7 @@ mod report_lookup;
 pub mod report_telemetry;
 /// Secrets given in environment variables, and how they leave the environment.
 mod secret_env;
+mod secret_registry;
 mod settings;
 pub mod task;
 pub mod telemetry_tap;
@@ -117,7 +121,7 @@ pub use logging::{
     StatementTraceMode, TracingOptions, RING_DEPENDENCY_LEVEL, RING_TRACE_TARGETS,
     STATEMENT_TRACE_TARGET,
 };
-pub use media::MediaConfig;
+pub use media::{MediaConfig, Transcripts};
 pub use naming_profile::{NamingProfile, NamingProfileTemplates, ResolvedNamingTemplates};
 pub use oidc_broker::{
     allowlist_permits, email_domain_allowed, oidc_apple_private_key_env_key,
@@ -159,15 +163,19 @@ pub use placement::{
     FilterRule, PlacementFacts, PlacementMediaKind, MAX_FILTER_RULES, MAX_FILTER_VALUE_BYTES,
 };
 pub use platform::{detect_distro, host_name, node_limits, NodeLimits};
+pub use plugin_folders::{FolderRefusal, FolderRules};
 pub use plugins::{
     host_cpu_rate_max, node_logical_cpus, IntegrationsConfig, PluginRegistryEntry, PluginsConfig,
     PluginsJailConfig, SessionCgroups, WebhooksExposure,
 };
+pub use private_file::{
+    create_new_private_file, create_private_dir, create_private_dir_all, create_private_file,
+    replace_private_file, warn_if_open_to_others,
+};
 pub use redact::{
-    contains_registered_secret, hold_secret, is_sensitive_field, is_upload_identifying_field,
-    redact_field_value, redact_str, register_secret, register_secret_bytes, register_secrets,
+    is_sensitive_field, is_upload_identifying_field, redact_field_value, redact_str,
     register_secrets_from_env, sanitize_for_remote_upload, secrets_registry_test_lock,
-    truncate_upload_message, unregister_secret, HeldSecret, REDACTED,
+    truncate_upload_message, REDACTED,
 };
 pub use relayed_log::{parse_relayed_line, RelayedLevel, RelayedLine};
 pub use report_history::{
@@ -183,6 +191,11 @@ pub use report_lookup::{
 pub use secret_env::{
     hand_secrets_to_restart, is_secret_variable, secret_var, secret_var_os,
     take_environment_secrets,
+};
+pub use secret_registry::{
+    contains_registered_secret, hold_secret, register_sealed_secret, register_secret,
+    register_secret_bytes, register_secret_url, register_secrets, register_temporary_secret,
+    retire_sealed_secrets, unregister_secret, url_passwords, SealedContent, SecretHold,
 };
 pub use settings::{
     read_node_api_spki_pin, AudioQuality, AuthConfig, Config, DaemonAuthConfig, DaemonConfig,

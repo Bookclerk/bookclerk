@@ -988,6 +988,9 @@ pub struct SentMessage {
     pub provider_id: Option<String>,
     /// The id the notifier gave the message itself; dropped when malformed.
     pub message_id: Option<String>,
+    /// Where the message landed (`discord:channel:1234`); dropped when
+    /// malformed, as an id is.
+    pub place: Option<String>,
     /// How far it got.
     pub result: SentResult,
 }
@@ -1004,6 +1007,7 @@ impl SentMessage {
         Self {
             provider_id: None,
             message_id: None,
+            place: None,
             result: SentResult::Whole(state),
         }
     }
@@ -1082,6 +1086,7 @@ fn classify_sent(sent: &NotifySent) -> SendOutcome {
     SendOutcome::Sent(SentMessage {
         provider_id: id(&sent.provider_id),
         message_id: id(&sent.message_id),
+        place: id(&sent.place),
         result,
     })
 }
@@ -1092,7 +1097,7 @@ fn classify_sent(sent: &NotifySent) -> SendOutcome {
 /// retried, `rate_limited` after the
 /// service's `retryAfterMs` when it gave one; every other error is a
 /// permanent failure for this destination. A sent reply with a malformed
-/// id is still sent, without the id; recipients past
+/// id or place is still sent, without it; recipients past
 /// [`MAX_NOTIFY_RECIPIENTS`], repeated or with a malformed key are dropped,
 /// and a reply left with none of the recipients it named is
 /// [`WholeState::Ambiguous`]. A whole message answered `deferred` or
@@ -1902,6 +1907,7 @@ mod tests {
             SendOutcome::Sent(SentMessage {
                 provider_id: provider_id.map(str::to_owned),
                 message_id: None,
+                place: None,
                 result,
             })
         };
@@ -1922,9 +1928,21 @@ mod tests {
         assert_eq!(
             classify_send_reply(&Ok(NotifySent {
                 provider_id: Some("a\nb".into()),
+                place: Some("x".repeat(cap(MAX_NOTIFICATION_FIELD_BYTES) + 1)),
                 ..NotifySent::default()
             })),
             sent(None, SentResult::Whole(WholeState::Accepted))
+        );
+        let placed = classify_send_reply(&Ok(NotifySent {
+            place: Some("discord:channel:1".into()),
+            ..NotifySent::default()
+        }));
+        assert_eq!(
+            placed,
+            SendOutcome::Sent(SentMessage {
+                place: Some("discord:channel:1".into()),
+                ..SentMessage::whole(WholeState::Accepted)
+            })
         );
         // Only a recipient may be deferred or rejected; a whole message
         // answered so is treated as the error it should have been.

@@ -80,6 +80,9 @@ binding = "SYNCED"
 required = true
 reason = "Tells other plugins."
 
+[bindings.patrons]
+access = ["write"]
+
 [[databases]]
 binding = "DB"
 
@@ -128,8 +131,16 @@ dead_letter_queue = "jobs-dlq"
 retry_delay = 30
 max_concurrency = 2
 
-[work_fs]
-binding = "WORK"
+[link_codes]
+queue = "jobs"
+
+[link_codes.patron]
+name = "Chat"
+hint = "Type /link and the code."
+
+[link_codes.library]
+name = "Chat server"
+hint = "Type /pair and the code."
 
 [oauth]
 binding = "AUTH"
@@ -168,6 +179,10 @@ reason = "Credential chain."
 [capabilities.host_files]
 paths = ["~/.example"]
 reason = "Shared credentials."
+
+[capabilities.media_hosts]
+hosts = ["img.example.com"]
+reason = "Cover images."
 
 [[cli.commands]]
 name = "status"

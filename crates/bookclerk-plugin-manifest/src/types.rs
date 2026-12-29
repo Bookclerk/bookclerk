@@ -1725,7 +1725,14 @@ pub struct CapabilitiesManifest {
     /// once the operator approves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_files: Option<HostFilesCapability>,
+    /// Further hosts the plugin's cover, picture and sample addresses may
+    /// name (`[capabilities.media_hosts]`), once the operator approves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_hosts: Option<MediaHostsCapability>,
 }
+
+/// Most hosts one [`MediaHostsCapability`] may list.
+pub const MAX_MEDIA_HOSTS: usize = 32;
 
 /// Binding name of the approved host environment variables on `env`.
 pub const HOST_ENV_BINDING: &str = "HOST_ENV";
@@ -1820,6 +1827,25 @@ pub struct HostFilesCapability {
     /// One sentence for the operator on what the plugin reads them for.
     /// Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no
     /// control characters.
+    pub reason: String,
+}
+
+/// `[capabilities.media_hosts]`: hosts beyond the plugin's own network grant
+/// that serve the covers, pictures and samples its replies name.
+///
+/// The plugin itself never reaches these hosts. The host drops an address
+/// that neither the network grant nor an approved entry here covers
+/// ([`crate::MediaAddresses`]), and the consent form shows every entry and
+/// the reason; the operator approves or clears each one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MediaHostsCapability {
+    /// Exact hosts or `*.` wildcards (never `*`), between 1 and
+    /// [`MAX_MEDIA_HOSTS`] unique entries.
+    pub hosts: Vec<String>,
+    /// One sentence for the operator on what the hosts serve. Non-empty, at
+    /// most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no control
+    /// characters.
     pub reason: String,
 }
 
@@ -2433,7 +2459,15 @@ pub struct PluginManifest {
     /// `core.events` queue; `[queues]` names plugin-owned queues.
     #[serde(default, skip_serializing_if = "QueuesManifest::is_default")]
     pub queues: QueuesManifest,
-    /// Host-mediated work filesystem binding (`[work_fs]`).
+    /// Codes made in the web app that link an account elsewhere to a patron
+    /// or connect something for the whole library (`[link_codes]`); see
+    /// [`crate::LinkCodesManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_codes: Option<crate::LinkCodesManifest>,
+    /// Work filesystem binding (`[work_fs]`), for native plugins only.
+    ///
+    /// Says the guest keeps files in its jail's own folders; the host hands
+    /// out no store for it, so a workerd plugin that declares it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_fs: Option<NamedBinding>,
     /// Browser sign-in binding (`[oauth]`): the host serves the sign-in and
@@ -4277,6 +4311,9 @@ impl PluginManifest {
         if let Some(files) = &self.capabilities.host_files {
             validate_host_files(files)?;
         }
+        if let Some(media) = &self.capabilities.media_hosts {
+            validate_media_hosts(media)?;
+        }
         if self.entrypoints.is_empty()
             && !self.consumes_events()
             && !self.consumes_queues()
@@ -4360,6 +4397,13 @@ impl PluginManifest {
                 named.push(("secrets", b.name_or(DEFAULT_SECRETS_BINDING), 0));
             }
             if let Some(b) = &self.work_fs {
+                if self.runtime == PluginRuntimeKind::Workerd {
+                    return Err(Error::message(
+                        "plugin.toml: [work_fs] is not available to a workerd plugin: the host has \
+                         no file store to hand it. Use [[buckets]] for files and [[databases]] or \
+                         [[kv_namespaces]] for state",
+                    ));
+                }
                 named.push(("work_fs", b.name_or(DEFAULT_WORK_FS_BINDING), 0));
             }
             if let Some(b) = &self.oauth {
@@ -4570,6 +4614,9 @@ impl PluginManifest {
         }
         self.bindings.validate()?;
         self.validate_queues()?;
+        if let Some(codes) = &self.link_codes {
+            codes.validate(self)?;
+        }
         self.validate_kv_namespaces()?;
         Ok(())
     }
@@ -4812,6 +4859,36 @@ fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
         }
     }
     validate_consent_reason(FIELD, &files.reason)
+}
+
+/// Checks `[capabilities.media_hosts]`.
+///
+/// # Errors
+///
+/// Returns an error when the host list is empty, too long, repeats a host or
+/// holds an invalid pattern or `*`, or the reason is invalid.
+fn validate_media_hosts(media: &MediaHostsCapability) -> Result<()> {
+    const FIELD: &str = "plugin.toml: capabilities.media_hosts";
+    if media.hosts.is_empty() || media.hosts.len() > MAX_MEDIA_HOSTS {
+        return Err(Error::message(format!(
+            "{FIELD}.hosts must list between 1 and {MAX_MEDIA_HOSTS} hosts"
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for host in &media.hosts {
+        if host.contains(',') || crate::egress::normalize_media_host(host).is_none() {
+            return Err(Error::message(format!(
+                "{FIELD}.hosts entry `{host}` must be a hostname or `*.` wildcard \
+                 (`*` is not allowed)"
+            )));
+        }
+        if !seen.insert(host.as_str()) {
+            return Err(Error::message(format!(
+                "{FIELD}.hosts lists `{host}` more than once"
+            )));
+        }
+    }
+    validate_consent_reason(FIELD, &media.reason)
 }
 
 /// Rejects an invalid or host-reserved queue name at `field`.
@@ -6531,6 +6608,17 @@ mode = "deny"
         .expect("path is the load-set key");
         let path_wins = !parsed.declares_python();
         assert!(path_wins, "{}", u8::from(path_wins));
+    }
+
+    #[test]
+    fn a_workerd_plugin_cannot_ask_for_a_work_filesystem() {
+        let refused = PluginManifest::parse(&workerd_body("\n[work_fs]\n"))
+            .expect_err("nothing would answer env.WORK_FS")
+            .to_string();
+        assert!(refused.contains("[work_fs] is not available"), "{refused}");
+        assert!(refused.contains("[[buckets]]"), "{refused}");
+        // Installed native packages (sqlite, local, audible) declare it.
+        assert!(PluginManifest::parse(&native("[work_fs]")).is_ok());
     }
 
     #[test]

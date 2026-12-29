@@ -51,6 +51,7 @@ pub mod event_worker;
 pub mod hooks;
 pub mod http_error;
 pub mod idle_wait;
+pub mod job_alerts;
 pub mod job_handler;
 pub mod job_worker;
 pub mod jobs;

@@ -64,6 +64,19 @@ impl ScanState {
             self.last_complete_at
         }
     }
+
+    /// This state without the token a delta pass would start from, so
+    /// [`plan_pass`] plans a full one. A stopped full pass still resumes; a
+    /// stopped delta does not.
+    #[must_use]
+    pub fn for_full_pass(mut self) -> Self {
+        self.sync_token.clear();
+        if !self.resume_token.is_empty() {
+            self.resume_token.clear();
+            self.resume_cursor.clear();
+        }
+        self
+    }
 }
 
 impl From<account_scan_state::Model> for ScanState {
@@ -475,6 +488,27 @@ mod tests {
             pass_id: "pass-1".into(),
             updated_at: now - Duration::hours(updated_hours_ago),
         }
+    }
+
+    /// Asked for a full pass, a stored token and a stopped delta are dropped
+    /// while a stopped full pass goes on.
+    #[test]
+    fn a_full_pass_drops_the_token_and_a_stopped_delta() {
+        let now = Utc::now();
+        let state = |resume_token: &str| ScanState {
+            sync_token: "t1".into(),
+            resume_cursor: "page:2".into(),
+            resume_token: resume_token.into(),
+            last_complete_at: Some(now),
+            pass_id: "p-1".into(),
+            updated_at: now,
+        };
+        let delta = plan_pass(Some(&state("t0").for_full_pass()), now);
+        assert_eq!((delta.cursor.as_str(), delta.sync_token.as_str()), ("", ""));
+        assert!(!delta.resumed);
+        let full = plan_pass(Some(&state("").for_full_pass()), now);
+        assert_eq!((full.cursor.as_str(), full.sync_token.as_str()), ("page:2", ""));
+        assert!(full.resumed);
     }
 
     #[test]

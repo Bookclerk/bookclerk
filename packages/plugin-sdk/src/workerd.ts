@@ -251,6 +251,7 @@ export type {
   LibraryBooks,
   LibraryDownloads,
   LibraryFingerprints,
+  LibraryListings,
   LibraryHoldings,
 } from "./library.js";
 export type {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AcquireStatus, MediaKind } from "@/lib/api";
-import { workFormats, workSeries, workStatus } from "@/lib/workStatus";
+import type { AcquireStatus, WorkFormat } from "@/lib/api";
+import { workSeries, workStatus } from "@/lib/workStatus";
 
 /** A viewer who listens, at normal speed. */
 const LISTENER = { personal: true, speed: 1 };
@@ -9,11 +9,11 @@ const LISTENER = { personal: true, speed: 1 };
  * A row in one acquire state.
  *
  * @param acquire_status - The state.
- * @param media_kinds - Its formats.
+ * @param held_formats - The formats the library has.
  * @returns The fields the state line reads.
  */
-function row(acquire_status: AcquireStatus, media_kinds: MediaKind[] = ["audio"]) {
-  return { acquire_status, media_kinds };
+function row(acquire_status: AcquireStatus, held_formats: WorkFormat[] = ["audiobook"]) {
+  return { acquire_status, held_formats };
 }
 
 describe("workStatus", () => {
@@ -62,9 +62,7 @@ describe("workStatus", () => {
 });
 
 describe("row text", () => {
-  it("names formats and the place in a series", () => {
-    expect(workFormats({ kind: "book", media_kinds: ["audio", "ebook"] })).toBe("Audio, Ebook");
-    expect(workFormats({ kind: "podcast", media_kinds: ["audio"] })).toBe("Podcast, Audio");
+  it("names the place in a series", () => {
     expect(workSeries({ series: "Earthsea", series_position: "1.5" })).toBe("Earthsea #1.5");
     expect(workSeries({ series: "Earthsea", series_position: null })).toBe("Earthsea");
     expect(workSeries({ series: null, series_position: null })).toBeNull();

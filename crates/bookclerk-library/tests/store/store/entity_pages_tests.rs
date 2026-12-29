@@ -24,7 +24,12 @@ async fn store_under(profile: Profile) -> LibraryStore {
 /// Book `n` of The Expanse at Audible US, with the series' and author's
 /// store ids and a narrator without one.
 fn expanse(product: &str, title: &str, isbn: &str, n: &str) -> resolve::Listing {
-    let draft = resolve::ListingDraft {
+    resolve::Listing::from_draft(&expanse_draft(product, title, isbn, n)).unwrap()
+}
+
+/// The draft [`expanse`] makes its listing of.
+fn expanse_draft(product: &str, title: &str, isbn: &str, n: &str) -> resolve::ListingDraft {
+    resolve::ListingDraft {
         plugin_key: "audible".into(),
         marketplace: Some("us".into()),
         product_id: product.into(),
@@ -57,8 +62,7 @@ fn expanse(product: &str, title: &str, isbn: &str, n: &str) -> resolve::Listing 
             },
         ],
         ..resolve::ListingDraft::default()
-    };
-    resolve::Listing::from_draft(&draft).unwrap()
+    }
 }
 
 /// The ids of the series rows, sorted.
@@ -96,7 +100,7 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
             store.record_catalog_listing(&listing).await.unwrap();
         }
         let series = store
-            .library_entities_page(BrowseKind::Series, None, 10, None)
+            .library_entities_page(BrowseKind::Series, None, 10, None, None)
             .await
             .unwrap();
         assert!(series.rows.is_empty(), "nothing is held: {profile:?}");
@@ -112,7 +116,11 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 
         let page = store.series_page_rows(&id).await.unwrap().unwrap();
         assert_eq!(page.series.name, "The Expanse");
-        let positions: Vec<_> = page.entries.iter().map(|e| e.position.clone()).collect();
+        let positions: Vec<_> = page
+            .entries
+            .iter()
+            .map(|e| e.place_in(None).position)
+            .collect();
         assert_eq!(
             positions,
             [Some("1".to_string()), Some("2".to_string())],
@@ -149,7 +157,7 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
         let pool = store.pool_listings_of_works(&works).await.unwrap();
         assert_eq!(pool.len(), 2, "{profile:?}");
         assert!(pool.values().all(|ids| ids.len() == 1));
-        let groups = store.series_of_works(&works).await.unwrap();
+        let groups = store.series_of_works(&works, None).await.unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].entity.id, id);
         assert_eq!(groups[0].work_ids.len(), 2);
@@ -469,7 +477,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             .unwrap();
 
         let series = store
-            .library_entities_page(BrowseKind::Series, None, 10, None)
+            .library_entities_page(BrowseKind::Series, None, 10, None, None)
             .await
             .unwrap();
         assert_eq!(series.rows.len(), 1, "{profile:?}");
@@ -488,6 +496,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
                     BrowseKind::Person(PersonRole::Author),
                     after.as_ref(),
                     2,
+                    None,
                     None,
                 )
                 .await
@@ -522,6 +531,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
                     after.as_ref(),
                     2,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -543,7 +553,13 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
         };
         assert!(matches!(
             store
-                .library_entities_page(BrowseKind::Person(PersonRole::Author), Some(&gone), 2, None)
+                .library_entities_page(
+                    BrowseKind::Person(PersonRole::Author),
+                    Some(&gone),
+                    2,
+                    None,
+                    None
+                )
                 .await,
             Err(crate::LibraryError::Invalid(_))
         ));
@@ -556,7 +572,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
         assert!(scope.hides_name(WorkFacet::Author, " frank HERBERT "));
         assert!(!scope.hides_name(WorkFacet::Narrator, "Frank Herbert"));
         let series = store
-            .library_entities_page(BrowseKind::Series, None, 10, Some(&scope))
+            .library_entities_page(BrowseKind::Series, None, 10, Some(&scope), None)
             .await
             .unwrap();
         assert!(series.rows.is_empty(), "{profile:?}");
@@ -566,6 +582,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
                 None,
                 10,
                 Some(&scope),
+                None,
             )
             .await
             .unwrap();
@@ -618,6 +635,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
                 None,
                 10,
                 Some(&scope),
+                None,
             )
             .await
             .unwrap();
@@ -668,6 +686,7 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
                     after.as_ref(),
                     10,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -698,4 +717,204 @@ fn a_name_key_too_long_for_a_token_is_left_out_of_the_cursor() {
     // Within the field cap, but escaped past the token cap.
     let escaped = EntityBrowseCursor::after(&"\u{1}".repeat(1000), "series_1");
     assert_eq!(escaped.name_key, None);
+}
+
+/// `listing` read as the ebook `product` with `isbn`, published by Orbit.
+fn as_ebook(listing: &resolve::ListingDraft, product: &str, isbn: &str) -> resolve::Listing {
+    let mut draft = listing.clone();
+    draft.product_id = product.into();
+    draft.expression_kind = Some(resolve::ExpressionKind::Text);
+    draft.media_kind = Some(resolve::MediaKind::Ebook);
+    draft.abridgement = Some(resolve::Abridgement::Unknown);
+    draft.identifiers = vec![(resolve::IdentifierScheme::Isbn, isbn.into(), None)];
+    draft
+        .credits
+        .retain(|(_, role, _)| *role == resolve::CreditRole::Author);
+    draft
+        .credits
+        .push(("Orbit".into(), resolve::CreditRole::Publisher, None));
+    resolve::Listing::from_draft(&draft).unwrap()
+}
+
+#[tokio::test]
+async fn the_library_lists_and_browses_by_the_formats_it_has() {
+    use crate::store::library_index::{FacetValuesOf, WorkFilter, WorkPageQuery};
+    use crate::{AcquireStatus, WorkFormat};
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let held = resolve::HoldingDraft {
+            holder: resolve::Holder::Account("acct-1".into()),
+            entitlement: resolve::Entitlement::Purchase,
+            access: Some(resolve::HoldingAccess::Available),
+            purchased_at: None,
+        };
+        // The first book is held in both formats; the second only as audio,
+        // with an ebook the library merely knows of.
+        let wakes = expanse_draft("B1", "Leviathan Wakes", "9781478951711", "1");
+        let war = expanse_draft("B2", "Caliban's War", "9781478951728", "2");
+        for draft in [&wakes, &war] {
+            let audio = resolve::Listing::from_draft(draft).unwrap();
+            store.record_listing(&audio, &held).await.unwrap();
+        }
+        let ebook = as_ebook(&wakes, "E1", "9780316129084");
+        store.record_listing(&ebook, &held).await.unwrap();
+        let known = as_ebook(&war, "E2", "9780316129060");
+        store.record_catalog_listing(&known).await.unwrap();
+        let mut after = None;
+        loop {
+            after = store
+                .rebuild_library_index_page(after.as_deref())
+                .await
+                .unwrap();
+            if after.is_none() {
+                break;
+            }
+        }
+
+        let page = |format| {
+            let query = WorkPageQuery {
+                format,
+                limit: 10,
+                ..WorkPageQuery::default()
+            };
+            let store = &store;
+            async move { store.library_works_page(&query).await.unwrap().works }
+        };
+        let all = page(None).await;
+        let shown: Vec<_> = all
+            .iter()
+            .map(|w| {
+                (
+                    w.title.as_str(),
+                    w.formats.as_slice(),
+                    w.held_formats
+                        .iter()
+                        .map(|held| held.format)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let both = [WorkFormat::Audiobook, WorkFormat::Ebook];
+        assert_eq!(
+            shown,
+            [
+                ("Caliban's War", &both[..], both[..1].to_vec()),
+                ("Leviathan Wakes", &both[..], both.to_vec()),
+            ],
+            "{profile:?}"
+        );
+        assert_eq!(page(Some(WorkFormat::Audiobook)).await.len(), 2);
+        let ebooks = page(Some(WorkFormat::Ebook)).await;
+        assert_eq!(ebooks.len(), 1, "{profile:?}: a known ebook is not held");
+        assert_eq!(ebooks[0].title, "Leviathan Wakes");
+        assert!(page(Some(WorkFormat::Print)).await.is_empty());
+
+        let counts: Vec<_> = store
+            .library_facet_values(FacetValuesOf::Format, None, 10, None)
+            .await
+            .unwrap()
+            .values
+            .into_iter()
+            .map(|v| (v.value, v.works))
+            .collect();
+        assert_eq!(
+            counts,
+            [("audiobook".to_string(), 2), ("ebook".to_string(), 1)],
+            "{profile:?}"
+        );
+
+        // Its recording is here, its ebook is not: each list tells of its
+        // own format, and filters by its state.
+        store
+            .set_acquire_status(
+                "B1",
+                "acct-1",
+                AcquireStatus::Acquired,
+                Some("Wakes.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .refresh_library_works(&[ebooks[0].work_id.clone()])
+            .await
+            .unwrap();
+        for (format, state, left) in [
+            (None, AcquireStatus::Acquired, 1),
+            (Some(WorkFormat::Audiobook), AcquireStatus::Acquired, 0),
+            (Some(WorkFormat::Ebook), AcquireStatus::NotAcquired, 1),
+        ] {
+            let rows = page(format).await;
+            let row = rows.iter().find(|w| w.title == "Leviathan Wakes").unwrap();
+            assert_eq!(
+                (row.acquire_status, row.acquirable_editions),
+                (state, left),
+                "{profile:?} {format:?}"
+            );
+            for status in [AcquireStatus::Acquired, AcquireStatus::NotAcquired] {
+                for query in [
+                    WorkPageQuery {
+                        status: Some(status),
+                        ..WorkPageQuery::default()
+                    },
+                    WorkPageQuery {
+                        filter: Some(WorkFilter::AnyStatus(vec![status])),
+                        ..WorkPageQuery::default()
+                    },
+                ] {
+                    let query = WorkPageQuery {
+                        format,
+                        limit: 10,
+                        ..query
+                    };
+                    let found = store.library_works_page(&query).await.unwrap().works;
+                    assert_eq!(
+                        found.iter().any(|w| w.title == "Leviathan Wakes"),
+                        status == state,
+                        "{profile:?} {format:?} {status:?}"
+                    );
+                }
+            }
+        }
+
+        for (kind, format, works) in [
+            (BrowseKind::Series, None, vec![2]),
+            (BrowseKind::Series, Some(WorkFormat::Ebook), vec![1]),
+            (
+                BrowseKind::Person(PersonRole::Author),
+                Some(WorkFormat::Ebook),
+                vec![1],
+            ),
+            (
+                BrowseKind::Person(PersonRole::Author),
+                Some(WorkFormat::Print),
+                vec![],
+            ),
+        ] {
+            let rows = store
+                .library_entities_page(kind, None, 10, None, format)
+                .await
+                .unwrap()
+                .rows;
+            let got: Vec<u64> = rows.iter().map(|r| r.works).collect();
+            assert_eq!(got, works, "{profile:?} {kind:?} {format:?}");
+        }
+
+        let detail = store
+            .library_work_detail(&ebooks[0].work_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let of = |format| detail.editions.iter().find(|e| e.format == format).unwrap();
+        let audio = of(WorkFormat::Audiobook);
+        assert_eq!(audio.narrators, ["Jefferson Mays"], "{profile:?}");
+        assert_eq!(audio.publisher, None);
+        let ebook = of(WorkFormat::Ebook);
+        assert!(ebook.narrators.is_empty());
+        assert_eq!(ebook.publisher.as_deref(), Some("Orbit"), "{profile:?}");
+    }
 }

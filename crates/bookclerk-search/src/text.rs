@@ -182,6 +182,123 @@ impl Folder {
 #[derive(Clone, Default)]
 pub(crate) struct NameTokenizer;
 
+/// Tantivy tokenizer of the book text field: the stem of each word and of
+/// its other spellings, and nothing else. A text is long and only ever
+/// searched by stem, so the words themselves would double the index for
+/// nothing.
+#[derive(Clone, Default)]
+pub(crate) struct TextTokenizer;
+
+impl Tokenizer for TextTokenizer {
+    type TokenStream<'a> = NameTokens;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> NameTokens {
+        let mut folder = Folder::new();
+        let mut tokens = Vec::new();
+        for (position, piece) in folder.pieces(text).into_iter().enumerate() {
+            for form in std::iter::once(piece.word).chain(piece.also) {
+                tokens.push(Token {
+                    offset_from: 0,
+                    offset_to: 0,
+                    position,
+                    text: folder.stem(&form),
+                    position_length: 1,
+                });
+            }
+        }
+        NameTokens {
+            tokens: tokens.into_iter(),
+            current: Token::default(),
+        }
+    }
+}
+
+/// Most tokens one work's spoken words are indexed as. A long show says
+/// more; its counts are then all made smaller alike, which leaves what
+/// each word is worth as it is.
+const MAX_SPOKEN_TOKENS: u64 = 1 << 22;
+
+/// The value of the spoken words field for `words`, each with how often it
+/// is said: a line for each, the count and the word.
+/// [`SpokenTokenizer`] reads it.
+pub(crate) fn spoken_value<'a>(words: impl Iterator<Item = (&'a str, u32)> + Clone) -> String {
+    let all: u64 = words.clone().map(|(_, count)| u64::from(count)).sum();
+    let mut value = String::new();
+    for (word, count) in words {
+        let count = if all > MAX_SPOKEN_TOKENS {
+            (u64::from(count) * MAX_SPOKEN_TOKENS / all).max(1)
+        } else {
+            u64::from(count)
+        };
+        value.push_str(&format!("{count} {word}\n"));
+    }
+    value
+}
+
+/// Tantivy tokenizer of the spoken words field: the stems
+/// [`TextTokenizer`] makes of each word of a [`spoken_value`], as often as
+/// the word is said. A word said a thousand times is folded and stemmed
+/// once.
+#[derive(Clone, Default)]
+pub(crate) struct SpokenTokenizer;
+
+impl Tokenizer for SpokenTokenizer {
+    type TokenStream<'a> = SpokenTokens;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> SpokenTokens {
+        let mut folder = Folder::new();
+        let mut stems = Vec::new();
+        for (count, word) in text.lines().filter_map(|line| line.split_once(' ')) {
+            let count: u32 = count.parse().unwrap_or(0);
+            for piece in folder.pieces(word) {
+                for form in std::iter::once(piece.word).chain(piece.also) {
+                    stems.push((folder.stem(&form), count));
+                }
+            }
+        }
+        SpokenTokens {
+            stems: stems.into_iter(),
+            more: 0,
+            current: Token::default(),
+        }
+    }
+}
+
+/// The tokens of a spoken words field, a stem at a time.
+pub(crate) struct SpokenTokens {
+    /// Stems not read yet, each with how often it is said.
+    stems: std::vec::IntoIter<(String, u32)>,
+    /// How many more times the current token is to be given.
+    more: u32,
+    /// The token last read.
+    current: Token,
+}
+
+impl TokenStream for SpokenTokens {
+    fn advance(&mut self) -> bool {
+        while self.more == 0 {
+            let Some((stem, count)) = self.stems.next() else {
+                return false;
+            };
+            self.current.text = stem;
+            self.current.offset_from = 0;
+            self.current.offset_to = 0;
+            self.current.position = 0;
+            self.more = count;
+        }
+        self.more -= 1;
+        true
+    }
+
+    fn token(&self) -> &Token {
+        &self.current
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.current
+    }
+}
+
 /// The tokens of one field value.
 pub(crate) struct NameTokens {
     /// Tokens not read yet, in order.
@@ -308,5 +425,38 @@ mod tests {
         }
         assert_eq!(at[0], ("dune".to_string(), 0));
         assert!(at[1].1 > 1, "{at:?}");
+    }
+
+    #[test]
+    fn spoken_words_are_read_as_often_as_they_are_said() {
+        let tokens = |value: &str| {
+            let mut tokenizer = SpokenTokenizer;
+            let mut stream = tokenizer.token_stream(value);
+            let mut counts = std::collections::BTreeMap::new();
+            while let Some(token) = stream.next() {
+                *counts.entry(token.text.clone()).or_insert(0_u64) += 1;
+            }
+            counts
+        };
+        let stem = |word: &str| Folder::new().stem(word);
+        let value =
+            spoken_value([("Sorcerer's", 3), ("sorcerers", 1), ("spider-man", 2)].into_iter());
+        assert_eq!(
+            tokens(&value),
+            [
+                (stem("sorcerers"), 4),
+                (stem("spider"), 2),
+                (stem("spiderman"), 2),
+                (stem("man"), 2),
+            ]
+            .into()
+        );
+        // More than is indexed: each word's share stays.
+        let value = spoken_value([("sea", u32::MAX), ("land", u32::MAX), ("once", 1)].into_iter());
+        let counts = tokens(&value);
+        assert_eq!(counts[&stem("sea")], counts[&stem("land")]);
+        assert_eq!(counts[&stem("once")], 1);
+        assert!(counts.values().sum::<u64>() <= MAX_SPOKEN_TOKENS + 1);
+        assert!(tokens("").is_empty() && tokens("many sea\nsea").is_empty());
     }
 }

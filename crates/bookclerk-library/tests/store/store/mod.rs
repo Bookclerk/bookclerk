@@ -21,6 +21,7 @@ mod patron_activity_tests;
 mod personal_events_tests;
 mod plugin_fingerprints_tests;
 mod plugin_library_tests;
+mod plugin_listings_tests;
 mod recovery_codes_tests;
 mod recovery_requests_tests;
 /// The store's own tests, and helpers the other test modules share.
@@ -38,6 +39,8 @@ pub mod cover_fingerprints;
 pub mod destination_objects;
 /// The library's `entity_pages` module, re-exported with its tests beside it.
 pub mod entity_pages;
+/// Joining rows that are one person, series or book.
+pub mod entity_reconcile;
 /// The library's `event_outbox` module, re-exported with its tests beside it.
 pub mod event_outbox;
 /// The library's `evidence_checks` module, re-exported with its tests beside it.
@@ -68,6 +71,8 @@ pub mod playback_queue;
 pub mod player_cards;
 /// The library's `player_catalog` module, re-exported with its tests beside it.
 pub mod player_catalog;
+/// The books of a series.
+pub mod series_books;
 /// The library's `series_siblings` module, re-exported with its tests beside it.
 pub mod series_siblings;
 /// The library's `store_entities` module, re-exported with its tests beside it.
@@ -78,6 +83,10 @@ pub mod store_personal;
 pub mod taste_choices;
 /// The library's `taste_rows` module, re-exported with its tests beside it.
 pub mod taste_rows;
+/// The library's `transcript_words` module, re-exported with its tests beside it.
+pub mod transcript_words;
+/// The library's `transcripts` module, re-exported with its tests beside it.
+pub mod transcripts;
 /// The library's `work_search` module, re-exported with its tests beside it.
 pub mod work_search;
 /// The library's `work_tags` module, re-exported with its tests beside it.

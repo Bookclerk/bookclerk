@@ -12,6 +12,7 @@
 use bookclerk_control_plane::{claim_branch_requests, finish_branch_request, RequestFinished};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{finish_problem, Body, Frame, RequestOutcome, ITEM_REQUEST};
+use bookclerkd_core::job_alerts::{alert_failed_job, JobFailure};
 
 use super::work::{error, HostContext};
 
@@ -58,6 +59,8 @@ pub(super) async fn finish(
                 outcome = outcome.as_str(),
                 "a branch answered an interlibrary request"
             );
+            // Raises nothing for a request that was taken or will be retried.
+            alert_failed_job(&host.state, library, &job, JobFailure::Other).await;
             Ok(Frame::new(id, Body::Accepted {}))
         }
         RequestFinished::Lost => Ok(Frame::new(

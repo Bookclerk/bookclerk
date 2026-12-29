@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.media_address]
+crate = "bookclerk-plugin-manifest"
+boundary = "Cover, picture and sample addresses a plugin names, held to its approved hosts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.setting_destination]
 crate = "bookclerk-plugin-manifest"
 boundary = "Operator-entered network setting values and the destination each grants"
@@ -498,6 +505,13 @@ input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.sign_in_visit]
+crate = "bookclerk-integrations"
+boundary = "Who may open a page of a store sign-in the host serves: a browser request's method, target, cookies and the header fields that tell a page from its parts"
+input_from = "anyone who can reach the library (requests)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.socket_broker]
 crate = "bookclerk-workerd"
 boundary = "What the socket broker does with a remote WebSocket server's frames and closes and a guest's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting"
@@ -645,6 +659,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.native_backup]
+crate = "bookclerk-archive"
+boundary = "Native backups given to `bookclerk import native` (gzip tar): entry names, types and sizes"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.libation_db]
+crate = "bookclerk-migrate"
+boundary = "A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file with its own schema"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.archive_report]
 crate = "bookclerk-archive"
 boundary = "The media worker's extract report, read by the host: written paths, sizes and totals"
@@ -679,6 +707,13 @@ boundary = "Generated Cap'n Proto read_* / write_* codec pairs"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
+
+[targets.book_title]
+crate = "bookclerk-resolve"
+boundary = "A store's title and series position, read for which book of the series they name before two works are joined"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
 
 [targets.library_resolve]
 crate = "bookclerk-resolve"
@@ -725,6 +760,13 @@ artifacts = ["bookclerk"]
 [targets.output_languages]
 crate = "bookclerk-config"
 boundary = "The languages a library keeps from a delivery with several audio streams: the languages array of PUT /api/config/domains/core.output and the stored core.output document, and the output.languages setting"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.folder_rules]
+crate = "bookclerk-config"
+boundary = "Which folders an operator may let a plugin read or write: the resolved path against the protected folders, their holes and the files directory"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
@@ -778,9 +820,16 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.node_enroll]
+crate = "bookclerk-node-proto"
+boundary = "What a library and a joining install send each other before either knows the other: the invite token, the bodies of POST /api/node/v1/enroll and /enroll/oauth, the library's info and its signed enroll answer"
+input_from = "anyone who can reach the library (requests); peer (token, info, answers)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.branch_confirm_request]
 crate = "bookclerk-node-proto"
-boundary = "What a signed-in caller sends to let a branch in: the body of POST /api/config/node-invites, and the second factor that body and the one of POST /api/auth/branch-consent carry"
+boundary = "What a signed-in caller sends to let a branch in: the bodies of POST /api/config/node-invites and POST /api/config/branches/confirm, and the second factor those and the one of POST /api/auth/branch-consent carry"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1109,7 +1158,7 @@ artifacts = ["bookclerk"]
 
 [targets.connected_services_request]
 crate = "bookclerk-library"
-boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, the link to end from /remove, and the plugin to make a link code for from /code and POST /api/plugins/link-codes"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1145,6 +1194,13 @@ artifacts = ["bookclerk"]
 [targets.audible_decrypt]
 crate = "bookclerk-plugin-source-audible"
 boundary = "The Audible plugin's progressive decrypt of a download: each audio track's tenc, auxiliary IV tables and sample tables"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.audible_library_item]
+crate = "bookclerk-plugin-source-audible"
+boundary = "One item of an Audible library answer, read into a scanned book with its people and their Audible ids"
 input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
@@ -1330,6 +1386,20 @@ artifacts = ["bookclerk"]
 [targets.fingerprint_segment]
 crate = "bookclerk-fingerprint"
 boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.transcript_file]
+crate = "bookclerk-transcript"
+boundary = "A transcript file stored beside an audio file, as a storage destination hands it back (and, later, as a linked library sends it with the audio)"
+input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.transcript_words]
+crate = "bookclerk-transcript"
+boundary = "One stored segment of the words of a transcript and how often each is said, as the database plugin hands it back"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

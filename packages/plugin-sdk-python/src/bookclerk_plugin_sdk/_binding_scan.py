@@ -18,6 +18,7 @@ _METHODS: dict[str, frozenset[str]] = {
     "library.downloads": frozenset({"list", "request"}),
     "library.holdings": frozenset({"list"}),
     "library.fingerprints": frozenset({"list", "get"}),
+    "library.listings": frozenset({"list"}),
     "activity.wishlist": frozenset({"list", "add", "remove"}),
     "activity.follows": frozenset({"list", "add", "remove"}),
     "activity.progress": frozenset(
@@ -36,7 +37,9 @@ _METHODS: dict[str, frozenset[str]] = {
     "activity.ratings": frozenset({"list", "save", "remove"}),
     "activity.reviews": frozenset({"list", "save", "remove"}),
     "discover.shelves": frozenset({"list", "get"}),
-    "patrons": frozenset({"list", "linkUrl", "link_url", "linked", "unlink"}),
+    "patrons": frozenset(
+        {"list", "linkUrl", "link_url", "linked", "unlink", "redeemCode", "redeem_code"}
+    ),
 }
 """The methods of each part of a binding, and of ``env.PATRONS``.
 

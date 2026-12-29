@@ -788,6 +788,7 @@ paths):
 | `tools/catalog/**` | The global catalog Worker's tests (`catalog_test`) |
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
 | `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) |
+| `tools/search-words/**`, the crates its Wasm module is built from, and the embedder's test model and model list | The search-words Worker's tests (`search_words_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
 | Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
@@ -952,13 +953,25 @@ when a step matches no test. Name such tests `postgres_*`.
 | `macOS (sandbox, gateway, tray)` | Any of the three jobs above runs, outside a pull request other than a dependency bump | The macOS run of each of them, one step each; see [macOS job](#macos-job) |
 | `postgres 16/17/18` | An owning package's unit tests are affected | Only the owners' steps, on every supported major |
 | `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request other than a dependency bump | See [Windows cluster](#windows-cluster-startup-and-identity) |
-| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`; no Rust toolchain |
+| `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`, `search_words_test`; a Rust toolchain only for the last |
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
 The postgres owners are the library, the control plane, the db guest, the
 postgres guest, the CLI's PostgreSQL export and the plugin host's RPC
 `LIKE`.
+
+The postgres job starts its server with `max_locks_per_transaction = 256`
+instead of the default 64. Building the library schema holds about 5,200
+locks in one transaction, and the runner's four test threads can each be
+building one. The default lock table can run out when they overlap, and a
+test then fails with `out of shared memory`. Use the same setting on a
+local test server if you see that error:
+
+```bash
+docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_INITDB_ARGS="-c max_locks_per_transaction=256" postgres:18
+```
 
 ### Tool versions
 
@@ -1394,7 +1407,8 @@ PRs keep the single envelope run.
 
 ### Website and collector Workers
 
-The job's checks are selected by path, with no Rust toolchain:
+The job's checks are selected by path. Only `search_words_test` needs the
+Rust toolchain:
 
 - **`site_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/site`, covering the
@@ -1420,8 +1434,13 @@ The job's checks are selected by path, with no Rust toolchain:
 - **`discord_test`**: `npm run typecheck` (strict `tsc --noEmit`),
   `npm run lint` (oxlint) and `npm test` in `tools/discord`, the Discord
   bot Worker. Selected by its folder.
+- **`search_words_test`**: `npm run build`, which compiles the Worker's Wasm
+  module from `crates/bookclerk-search-words` and writes the tiny model the
+  tests run, then `npm run typecheck`, `npm run lint` and `npm test` in
+  `tools/search-words`. Selected by its folder, the crates in the module,
+  and the embedder's test model and model list.
 
-The full suite runs all seven.
+The full suite runs all eight.
 
 `npm test` is Vitest in every Worker, configured in each one's
 `vitest.config.ts` with up to two projects (the sign-in relay has only
@@ -1465,7 +1484,7 @@ These run outside `CI Gate`:
   same expiry, the root exceptions that the fuzz lockfile shares. The scan
   also flags deprecated packages. The Workers' `osv-scanner.toml`
   files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
-  `tools/catalog`, `tools/link`, `tools/discord`) exempt
+  `tools/catalog`, `tools/link`, `tools/discord`, `tools/search-words`) exempt
   `node-domexception`, which reaches them only through wrangler's
   Cloudflare SDK, with an `effectiveUntil` review date. The two
   TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
@@ -1490,12 +1509,16 @@ These run outside `CI Gate`:
 - **Docker image** (`.github/workflows/docker-image.yml`) builds and
   smoke-tests the release image (see below).
 - **Desktop packages** (`.github/workflows/desktop-packages.yml`) builds
-  the desktop app's unsigned packages on Linux, Windows and macOS with
+  the desktop app's packages on Linux, Windows and macOS with
   `cargo package-desktop`, and the Linux server's with `cargo package-server`,
   then installs each and runs its `bookclerk` command. The images workflow retries missing installers for each
-  main SHA nightly and by hand. Releases build every platform (see
+  main SHA nightly and by hand. A release builds every platform (see
   [Desktop packages](packaging.md#desktop-packages)). A pull request runs it
   only when it changes the packaging, and skips drafts.
+- **Prepare release** (`.github/workflows/release-prepare.yml`) builds, tests
+  and gathers what a release ships from one commit of `main`, by hand only. It
+  can create a draft release and never publishes one (see
+  [Preparing a release](packaging.md#preparing-a-release)).
 - **Dev Container image** (`.github/workflows/devcontainer-image.yml`)
   builds and checks the contributor image (see below).
 - **ABS Integration** (`.github/workflows/abs-integration.yml`) tests the
@@ -1593,10 +1616,16 @@ The Docker image job builds `packaging/docker/Dockerfile` and runs
 2. The second must reinstall nothing.
 3. The image must not override `BOOKCLERK_PLUGIN_ISOLATION` or
    `BOOKCLERK_MEDIA_ISOLATION`.
+4. The image's health check must call both boots healthy, and its owner must be
+   able to use the library (see
+   [Using a new library](packaging.md#using-a-new-library)).
+
+It then starts the image on a library that the published image made
+(`packaging/docker/upgrade-published.sh`).
 
 It is a full release build, so it runs weekly, on demand, and on pull
 requests that touch the image or its startup install path:
-`packaging/docker/**`, `.dockerignore`, the workflow, `bookclerk-dev`, the
+`packaging/docker/**`, `packaging/smoke/**`, `.dockerignore`, the workflow, `bookclerk-dev`, the
 platform plugin sources, the bundled-install, trust and ledger modules, the
 database loader and the workerd pin.
 
@@ -1726,7 +1755,7 @@ extra test run:
 | Area | Measured by | Tool |
 | --- | --- | --- |
 | `rust` | `test` (`rust_test`) | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), source-based LLVM coverage |
-| `site`, `collector`, `demo`, `catalog`, `link`, `discord` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) | Vitest V8 coverage (`npm run coverage`) |
+| `site`, `collector`, `demo`, `catalog`, `link`, `discord`, `search-words` | Workers (`site_test`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`, `search_words_test`) | Vitest V8 coverage (`npm run coverage`) |
 | `python-sdk` | `fmt / clippy / docs` (`python_sdk`) | pytest-cov |
 | `workerd-guests` | `fmt / clippy / docs` (`workerd_guests`) | Node's test runner coverage (`node --test --experimental-test-coverage`) |
 
@@ -1985,7 +2014,7 @@ at least 1 KiB. That gives early notice before a Worker nears Cloudflare's
 script size limit.
 
 1. The `ui` check keeps `ui/dist` after its build. The Worker checks
-   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundle each Worker with
+   (`site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`, `search_words_test`) bundle each Worker with
    `wrangler deploy --dry-run --outdir`, the same bundling a deploy does,
    without deploying or needing an account. Each lands in
    `$CI_BUNDLE_DIR/<bundle>/`, uploaded as a `bundle-*` artifact.
@@ -2010,17 +2039,21 @@ return a default value, and runs the tests. If a test fails, the mutant is
 checks that behavior, so a real bug there would slip through too.
 
 Mutation testing is slow, so it does not run on pull requests. Three
-workflows run it once a day on `main` instead, each on the code merged
-since its own last successful run:
+workflows run it once a day on `main` instead. The Python SDK's and the
+Workers' runs each test the code merged since their own last successful run.
+More Rust merges in a day than a night can test, so the Rust run also keeps
+a [waiting list](#rust) and tests what has waited longest:
 
 - [`mutation.yml`](../../.github/workflows/mutation.yml) for Rust, at
-  02:17 UTC.
+  02:17 UTC, and on Sundays at 14:17 UTC for the
+  [security pass](#security-pass).
 - [`mutation-python.yml`](../../.github/workflows/mutation-python.yml) for
   the Python SDK, at 02:47 UTC.
 - [`mutation-workers.yml`](../../.github/workflows/mutation-workers.yml)
   for the Workers, at 03:17 UTC.
 
-Each run works like this:
+Each run works like this (the Rust run replaces steps 1 and 2, see
+[Rust](#rust)):
 
 1. [`scripts/mutation_base.py`](../../scripts/mutation_base.py) finds the
    commit the workflow's last successful scheduled run tested, through the GitHub
@@ -2042,59 +2075,84 @@ Each run works like this:
 4. When a mutant was missed, the reusable
    [`mutation-issue.yml`](../../.github/workflows/mutation-issue.yml)
    workflow files the summary as an issue titled `Missed mutants: <area>`
-   (`rust`, `python-sdk`, `site`, `demo` or `collector`), labelled
+   (`rust`, `rust-security`, `python-sdk`, `site`, `demo` or `collector`), labelled
    `mutation-testing`. A later run with missed mutants in the same area
    comments on the open issue instead of opening another. Close the issue
    once the tests catch them.
 
 The issue job holds the only write token in these workflows. It checks out
 nothing and runs no repository code; it reads only the summaries the
-mutants jobs uploaded.
+other jobs uploaded.
 
 To test a range by hand, run the workflow from the **Actions** tab and set
 `base` to the commit to start from. Running it from a branch tests that
 branch against `base`, which is how to try a change to the workflows
-themselves. Only runs on `main` file issues, and a manual run never moves
-the starting point of the next scheduled one.
+themselves. The Rust workflow also takes a `pass`, and without a `base`
+tests from the waiting list. Only runs on `main` file issues, and a manual
+run never moves the starting point, or the waiting list, of the next
+scheduled one.
 
 ### Rust
 
-[cargo-mutants](https://mutants.rs/) tests the Rust code:
+[cargo-mutants](https://mutants.rs/) tests the Rust code. A `plan` job runs
+[`scripts/mutation_plan.py`](../../scripts/mutation_plan.py) to choose the
+mutants, up to four parallel jobs test them (eight on Sundays), and a `report` job writes one
+summary and records what was tested.
 
-1. It mutates only the functions changed since the last run (`--in-diff`)
-   in any workspace member (`--workspace`; without it cargo-mutants looks
-   only at the default members), so the cost follows what merged. With no
-   Rust file changed, the job builds nothing. Test code, the generated files and the
-   staged-plugin harness (`bookclerk-plugin-e2e`, whose tests need the
-   plugins CI's `e2e` check stages) are never mutated.
+The **waiting list** is what a run could not test. It names each changed
+file, the commit before its oldest untested change, and the functions tested
+since. Each scheduled run stores it as the `mutation-state-rust` artifact
+(kept 90 days) and the next one reads it. If it cannot be read, the run
+fails instead of forgetting what waits. With no list at all, the run starts
+from the last commit from more than 30 days ago.
+
+How a run chooses:
+
+1. Files that changed since the last run join the list, and a tested
+   function that changed again waits again. The mutants of every file on the
+   list come from its own diff (`--in-diff`, in any workspace member). Test
+   code, the generated files and the staged-plugin harness
+   (`bookclerk-plugin-e2e`, whose tests need the plugins CI's `e2e` check
+   stages) are never mutated.
 2. Mutants live only in function bodies, so a change to data that code
-   reads (an attribute, a constant, a type definition) gives no mutants
-   from the diff. When a changed Rust file gets none, the job mutates the
-   functions in that file instead, so the tests of the code beside the
-   changed data are still checked. The summary names those files. Up to 60
-   of their mutants are all tested; past that, at most 60 spread across
-   the files are (counting every mutant a chosen line brings in, such as
-   its function's body replacements), and the choice changes with each
-   run. Each file gets at least its smallest line while that fits.
-   If every line alone brings in more than 60, the one that brings in the
-   fewest is tested, so such a run can exceed 60. Each mutant runs its package's whole test suite, two minutes for some
-   crates, so a large file would otherwise hold a runner for the whole
-   time limit. Code in other files that reads the data is not covered.
-3. Before the first mutant, the job builds what CI's `rust_test` check
+   reads (an attribute, a constant, a type definition) gives none. When a
+   changed file gets none, up to five functions in it are tested instead, so
+   the tests of the code beside the changed data are still checked. They
+   stay on the list when a later change gives the file mutants of its own.
+   The summary names those files. Code in other files that reads the data is not
+   covered.
+3. Packages take turns, the one tested longest ago first, so none waits
+   behind the others for long. In its turn a package gets about 40 minutes,
+   going by how long its mutants took before. All of a package's mutants run
+   in one job.
+4. Within a package, one mutant of every waiting function comes first,
+   chosen at random. Once the tests ran against it, the function counts as
+   tested; one that did not build does not count unless none of the
+   function's mutants builds. Time left over goes to the other mutants.
+   A constant outside any function counts as a function of its own.
+
+A job calls cargo-mutants at least once per package: first for one
+mutant of each function, for all its packages in turn, then for the rest. A
+package whose tests fail without any mutant fails the run, but only its own
+mutants are skipped. They stay on the list, and the package goes to the back
+of the line so that it does not fail first every night.
+
+How a job tests:
+
+1. Before the first mutant, the job builds what CI's `rust_test` check
    builds first (the jail, the workerd front door, the pinned workerd and
    the platform guests) with `ci-exec.py prereqs rust_test`, and turns on
    the same confinement enforcement as the test job. Tests that launch a
    helper then run instead of skipping.
-4. Each mutant runs the tests of its own package under cargo-nextest.
-5. The run stops after 4 hours and reports what it tested so far. It
+2. Each mutant runs the tests of its own package under cargo-nextest.
+3. The job stops after 4 hours and reports what it tested so far. It
    also stops early, the same way, when less than 3 GiB of disk is free or
    less than 768 MiB of memory stays available for two checks 15 seconds
    apart. A runner that runs out of either loses contact with GitHub, and
-   the job then fails with no log and no results, so the next run would
-   retry an even larger range. The job frees the preinstalled SDKs it never
+   the job then fails with no log and no results. The job frees the preinstalled SDKs it never
    uses before it builds, logs the disk and memory left every 10 minutes,
    and the summary says why a run stopped early.
-6. Those checks are too slow for a mutant that allocates without bound, so
+4. Those checks are too slow for a mutant that allocates without bound, so
    cargo-mutants also runs in a cgroup capped at all but 1.5 GiB of the
    runner's memory. The kernel then kills the largest process in it,
    normally that mutant's test, instead of starving the runner, and the
@@ -2104,11 +2162,11 @@ the starting point of the next scheduled one.
    unclassified; each one gets its own warning, and the job summary says
    the results are incomplete, because no list holds it. A kill that lands
    on cargo-mutants itself, before the time limit and without the
-   watchdog, fails the run, so the next run retries the same range.
+   watchdog, fails the run, and what the job was given keeps waiting.
 
-The job summary shows the share of mutants the tests caught and lists the
-missed ones. The full results, with a log per mutant, are in the
-`mutants-rust` artifact. A mutant that does not build (**unviable**) says
+The `report` job's summary shows the share of mutants the tests caught, lists
+the missed ones and says how many functions still wait. The full results,
+with a log per mutant, are in the `mutants-rust-<job>` artifacts. A mutant that does not build (**unviable**) says
 nothing about the tests and is left out of the score; one whose tests time
 out counts as caught.
 
@@ -2122,8 +2180,8 @@ git diff origin/main... > /tmp/change.diff
 RUSTFLAGS=--cap-lints=warn cargo mutants --workspace --in-diff /tmp/change.diff
 ```
 
-For a file the summary says was mutated whole, mutate all of it with
-`--file`:
+For a file the summary says changed only outside function bodies, mutate all
+of it with `--file`:
 
 ```sh
 RUSTFLAGS=--cap-lints=warn cargo mutants --workspace --file crates/bookclerkd/src/api.rs
@@ -2136,6 +2194,22 @@ every build in the job. Settings live in
 runner, the custom-harness test binaries CI runs with `cargo test` left
 out of nextest, and the excluded files, whose generated entries must match
 `generated` in `scripts/coverage_areas.toml`. Tests check both lists.
+
+#### Security pass
+
+Every Sunday the same workflow goes through the packages in
+[`scripts/mutation_security.toml`](../../scripts/mutation_security.toml),
+changed or not: the security surface `AGENTS.md` lists, and the crates that
+handle sign-in, stored files, TLS and traffic between nodes. It chooses and
+tests as above, except that every function of those packages is on its list.
+Those packages hold about 8,000 functions, so a round takes several weeks: a
+pass goes on where the last one stopped, and the next round starts once every
+function has been tested. The summary says how far the
+round is, and missed mutants become a `rust-security` issue.
+
+A test checks that every name in the file is a workspace package and that
+the packages `AGENTS.md` names are all there. Add a package when code moves
+into a new security crate.
 
 ### Workers
 
@@ -2296,7 +2370,7 @@ the budgets in
 [`scripts/worker_startup.toml`](../../scripts/worker_startup.toml).
 
 - **Pull requests:** each Worker check (`site_audit`, `collector_test`,
-  `demo_test`, `catalog_test`, `link_test`, `discord_test`) bundles its Worker and runs `wrangler check startup` on it
+  `demo_test`, `catalog_test`, `link_test`, `discord_test`, `search_words_test`) bundles its Worker and runs `wrangler check startup` on it
   seven times. That profiles startup locally in workerd and needs no
   Cloudflare account, so forks get it too. The step summary shows each
   run's active CPU time and the median, and a median over the Worker's
@@ -2555,6 +2629,7 @@ With `SELECTIVE_CI=1`, a pull request should see these jobs after `plan`:
 | `tools/catalog/**` only | Workers (`catalog_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/link/**` only | Workers (`link_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/discord/**` only | Workers (`discord_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
+| `tools/search-words/**` only | Workers (`search_words_test`), `fmt / clippy / docs` (`lint` only) | Compiles the Worker's Wasm module |
 | `README.md`, `AGENTS.md`, other top-level prose, `config/config.example.toml`, `scripts/tests/**` | `fmt / clippy / docs` (`lint` only) for Markdown and JSON | The plan job runs the planner and lint tests on every event |
 | `ui/**` only | `fmt / clippy / docs` (UI, UI API docs and `lint`) | No Rust toolchain checks |
 | `crates/bookclerk-cli/src/**` | check, test (`-p bookclerk-cli`), release (`bookclerk-cli`), postgres (`cli_export` only) | No E2E |

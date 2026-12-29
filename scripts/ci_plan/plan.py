@@ -78,6 +78,7 @@ FUZZ_ORACLE_PREFIX = "fuzz/oracles/"
 # Crates documented/linted as the public plugin authoring surface.
 PUBLISH_CRATES = frozenset(
     {
+        "bookclerk-paths",
         "bookclerk-plugin-abi",
         "bookclerk-plugin-abi-sql",
         "bookclerk-plugin-abi-wire",
@@ -129,6 +130,9 @@ CATALOG_PREFIX = "tools/catalog/"
 LINK_PREFIX = "tools/link/"
 # The Discord bot Worker (docs/adr/discord-bot.md).
 DISCORD_PREFIX = "tools/discord/"
+# The search-words Worker (docs/adr/global-catalog.md). Its Wasm module and
+# test model come from crates (relations.toml).
+SEARCH_WORDS_PREFIX = "tools/search-words/"
 # Run by every Worker check to profile its Worker's startup.
 WORKER_STARTUP_FILES = frozenset({"scripts/worker_startup.py", "scripts/worker_startup.toml"})
 # Files outside tools/demo/ that its tests read: the route table must give
@@ -221,10 +225,11 @@ PLAN_JOB_TEST_PREFIX = "scripts/tests/"
 # branch, and build nothing; the coverage gate
 # runs in CI Gate on every run, as does the Web API contract report, Codecov reads its settings itself, and the
 # bundle uploader in tools/codecov only runs in coverage-upload.yml; the
-# mutation testing reports, settings and starting commit only run in mutation.yml,
+# mutation testing plans, reports, settings and starting commit only run in mutation.yml,
 # mutation-workers.yml and mutation-python.yml; the merge-queue re-enqueue
 # check only runs in merge-queue-requeue.yml; the ClusterFuzzLite artifact
-# lookup only runs inside the cflite-*.yml fuzzing jobs; the demo deploy's
+# lookup and the split of the fuzz targets only run inside the cflite-*.yml
+# fuzzing jobs; the demo deploy's
 # registry and health readers only run in demo-deploy.yml; the pull request
 # lane picker runs in the plan job itself, after the plan is resolved; the
 # model pack builder, its pins, check texts and Python packages only run in
@@ -261,6 +266,9 @@ PLAN_JOB_SCRIPT_FILES = frozenset(
         "scripts/stryker.config.json",
         "scripts/mutmut_report.py",
         "scripts/mutation_base.py",
+        "scripts/mutation_plan.py",
+        "scripts/mutation_security.toml",
+        "scripts/fuzz_shard.py",
     }
 )
 
@@ -357,9 +365,10 @@ JOB_CHECKS: dict[str, tuple[str, ...]] = {
     # The Workers outside the Cargo workspace: the website's generator and
     # Worker tests, its Lighthouse and axe-core audit, and the diagnostics
     # collector's tests, the hosted demo Worker's tests, the global catalog
-    # Worker's tests, the sign-in relay Worker's tests and the Discord bot
-    # Worker's tests. No Rust toolchain.
-    "site": ("site_test", "site_audit", "collector_test", "demo_test", "catalog_test", "link_test", "discord_test"),
+    # Worker's tests, the sign-in relay Worker's tests, the Discord bot
+    # Worker's tests and the search-words Worker's tests. Only the last one
+    # needs the Rust toolchain, for its Wasm module.
+    "site": ("site_test", "site_audit", "collector_test", "demo_test", "catalog_test", "link_test", "discord_test", "search_words_test"),
     # The SPA's Storybook stories checked with axe-core and compared with
     # baseline screenshots, inside the pinned Playwright image. No Rust
     # toolchain (docs/contributing/ui/visual-testing.md).
@@ -1207,6 +1216,7 @@ class _Surfaces:
         self.catalog: list[str] = []
         self.link: list[str] = []
         self.discord: list[str] = []
+        self.search_words: list[str] = []
         self.docs: list[str] = []
         self.lint: list[str] = []
         self.e2e_full: list[str] = []
@@ -1368,6 +1378,9 @@ def build_plan(
         if path.startswith(DISCORD_PREFIX):
             surf.discord.append(path)
             classified = True
+        if path.startswith(SEARCH_WORDS_PREFIX):
+            surf.search_words.append(path)
+            classified = True
         if path in WORKER_STARTUP_FILES:
             surf.site.append(path)
             surf.collector.append(path)
@@ -1375,6 +1388,7 @@ def build_plan(
             surf.catalog.append(path)
             surf.link.append(path)
             surf.discord.append(path)
+            surf.search_words.append(path)
             classified = True
         if path in DEMO_TEST_INPUTS:
             # Also a bookclerkd, website or UI file, classified with its
@@ -1583,6 +1597,8 @@ def _select_checks(
         _select(plan, "link_test", [f"path {p}" for p in surf.link])
     if surf.discord:
         _select(plan, "discord_test", [f"path {p}" for p in surf.discord])
+    if surf.search_words:
+        _select(plan, "search_words_test", [f"path {p}" for p in surf.search_words])
 
     ui_why = [f"path {p}" for p in surf.ui]
     if UI_HOST_PACKAGE in compiled:

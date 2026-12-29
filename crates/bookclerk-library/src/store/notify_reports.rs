@@ -524,7 +524,9 @@ impl LibraryStore {
     /// when anyone was reached (the destination's failure count resets),
     /// delivered when every copy not refused is with its recipient's own
     /// service, ambiguous when nobody was reached and somebody may have
-    /// been, and failed, counting a failure, when everyone was refused.
+    /// been, and failed, counting a failure, when everyone was refused. The
+    /// destination keeps the last place it was told a message landed, so a
+    /// send still on its way can be matched to a place.
     ///
     /// # Arguments
     ///
@@ -745,6 +747,7 @@ impl LibraryStore {
         }
         // One recipient reached is a destination that works, whoever else is
         // still tried again.
+        let place = sent.and_then(|sent| sent.place.as_deref());
         let reached_someone = results.iter().any(|result| {
             matches!(
                 result.state,
@@ -758,10 +761,15 @@ impl LibraryStore {
             )
         {
             statements.push(fenced(
-                "UPDATE notify_destinations SET failure_count = 0, updated_at = ? \
+                "UPDATE notify_destinations SET failure_count = 0, \
+                 last_place = COALESCE(?, last_place), updated_at = ? \
                  WHERE id IN (SELECT destination_id FROM notify_deliveries \
                  WHERE id = ? AND state = 'pending')",
-                vec![batch::text(&now), batch::text(delivery_id)],
+                vec![
+                    batch::text_opt(place),
+                    batch::text(&now),
+                    batch::text(delivery_id),
+                ],
                 fence,
             ));
         }
@@ -778,7 +786,7 @@ impl LibraryStore {
                 "UPDATE notify_deliveries SET \
                  state = CASE WHEN {reached} THEN 'accepted' ELSE ? END, \
                  attempts = attempts + ?, ambiguous_attempts = ambiguous_attempts + ?, \
-                 provider_id = ?, message_id = ?, \
+                 provider_id = ?, message_id = ?, place = COALESCE(?, place), \
                  reason = CASE WHEN {reached} THEN NULL ELSE ? END, \
                  updated_at = ? WHERE id = ? AND state = 'pending'"
             ),
@@ -790,6 +798,7 @@ impl LibraryStore {
                 batch::int(i64::from(whole_ambiguous)),
                 batch::text_opt(provider_id.or(row.provider_id.as_deref())),
                 batch::text_opt(message_id.or(row.message_id.as_deref())),
+                batch::text_opt(place),
                 batch::text(ended),
                 batch::text(delivery_id),
                 batch::text_opt(reason.as_deref()),

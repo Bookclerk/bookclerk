@@ -26,6 +26,12 @@ function ago(minutes: number): string {
   return new Date(NOW_MS - minutes * 60_000).toISOString().replace(".000Z", "Z");
 }
 
+/** Minutes in an hour. */
+const HOUR = 60;
+
+/** A link code just made. */
+const LINK_CODE = { code: "7K3M-9QXT", expires_at: ago(-10) };
+
 /** Minutes in a day. */
 const DAY = 1440;
 
@@ -640,6 +646,7 @@ const NODES = [
     this_node: true,
     kind: "shared",
     relationship: "shared_branch",
+    needs_confirmation: false,
     owner_user_id: 1,
     owner: { user_id: 1, display_name: "Robin Reader", role: "owner" },
   },
@@ -665,6 +672,7 @@ const NODES = [
     this_node: false,
     kind: "branch",
     relationship: "remote_branch",
+    needs_confirmation: false,
     owner_user_id: 3,
     share_books: true,
     include_branches: false,
@@ -692,6 +700,7 @@ const NODES = [
     this_node: false,
     kind: "shared",
     relationship: "shared_branch",
+    needs_confirmation: false,
     owner_user_id: null,
     owner: null,
   },
@@ -867,6 +876,15 @@ function hintsFor(title: string) {
     const best = [...priced].sort((x, y) => x.price_cents! - y.price_cents!)[0] ?? hints[0]!;
     return { hints, best, incomplete: false };
   }
+  if (title === SIGN_OF_FOUR.title) {
+    const [best] = SIGN_OF_FOUR.purchase_hints;
+    return { hints: [best], best, incomplete: false };
+  }
+  const translation = TRANSLATIONS.find((card) => card.title === title);
+  if (translation) {
+    const hints = translation.purchase_hints;
+    return { hints, best: hints[0]!, incomplete: false };
+  }
   if (!t) return { hints: [], best: null, incomplete: false };
   const hint = {
     source: t.store,
@@ -912,6 +930,140 @@ function metaFor(title: string) {
   };
 }
 
+/** The sample books that come in more than sound, and the formats held. */
+const MORE_FORMATS: Record<string, { all: string[]; held: string[] }> = {
+  "w-dracula": { all: ["audiobook", "ebook", "print"], held: ["audiobook", "ebook"] },
+  "w-frankenstein": { all: ["audiobook", "ebook"], held: ["audiobook"] },
+  "w-time": { all: ["audiobook", "ebook", "comic"], held: ["audiobook", "ebook", "comic"] },
+};
+
+/** The scenarios whose library holds something else than audiobooks alone. */
+const HOLDINGS: Partial<Record<Scenario, (b: Book) => { all: string[]; held: string[] }>> = {
+  // Audiobooks, and some of the books in other formats too.
+  formats: (b) => MORE_FORMATS[b.id] ?? AUDIOBOOK,
+  // Audiobooks, and every other book as an eBook too.
+  "two-formats": (b) =>
+    BOOKS.indexOf(b) % 2 === 0
+      ? { all: ["audiobook", "ebook"], held: ["audiobook", "ebook"] }
+      : AUDIOBOOK,
+  // Nothing to listen to.
+  "ebooks-only": () => ({ all: ["ebook"], held: ["ebook"] }),
+};
+
+/** A book there is only the recording of. */
+const AUDIOBOOK = { all: ["audiobook"], held: ["audiobook"] };
+
+/** The variation the answer being made is for. */
+let answering: Scenario | undefined;
+
+/** The formats a sample book comes in, and those the library has. */
+function formatsOf(b: Book): { all: string[]; held: string[] } {
+  return (answering && HOLDINGS[answering]?.(b)) ?? AUDIOBOOK;
+}
+
+/** Whether a sample book is listened to in a format, or in any it is held in. */
+function isHeard(b: Book, format: string | null): boolean {
+  return format === null ? formatsOf(b).held.includes("audiobook") : format === "audiobook";
+}
+
+/**
+ * The editions of a sample book beside the recording it is named for: its
+ * other formats and, for Dracula, other versions of the recording.
+ *
+ * @param b - The book.
+ * @returns The editions.
+ */
+function otherEditions(b: Book): Record<string, unknown>[] {
+  const { all, held } = formatsOf(b);
+  const edition = (key: string, over: Record<string, unknown>, isHeld = false) => ({
+    id: `${b.edition}-${key}`,
+    work_id: b.id,
+    expression_id: `x-${b.id}-${key}`,
+    expression_kind: "narration",
+    language: "en",
+    abridgement: "unabridged",
+    media_kind: "audio",
+    format: "audiobook",
+    narrators: [],
+    publisher: null,
+    title: b.title,
+    published_at: "2019-10-08",
+    duration_minutes: null,
+    // Acquired before the recording is, it would hide that the book failed.
+    acquire_status: isHeld && b.status === "acquired" ? "acquired" : "not_acquired",
+    identifiers: [],
+    languages: [],
+    listings: [
+      {
+        id: `l-${b.id}-${key}`,
+        plugin_key: folderKey(b.store),
+        store: b.store,
+        marketplace: "us",
+        product_id: `p-${b.edition}-${key}`,
+        url: null,
+        holdings: isHeld
+          ? [
+              {
+                id: `h-${b.id}-${key}`,
+                holder: {
+                  kind: "account",
+                  plugin_key: folderKey(b.store),
+                  account_id: `robin@${b.store}`,
+                },
+                entitlement: "purchase",
+                access: "available",
+                purchased_at: ago(b.boughtDaysAgo * DAY),
+                added_at: ago(b.boughtDaysAgo * DAY),
+              },
+            ]
+          : [],
+      },
+    ],
+    ...over,
+  });
+  const texts = all
+    .filter((format) => format !== "audiobook")
+    .map((format) =>
+      edition(
+        format,
+        {
+          expression_kind: format === "comic" ? "graphic" : "text",
+          media_kind: format === "comic" ? "ebook" : format,
+          format,
+          publisher: "Quill & Ink",
+        },
+        held.includes(format),
+      ),
+    );
+  if (answering !== "formats" || b.id !== "w-dracula") return texts;
+  return [
+    edition("cast", {
+      expression_kind: "dramatisation",
+      publisher: "Stage Left Audio",
+      duration_minutes: 412,
+    }),
+    edition("reissue", {
+      narrators: b.narrators.split(", "),
+      publisher: "Old Oak Audio",
+      published_at: "2011-05-26",
+      duration_minutes: 938,
+    }),
+    edition("short", {
+      narrators: ["Sam Hollis"],
+      abridgement: "abridged",
+      publisher: "Echo Audio",
+      duration_minutes: 178,
+    }),
+    edition("de", {
+      narrators: ["Greta Lindt"],
+      language: "de",
+      publisher: "Echo Audio",
+      duration_minutes: 1004,
+    }),
+    ...texts,
+  ];
+}
+
 /**
  * A work's detail page data.
  *
@@ -938,6 +1090,9 @@ function workDetail(id: string) {
         language: "en",
         abridgement: "unabridged",
         media_kind: "audio",
+        format: "audiobook",
+        narrators: b.narrators.split(", "),
+        publisher: "Echo Audio",
         title: b.title,
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
@@ -970,6 +1125,7 @@ function workDetail(id: string) {
           },
         ],
       },
+      ...otherEditions(b),
     ],
     state: {
       is_finished: false,
@@ -1504,6 +1660,48 @@ const ALLOWED: Record<
 };
 
 /**
+ * A work's stored copies: one a branch sent, one made from it, and one the
+ * library downloaded itself.
+ *
+ * @param id - The work.
+ * @returns The answer of `GET /api/library/works/{id}/copies`.
+ */
+function workCopies(id: string) {
+  const supplied_by = {
+    node_id: "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c",
+    branch_name: "Den PC",
+    user_id: 4,
+    person_name: "Riley",
+  };
+  const copy = {
+    edition_id: "2f6d1c9b-8a7e-4d3c-9b1a-5e4f3d2c1b0a",
+    destination: "local",
+    format: "m4b",
+    quality: "original",
+    language: null,
+    storage_key: "Library/Book/Book.m4b",
+    source_store: "audible",
+    bitrate_kbps: 125,
+    written_at: "2026-05-02T09:00:00Z",
+    supplied_by,
+  };
+  return {
+    work_id: id,
+    copies: [
+      copy,
+      {
+        ...copy,
+        format: "mp3",
+        quality: "64k",
+        storage_key: "Library/Book/Book (64k).mp3",
+        bitrate_kbps: 64,
+      },
+      { ...copy, destination: "s3", supplied_by: null },
+    ],
+  };
+}
+
+/**
  * What a plugin may do: only the storefront still waits for an answer.
  *
  * @param id - The plugin.
@@ -1553,9 +1751,13 @@ const QR_SVG = (() => {
  * A sample book as a row of `GET /api/library/works`.
  *
  * @param b - The book.
+ * @param format - The only format the row tells of; none for every one.
  * @returns Its work summary.
  */
-function workSummary(b: Book): Record<string, unknown> {
+function workSummary(b: Book, format: string | null = null): Record<string, unknown> {
+  const waiting = b.status === "not_acquired" || b.status === "error";
+  const listening = LISTENING[b.id];
+  const heard = isHeard(b, format);
   return {
     id: b.id,
     kind: "book",
@@ -1564,17 +1766,20 @@ function workSummary(b: Book): Record<string, unknown> {
     series: b.series ?? null,
     series_position: b.position ?? null,
     cover_edition_id: b.edition,
-    media_kinds: ["audio"],
+    formats: formatsOf(b).all,
+    held_formats: formatsOf(b).held,
     acquire_status: b.status,
     edition_count: 1,
     holding_count: b.status === "acquired" ? 1 : 0,
-    acquirable_editions: b.status === "not_acquired" || b.status === "error" ? 1 : 0,
+    acquirable_editions: waiting ? (format ? 1 : formatsOf(b).held.length) : 0,
     added_at: ago(b.boughtDaysAgo * DAY),
-    length_minutes: b.minutes,
+    length_minutes: heard ? b.minutes : null,
     purchased_at: ago(b.boughtDaysAgo * DAY),
-    narrators: b.narrators.split(", "),
+    narrators: formatsOf(b).held.includes("audiobook") ? b.narrators.split(", ") : [],
     stores: [b.store],
-    ...(LISTENING[b.id] ? { listening: LISTENING[b.id] } : {}),
+    ...(listening && (formatsOf(b).held.includes("audiobook") || listening.is_finished)
+      ? { listening }
+      : {}),
     ...(MATCHES[b.id] === undefined ? {} : { taste_match: MATCHES[b.id] }),
   };
 }
@@ -1658,8 +1863,7 @@ const GENRES = [
 /** Each filter's values of a sample book, as `filters` of the works list names them. */
 const FACETS: Record<string, (b: Book) => string[]> = {
   status: (b) => [b.status],
-  media_kind: () => ["audio"],
-  kind: () => ["book"],
+  format: (b) => formatsOf(b).held,
   genre: (b) => GENRES.filter((g) => g.works.includes(b.id)).map((g) => g.id),
   author: (b) => [b.authors],
   narrator: (b) => b.narrators.split(", "),
@@ -1708,11 +1912,13 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
   if (pathname !== "/api/library/works") return undefined;
   const filters = JSON.parse(params.get("filters") ?? "{}") as Record<string, string[]>;
   const q = params.get("q")?.toLowerCase();
+  const format = params.get("format");
   const found = BOOKS.filter(
     (b) =>
       Object.entries(filters).every(([name, wanted]) =>
         FACETS[name]?.(b).some((value) => wanted.includes(value)),
       ) &&
+      (!format || formatsOf(b).held.includes(format)) &&
       (!q || `${b.title} ${b.authors}`.toLowerCase().includes(q)),
   );
   if (params.get("sort") === "for_you") {
@@ -1721,7 +1927,7 @@ function libraryAnswer(pathname: string, search: string): Answer | undefined {
   if (params.get("sort") === "added") found.sort((a, b) => a.boughtDaysAgo - b.boughtDaysAgo);
   return {
     json: {
-      works: found.map(workSummary),
+      works: found.map((b) => workSummary(b, format)),
       next_cursor: null,
       ...(q ? {} : { total: found.length }),
     },
@@ -2504,7 +2710,10 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/users": () => ({ json: { users: USERS } }),
-    ...statsAnswers(NOW_MS, BOOKS.map(workSummary)),
+    ...statsAnswers(
+      NOW_MS,
+      BOOKS.map((b) => workSummary(b)),
+    ),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",
@@ -2771,6 +2980,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         transport: "websocket",
         enrollment: true,
         spki_fingerprint: null,
+        library_key: "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
         branches: [
           {
             node_id: "node-kit",
@@ -2882,7 +3092,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "PUT /api/playback/queue": (body) => {
       const { works } = body as { works: string[] };
       const books = works.flatMap((id) => BOOKS.filter((b) => workSummary(b).id === id));
-      return { json: { works: books.map(workSummary) } };
+      return { json: { works: books.map((b) => workSummary(b)) } };
     },
     "POST /api/playback/sessions": (body) => {
       const id = (body as { edition_id?: string } | null)?.edition_id ?? "";
@@ -3001,7 +3211,11 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
-    "GET /api/me/connected-services": () => ({ json: { accounts: [], changes: [] } }),
+    "GET /api/me/connected-services": () => ({
+      json: { offers: [], accounts: [], changes: [] },
+    }),
+    "GET /api/plugins/link-codes": () => ({ json: { offers: [] } }),
+    "GET /api/me/notifications/inbox": () => ({ json: { entries: [], unread: 0 } }),
     "POST /api/me/connected-services/pending": () => ({
       json: {
         plugin_key: "platform:bookclerk/discord-bot",
@@ -3362,6 +3576,7 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         track: "narration:full:en",
         entries,
         held: held.length,
+        books: entries.length,
         missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },
       },
     };
@@ -3600,6 +3815,7 @@ export function answer(
   search = "",
 ): Answer | undefined {
   const role = new URLSearchParams(search).get("role");
+  answering = scenario;
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
@@ -3628,6 +3844,10 @@ export function answer(
           ],
         },
       };
+    }
+    const copies = /^\/api\/library\/works\/([^/]+)\/copies$/.exec(pathname);
+    if (method === "GET" && copies) {
+      return { json: workCopies(decodeURIComponent(copies[1] ?? "")) };
     }
     const consent = /^\/api\/plugins\/([^/]+)\/consent$/.exec(pathname);
     if (method === "GET" && consent) {
@@ -3674,7 +3894,7 @@ export function answer(
           state: "ready",
           works: BOOKS.filter((b) => b.id !== id)
             .slice(0, 4)
-            .map(workSummary),
+            .map((b) => workSummary(b)),
         },
       };
     }
@@ -3688,12 +3908,115 @@ export function answer(
   return routes[`${method} ${pathname}`]?.(body);
 }
 
+/** The Discord webhook notifier, as the notifications catalog lists it. */
+const DISCORD_NOTIFIER = {
+  plugin_instance_id: "discord-1",
+  plugin_key: "platform:bookclerk/discord-webhook",
+  name: "Discord webhook",
+  channel: true,
+  personal: true,
+  address_fields: [{ key: "webhook_url", label: "Webhook link", required: true, secret: true }],
+  account_mail: false,
+};
+
+/** The email notifier, as the notifications catalog lists it. */
+const EMAIL_NOTIFIER = {
+  plugin_instance_id: "email-1",
+  plugin_key: "platform:bookclerk/email",
+  name: "Email",
+  channel: true,
+  personal: true,
+  address_fields: [{ key: "email", label: "Email address", required: true, secret: false }],
+  account_mail: true,
+};
+
+/**
+ * One kind of notification for channels.
+ *
+ * @param id - Type id.
+ * @param title - Its name.
+ * @param severity - Its default severity.
+ * @returns The catalog's entry.
+ */
+function channelType(id: string, title: string, severity: string) {
+  return { id, audience: "operational", severity, title, source: "", lowest_role: null };
+}
+
+/**
+ * One kind of notification offered to patrons.
+ *
+ * @param id - Type id.
+ * @param title - Its name.
+ * @param lowestRole - The lowest role it may be offered to.
+ * @returns The catalog's entry.
+ */
+function patronType(id: string, title: string, lowestRole: string) {
+  return { id, audience: "patron", severity: "info", title, source: "", lowest_role: lowestRole };
+}
+
+/**
+ * A channel, or a patron's own address, that works.
+ *
+ * @param id - Destination id.
+ * @param kind - `channel` or `personal`.
+ * @param instance - The notifier instance that carries it.
+ * @param label - Its name.
+ * @returns The destination.
+ */
+function destination(id: string, kind: "channel" | "personal", instance: string, label: string) {
+  return {
+    id,
+    kind,
+    plugin_instance_id: instance,
+    label,
+    failure_count: 0,
+    paused_at: null as string | null,
+    paused_reason: null as string | null,
+    created_at: ago(20 * DAY),
+  };
+}
+
+/**
+ * One row of the delivery log.
+ *
+ * @param id - Delivery id.
+ * @param title - What was sent.
+ * @param to - The destination's id.
+ * @param state - How it ended.
+ * @param reason - Why it failed, or `null`.
+ * @returns The row.
+ */
+function delivery(id: string, title: string, to: string, state: string, reason: string | null) {
+  return {
+    id,
+    notification_id: `${id}-notification`,
+    notification_type: "library_new_books",
+    title,
+    destination_id: to,
+    plugin_instance_id: "discord-1",
+    state,
+    attempts: 1,
+    provider_id: null,
+    message_id: null,
+    report: null,
+    recipients: [],
+    place: null,
+    reason,
+    created_at: ago(HOUR),
+    updated_at: ago(HOUR),
+  };
+}
+
 /**
  * Variations of the sample library, for pages that only appear in some
  * states (a fresh install, plugins to configure, a book playing). Each
  * answers some requests differently and leaves the rest to the defaults.
  */
 export const SCENARIOS = {
+  /** Some books come in more than sound ({@link MORE_FORMATS}). */
+  formats: {},
+  "two-formats": {},
+  "ebooks-only": {},
   /** The signed-in patron keeps their listening to themselves. */
   "stats-hidden": {
     "GET /api/stats/patrons": () => ({
@@ -4022,10 +4345,35 @@ export const SCENARIOS = {
       },
     }),
   },
-  /** A patron with a linked chat account, and what its plugin changed. */
+  /**
+   * A patron with a linked chat account, and what its plugin changed; also
+   * plugins that take link codes.
+   */
   "connected-services": {
+    "POST /api/me/connected-services/code": () => ({ json: LINK_CODE }),
+    "GET /api/plugins/link-codes": () => ({
+      json: {
+        offers: [
+          {
+            plugin_key: "s3",
+            plugin_name: "Amazon S3",
+            name: "a chat server",
+            hint: "On the server, type /pair and the code.",
+          },
+        ],
+      },
+    }),
+    "POST /api/plugins/link-codes": () => ({ json: LINK_CODE }),
     "GET /api/me/connected-services": () => ({
       json: {
+        offers: [
+          {
+            plugin_key: "platform:bookclerk/discord-bot",
+            plugin_name: "Discord bot",
+            name: "Discord",
+            hint: "In Discord, type /link and the code.",
+          },
+        ],
         accounts: [
           {
             plugin_key: "platform:bookclerk/discord-bot",
@@ -4089,6 +4437,117 @@ export const SCENARIOS = {
         user: { id: 1, display_name: "Robin Reader" },
         scope: "person_sync",
       },
+    }),
+  },
+  /** Notifications go to Discord: two channels (one paused), and patrons' own webhooks. */
+  notifications: {
+    "GET /api/notifications/catalog": () => ({
+      json: {
+        types: [
+          channelType("test", "Test notification", "info"),
+          patronType("follow_new_title", "New title from something you follow", "member"),
+          channelType("job_failed", "A job failed for good", "warning"),
+          channelType("store_sign_in_expired", "A store account needs signing in again", "warning"),
+          channelType(
+            "library_new_books",
+            "New books in the library, for a shared channel",
+            "info",
+          ),
+          patronType("new_books", "New books in the library", "member"),
+          patronType("staff_alerts", "Failed jobs and expired store sign-ins", "administrator"),
+        ],
+        notifiers: [DISCORD_NOTIFIER, EMAIL_NOTIFIER],
+      },
+    }),
+    "GET /api/notifications/channels": () => ({
+      json: {
+        channels: [
+          destination("channel-books", "channel", "discord-1", "Book club"),
+          {
+            ...destination("channel-staff", "channel", "email-1", "Staff mail"),
+            failure_count: 5,
+            paused_at: ago(HOUR),
+            paused_reason: "the mail server turned the sign-in down",
+          },
+        ],
+      },
+    }),
+    "GET /api/notifications/routes": () => ({
+      json: {
+        routes: {
+          job_failed: [
+            { destination_id: "in-app", min_severity: "warning" },
+            { destination_id: "channel-staff", min_severity: "critical" },
+          ],
+          library_new_books: [{ destination_id: "channel-books", min_severity: "info" }],
+        },
+      },
+    }),
+    "GET /api/notifications/offers": () => ({
+      json: {
+        offers: {
+          new_books: [
+            { plugin_instance_id: "discord-1", default_on: true, min_role: "member" },
+            { plugin_instance_id: "email-1", default_on: false, min_role: "administrator" },
+          ],
+        },
+      },
+    }),
+    "GET /api/notifications/deliveries": () => ({
+      json: {
+        deliveries: [
+          delivery("send-1", "Treasure Island was added", "channel-books", "delivered", null),
+          delivery(
+            "send-3",
+            "A scan failed",
+            "channel-staff",
+            "failed",
+            "the mail server turned the sign-in down",
+          ),
+        ],
+        next_cursor: null,
+      },
+    }),
+    "GET /api/me/notifications": () => ({
+      json: {
+        types: [
+          {
+            id: "new_books",
+            title: "New books in the library",
+            offers: [
+              { plugin_instance_id: "discord-1", name: "Discord webhook", default_on: true },
+              { plugin_instance_id: "email-1", name: "Email", default_on: false },
+            ],
+            chosen: true,
+            enabled: true,
+            destination_ids: ["own-discord"],
+          },
+          {
+            id: "staff_alerts",
+            title: "Failed jobs and expired store sign-ins",
+            offers: [{ plugin_instance_id: "email-1", name: "Email", default_on: false }],
+            chosen: false,
+            enabled: true,
+            destination_ids: [],
+          },
+        ],
+        destinations: [
+          destination("own-discord", "personal", "discord-1", "Discord webhook …5512"),
+          {
+            ...destination("own-email", "personal", "email-1", "robin@example.com"),
+            failure_count: 5,
+            paused_at: ago(HOUR),
+            paused_reason: "the mail server turned the sign-in down",
+          },
+        ],
+        notifiers: [DISCORD_NOTIFIER, EMAIL_NOTIFIER],
+      },
+    }),
+  },
+  /** No plugin that sends notifications is installed. */
+  "notifications-none": {
+    "GET /api/me/notifications": () => ({
+      json: { types: [], destinations: [], notifiers: [] },
     }),
   },
 } satisfies Record<string, Routes>;

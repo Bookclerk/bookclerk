@@ -4260,6 +4260,7 @@ def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     items = s.init_struct_list(1, len(v["records"]), 0, 2)
     for item, elem in zip(items, v["records"], strict=True):
         _priced_record_codec.write(item, elem, caps)
+    s.set_bool(1, v["incomplete"])
 
 
 def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -4267,6 +4268,7 @@ def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
         "found": s.get_bool(0),
         "hint": _purchase_hint_codec.read(s.get_struct(0, 3, 7), caps),
         "records": [_priced_record_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "incomplete": s.get_bool(1),
     }
 
 
@@ -6406,10 +6408,12 @@ _notify_recipient_result_codec = _Codec(1, 3, _write_notify_recipient_result, _r
 def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("providerId") is not None:
         s.set_text(0, v["providerId"])
+    if v.get("place") is not None:
+        s.set_text(1, v["place"])
     s.set_u16(0, _ord(A.NOTIFY_SEND_STATES, v["state"], "NotifySendState"))
     if v.get("messageId") is not None:
-        s.set_text(1, v["messageId"])
-    items = s.init_struct_list(2, len(v["recipients"]), 1, 3)
+        s.set_text(2, v["messageId"])
+    items = s.init_struct_list(3, len(v["recipients"]), 1, 3)
     for item, elem in zip(items, v["recipients"], strict=True):
         _notify_recipient_result_codec.write(item, elem, caps)
 
@@ -6417,19 +6421,22 @@ def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "state": _from_ord(A.NOTIFY_SEND_STATES, s.get_u16(0), "NotifySendState"),
-        "recipients": [_notify_recipient_result_codec.read(item, caps) for item in s.get_struct_list(2, 1, 3)],
+        "recipients": [_notify_recipient_result_codec.read(item, caps) for item in s.get_struct_list(3, 1, 3)],
     }
     provider_id = s.get_text(0)
     if not (provider_id == ""):
         out["providerId"] = provider_id
-    message_id = s.get_text(1)
+    place = s.get_text(1)
+    if not (place == ""):
+        out["place"] = place
+    message_id = s.get_text(2)
     if not (message_id == ""):
         out["messageId"] = message_id
     return out
 
 
-_notify_sent_codec = _Codec(1, 3, _write_notify_sent, _read_notify_sent)
-"""Wire codec for ``NotifySent`` (1 data words, 3 pointers)."""
+_notify_sent_codec = _Codec(1, 4, _write_notify_sent, _read_notify_sent)
+"""Wire codec for ``NotifySent`` (1 data words, 4 pointers)."""
 
 
 def _write_notify_delivery_report(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6526,7 +6533,7 @@ def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _notify_sent_codec.write(s.init_struct(0, 1, 3), v["value"], caps)
+        _notify_sent_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -6537,7 +6544,7 @@ def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_notify_send_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 1, 3), caps)}
+        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 1, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown NotifySendReply union member: {disc}")
@@ -8067,6 +8074,102 @@ def _read_patron_linked_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _patron_linked_reply_codec = _Codec(1, 1, _write_patron_linked_reply, _read_patron_linked_reply)
 """Wire codec for ``PatronLinkedReply`` (1 data words, 1 pointers)."""
+
+
+def _write_link_code_made(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.LINK_CODE_KINDS, v["kind"], "LinkCodeKind"))
+    s.set_text(0, v["codeHash"])
+    s.set_u64(1, v["expiresAtUnixMs"])
+
+
+def _read_link_code_made(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "kind": _from_ord(A.LINK_CODE_KINDS, s.get_u16(0), "LinkCodeKind"),
+        "codeHash": s.get_text(0),
+        "expiresAtUnixMs": s.get_u64(1),
+    }
+
+
+_link_code_made_codec = _Codec(2, 1, _write_link_code_made, _read_link_code_made)
+"""Wire codec for ``LinkCodeMade`` (2 data words, 1 pointers)."""
+
+
+def _write_redeem_code_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.LINK_CODE_KINDS, v["kind"], "LinkCodeKind"))
+    if v.get("code") is not None:
+        s.set_text(0, v["code"])
+    if v.get("codeHash") is not None:
+        s.set_text(1, v["codeHash"])
+    if v.get("externalId") is not None:
+        s.set_text(2, v["externalId"])
+    if v.get("label") is not None:
+        s.set_text(3, v["label"])
+
+
+def _read_redeem_code_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "kind": _from_ord(A.LINK_CODE_KINDS, s.get_u16(0), "LinkCodeKind"),
+    }
+    code = s.get_text(0)
+    if not (code == ""):
+        out["code"] = code
+    code_hash = s.get_text(1)
+    if not (code_hash == ""):
+        out["codeHash"] = code_hash
+    external_id = s.get_text(2)
+    if not (external_id == ""):
+        out["externalId"] = external_id
+    label = s.get_text(3)
+    if not (label == ""):
+        out["label"] = label
+    return out
+
+
+_redeem_code_params_codec = _Codec(1, 4, _write_redeem_code_params, _read_redeem_code_params)
+"""Wire codec for ``RedeemCodeParams`` (1 data words, 4 pointers)."""
+
+
+def _write_code_redeemed(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("patronId") is not None:
+        s.set_text(0, v["patronId"])
+
+
+def _read_code_redeemed(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    patron_id = s.get_text(0)
+    if not (patron_id == ""):
+        out["patronId"] = patron_id
+    return out
+
+
+_code_redeemed_codec = _Codec(0, 1, _write_code_redeemed, _read_code_redeemed)
+"""Wire codec for ``CodeRedeemed`` (0 data words, 1 pointers)."""
+
+
+def _write_redeem_code_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _code_redeemed_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown RedeemCodeReply union member: {kind}")
+
+
+def _read_redeem_code_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _code_redeemed_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown RedeemCodeReply union member: {disc}")
+
+
+_redeem_code_reply_codec = _Codec(1, 1, _write_redeem_code_reply, _read_redeem_code_reply)
+"""Wire codec for ``RedeemCodeReply`` (1 data words, 1 pointers)."""
 
 
 def _write_socket_frame(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10681,6 +10784,144 @@ def _read_fingerprint_bytes_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _fingerprint_bytes_reply_codec = _Codec(1, 1, _write_fingerprint_bytes_reply, _read_fingerprint_bytes_reply)
 """Wire codec for ``FingerprintBytesReply`` (1 data words, 1 pointers)."""
+
+
+def _write_listing_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("cursor") is not None:
+        s.set_text(0, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_listing_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    cursor = s.get_text(0)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_listing_query_codec = _Codec(1, 1, _write_listing_query, _read_listing_query)
+"""Wire codec for ``ListingQuery`` (1 data words, 1 pointers)."""
+
+
+def _write_edition_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("workId") is not None:
+        s.set_text(0, v["workId"])
+    s.set_text(1, v["editionId"])
+    items = s.init_struct_list(2, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    if v.get("sourcePackage") is not None:
+        s.set_text(3, v["sourcePackage"])
+    s.set_u16(0, _ord(A.MEDIA_KINDS, v["mediaKind"], "MediaKind"))
+    s.set_text(4, v["title"])
+    if v.get("subtitle") is not None:
+        s.set_text(5, v["subtitle"])
+    s.set_text_list(6, v["authors"])
+    s.set_text_list(7, v["narrators"])
+    items = s.init_struct_list(8, len(v["series"]), 0, 3)
+    for item, elem in zip(items, v["series"], strict=True):
+        _series_entry_codec.write(item, elem, caps)
+    if v.get("publisher") is not None:
+        s.set_text(9, v["publisher"])
+    if v.get("publishedAt") is not None:
+        s.set_text(10, v["publishedAt"])
+    if v.get("lengthMinutes") is not None:
+        s.set_u64(1, v["lengthMinutes"])
+    if v.get("language") is not None:
+        s.set_text(11, v["language"])
+    s.set_u16(1, _ord(A.ABRIDGEMENTS, v["abridgement"], "Abridgement"))
+
+
+def _read_edition_listing(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(1),
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(2, 1, 2)],
+        "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(0), "MediaKind"),
+        "title": s.get_text(4),
+        "authors": s.get_text_list(6),
+        "narrators": s.get_text_list(7),
+        "series": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
+        "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(1), "Abridgement"),
+    }
+    work_id = s.get_text(0)
+    if not (work_id == ""):
+        out["workId"] = work_id
+    source_package = s.get_text(3)
+    if not (source_package == ""):
+        out["sourcePackage"] = source_package
+    subtitle = s.get_text(5)
+    if not (subtitle == ""):
+        out["subtitle"] = subtitle
+    publisher = s.get_text(9)
+    if not (publisher == ""):
+        out["publisher"] = publisher
+    published_at = s.get_text(10)
+    if not (published_at == ""):
+        out["publishedAt"] = published_at
+    length_minutes = s.get_u64(1)
+    if not (length_minutes == 0):
+        out["lengthMinutes"] = length_minutes
+    language = s.get_text(11)
+    if not (language == ""):
+        out["language"] = language
+    return out
+
+
+_edition_listing_codec = _Codec(2, 12, _write_edition_listing, _read_edition_listing)
+"""Wire codec for ``EditionListing`` (2 data words, 12 pointers)."""
+
+
+def _write_listing_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["listings"]), 2, 12)
+    for item, elem in zip(items, v["listings"], strict=True):
+        _edition_listing_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_listing_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "listings": [_edition_listing_codec.read(item, caps) for item in s.get_struct_list(0, 2, 12)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_listing_page_codec = _Codec(0, 2, _write_listing_page, _read_listing_page)
+"""Wire codec for ``ListingPage`` (0 data words, 2 pointers)."""
+
+
+def _write_listing_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _listing_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ListingPageReply union member: {kind}")
+
+
+def _read_listing_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _listing_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ListingPageReply union member: {disc}")
+
+
+_listing_page_reply_codec = _Codec(1, 1, _write_listing_page_reply, _read_listing_page_reply)
+"""Wire codec for ``ListingPageReply`` (1 data words, 1 pointers)."""
 
 
 def _write_store_search(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -16012,6 +16253,36 @@ _patrons_unlink_results_codec = _Codec(0, 1, _write_patrons_unlink_results, _rea
 """Wire codec for ``PatronsUnlinkResults`` (0 data words, 1 pointers)."""
 
 
+def _write_patrons_redeem_code_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _redeem_code_params_codec.write(s.init_struct(0, 1, 4), v["params"], caps)
+
+
+def _read_patrons_redeem_code_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _redeem_code_params_codec.read(s.get_struct(0, 1, 4), caps),
+    }
+
+
+_patrons_redeem_code_params_codec = _Codec(0, 1, _write_patrons_redeem_code_params, _read_patrons_redeem_code_params)
+"""Wire codec for ``PatronsRedeemCodeParams`` (0 data words, 1 pointers)."""
+
+
+def _write_patrons_redeem_code_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _redeem_code_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_patrons_redeem_code_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _redeem_code_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_patrons_redeem_code_results_codec = _Codec(0, 1, _write_patrons_redeem_code_results, _read_patrons_redeem_code_results)
+"""Wire codec for ``PatronsRedeemCodeResults`` (0 data words, 1 pointers)."""
+
+
 def _write_library_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
         _book_search_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
@@ -16250,6 +16521,36 @@ def _read_library_fingerprint_results(s: _StructReader, caps: _CapTable) -> Any:
 
 _library_fingerprint_results_codec = _Codec(0, 1, _write_library_fingerprint_results, _read_library_fingerprint_results)
 """Wire codec for ``LibraryFingerprintResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_listings_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _listing_query_codec.write(s.init_struct(0, 1, 1), v["params"], caps)
+
+
+def _read_library_listings_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _listing_query_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_listings_params_codec = _Codec(0, 1, _write_library_listings_params, _read_library_listings_params)
+"""Wire codec for ``LibraryListingsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_listings_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _listing_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_listings_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _listing_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_listings_results_codec = _Codec(0, 1, _write_library_listings_results, _read_library_listings_results)
+"""Wire codec for ``LibraryListingsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_discover_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

@@ -4,6 +4,7 @@ import { coverSrc } from "./api";
 describe("coverSrc", () => {
   it("appends the size to a same-origin cover path", () => {
     expect(coverSrc("/api/covers/abc.def", 128)).toBe("/api/covers/abc.def/128");
+    expect(coverSrc("/api/covers/abc.def", 1080)).toBe("/api/covers/abc.def/1080");
     expect(coverSrc(" /api/covers/abc.def ", 360)).toBe("/api/covers/abc.def/360");
     expect(coverSrc("/api/covers/abc.def", "full")).toBe("/api/covers/abc.def/full");
   });

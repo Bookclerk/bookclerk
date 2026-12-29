@@ -45,7 +45,8 @@ use std::collections::BTreeSet;
 use super::job_routing::job_source_plugin_key;
 use super::remote_work::{fenced_job, remote_job_fence};
 use super::trust::{
-    accounts_named_as, accounts_owned_by, node_may_claim_job, node_trust, Claimant, NodeTrust,
+    accounts_named_as, accounts_owned_by, node_may_claim_job, node_reporter, node_trust, Claimant,
+    NodeTrust,
 };
 use crate::error::Result;
 use crate::models::JobKind;
@@ -203,6 +204,30 @@ pub async fn accept_scan_rows(
     let pass_id = handed_pass_id(job_id, generation);
     let mut listed: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
+    // A Member's branch may rewrite the listing behind a holding the library
+    // confirmed, so those holdings stop counting before the first row is
+    // written: a batch that ends early leaves none of them confirmed.
+    if node_reporter(store, node_id).await? == crate::Reporter::Outside {
+        let mut named: std::collections::BTreeMap<&str, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for title in &books {
+            named
+                .entry(&title.book.account_id)
+                .or_default()
+                .push(title.book.product_id.clone());
+        }
+        for (account_id, product_ids) in named {
+            store
+                .mark_holdings_seen(
+                    plugin_key,
+                    account_id,
+                    &pass_id,
+                    &product_ids,
+                    crate::Reporter::Outside,
+                )
+                .await?;
+        }
+    }
     let mut upserted = 0u64;
     for title in books {
         let book = &title.book;
@@ -218,9 +243,11 @@ pub async fn accept_scan_rows(
             Some(_) => {}
         }
         let source = sources.get(&book.account_id).cloned().unwrap_or_default();
+        // Read again for each row, as the authority above is.
+        let reporter = node_reporter(store, node_id).await?;
         store
             .scope(plugin_key, source.as_str())
-            .upsert_scanned_title(&title)
+            .upsert_reported_title(&title, reporter)
             .await?;
         listed
             .entry(title.book.account_id.clone())
@@ -247,11 +274,12 @@ pub async fn accept_scan_rows(
                 .push(sighting.product_id);
         }
     }
+    let reporter = node_reporter(store, node_id).await?;
     // Every listed product counts as still held by this pass, so a complete
     // full pass's end leaves it in place.
     for (account_id, product_ids) in listed {
         store
-            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids)
+            .mark_holdings_seen(plugin_key, &account_id, &pass_id, &product_ids, reporter)
             .await?;
     }
     Ok(ScanAccept::Accepted { upserted })
@@ -442,6 +470,8 @@ pub async fn accept_scan_pass_end(
 /// The sync token the owner hands with a Host scan of one account: the
 /// stored token while the account's last complete pass is recent enough to
 /// build on, otherwise empty (a full pass), as a local pass would start.
+/// Also empty when the account must be read whole
+/// ([`LibraryStore::account_needs_full_scan`]).
 ///
 /// # Errors
 ///
@@ -451,6 +481,12 @@ pub async fn handed_sync_token(
     plugin_key: &str,
     account_id: &str,
 ) -> Result<String> {
+    if store
+        .account_needs_full_scan(plugin_key, account_id)
+        .await?
+    {
+        return Ok(String::new());
+    }
     // A pass the owner stopped part way is not resumed on a Host: the
     // token is the last finished pass's, the one a fresh pass would send.
     let now = chrono::Utc::now();

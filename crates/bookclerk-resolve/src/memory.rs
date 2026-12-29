@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identifiers::IdentifierKey;
 use crate::kinds::{HoldingAccess, Level};
-use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey, SeriesEntry};
+use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey, Reporter};
 use crate::model::{
     Conflict, EditionIdentifierRow, EditionRow, ExpressionRow, HoldingRow, LinkReason, ListingRow,
-    Override, Plan, Snapshot, WorkIdentifierRow, WorkReason, WorkRow,
+    Override, Plan, SeriesWrite, Snapshot, WorkConfirmation, WorkIdentifierRow, WorkReason,
+    WorkRow,
 };
 use crate::resolve::{resolve, EntityKind, IdSource};
 
@@ -78,16 +79,20 @@ pub struct MemoryCatalog {
     pub editions: BTreeMap<String, EditionRow>,
     /// Edition identifiers.
     pub edition_identifiers: BTreeSet<EditionIdentifierRow>,
+    /// The edition identifiers only outside word gave.
+    pub doubtful_edition_identifiers: BTreeSet<EditionIdentifierRow>,
     /// Work identifiers by key (unique).
     pub work_identifiers: BTreeMap<IdentifierKey, String>,
+    /// The work identifiers only outside word gave.
+    pub doubtful_work_identifiers: BTreeSet<IdentifierKey>,
     /// Listings by key.
     pub listings: BTreeMap<ListingKey, ListingRow>,
     /// Holdings by listing id and holder.
     pub holdings: BTreeMap<(String, Holder), HoldingRow>,
     /// Credits written: level, target id, credit and billing position.
     pub credits: Vec<(Level, String, Credit, u32)>,
-    /// Series entries: work id and entry.
-    pub series: Vec<(String, SeriesEntry)>,
+    /// Series entries written.
+    pub series: Vec<SeriesWrite>,
     /// Overrides.
     pub overrides: Vec<Override>,
     /// Conflicts recorded, de-duplicated.
@@ -99,6 +104,121 @@ pub struct MemoryCatalog {
 }
 
 impl MemoryCatalog {
+    /// The identifiers only outside word gave `work_id` and its editions.
+    fn doubtful_identifiers_of(&self, work_id: &str) -> Vec<IdentifierKey> {
+        let on_editions = self
+            .doubtful_edition_identifiers
+            .iter()
+            .filter(|row| {
+                self.editions
+                    .get(&row.edition_id)
+                    .and_then(|e| self.expressions.get(&e.expression_id))
+                    .is_some_and(|x| x.work_id == work_id)
+            })
+            .map(|row| row.key.clone());
+        let on_work = self
+            .doubtful_work_identifiers
+            .iter()
+            .filter(|key| self.work_identifiers.get(*key).map(String::as_str) == Some(work_id))
+            .cloned();
+        on_editions.chain(on_work).collect()
+    }
+
+    /// The editions among `editions` that have listings, all of them outside
+    /// word, and the expressions whose every edition is such an edition.
+    fn outside_only(&self, editions: &[EditionRow]) -> (Vec<String>, Vec<String>) {
+        let told = |edition: &EditionRow| {
+            let mut on_it = self
+                .listings
+                .values()
+                .filter(|row| row.edition_id == edition.id)
+                .peekable();
+            on_it.peek().is_some() && on_it.all(|row| !row.vouched)
+        };
+        let editions: Vec<&EditionRow> = editions.iter().filter(|e| told(e)).collect();
+        let expressions: BTreeSet<&String> = editions
+            .iter()
+            .map(|e| &e.expression_id)
+            .filter(|id| {
+                self.editions
+                    .values()
+                    .filter(|e| e.expression_id == **id)
+                    .all(told)
+            })
+            .collect();
+        (
+            editions.iter().map(|e| e.id.clone()).collect(),
+            expressions.into_iter().cloned().collect(),
+        )
+    }
+
+    /// Applies the library's word for a work outside word had made.
+    fn confirm(&mut self, confirmed: &WorkConfirmation) -> Result<(), ApplyError> {
+        let id = &confirmed.work_id;
+        let Some(work) = self.works.get_mut(id) else {
+            return Err(ApplyError(format!("confirmed work {id} missing")));
+        };
+        if work.vouched || work.match_key != confirmed.match_key {
+            return Err(ApplyError(format!("work {id} is not the one confirmed")));
+        }
+        work.vouched = true;
+        work.title.clone_from(&confirmed.title);
+        let expressions: BTreeSet<String> = self
+            .expressions
+            .values()
+            .filter(|x| x.work_id == *id)
+            .map(|x| x.id.clone())
+            .collect();
+        let editions: BTreeSet<String> = self
+            .editions
+            .values()
+            .filter(|e| expressions.contains(&e.expression_id))
+            .map(|e| e.id.clone())
+            .collect();
+        // An edition only the library's own listings and identifiers describe
+        // keeps its credits. The listing's own gets the listing's.
+        let retold: BTreeSet<&String> = editions
+            .iter()
+            .filter(|edition| {
+                let on_it = || {
+                    let listings = self.listings.values();
+                    listings.filter(|row| row.edition_id == **edition)
+                };
+                **edition == confirmed.edition.id
+                    || on_it().next().is_none()
+                    || on_it().any(|row| !row.vouched)
+                    || self
+                        .doubtful_edition_identifiers
+                        .iter()
+                        .any(|row| row.edition_id == **edition)
+            })
+            .collect();
+        let retold_expressions: BTreeSet<&String> = self
+            .editions
+            .values()
+            .filter(|e| retold.contains(&e.id))
+            .map(|e| &e.expression_id)
+            .collect();
+        self.credits.retain(|(level, target, _, _)| match level {
+            Level::Work => target != id,
+            Level::Expression => !retold_expressions.contains(target),
+            Level::Edition => !retold.contains(target),
+        });
+        self.series.retain(|write| write.work_id != *id);
+        self.doubtful_edition_identifiers
+            .retain(|row| !editions.contains(&row.edition_id));
+        let on_work = &self.work_identifiers;
+        self.doubtful_work_identifiers
+            .retain(|key| on_work.get(key) != Some(id));
+        self.editions
+            .insert(confirmed.edition.id.clone(), confirmed.edition.clone());
+        if let Some(expression) = &confirmed.expression {
+            self.expressions
+                .insert(expression.id.clone(), expression.clone());
+        }
+        Ok(())
+    }
+
     /// Reads the snapshot [`resolve`] needs for `listing` and `holder`.
     ///
     /// # Arguments
@@ -211,11 +331,11 @@ impl MemoryCatalog {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let works_with_series = self
+        let series_languages = self
             .series
             .iter()
-            .filter(|(work_id, _)| work_ids.contains(work_id))
-            .map(|(work_id, _)| work_id.clone())
+            .filter(|write| work_ids.contains(&write.work_id))
+            .map(|write| (write.work_id.clone(), write.language.clone()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -234,7 +354,26 @@ impl MemoryCatalog {
         } else {
             Vec::new()
         };
+        let doubtful_identifiers = works
+            .iter()
+            .filter(|w| !w.vouched)
+            .flat_map(|w| {
+                self.doubtful_identifiers_of(&w.id)
+                    .into_iter()
+                    .map(|key| (w.id.clone(), key))
+            })
+            .collect();
+        let (outside_editions, outside_expressions) = if listing.reported_by == Reporter::Library
+            && !stored.as_ref().is_some_and(|row| row.vouched)
+        {
+            self.outside_only(&editions)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Snapshot {
+            doubtful_identifiers,
+            outside_editions,
+            outside_expressions,
             listing: stored,
             parent_listing: parent,
             edition_identifiers,
@@ -245,7 +384,7 @@ impl MemoryCatalog {
             overrides,
             holding,
             credited,
-            works_with_series,
+            series_languages,
             works_with_episodes,
         }
     }
@@ -331,12 +470,34 @@ impl MemoryCatalog {
                 return fail(format!("updated edition {} missing", update.id));
             };
             *current = update.clone();
+            if plan.edition_retold {
+                self.credits.retain(|(level, target, _, _)| {
+                    *level != Level::Edition || *target != update.id
+                });
+            }
         }
         if let Some(update) = &plan.expression_update {
             let Some(current) = self.expressions.get_mut(&update.id) else {
                 return fail(format!("updated expression {} missing", update.id));
             };
             *current = update.clone();
+            if plan.expression_retold {
+                self.credits.retain(|(level, target, _, _)| {
+                    *level != Level::Expression || *target != update.id
+                });
+            }
+        }
+        for key in &plan.identifiers_taken {
+            self.doubtful_edition_identifiers.retain(|row| {
+                let taken = row.key == *key;
+                if taken {
+                    self.edition_identifiers.remove(row);
+                }
+                !taken
+            });
+            if self.doubtful_work_identifiers.remove(key) {
+                self.work_identifiers.remove(key);
+            }
         }
         for row in &plan.edition_identifiers {
             if !self.editions.contains_key(&row.edition_id) {
@@ -354,6 +515,9 @@ impl MemoryCatalog {
             if !self.edition_identifiers.insert(row.clone()) {
                 return fail(format!("identifier {:?} already on edition", row.key));
             }
+            if plan.reported_by == Reporter::Outside {
+                self.doubtful_edition_identifiers.insert(row.clone());
+            }
         }
         for row in &plan.work_identifiers {
             if !self.works.contains_key(&row.work_id) {
@@ -366,6 +530,12 @@ impl MemoryCatalog {
             {
                 return fail(format!("work identifier {:?} taken", row.key));
             }
+            if plan.reported_by == Reporter::Outside {
+                self.doubtful_work_identifiers.insert(row.key.clone());
+            }
+        }
+        if let Some(confirmed) = &plan.work_confirmed {
+            self.confirm(confirmed)?;
         }
         for credit in &plan.credits {
             let row = (
@@ -379,9 +549,8 @@ impl MemoryCatalog {
             }
         }
         for entry in &plan.series {
-            let row = (entry.work_id.clone(), entry.entry.clone());
-            if !self.series.contains(&row) {
-                self.series.push(row);
+            if !self.series.contains(entry) {
+                self.series.push(entry.clone());
             }
         }
         if !self.editions.contains_key(&plan.listing.edition_id) {

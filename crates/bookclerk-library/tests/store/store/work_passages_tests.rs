@@ -73,6 +73,7 @@ async fn add_work(store: &LibraryStore, id: &str, language: &str, isbn: Option<&
     .unwrap();
     if let Some(isbn) = isbn {
         edition_identifiers::ActiveModel {
+            vouched: Set(1),
             edition_id: Set(format!("{id}-e")),
             scheme: Set("isbn".into()),
             value: Set(isbn.into()),

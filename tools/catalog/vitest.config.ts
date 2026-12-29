@@ -3,7 +3,7 @@
 // - `workers` runs the Worker's tests inside the Workers runtime through the
 //   Workers Vitest integration, with the Worker's compatibility date.
 // - `node` runs the tests that need the host: the inflate fuzz test checks
-//   every stream against node:zlib.
+//   every stream against node:zlib, and the Wikidata pack test runs scripts.
 
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
@@ -18,7 +18,7 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
 /** The intake database's schema, which the tests apply to a fresh database. */
-const INTAKE_SCHEMA = ["0001_intake.sql", "0002_fold.sql"]
+const INTAKE_SCHEMA = ["0001_intake.sql", "0002_fold.sql", "0003_marks.sql", "0004_claims.sql"]
   .map((name) => readFileSync(new URL(`migrations/${name}`, import.meta.url), "utf8"))
   .join("\n");
 
@@ -29,7 +29,7 @@ const CRONS = /^crons = (\[.*\])$/m.exec(
 if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
 
 /** Tests that run outside the Workers runtime. */
-const NODE_TESTS = ["inflate.fuzz.test.ts"];
+const NODE_TESTS = ["inflate.fuzz.test.ts", "wikidata-pack.test.ts"];
 
 export default defineConfig({
   test: {

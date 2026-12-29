@@ -66,6 +66,10 @@ pub mod tail;
 pub mod testkit;
 pub mod workerd;
 
+/// Resolves links as [`std::fs::canonicalize`] does, and also works in the
+/// Windows jail, where the standard function fails for every path. A native
+/// plugin that checks a path stays in its folder uses this one.
+pub use bookclerk_paths::canonicalize;
 pub use bookclerk_plugin_abi::genre_labels;
 pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 #[cfg(feature = "db")]
@@ -133,9 +137,10 @@ pub use bookclerk_plugin_abi::{
     activity::{parse_patron_id, ActivityArea},
     Activity, ActivityChange, ActivityChanged, ActivityEdit, ActivityEntry, ActivityFollowKind,
     ActivityFollowRef, ActivityKind, ActivityOutcome, ActivityPage, ActivityQuery, ActivityRemove,
-    BookRef, FinishedSet, FollowEntry, PatronEntry, PatronLinkParams, PatronLinkUrl,
-    PatronListParams, PatronPage, Patrons, PositionSet, ProgressEntry, RatingEntry, RatingSet,
-    ReadingStatusEntry, ReadingStatusSet, ReviewEntry, ReviewSet, WishAdd, WishEntry,
+    BookRef, CodeRedeemed, FinishedSet, FollowEntry, LinkCodeKind, LinkCodeMade, PatronEntry,
+    PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, Patrons, PositionSet,
+    ProgressEntry, RatingEntry, RatingSet, ReadingStatusEntry, ReadingStatusSet, RedeemCodeParams,
+    ReviewEntry, ReviewSet, WishAdd, WishEntry, LINK_CODE_CHARS, LINK_CODE_LIFETIME_MS,
     MAX_ACTIVITY_PAGE, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
 };
 pub use bookclerk_plugin_abi::{
@@ -144,9 +149,9 @@ pub use bookclerk_plugin_abi::{
     decode_execute_result_reply_bytes, encoded_db_value_bytes, encoded_execute_reply_bytes,
     encoded_execute_request_bytes, encoded_execute_result_reply_bytes,
     encoded_statement_result_bytes, hint_result, negotiate_rpc_features,
-    pull_byte_source_to_writer, purchase_hint_results_one_by_one,
-    require_plugin_migration_apply_fits, require_plugin_migration_registration, serve_plugin,
-    serve_plugin_stdio, sql_payload_bytes, sql_payload_exceeds, stream_copy_keys, AdapterBackupOps,
+    pull_byte_source_to_writer, require_plugin_migration_apply_fits,
+    require_plugin_migration_registration, serve_plugin, serve_plugin_stdio, sql_payload_bytes,
+    sql_payload_exceeds, stream_copy_keys, untried_result, AdapterBackupOps,
     AdapterDatabaseSession, AdapterExecuteRequest, BindingValues, Bindings, ByteRange,
     Cancellation, ChangesPage, ChangesRequest, ContentSource, ContentSourceClient, CopyResult,
     Database, DatabaseAdapterConfig, DatabaseClient, DbBootstrap, DbCapabilities, DbColumn,
@@ -205,11 +210,11 @@ pub use bookclerk_plugin_abi::{
     library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
     AudioFingerprint, BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk,
     DownloadAskOutcome, DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery,
-    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook,
-    LibraryEdition, LibraryName, NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook,
-    StoreBookPage, StoreListing, StoreSearch, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
-    MAX_STORE_BOOK_PAGE,
+    DownloadState, EditionListing, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library,
+    LibraryBook, LibraryEdition, LibraryName, ListingPage, ListingQuery, NamePage, NameQuery,
+    ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing, StoreSearch,
+    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_STORE_BOOK_PAGE,
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,

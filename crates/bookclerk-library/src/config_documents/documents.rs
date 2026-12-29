@@ -25,6 +25,7 @@ use super::batch::{self, exec, int, query, request, text};
 use crate::entities::{bookclerk_receipts, configuration_document_parts, configuration_documents};
 use crate::error::{LibraryError, Result};
 use crate::models::{UserRole, UserStatus};
+use crate::secrets::{forget_cached_secret, EncryptedSecretRecord};
 use crate::store::LibraryStore;
 
 /// Library scope instance. There is one library document per namespace.
@@ -854,6 +855,66 @@ pub async fn replace_document(
     document_json: &str,
     operation_id: &str,
 ) -> Result<ReplaceOutcome> {
+    apply_document_replacement(
+        store,
+        actor,
+        DocumentReplacement {
+            key,
+            schema_version,
+            expected_revision,
+            document_json,
+            secrets: &[],
+            operation_id,
+        },
+    )
+    .await
+}
+
+/// One document replacement and the sealed secrets that go in with it.
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentReplacement<'a> {
+    /// Document to replace.
+    pub key: &'a DocumentKey,
+    /// Domain schema version of the stored document and of the new body.
+    pub schema_version: i64,
+    /// Revision the caller read; the write is a conflict unless it is still
+    /// current.
+    pub expected_revision: i64,
+    /// New body, already validated for its namespace.
+    pub document_json: &'a str,
+    /// Sealed rows inserted, or replaced in place, exactly when the document
+    /// goes in. They hold ciphertext only.
+    pub secrets: &'a [EncryptedSecretRecord],
+    /// Idempotency key of the write.
+    pub operation_id: &'a str,
+}
+
+/// Replaces one document as [`replace_document`] does, and writes its sealed
+/// secrets in the same atomic batch.
+///
+/// A reader of the new revision therefore finds the new secrets, and a
+/// conflict or a failed batch leaves the stored secrets as they were. A
+/// retry under the same operation id replays the first outcome and writes no
+/// secret again. The receipt's request hash covers which secrets are
+/// written and never their values.
+///
+/// # Errors
+///
+/// As [`replace_document`], and when the secrets are too large together for
+/// one database request.
+pub async fn apply_document_replacement(
+    store: &LibraryStore,
+    actor: &ConfigActor,
+    replacement: DocumentReplacement<'_>,
+) -> Result<ReplaceOutcome> {
+    let DocumentReplacement {
+        key,
+        schema_version,
+        expected_revision,
+        document_json,
+        secrets,
+        operation_id,
+    } = replacement;
     authorize_replace(actor, key)?;
     validate_payload(document_json, operation_id, actor)?;
     if expected_revision < 1 {
@@ -865,6 +926,7 @@ pub async fn replace_document(
         expected_revision,
         document_json,
         actor.audit_id(),
+        secrets,
     );
     if let Some(outcome) = existing_receipt_outcome(store, operation_id, &request_hash).await? {
         return Ok(outcome);
@@ -898,8 +960,6 @@ pub async fn replace_document(
         lock_parts(key, &parts_id.as_deref().into_iter().collect::<Vec<_>>())
             .into_iter()
             .collect();
-    // Every statement index below counts from after the lock.
-    let shift = lock.len();
     let mut statements = lock;
     statements.extend([
                 exec(
@@ -1037,33 +1097,47 @@ pub async fn replace_document(
                         1,
                     ),
                 ),
-                exec(
-                    "DELETE FROM bookclerk_slots WHERE slot_key = ?",
-                    vec![text(&slot)],
-                ),
-                query(
-                    "SELECT status, request_hash, payload FROM bookclerk_receipts \
-                     WHERE operation_id = ?",
-                    vec![text(operation_id)],
-                    1,
-                ),
     ]);
-    // The receipt read stays statement 8 after the lock; the clean-up goes
-    // after it.
+    // While the slot still says whether the replacement went in.
+    statements.extend(
+        secrets
+            .iter()
+            .map(|record| write_secret_if_replaced(record, &slot, &now)),
+    );
+    statements.push(exec(
+        "DELETE FROM bookclerk_slots WHERE slot_key = ?",
+        vec![text(&slot)],
+    ));
+    let receipt_index = statements.len();
+    statements.push(query(
+        "SELECT status, request_hash, payload FROM bookclerk_receipts \
+         WHERE operation_id = ?",
+        vec![text(operation_id)],
+        1,
+    ));
     let stale: Vec<&str> = [replaced_parts.as_deref(), parts_id.as_deref()]
         .into_iter()
         .flatten()
         .collect();
     statements.extend(drop_unnamed_parts(key, &stale));
+    if !secrets.is_empty() && !crate::store::write_batches::fits_one_request(store, &statements)? {
+        drop_staged_parts(store, key, parts_id.as_deref()).await;
+        return Err(invalid(
+            "the secret values are too large to save together; save fewer of them at a time",
+        ));
+    }
     let reply = match batch::execute_host_batch(store, request(operation_id, statements)).await {
-        Ok(reply) => reply,
+        Ok(reply) => {
+            secrets.iter().for_each(forget_cached_secret);
+            reply
+        }
         Err(err) => {
             drop_staged_parts(store, key, parts_id.as_deref()).await;
             return Err(err);
         }
     };
 
-    let rows = batch::rows(&reply, shift + 8);
+    let rows = batch::rows(&reply, receipt_index);
     let Some(row) = rows.first() else {
         return Err(LibraryError::Other(anyhow::anyhow!(
             "configuration replace for {} did not record a receipt",
@@ -1336,6 +1410,7 @@ fn replacement_hash(
     expected_revision: i64,
     document_json: &str,
     actor: &str,
+    secrets: &[EncryptedSecretRecord],
 ) -> String {
     let mut hasher = Sha256::new();
     for part in [
@@ -1350,7 +1425,68 @@ fn replacement_hash(
         hasher.update(part.as_bytes());
         hasher.update([0xff]);
     }
+    for secret in secrets {
+        for part in [
+            secret.kind.as_str(),
+            secret.provider.as_deref().unwrap_or_default(),
+            secret.account_type.as_str(),
+            secret.account_id.as_deref().unwrap_or_default(),
+            secret.name.as_str(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update([0xff]);
+        }
+    }
     hex::encode(hasher.finalize())
+}
+
+/// Inserts or replaces one sealed row while the replacement's slot says the
+/// document went in.
+///
+/// # Arguments
+///
+/// * `record` - The sealed row; its identity columns name the row replaced.
+/// * `slot` - Slot key of the replacement, whose `bump` is 1 once it is in.
+/// * `now` - RFC 3339 time of the write.
+fn write_secret_if_replaced(
+    record: &EncryptedSecretRecord,
+    slot: &str,
+    now: &str,
+) -> TypedDbStatement {
+    let number = |value: Option<u32>| batch::int_opt(value.map(i64::from));
+    exec(
+        "INSERT INTO encrypted_secrets (
+            kind, provider, account_type, account_id, name, format, ciphertext,
+            kdf_algorithm, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost,
+            cipher_algorithm, cipher_nonce, created_at, updated_at
+         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM bookclerk_slots WHERE slot_key = ? AND bump = 1)
+         ON CONFLICT (kind, provider, account_type, account_id, name) DO UPDATE SET
+            format = excluded.format, ciphertext = excluded.ciphertext,
+            kdf_algorithm = excluded.kdf_algorithm, kdf_salt = excluded.kdf_salt,
+            kdf_m_cost = excluded.kdf_m_cost, kdf_t_cost = excluded.kdf_t_cost,
+            kdf_p_cost = excluded.kdf_p_cost, cipher_algorithm = excluded.cipher_algorithm,
+            cipher_nonce = excluded.cipher_nonce, updated_at = excluded.updated_at",
+        vec![
+            text(&record.kind),
+            batch::text_opt(record.provider.as_deref()),
+            text(&record.account_type),
+            batch::text_opt(record.account_id.as_deref()),
+            text(&record.name),
+            text(&record.format),
+            batch::blob(&record.ciphertext),
+            batch::text_opt(record.kdf_algorithm.as_deref()),
+            batch::blob_opt(record.kdf_salt.as_deref()),
+            number(record.kdf_m_cost),
+            number(record.kdf_t_cost),
+            number(record.kdf_p_cost),
+            batch::text_opt(record.cipher_algorithm.as_deref()),
+            batch::blob_opt(record.cipher_nonce.as_deref()),
+            text(now),
+            text(now),
+            text(slot),
+        ],
+    )
 }
 
 /// Error for a write the actor is not allowed to perform.

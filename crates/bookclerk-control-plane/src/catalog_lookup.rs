@@ -50,6 +50,7 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Quer
 use super::batch::{exec, request, rows_affected, text};
 use super::enrollment::load_node_credential;
 use super::node_queue::{notify_node, NodeMessage};
+use crate::config_documents::patron_is_limited;
 use crate::entities::{
     account_links, catalog_listing_optouts, catalog_lookups, edition_identifiers, editions,
     expressions, nodes, portal_identities, store_listings, users, work_identifiers,
@@ -156,7 +157,8 @@ pub async fn trusted_branch_owner(store: &LibraryStore, node_id: &str) -> Result
     Ok(node.owner_user_id)
 }
 
-/// The branches this library trusts, by node id.
+/// The branches this library trusts and may ask about their books, by node
+/// id. One whose owner has a reading limit is left out: it shares nothing.
 ///
 /// # Errors
 ///
@@ -173,7 +175,7 @@ pub async fn trusted_branches(store: &LibraryStore) -> Result<Vec<String>> {
     .await?;
     let mut out = Vec::new();
     for row in rows {
-        if is_trusted_branch(store, &row).await? {
+        if may_answer(store, &row).await? {
             out.push(row.node_id);
         }
     }
@@ -190,6 +192,33 @@ pub(super) async fn trusts(store: &LibraryStore, node_id: &str) -> Result<bool> 
         Some(row) => is_trusted_branch(store, &row).await,
         None => Ok(false),
     }
+}
+
+/// True when branch `row` may answer catalog questions: this library trusts
+/// it, and no reading limit applies to its owner ([`patron_is_limited`]).
+async fn may_answer(store: &LibraryStore, row: &nodes::Model) -> Result<bool> {
+    if !is_trusted_branch(store, row).await? {
+        return Ok(false);
+    }
+    match row.owner_user_id {
+        Some(owner) => Ok(!patron_is_limited(store, owner).await?),
+        None => Ok(false),
+    }
+}
+
+/// Why branch `node_id` may not answer catalog questions; `None` when it may.
+async fn answer_refusal(store: &LibraryStore, node_id: &str) -> Result<Option<&'static str>> {
+    let Some(row) = nodes::Entity::find_by_id(node_id.to_string())
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?
+    else {
+        return Ok(Some("not_a_branch"));
+    };
+    if !is_trusted_branch(store, &row).await? {
+        return Ok(Some("not_a_branch"));
+    }
+    Ok((!may_answer(store, &row).await?).then_some(super::branch_catalog::READING_LIMIT))
 }
 
 /// Runs `statements` as atomic batches sized to the database plugin.
@@ -414,8 +443,11 @@ pub async fn pending_questions(
     store: &LibraryStore,
     node_id: &str,
 ) -> Result<Option<Vec<LookupWork>>> {
-    if !trusts(store, node_id).await? {
-        return Ok(None);
+    match answer_refusal(store, node_id).await? {
+        None => {}
+        // Nothing to ask it, but it is still a branch.
+        Some(super::branch_catalog::READING_LIMIT) => return Ok(Some(Vec::new())),
+        Some(_) => return Ok(None),
     }
     let now = Utc::now();
     let resend_before = now - LOOKUP_RESEND;
@@ -496,8 +528,13 @@ pub struct AnswerReport {
     pub expired: u64,
 }
 
-/// The catalog listing an answered edition is stored as.
-fn edition_listing(node_id: &str, edition: &LookupEdition) -> CatalogListing {
+/// The catalog listing an answered edition is stored as, as `reported_by`'s
+/// word.
+fn edition_listing(
+    node_id: &str,
+    edition: &LookupEdition,
+    reported_by: resolve::Reporter,
+) -> CatalogListing {
     let meta = &edition.metadata;
     let marketplace = (!edition.marketplace.is_empty()).then(|| edition.marketplace.clone());
     let mut identifiers = Vec::new();
@@ -543,6 +580,7 @@ fn edition_listing(node_id: &str, edition: &LookupEdition) -> CatalogListing {
     let media_kind = resolve::MediaKind::Audio;
     CatalogListing {
         draft: resolve::ListingDraft {
+            reported_by,
             plugin_key: branch_listing_key(node_id),
             marketplace,
             product_id: format!("{}:{}", edition.store, edition.product_id),
@@ -611,8 +649,8 @@ pub async fn record_answers(
     if let Some(problem) = found_problem(answers, missing) {
         return Err(LibraryError::Invalid(format!("catalog answer: {problem}")));
     }
-    if !trusts(store, node_id).await? {
-        return Ok(AnswersRecorded::Refused("not_a_branch"));
+    if let Some(reason) = answer_refusal(store, node_id).await? {
+        return Ok(AnswersRecorded::Refused(reason));
     }
     let named: Vec<String> = answers
         .iter()
@@ -630,6 +668,7 @@ pub async fn record_answers(
     .into_iter()
     .map(|row| row.work_id)
     .collect();
+    let reporter = crate::trust::node_reporter(store, node_id).await?;
     let mut report = AnswerReport::default();
     let mut listings = Vec::new();
     let mut listing_work = Vec::new();
@@ -641,7 +680,7 @@ pub async fn record_answers(
             continue;
         }
         for edition in answer.editions.iter().take(MAX_LOOKUP_EDITIONS) {
-            let listing = edition_listing(node_id, edition);
+            let listing = edition_listing(node_id, edition, reporter);
             let placed = match resolve::Listing::from_draft(&listing.draft) {
                 Ok(parsed) => store.existing_edition_work(&parsed).await?,
                 Err(_) => None,

@@ -7,9 +7,11 @@
 //! search by meaning needs ([`crate::blend`]). See
 //! `docs/internals/library-search.md`, *How words are scored*.
 
+use std::collections::BTreeSet;
+
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, FuzzyTermQuery,
-    Occur, PhraseQuery, Query, TermQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EnableScoring,
+    FuzzyTermQuery, Occur, PhraseQuery, Query, TermQuery,
 };
 use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{Searcher, Term};
@@ -53,6 +55,31 @@ const ONE_TYPO_CHARS: usize = 4;
 /// Least length, in characters, of a word looked for with two.
 const TWO_TYPOS_CHARS: usize = 8;
 
+/// Most stems a query is looked for by in the books' texts, its rarest.
+/// More of a long description changed nothing in the measured searches
+/// (`docs/internals/taste-evaluation.md`).
+const MAX_TEXT_WORDS: usize = 32;
+
+/// Most stems of a query whose rarity is looked up.
+const MAX_TEXT_WORDS_READ: usize = 512;
+
+/// What a word said in a book's recordings is worth beside the same word in
+/// its names or description. A book without a transcript has one place to
+/// hold a word and one with a transcript two; at full worth the books with
+/// one crowded out the others, at half they stand about even and most of
+/// what the spoken words bring stays (`docs/internals/taste-evaluation.md`).
+///
+/// The average length BM25 measures a recording by is the index's: over all
+/// books, those nobody listened to counting as empty. While few books have a
+/// transcript each looks long and its words count for less, which is meant.
+/// That is when they would crowd out the most books, and averaging over the
+/// transcribed books alone found the right book less often.
+const SPOKEN_WORTH: f32 = 0.5;
+
+/// The most BM25 gives a term, as a multiple of its rarity: tantivy's
+/// `k1` of 1.2, plus 1.
+const BM25_MOST: f32 = 2.2;
+
 /// The fields a query reads.
 #[derive(Clone, Copy)]
 pub(crate) struct Fields {
@@ -70,6 +97,10 @@ pub(crate) struct Fields {
     pub(crate) identifiers: Field,
     /// Each title as one term ([`Folder::name_key`]).
     pub(crate) whole_titles: Field,
+    /// Stems of what the book is about: its names and its description.
+    pub(crate) text: Field,
+    /// Stems of what is said in its recordings.
+    pub(crate) spoken: Field,
 }
 
 impl Fields {
@@ -124,15 +155,12 @@ fn index_error(err: impl std::fmt::Display) -> SearchError {
     SearchError::Index(err.to_string())
 }
 
-/// A number of documents as a float; the index holds far fewer than 2^32.
+/// A number of documents as a float, to the nearest one a float holds; the
+/// index holds far fewer than 2^32.
 fn float(n: u64) -> f32 {
-    u16::try_from(n).map_or_else(
-        |_| {
-            let high = u16::try_from(n >> 16).unwrap_or(u16::MAX);
-            f32::from(high) * 65_536.0
-        },
-        f32::from,
-    )
+    let [a, b, c, d] = u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes();
+    let high = f32::from(u16::from_be_bytes([a, b]));
+    high.mul_add(65_536.0, f32::from(u16::from_be_bytes([c, d])))
 }
 
 impl<'a> Matcher<'a> {
@@ -165,6 +193,139 @@ impl<'a> Matcher<'a> {
             1 => sides.pop(),
             _ => Some(Box::new(DisjunctionMaxQuery::new(sides))),
         })
+    }
+
+    /// The query for books whose text or recordings hold words of `asked`,
+    /// or `None` when no book's do.
+    ///
+    /// A match scores the share of the query its text holds, from 0 to
+    /// under 1. Each stem is worth its rarity, and a book earns the more of
+    /// it the more often its text says it and the shorter that text is
+    /// (BM25, over the most BM25 could give). A stem said in a book's
+    /// recordings is scored the same way in a field of its own, is worth [`SPOKEN_WORTH`] of that, and the better of the two places
+    /// counts, so nothing is counted twice. A stem no book holds counts
+    /// in the whole, so one stray word of a query in another language is a
+    /// small share. Only the [`MAX_TEXT_WORDS`] rarest stems are asked for.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the term dictionary cannot be
+    /// read.
+    pub(crate) fn text(&mut self, asked: &str) -> Result<Option<BoxQuery>> {
+        let words = self.folder.words(asked);
+        let telling: Vec<&String> = words
+            .iter()
+            .filter(|word| !COMMON_WORDS.contains(&word.as_str()))
+            .collect();
+        let telling = if telling.is_empty() {
+            words.iter().collect()
+        } else {
+            telling
+        };
+        let mut stems = BTreeSet::new();
+        for word in telling {
+            if stems.len() >= MAX_TEXT_WORDS_READ {
+                break;
+            }
+            stems.insert(self.folder.stem(word));
+        }
+        let mut weighed = Vec::with_capacity(stems.len());
+        for stem in stems {
+            let in_text = self.count(self.fields.text, &stem)?;
+            let in_spoken = self.count(self.fields.spoken, &stem)?;
+            weighed.push((in_text.max(in_spoken), stem, in_text, in_spoken));
+        }
+        weighed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        // Rarest first; equally rare ones in the order of their letters.
+        // A name a book's text gives is as rare as the books that hold it,
+        // whichever way. Those are at least as many as either place has, so
+        // the counting ends at the first stem that cannot be rare enough.
+        let mut rarest: Vec<(u64, String, u64, u64)> = Vec::with_capacity(MAX_TEXT_WORDS + 1);
+        for (least, stem, in_text, in_spoken) in weighed {
+            if rarest.len() == MAX_TEXT_WORDS && rarest.last().is_some_and(|last| last.0 < least) {
+                break;
+            }
+            let holding = if in_text > 0 && in_spoken > 0 {
+                self.in_either(&stem)?
+            } else {
+                least
+            };
+            let place = rarest.partition_point(|kept| (kept.0, &kept.1) < (holding, &stem));
+            rarest.insert(place, (holding, stem, in_text, in_spoken));
+            rarest.truncate(MAX_TEXT_WORDS);
+        }
+        let mut most = 0.0;
+        let mut held: Vec<BoxQuery> = Vec::with_capacity(rarest.len());
+        for (holding, stem, in_text, in_spoken) in rarest {
+            let rarity = self.bm25_rarity(holding);
+            most += rarity * BM25_MOST;
+            // The index scores a term by its rarity in its own field.
+            let mut ways: Vec<BoxQuery> = [
+                (self.fields.text, in_text, 1.0),
+                (self.fields.spoken, in_spoken, SPOKEN_WORTH),
+            ]
+            .into_iter()
+            .filter(|(_, own, _)| *own > 0)
+            .map(|(field, own, worth)| {
+                let term = Term::from_field_text(field, &stem);
+                let query = TermQuery::new(term, IndexRecordOption::WithFreqs);
+                let scale = worth * rarity / self.bm25_rarity(own);
+                Box::new(BoostQuery::new(Box::new(query), scale)) as BoxQuery
+            })
+            .collect();
+            if ways.len() > 1 {
+                held.push(Box::new(DisjunctionMaxQuery::new(ways)));
+            } else {
+                held.extend(ways.pop());
+            }
+        }
+        if held.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(BoostQuery::new(
+            Box::new(BooleanQuery::union(held)),
+            most.max(f32::MIN_POSITIVE).recip(),
+        ))))
+    }
+
+    /// How many documents hold `stem` in their text, their recordings or
+    /// both. Counted as the index counts one field's: documents deleted but
+    /// not merged away yet are in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the index cannot be read.
+    fn in_either(&self, stem: &str) -> Result<u64> {
+        let places = [self.fields.text, self.fields.spoken]
+            .map(|field| {
+                let term = Term::from_field_text(field, stem);
+                Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as BoxQuery
+            })
+            .into();
+        let weight = BooleanQuery::union(places)
+            .weight(EnableScoring::disabled_from_searcher(self.searcher))
+            .map_err(index_error)?;
+        let mut holding = 0;
+        for segment in self.searcher.segment_readers() {
+            let mut documents = weight.scorer(segment, 1.0).map_err(index_error)?;
+            holding += u64::from(documents.count_including_deleted());
+        }
+        Ok(holding)
+    }
+
+    /// The inverse document frequency BM25 gives a term `holding` documents
+    /// hold. As the index counts them: documents deleted but not merged
+    /// away yet are in it.
+    fn bm25_rarity(&self, holding: u64) -> f32 {
+        let all = self
+            .searcher
+            .segment_readers()
+            .iter()
+            .map(|segment| u64::from(segment.max_doc()))
+            .sum();
+        let all = float(all);
+        let holding = float(holding).min(all);
+        (1.0 + (all - holding + 0.5) / (holding + 0.5)).ln()
     }
 
     /// The index query of `text`'s conditions alone: what a work found by
@@ -322,8 +483,11 @@ impl<'a> Matcher<'a> {
         let chars = word.chars().count();
         // One letter starts far too many words, one ideograph does not.
         let as_start = chars > 1 || !word.is_ascii();
-        let mut known =
-            Fields::reads_identifiers(field) && self.holds(self.fields.identifiers, word)?;
+        // A word a description says is a word too: `morlocks` is no
+        // misspelt `warlocks`.
+        let mut known = (Fields::reads_identifiers(field)
+            && self.holds(self.fields.identifiers, word)?)
+            || (field.is_none() && self.holds(self.fields.text, &stem)?);
         for (place, worth) in &names {
             let worth = worth * score;
             ways.push(scored(exact(*place, word), worth));
@@ -430,5 +594,25 @@ fn phrase(field: Field, words: &[String]) -> BoxQuery {
                 .map(|word| Term::from_field_text(field, word))
                 .collect(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_number_of_documents_keeps_its_low_digits() {
+        for (n, read) in [
+            (0, 0.0),
+            (65_535, 65_535.0),
+            (65_536, 65_536.0),
+            (70_000, 70_000.0),
+            (100_000, 100_000.0),
+            (16_777_215, 16_777_215.0),
+        ] {
+            assert!((float(n) - read).abs() < f32::EPSILON, "{n}");
+        }
+        assert!(float(u64::MAX) > 4.0e9);
     }
 }

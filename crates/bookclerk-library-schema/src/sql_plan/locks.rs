@@ -56,6 +56,34 @@ pub fn event_inflight_lock(plugin_id: &str, resource_class: &str) -> TxnLockName
     TxnLockName::parse(&name).expect("digest lock name")
 }
 
+/// The lock that serializes making and using up link codes for one plugin:
+/// both read `plugin_link_codes` before they write.
+#[must_use]
+pub fn link_code_lock(plugin_key: &str) -> TxnLockName {
+    let digest = Sha256::digest(plugin_key.as_bytes());
+    let name = format!("link-codes:{}", hex::encode(&digest[..16]));
+    // Lowercase letters, a hyphen, a colon and 32 hex digits, as above.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(&name).expect("digest lock name")
+}
+
+/// The lock that serializes the batches that remove or publish the
+/// transcript rows of one edition.
+///
+/// Two writes of one edition each hold their own rows and then touch the
+/// other's (publishing one removes the rest), so without a common lock
+/// PostgreSQL may find them deadlocked. Edition ids are free text, so the
+/// name carries a digest.
+#[must_use]
+pub fn transcript_lock(edition_id: &str) -> TxnLockName {
+    let digest = Sha256::digest(edition_id.as_bytes());
+    let name = format!("transcript:{}", hex::encode(&digest[..16]));
+    // 11 bytes of prefix plus 32 lowercase hex digits: always inside the
+    // grammar and under the length cap.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(&name).expect("digest lock name")
+}
+
 /// Takes `locks` on the caller's open transaction, for the in-process
 /// fallbacks local tools and tests run without a database plugin.
 ///
@@ -100,11 +128,16 @@ mod tests {
     #[test]
     fn lock_names_satisfy_the_grammar() {
         assert_eq!(job_queue_lock().as_str(), JOB_QUEUE_LOCK);
+        assert_ne!(link_code_lock("a"), link_code_lock("b"));
         let a = event_inflight_lock("Some Plugin/ID", "");
         assert!(a.as_str().starts_with("event-inflight:"));
         assert_eq!(a, event_inflight_lock("Some Plugin/ID", "network"));
         assert_ne!(a, event_inflight_lock("Some Plugin/ID", "cpu"));
         assert_ne!(a, event_inflight_lock("other", "network"));
+        let heard = transcript_lock("Edition 1/of free text");
+        assert!(heard.as_str().starts_with("transcript:"));
+        assert_eq!(heard, transcript_lock("Edition 1/of free text"));
+        assert_ne!(heard, transcript_lock("edition-2"));
         // A plugin/class split at another place is another lock.
         assert_ne!(
             event_inflight_lock("ab", "c"),

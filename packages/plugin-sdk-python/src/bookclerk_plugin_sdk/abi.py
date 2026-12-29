@@ -298,6 +298,9 @@ ActivityFollowKind = Literal["series", "author", "narrator"]
 ActivityOutcome = Literal["saved", "unchanged", "outdated"]
 """What came of a change."""
 
+LinkCodeKind = Literal["patron", "library"]
+"""Whom a link code is for."""
+
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
 
@@ -3574,7 +3577,8 @@ class ContentSource(Protocol):
         """Purchase links / price hints for several titles in one call, so a guest
         whose backend prices many products per request makes one request for a
         page of cards. A guest that cannot batch answers each query as
-        `purchaseHint` would.
+        `purchaseHint` would, and marks the ones it had no time for
+        `incomplete`.
 
         Args:
             params: The titles to price, in order.
@@ -4276,13 +4280,29 @@ class Patrons(Protocol):
         """
         ...
 
+    async def redeem_code(self, params: RedeemCodeParams) -> RedeemCodeReply:
+        """Use up a link code someone made in the web app and typed elsewhere. A
+        patron's code links the outside account to that patron; a library's code
+        says that an Administrator wants the plugin connected there. A code that
+        was used, has expired or was made for another plugin is `not_found`.
+        Needs `patrons:write`.
+
+        Args:
+            params: The code, and who typed it.
+
+        Returns:
+            ``RedeemCodeReply``
+        """
+        ...
+
 
 class Library(Protocol):
     """`LIBRARY` binding: looks up the books the library knows, how far their
-    downloads are, who has them and what their stored audio sounds like, and asks
-    for a download. Each part belongs to one consent scope (`library.books`,
-    `library.downloads`, `library.holdings`, `library.fingerprints`); a call whose
-    scope the operator did not approve answers `forbidden`.
+    downloads are, who has them, what their stored audio sounds like and what the
+    stores say about them, and asks for a download. Each part belongs to one
+    consent scope (`library.books`, `library.downloads`, `library.holdings`,
+    `library.fingerprints`, `library.listings`); a call whose scope the operator
+    did not approve answers `forbidden`.
     """
 
     async def search(self, params: BookSearch) -> BookPageReply:
@@ -4375,6 +4395,18 @@ class Library(Protocol):
 
         Returns:
             ``FingerprintBytesReply``
+        """
+        ...
+
+    async def listings(self, params: ListingQuery) -> ListingPageReply:
+        """What the stores say about the editions the library's store accounts hold,
+        store by store. Needs `library.listings:read`.
+
+        Args:
+            params: The page.
+
+        Returns:
+            ``ListingPageReply``
         """
         ...
 
@@ -6281,11 +6313,17 @@ class PurchaseHintResult(TypedDict):
             with its full catalog record, so the host can tell recordings apart by
             identifiers, credits and kinds rather than by title. Empty for other lookups
             and for guests that do not return records; `hint` then stays the answer.
+        incomplete: True when the guest did not finish looking this title up: it ran out
+            of time before starting, or the store did not answer. Not the same as `found
+            = false`, which says the store does not sell the title. The host shows what
+            is here and asks again later. A batch answers the titles it did not reach
+            with `incomplete` alone set.
     """
 
     found: bool
     hint: PurchaseHint
     records: list[PricedRecord]
+    incomplete: bool
 
 
 class PricedRecord(TypedDict):
@@ -8281,6 +8319,10 @@ class NotifySent(TypedDict):
         providerId: The service's id for the message, when it gives one. Delivery
             reports name the message by it or by `messageId`. Omitted when absent (wire
             zero value).
+        place: Where the message landed, as `service:kind:id` (`discord:channel:1234`),
+            when the service says. The library keeps it so another plugin that posts
+            there can tell what is already there. Never a secret, and never the address
+            the message was sent through. Omitted when absent (wire zero value).
         state: How far the message got. Ignored when `recipients` is not empty.
             `deferred` and `rejected` are not valid here.
         messageId: The id the plugin itself gave the message (an email's `Message-ID`),
@@ -8292,6 +8334,7 @@ class NotifySent(TypedDict):
     """
 
     providerId: NotRequired[str]
+    place: NotRequired[str]
     state: NotifySendState
     messageId: NotRequired[str]
     recipients: list[NotifyRecipientResult]
@@ -9904,6 +9947,94 @@ PatronLinkedReply = Union[
     PatronLinkedReplyErr,
 ]
 """Result union of `Patrons.linked`."""
+
+
+class LinkCodeMade(TypedDict):
+    """JSON body of the message the host puts on the queue `[link_codes]` names
+    when someone makes a code. It never carries the code itself: a plugin whose
+    service must recognize the code compares hashes.
+
+    Attributes:
+        kind: Whom the code is for.
+        codeHash: SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+            base64url.
+        expiresAtUnixMs: When the code stops working.
+    """
+
+    kind: LinkCodeKind
+    codeHash: str
+    expiresAtUnixMs: int
+
+
+class RedeemCodeParams(TypedDict):
+    """Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set.
+
+    Attributes:
+        kind: Whom the code must be for; one for the other is `not_found`.
+        code: The code as the person typed it: spaces, hyphens and small letters do not
+            matter, and `O`, `I` and `L` read as digits. Omitted when absent (wire zero
+            value).
+        codeHash: The code's hash instead, as `LinkCodeMade.codeHash`. Omitted when
+            absent (wire zero value).
+        externalId: For a patron's code, the own id of the account it was typed from
+            (`PatronLinkParams.externalId`); absent for a library's. Omitted when absent
+            (wire zero value).
+        label: For a patron's code, how the patron knows that account
+            (`PatronLinkParams.label`); absent for a library's. Omitted when absent
+            (wire zero value).
+    """
+
+    kind: LinkCodeKind
+    code: NotRequired[str]
+    codeHash: NotRequired[str]
+    externalId: NotRequired[str]
+    label: NotRequired[str]
+
+
+class CodeRedeemed(TypedDict):
+    """Success payload of `Patrons.redeemCode`.
+
+    Attributes:
+        patronId: The patron the account is now linked to; absent for a library's code.
+            Omitted when absent (wire zero value).
+    """
+
+    patronId: NotRequired[str]
+
+
+class RedeemCodeReplyOk(TypedDict):
+    """``RedeemCodeReply`` member ``ok``.
+
+    The code was used up.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The code was used up.
+    """
+
+    kind: Literal["ok"]
+    value: CodeRedeemed
+
+
+class RedeemCodeReplyErr(TypedDict):
+    """``RedeemCodeReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+RedeemCodeReply = Union[
+    RedeemCodeReplyOk,
+    RedeemCodeReplyErr,
+]
+"""Result union of `Patrons.redeemCode`."""
 
 
 class SocketFrameText(TypedDict):
@@ -12478,6 +12609,116 @@ FingerprintBytesReply = Union[
 """
 
 
+class ListingQuery(TypedDict):
+    """Params of `Library.listings`.
+
+    Attributes:
+        cursor: The page's cursor of the call before; absent starts over. Omitted when
+            absent (wire zero value).
+        limit: Most listings to return, at most `maxActivityPage`; 0 means that many.
+            Omitted when absent (wire zero value).
+    """
+
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class EditionListing(TypedDict):
+    """What one store says about an edition of a book. It says neither who holds
+    the edition nor when they got it.
+
+    Attributes:
+        workId: The book; absent only while the edition moves between works. Omitted
+            when absent (wire zero value).
+        editionId: The edition. An edition several stores sell has a listing of each,
+            and one of each marketplace of a store.
+        identifiers: The edition's identifiers this store gives. One the library may
+            have from another store or a lookup is left out.
+        sourcePackage: The published package the store's plugin comes from:
+            `bookclerk/<package>` for one Bookclerk ships, else `npm/<package>`,
+            `cargo/<package>` or `pypi/<package>`. Absent for a plugin installed from a
+            folder or from another registry, whose name says something about this
+            library. Omitted when absent (wire zero value).
+        mediaKind: Audio, ebook or print.
+        title: Title as the store lists it.
+        subtitle: Subtitle as the store lists it. Omitted when absent (wire zero value).
+        authors: Authors as the store credits them, in its order.
+        narrators: Narrators as the store credits them, in its order.
+        series: The series the store lists it in.
+        publisher: Publisher or imprint. Omitted when absent (wire zero value).
+        publishedAt: When it was published, as the store writes it. Omitted when absent
+            (wire zero value).
+        lengthMinutes: Length in minutes. Omitted when absent (wire zero value).
+        language: Language code as the store gives it. Omitted when absent (wire zero
+            value).
+        abridgement: Whether the store marks it abridged.
+    """
+
+    workId: NotRequired[str]
+    editionId: str
+    identifiers: list[Identifier]
+    sourcePackage: NotRequired[str]
+    mediaKind: MediaKind
+    title: str
+    subtitle: NotRequired[str]
+    authors: list[str]
+    narrators: list[str]
+    series: list[SeriesEntry]
+    publisher: NotRequired[str]
+    publishedAt: NotRequired[str]
+    lengthMinutes: NotRequired[int]
+    language: NotRequired[str]
+    abridgement: Abridgement
+
+
+class ListingPage(TypedDict):
+    """Success payload of `Library.listings`.
+
+    Attributes:
+        listings: The listings, in an order that says nothing about them.
+        cursor: Pass it to read the next page; absent on the last one. Omitted when
+            absent (wire zero value).
+    """
+
+    listings: list[EditionListing]
+    cursor: NotRequired[str]
+
+
+class ListingPageReplyOk(TypedDict):
+    """``ListingPageReply`` member ``ok``.
+
+    One page.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: One page.
+    """
+
+    kind: Literal["ok"]
+    value: ListingPage
+
+
+class ListingPageReplyErr(TypedDict):
+    """``ListingPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ListingPageReply = Union[
+    ListingPageReplyOk,
+    ListingPageReplyErr,
+]
+"""Result union of `Library.listings`."""
+
+
 class StoreSearch(TypedDict):
     """Params of `Discover.search`.
 
@@ -14695,6 +14936,7 @@ __all__ = [
     "ActivityKind",
     "ActivityFollowKind",
     "ActivityOutcome",
+    "LinkCodeKind",
     "ProvisionGrantKind",
     "ObservabilitySignal",
     "ObservabilityEncoding",
@@ -15233,6 +15475,12 @@ __all__ = [
     "PatronLinkedReplyOk",
     "PatronLinkedReplyErr",
     "PatronLinkedReply",
+    "LinkCodeMade",
+    "RedeemCodeParams",
+    "CodeRedeemed",
+    "RedeemCodeReplyOk",
+    "RedeemCodeReplyErr",
+    "RedeemCodeReply",
     "SocketFrameText",
     "SocketFrameBinary",
     "SocketFrame",
@@ -15405,6 +15653,12 @@ __all__ = [
     "FingerprintBytesReplyOk",
     "FingerprintBytesReplyErr",
     "FingerprintBytesReply",
+    "ListingQuery",
+    "EditionListing",
+    "ListingPage",
+    "ListingPageReplyOk",
+    "ListingPageReplyErr",
+    "ListingPageReply",
     "StoreSearch",
     "StoreListing",
     "StoreBook",

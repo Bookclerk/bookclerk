@@ -2363,6 +2363,24 @@ export interface PatronsUnlinkResults {
 }
 
 /**
+ * Params envelope of `Patrons.redeemCode`.
+ *
+ * @internal
+ */
+export interface PatronsRedeemCodeParams {
+  params: T.RedeemCodeParams;
+}
+
+/**
+ * Results envelope of `Patrons.redeemCode`.
+ *
+ * @internal
+ */
+export interface PatronsRedeemCodeResults {
+  result: T.RedeemCodeReply;
+}
+
+/**
  * Params envelope of `Library.search`.
  *
  * @internal
@@ -2504,6 +2522,24 @@ export interface LibraryFingerprintParams {
  */
 export interface LibraryFingerprintResults {
   result: T.FingerprintBytesReply;
+}
+
+/**
+ * Params envelope of `Library.listings`.
+ *
+ * @internal
+ */
+export interface LibraryListingsParams {
+  params: T.ListingQuery;
+}
+
+/**
+ * Results envelope of `Library.listings`.
+ *
+ * @internal
+ */
+export interface LibraryListingsResults {
+  result: T.ListingPageReply;
 }
 
 /**
@@ -9030,12 +9066,14 @@ export const PurchaseHintResultCodec: StructCodec<T.PurchaseHintResult> = {
         PricedRecordCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    s.setBool(1, v.incomplete ?? false);
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
       hint: PurchaseHintCodec.read(s.getStruct(0, 3, 7), caps),
       records: s.getStructList(1, 0, 2).map((item) => PricedRecordCodec.read(item, caps)),
+      incomplete: s.getBool(1),
     };
   },
 };
@@ -12088,24 +12126,27 @@ export const NotifyRecipientResultCodec: StructCodec<T.NotifyRecipientResult> = 
 };
 
 /**
- * Wire codec for `NotifySent` (1 data words, 3 pointers).
+ * Wire codec for `NotifySent` (1 data words, 4 pointers).
  *
  * @internal
  */
 export const NotifySentCodec: StructCodec<T.NotifySent> = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     if (v.providerId !== undefined) {
       s.setText(0, v.providerId ?? "");
     }
+    if (v.place !== undefined) {
+      s.setText(1, v.place ?? "");
+    }
     s.setUint16(0, ord(A.NOTIFY_SEND_STATES, v.state ?? A.NOTIFY_SEND_STATES[0]!, "NotifySendState"));
     if (v.messageId !== undefined) {
-      s.setText(1, v.messageId ?? "");
+      s.setText(2, v.messageId ?? "");
     }
     {
       const list = v.recipients ?? [];
-      const items = s.initStructList(2, list.length, 1, 3);
+      const items = s.initStructList(3, list.length, 1, 3);
       for (let i = 0; i < items.length; i++) {
         NotifyRecipientResultCodec.write(items[i]!, list[i]!, caps);
       }
@@ -12114,13 +12155,17 @@ export const NotifySentCodec: StructCodec<T.NotifySent> = {
   read(s, caps) {
     const out: T.NotifySent = {
       state: fromOrd(A.NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState"),
-      recipients: s.getStructList(2, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps)),
+      recipients: s.getStructList(3, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps)),
     };
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
       out.providerId = providerIdValue;
     }
-    const messageIdValue = s.getText(1);
+    const placeValue = s.getText(1);
+    if (!(placeValue === "")) {
+      out.place = placeValue;
+    }
+    const messageIdValue = s.getText(2);
     if (!(messageIdValue === "")) {
       out.messageId = messageIdValue;
     }
@@ -12269,7 +12314,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 1, 3), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -12286,7 +12331,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 3), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -14459,6 +14504,144 @@ export const PatronLinkedReplyCodec: StructCodec<T.PatronLinkedReply> = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("PatronLinkedReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `LinkCodeMade` (2 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LinkCodeMadeCodec: StructCodec<T.LinkCodeMade> = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.LINK_CODE_KINDS, v.kind ?? A.LINK_CODE_KINDS[0]!, "LinkCodeKind"));
+    s.setText(0, v.codeHash ?? "");
+    s.setUint64(1, BigInt(v.expiresAtUnixMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(A.LINK_CODE_KINDS, s.getUint16(0), "LinkCodeKind"),
+      codeHash: s.getText(0),
+      expiresAtUnixMs: Number(s.getUint64(1)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `RedeemCodeParams` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const RedeemCodeParamsCodec: StructCodec<T.RedeemCodeParams> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.LINK_CODE_KINDS, v.kind ?? A.LINK_CODE_KINDS[0]!, "LinkCodeKind"));
+    if (v.code !== undefined) {
+      s.setText(0, v.code ?? "");
+    }
+    if (v.codeHash !== undefined) {
+      s.setText(1, v.codeHash ?? "");
+    }
+    if (v.externalId !== undefined) {
+      s.setText(2, v.externalId ?? "");
+    }
+    if (v.label !== undefined) {
+      s.setText(3, v.label ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.RedeemCodeParams = {
+      kind: fromOrd(A.LINK_CODE_KINDS, s.getUint16(0), "LinkCodeKind"),
+    };
+    const codeValue = s.getText(0);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    const codeHashValue = s.getText(1);
+    if (!(codeHashValue === "")) {
+      out.codeHash = codeHashValue;
+    }
+    const externalIdValue = s.getText(2);
+    if (!(externalIdValue === "")) {
+      out.externalId = externalIdValue;
+    }
+    const labelValue = s.getText(3);
+    if (!(labelValue === "")) {
+      out.label = labelValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `CodeRedeemed` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const CodeRedeemedCodec: StructCodec<T.CodeRedeemed> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.patronId !== undefined) {
+      s.setText(0, v.patronId ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.CodeRedeemed = {
+    };
+    const patronIdValue = s.getText(0);
+    if (!(patronIdValue === "")) {
+      out.patronId = patronIdValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `RedeemCodeReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const RedeemCodeReplyCodec: StructCodec<T.RedeemCodeReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          CodeRedeemedCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("RedeemCodeReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: CodeRedeemedCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("RedeemCodeReply", disc);
     }
   },
 };
@@ -18192,6 +18375,204 @@ export const FingerprintBytesReplyCodec: StructCodec<T.FingerprintBytesReply> = 
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("FingerprintBytesReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ListingQuery` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ListingQueryCodec: StructCodec<T.ListingQuery> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.cursor !== undefined) {
+      s.setText(0, v.cursor ?? "");
+    }
+    if (v.limit !== undefined) {
+      s.setUint32(0, v.limit ?? 0);
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListingQuery = {
+    };
+    const cursorValue = s.getText(0);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    const limitValue = s.getUint32(0);
+    if (!(limitValue === 0)) {
+      out.limit = limitValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EditionListing` (2 data words, 12 pointers).
+ *
+ * @internal
+ */
+export const EditionListingCodec: StructCodec<T.EditionListing> = {
+  dataWords: 2,
+  pointerCount: 12,
+  write(s, v, caps) {
+    if (v.workId !== undefined) {
+      s.setText(0, v.workId ?? "");
+    }
+    s.setText(1, v.editionId ?? "");
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(2, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.sourcePackage !== undefined) {
+      s.setText(3, v.sourcePackage ?? "");
+    }
+    s.setUint16(0, ord(A.MEDIA_KINDS, v.mediaKind ?? A.MEDIA_KINDS[0]!, "MediaKind"));
+    s.setText(4, v.title ?? "");
+    if (v.subtitle !== undefined) {
+      s.setText(5, v.subtitle ?? "");
+    }
+    s.setTextList(6, v.authors ?? []);
+    s.setTextList(7, v.narrators ?? []);
+    {
+      const list = v.series ?? [];
+      const items = s.initStructList(8, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        SeriesEntryCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.publisher !== undefined) {
+      s.setText(9, v.publisher ?? "");
+    }
+    if (v.publishedAt !== undefined) {
+      s.setText(10, v.publishedAt ?? "");
+    }
+    if (v.lengthMinutes !== undefined) {
+      s.setUint64(1, BigInt(v.lengthMinutes ?? 0));
+    }
+    if (v.language !== undefined) {
+      s.setText(11, v.language ?? "");
+    }
+    s.setUint16(1, ord(A.ABRIDGEMENTS, v.abridgement ?? A.ABRIDGEMENTS[0]!, "Abridgement"));
+  },
+  read(s, caps) {
+    const out: T.EditionListing = {
+      editionId: s.getText(1),
+      identifiers: s.getStructList(2, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(0), "MediaKind"),
+      title: s.getText(4),
+      authors: s.getTextList(6),
+      narrators: s.getTextList(7),
+      series: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
+      abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(1), "Abridgement"),
+    };
+    const workIdValue = s.getText(0);
+    if (!(workIdValue === "")) {
+      out.workId = workIdValue;
+    }
+    const sourcePackageValue = s.getText(3);
+    if (!(sourcePackageValue === "")) {
+      out.sourcePackage = sourcePackageValue;
+    }
+    const subtitleValue = s.getText(5);
+    if (!(subtitleValue === "")) {
+      out.subtitle = subtitleValue;
+    }
+    const publisherValue = s.getText(9);
+    if (!(publisherValue === "")) {
+      out.publisher = publisherValue;
+    }
+    const publishedAtValue = s.getText(10);
+    if (!(publishedAtValue === "")) {
+      out.publishedAt = publishedAtValue;
+    }
+    const lengthMinutesValue = Number(s.getUint64(1));
+    if (!(lengthMinutesValue === 0)) {
+      out.lengthMinutes = lengthMinutesValue;
+    }
+    const languageValue = s.getText(11);
+    if (!(languageValue === "")) {
+      out.language = languageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ListingPage` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ListingPageCodec: StructCodec<T.ListingPage> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.listings ?? [];
+      const items = s.initStructList(0, list.length, 2, 12);
+      for (let i = 0; i < items.length; i++) {
+        EditionListingCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.cursor !== undefined) {
+      s.setText(1, v.cursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.ListingPage = {
+      listings: s.getStructList(0, 2, 12).map((item) => EditionListingCodec.read(item, caps)),
+    };
+    const cursorValue = s.getText(1);
+    if (!(cursorValue === "")) {
+      out.cursor = cursorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ListingPageReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ListingPageReplyCodec: StructCodec<T.ListingPageReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ListingPageCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ListingPageReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ListingPageCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ListingPageReply", disc);
     }
   },
 };
@@ -25557,6 +25938,46 @@ export const PatronsUnlinkResultsCodec: StructCodec<PatronsUnlinkResults> = {
 };
 
 /**
+ * Wire codec for the `Patrons.redeemCode` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsRedeemCodeParamsCodec: StructCodec<PatronsRedeemCodeParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      RedeemCodeParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: RedeemCodeParamsCodec.read(s.getStruct(0, 1, 4), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Patrons.redeemCode` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const PatronsRedeemCodeResultsCodec: StructCodec<PatronsRedeemCodeResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      RedeemCodeReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: RedeemCodeReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
  * Wire codec for the `Library.search` params envelope (0 data words, 1 pointers).
  *
  * @internal
@@ -25872,6 +26293,46 @@ export const LibraryFingerprintResultsCodec: StructCodec<LibraryFingerprintResul
   read(s, caps) {
     return {
       result: FingerprintBytesReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Library.listings` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LibraryListingsParamsCodec: StructCodec<LibraryListingsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListingQueryCodec.write(s.initStruct(0, 1, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListingQueryCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `Library.listings` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const LibraryListingsResultsCodec: StructCodec<LibraryListingsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ListingPageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ListingPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

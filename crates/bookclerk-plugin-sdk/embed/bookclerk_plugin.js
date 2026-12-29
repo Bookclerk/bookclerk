@@ -5624,12 +5624,14 @@ var PurchaseHintResultCodec = {
         PricedRecordCodec.write(items[i], list[i], caps);
       }
     }
+    s.setBool(1, v.incomplete ?? false);
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
       hint: PurchaseHintCodec.read(s.getStruct(0, 3, 7), caps),
-      records: s.getStructList(1, 0, 2).map((item) => PricedRecordCodec.read(item, caps))
+      records: s.getStructList(1, 0, 2).map((item) => PricedRecordCodec.read(item, caps)),
+      incomplete: s.getBool(1)
     };
   }
 };
@@ -7751,18 +7753,21 @@ var NotifyRecipientResultCodec = {
 };
 var NotifySentCodec = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     if (v.providerId !== void 0) {
       s.setText(0, v.providerId ?? "");
     }
+    if (v.place !== void 0) {
+      s.setText(1, v.place ?? "");
+    }
     s.setUint16(0, ord(NOTIFY_SEND_STATES, v.state ?? NOTIFY_SEND_STATES[0], "NotifySendState"));
     if (v.messageId !== void 0) {
-      s.setText(1, v.messageId ?? "");
+      s.setText(2, v.messageId ?? "");
     }
     {
       const list = v.recipients ?? [];
-      const items = s.initStructList(2, list.length, 1, 3);
+      const items = s.initStructList(3, list.length, 1, 3);
       for (let i = 0; i < items.length; i++) {
         NotifyRecipientResultCodec.write(items[i], list[i], caps);
       }
@@ -7771,13 +7776,17 @@ var NotifySentCodec = {
   read(s, caps) {
     const out = {
       state: fromOrd(NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState"),
-      recipients: s.getStructList(2, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps))
+      recipients: s.getStructList(3, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps))
     };
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
       out.providerId = providerIdValue;
     }
-    const messageIdValue = s.getText(1);
+    const placeValue = s.getText(1);
+    if (!(placeValue === "")) {
+      out.place = placeValue;
+    }
+    const messageIdValue = s.getText(2);
     if (!(messageIdValue === "")) {
       out.messageId = messageIdValue;
     }
@@ -7792,7 +7801,7 @@ var NotifySendReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 1, 3), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -7809,7 +7818,7 @@ var NotifySendReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 3), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -16964,7 +16973,8 @@ var ACTIVITY_METHODS = [
   "patrons",
   "linkUrl",
   "linked",
-  "unlink"
+  "unlink",
+  "redeemCode"
 ];
 function activityTransport(post) {
   return {
@@ -16973,7 +16983,8 @@ function activityTransport(post) {
     patrons: (params) => post("/patrons/list", params),
     linkUrl: (params) => post("/patrons/link", params),
     linked: (externalId) => post("/patrons/linked", { externalId }),
-    unlink: (externalId) => post("/patrons/unlink", { externalId })
+    unlink: (externalId) => post("/patrons/unlink", { externalId }),
+    redeemCode: (params) => post("/patrons/redeem", params)
   };
 }
 function activityBinding(call3, scopes) {
@@ -17037,7 +17048,8 @@ function patronsBinding(call3, scopes) {
     linked: async (externalId) => (await call3("linked", externalId)).patronId || void 0,
     unlink: async (externalId) => {
       await call3("unlink", externalId);
-    }
+    },
+    redeemCode: async (params) => (await call3("redeemCode", params)).patronId || void 0
   });
 }
 
@@ -17053,7 +17065,8 @@ var LIBRARY_METHODS = [
   "shelves",
   "shelf",
   "fingerprints",
-  "fingerprint"
+  "fingerprint",
+  "listings"
 ];
 function fromBase64(text2) {
   return Uint8Array.from(atob(text2), (character2) => character2.charCodeAt(0));
@@ -17070,6 +17083,7 @@ function libraryTransport(post) {
     shelves: (patronId) => post("/discover/shelves", { patronId }),
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
+    listings: (query) => post("/library/listings", query),
     fingerprint: async (read) => {
       const answer = await post("/library/fingerprint", read);
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -17100,6 +17114,11 @@ function libraryBinding(call3, scopes) {
     binding.fingerprints = Object.freeze({
       list: async (query = {}) => await call3("fingerprints", query),
       get: async (read) => await call3("fingerprint", { ...read, offset: read.offset ?? 0 })
+    });
+  }
+  if (scopes.includes("library.listings:read")) {
+    binding.listings = Object.freeze({
+      list: async (query = {}) => await call3("listings", query)
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : void 0;
@@ -17286,16 +17305,22 @@ function withoutParams(stub, method, params, results, ok) {
 }
 var asList = (value) => Array.isArray(value) ? value : [];
 function hintResult(value) {
-  if (value != null && typeof value === "object" && "records" in value) {
+  if (value != null && typeof value === "object" && ("records" in value || "incomplete" in value)) {
     const answer = value;
     return {
       found: answer.hint != null,
       // The wire leaves `hint` unset when not found.
       hint: answer.hint ?? void 0,
-      records: Array.isArray(answer.records) ? answer.records : []
+      records: Array.isArray(answer.records) ? answer.records : [],
+      incomplete: answer.incomplete === true
     };
   }
-  return { found: value != null, hint: value ?? void 0, records: [] };
+  return {
+    found: value != null,
+    hint: value ?? void 0,
+    records: [],
+    incomplete: false
+  };
 }
 var okListeningSessions = (value) => {
   const page = value ?? {};
@@ -17457,9 +17482,11 @@ var okNotifySent = (value) => {
   const id = (raw) => raw === void 0 || raw === null ? "" : String(raw);
   const providerId = id(v.providerId);
   const messageId = id(v.messageId);
+  const place = id(v.place);
   return okValue({
     ...providerId ? { providerId } : {},
     ...messageId ? { messageId } : {},
+    ...place ? { place } : {},
     state: v.state ?? "accepted",
     recipients: asList(v.recipients)
   });
@@ -20653,8 +20680,10 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * answer per query in order. The default asks {@link purchaseHint} for
    * each query, {@link PURCHASE_HINTS_CONCURRENCY} at a time, those with a
    * product id first, and stops starting lookups after
-   * {@link PURCHASE_HINTS_BUDGET_MS}; a store whose catalog prices
-   * many products per request overrides this to make one request. Reject with a
+   * {@link PURCHASE_HINTS_BUDGET_MS}, answering the rest as `incomplete`; a
+   * store whose catalog prices many products per request overrides this to
+   * make one request, and marks what it did not finish the same way (`null`
+   * says the store does not sell the title). Reject with a
    * `rate_limited` {@link PluginError} (its `details.retryAfterMs` says how
    * long) when the store asks to slow down, so the host leaves it alone.
    *
@@ -20663,7 +20692,11 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   async purchaseHints(params) {
     const started = Date.now();
-    const out = params.queries.map(() => null);
+    const out = params.queries.map(() => ({
+      hint: null,
+      records: [],
+      incomplete: true
+    }));
     const order = params.queries.map((query, i) => ({ i, direct: Boolean(query.productId?.trim()) })).sort((a, b) => Number(b.direct) - Number(a.direct)).map((entry) => entry.i);
     let next = 0;
     let failed = false;
@@ -24551,7 +24584,7 @@ function normalizeIdentifier(scheme, raw) {
       out = value.replace(/[a-z]/g, (c) => c.toUpperCase());
       break;
     case "isbn": {
-      const compact = value.replace(/[- ‐-―]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+      const compact = value.replace(/[- \u2010-\u2015]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
       out = isbn10To13(compact) ?? compact;
       break;
     }

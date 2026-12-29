@@ -12,6 +12,10 @@ use tower::ServiceExt;
 
 use super::*;
 
+/// The captions route, which stands behind a session's checks.
+mod captions;
+/// The ebook route, which reads the copy a session would play.
+mod ebook;
 /// The stats routes, which read what these routes record.
 mod stats;
 
@@ -1565,6 +1569,14 @@ async fn each_language_of_a_file_plays_on_its_own() {
             .unwrap();
     }
     world.store.resolve_edition_chapters(&id).await.unwrap();
+    // The file's transcript is of its default stream, the English one.
+    captions::transcribed(
+        &world,
+        &id,
+        KEY,
+        &captions::spoken(bookclerk_transcript::plan::Mode::Full),
+    )
+    .await;
     let riley = world.riley.as_str();
 
     let manifest = get(
@@ -1613,6 +1625,11 @@ async fn each_language_of_a_file_plays_on_its_own() {
     assert_eq!(session["duration_ms"], 120_000);
     assert!(session.get("moved_from").is_none());
     let track = session["tracks"][0]["path"].as_str().unwrap().to_string();
+    // The Spanish track has no captions: the transcript is English.
+    assert!(session["tracks"][0].get("captions").is_none());
+    let answer = get(&world, &format!("{track}/captions"), Some(riley)).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(answer.json()["error"], "no_captions");
     let whole = get(&world, &track, Some(riley)).await;
     assert_eq!(whole.status, StatusCode::OK);
     assert_eq!(whole.headers[header::CONTENT_TYPE], "audio/mp4");
@@ -1658,6 +1675,9 @@ async fn each_language_of_a_file_plays_on_its_own() {
     .await;
     let english = answer.json();
     assert_eq!(english["language"], "en");
+    let english_captions = english["tracks"][0]["captions"].as_str().unwrap();
+    let answer = get(&world, english_captions, Some(riley)).await;
+    assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(english["position_ms"], 55_000);
     assert_eq!(
         english["moved_from"],

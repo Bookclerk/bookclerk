@@ -36,28 +36,30 @@ use crate::entities::{
     discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
     edition_chapters, edition_copies, edition_enrich_attempts, edition_evidence_checks,
     edition_file_fingerprint_segments, edition_file_fingerprints, edition_file_streams,
-    edition_files, edition_identifiers, edition_progress, editions, embeddings, encrypted_secrets,
+    edition_file_transcripts, edition_files, edition_identifiers, edition_progress,
+    edition_transcript_requests, edition_transcript_words, editions, embeddings, encrypted_secrets,
     entity_catalog_ids, entity_merges, event_deliveries, event_outbox_stats, expressions, holdings,
     ignored_titles, ingest_batches, ingest_members, intake_items, job_secret_handoffs,
     job_temp_paths, jobs, library_identity, library_links, link_copy_files, link_imports,
     link_requests, listening_history_reads, listening_progress, listening_settings,
     listening_slots, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
-    node_upload_sessions, nodes, notifications, notify_deliveries, notify_destinations,
-    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
-    notify_patron_targets, notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients,
-    oidc_refresh_tokens, oidc_rp_states, operator_sessions, patron_controls, patron_follows,
-    patron_links, patron_scope_keys, patron_scopes, patron_sharing, pending_joins,
-    person_biographies, person_changes, person_held_works, person_links, person_notified_works,
-    person_outbox, person_records, playback_furthest, playback_queue, playback_sessions,
-    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
-    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
-    plugin_patron_changes, plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions,
-    plugin_webhooks, portal_identities, portal_sessions, recovery_codes, recovery_notices,
-    recovery_policy, remote_plugin_consents, removed_reviews, resolution_conflicts,
-    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
-    series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
-    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
-    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
+    node_upload_sessions, nodes, notification_works, notifications, notify_deliveries,
+    notify_destinations, notify_inbox, notify_inbox_routes, notify_patron_offers,
+    notify_patron_prefs, notify_patron_targets, notify_route_revisions, notify_routes,
+    oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states, operator_sessions,
+    patron_controls, patron_follows, patron_links, patron_scope_keys, patron_scopes,
+    patron_sharing, pending_joins, person_biographies, person_changes, person_held_works,
+    person_links, person_notified_works, person_outbox, person_records, playback_furthest,
+    playback_queue, playback_sessions, player_card_tokens, player_cards, player_passwords,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
+    plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
+    portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
+    remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
+    saved_filters, security_audit_events, series, series_entries, series_identifiers,
+    sign_in_clients, sign_in_code_steps, sign_in_counts, store_listings, store_personal_baseline,
+    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
+    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
     webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
     work_text_parts, works,
 };
@@ -107,6 +109,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     (
         "recovery_cancels",
         "transient: cancel links of pending recoveries, which are left behind with them",
+    ),
+    (
+        "plugin_link_codes",
+        "transient: codes that work for ten minutes, which a person makes again",
     ),
     (
         "plugin_patron_link_requests",
@@ -336,6 +342,8 @@ macro_rules! copied_entities {
         // A print's segments, then the row that says they are complete.
         $each!(edition_file_fingerprint_segments);
         $each!(edition_file_fingerprints);
+        $each!(edition_file_transcripts);
+        $each!(edition_transcript_words);
         $each!(edition_acquisitions);
         $each!(edition_copies);
         // Cover hashes, then the addresses that name them.
@@ -389,6 +397,7 @@ macro_rules! copied_entities {
         $each!(discover_taste_exclusions);
         $each!(discover_taste_settings);
         $each!(edition_progress);
+        $each!(edition_transcript_requests);
         $each!(playback_furthest);
         $each!(playback_queue);
         $each!(playback_sessions);
@@ -406,6 +415,7 @@ macro_rules! copied_entities {
         $each!(notify_patron_prefs);
         $each!(notify_patron_targets);
         $each!(notifications);
+        $each!(notification_works);
         $each!(notify_deliveries);
         $each!(notify_delivery_recipients);
         $each!(notify_sent_ids);
@@ -426,6 +436,10 @@ macro_rules! copied_entities {
         $each!(oidc_refresh_tokens);
         $each!(oidc_rp_states);
         $each!(webauthn_credentials);
+        // Running lockouts and used authenticator codes hold after a move.
+        $each!(sign_in_counts);
+        $each!(sign_in_clients);
+        $each!(sign_in_code_steps);
         $each!(recovery_codes);
         // An owed recovery-completed notice is still sent after a move.
         $each!(recovery_notices);
@@ -877,6 +891,7 @@ mod tests {
     /// A work row with `id`, `kind` and no parent.
     fn work(id: &str, kind: &str) -> works::ActiveModel {
         works::ActiveModel {
+            vouched: Set(1),
             id: Set(id.into()),
             kind: Set(kind.into()),
             title: Set(id.into()),

@@ -1,7 +1,8 @@
 /**
  * Contributing to the catalog service: the lasting key, its registration,
- * and the two fingerprint routes
- * (docs/adr/global-catalog.md#fingerprint-intake).
+ * the two fingerprint routes and the route for what stores say about
+ * editions (docs/adr/global-catalog.md#fingerprint-intake and
+ * #edition-claims).
  *
  * The contributor key only ever signs contributions. Reads sign in with
  * keys of their own (`client.ts`), so nothing the service sees ties a
@@ -15,6 +16,7 @@ export const INTAKE_PATHS = {
     keys: "/catalog/v1/keys",
     offer: "/catalog/v1/fingerprints/offer",
     prints: "/catalog/v1/fingerprints",
+    claims: "/catalog/v1/claims",
 };
 /** Leading zero bits a registration's hash needs: about 17 million tries. */
 export const REGISTRATION_WORK_BITS = 24;
@@ -22,6 +24,8 @@ export const REGISTRATION_WORK_BITS = 24;
 export const MAX_OFFERS = 50;
 /** Most identifiers on one offer. */
 export const MAX_OFFER_IDS = 8;
+/** Most claims in one request. */
+export const MAX_CLAIMS = 100;
 /** Largest fingerprint the service takes, in bytes. */
 export const MAX_PRINT_BYTES = 1 + 4 * 3_000_000;
 /**
@@ -33,7 +37,7 @@ export const SLICE_TRIES = 250_000;
 export const REQUEST_SPACING_MS = 250;
 /** Longest a request may take before it is abandoned, in milliseconds. */
 const TIMEOUT_MS = 120_000;
-/** Largest answer read, in bytes: a full one is 50 words. */
+/** Largest answer read, in bytes: a full one is 100 words. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 /** Bytes of an Ed25519 seed. */
 const SEED_BYTES = 32;
@@ -41,6 +45,8 @@ const SEED_BYTES = 32;
 const PKCS8_PREFIX = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
+/** What the service answers to one claim. */
+const CLAIM_ANSWERS = ["accepted", "known", "later", "refused"];
 /** What the service answers to one offer. */
 const ANSWERS = ["send", "counted", "full", "later", "refused"];
 /** A contribution the service did not take. */
@@ -84,21 +90,44 @@ export function signedText(url, key, at, bodyDigest) {
     return `bookclerk-catalog-signed:v1:${url}:${key}:${at}:${base64Url(bodyDigest)}`;
 }
 /**
- * Reads the answer to some offers.
+ * Reads the answers to a batch.
  *
  * @param body - Parsed JSON body.
- * @param count - How many offers were sent.
- * @returns One answer per offer, in order. A word this version does not
- *   know counts as `refused`, which asks nothing more of the plugin.
+ * @param count - How many items were sent.
+ * @param words - The answers this version knows.
+ * @returns One answer per item, in order. Any other word counts as
+ *   `refused`, which asks nothing more of the plugin.
  * @throws {IntakeFailure} `rejected` when the body is not that many answers.
  */
-export function parseOfferAnswers(body, count) {
+function parseAnswers(body, count, words) {
     const answers = typeof body === "object" && body !== null && Object.hasOwn(body, "answers")
         ? body.answers
         : undefined;
     if (!Array.isArray(answers) || answers.length !== count)
-        throw new IntakeFailure("rejected", "The catalog's answer to the offers is malformed");
-    return answers.map((answer) => ANSWERS.find((known) => known === answer) ?? "refused");
+        throw new IntakeFailure("rejected", "The catalog's answers are malformed");
+    return answers.map((answer) => words.find((known) => known === answer) ?? "refused");
+}
+/**
+ * Reads the answer to some offers.
+ *
+ * @param body - Parsed JSON body.
+ * @param count - How many offers were sent.
+ * @returns One answer per offer, in order; `refused` for an unknown word.
+ * @throws {IntakeFailure} `rejected` when the body is not that many answers.
+ */
+export function parseOfferAnswers(body, count) {
+    return parseAnswers(body, count, ANSWERS);
+}
+/**
+ * Reads the answer to some claims.
+ *
+ * @param body - Parsed JSON body.
+ * @param count - How many claims were sent.
+ * @returns One answer per claim, in order; `refused` for an unknown word.
+ * @throws {IntakeFailure} `rejected` when the body is not that many answers.
+ */
+export function parseClaimAnswers(body, count) {
+    return parseAnswers(body, count, CLAIM_ANSWERS);
 }
 /**
  * Why an error status was answered.
@@ -273,6 +302,18 @@ export class Intake {
         const body = new TextEncoder().encode(JSON.stringify({ v: 1, offers }));
         const answer = await this.contribute(INTAKE_PATHS.offer, "application/json", body);
         return parseOfferAnswers(answer, offers.length);
+    }
+    /**
+     * States what stores say about some editions.
+     *
+     * @param claims - 1 to {@link MAX_CLAIMS} claims.
+     * @returns One answer per claim, in order.
+     * @throws {IntakeFailure} When the request is not taken.
+     */
+    async claim(claims) {
+        const body = new TextEncoder().encode(JSON.stringify({ v: 1, claims }));
+        const answer = await this.contribute(INTAKE_PATHS.claims, "application/json", body);
+        return parseClaimAnswers(answer, claims.length);
     }
     /**
      * Uploads a fingerprint the service asked for.

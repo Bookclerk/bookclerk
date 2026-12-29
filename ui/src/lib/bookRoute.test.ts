@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { bookFromPath, bookRouteFor, pathForBook, sameBook } from "@/lib/bookRoute";
+import {
+  bookFromPath,
+  bookRouteFor,
+  formatFromSearch,
+  pathForBook,
+  sameBook,
+  searchWithFormat,
+  seedOfPage,
+} from "@/lib/bookRoute";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 
 /**
@@ -25,6 +33,23 @@ function title(more: Partial<CatalogTitle> = {}): CatalogTitle {
     ...more,
   };
 }
+
+describe("seedOfPage", () => {
+  it("keeps what the page was opened with, in the format it shows now", () => {
+    const seed = { title: title(), commerce: true, format: "ebook" } as const;
+    expect(seedOfPage(seed, title({ title: "Read" }), "audiobook")).toEqual({
+      ...seed,
+      format: "audiobook",
+    });
+    expect(seedOfPage(seed, null, null)).toEqual(seed);
+  });
+
+  it("falls back to the title the page read itself", () => {
+    const read = title({ title: "Read" });
+    expect(seedOfPage(null, read, "audiobook")).toEqual({ title: read, format: "audiobook" });
+    expect(seedOfPage(null, null, "audiobook")).toBeUndefined();
+  });
+});
 
 describe("bookFromPath", () => {
   it("reads both kinds of book address, whatever the ids hold", () => {
@@ -94,4 +119,18 @@ describe("bookRouteFor", () => {
 it("tells books apart by their address", () => {
   expect(sameBook({ work: "a" }, { work: "a" })).toBe(true);
   expect(sameBook({ work: "a" }, { store: "a", product: "a" })).toBe(false);
+});
+
+describe("the format in a book's address", () => {
+  it("is read, changed and removed beside the rest", () => {
+    expect(formatFromSearch("?from=library&format=ebook")).toBe("ebook");
+    expect(formatFromSearch("?format=vinyl")).toBeNull();
+    expect(formatFromSearch("")).toBeNull();
+    expect(searchWithFormat("?from=library", "comic")).toBe("?from=library&format=comic");
+    expect(searchWithFormat("?from=library&format=comic", "ebook")).toBe(
+      "?from=library&format=ebook",
+    );
+    expect(searchWithFormat("?format=comic", null)).toBe("");
+    expect(searchWithFormat("", undefined)).toBe("");
+  });
 });

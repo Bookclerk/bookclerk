@@ -58,6 +58,7 @@ async fn a_reached_work_gains_the_listings_work_id() {
 /// A Dune audiobook draft sold by `plugin` as `product`.
 fn dune(plugin: &str, product: &str) -> resolve::ListingDraft {
     resolve::ListingDraft {
+        reported_by: bookclerk_resolve::Reporter::Library,
         plugin_key: plugin.into(),
         marketplace: Some("us".into()),
         product_id: product.into(),
@@ -1024,6 +1025,46 @@ async fn a_credit_write_that_stopped_part_way_is_finished_next_scan() {
         .is_noop());
 }
 
+/// A podcast is by the host its store credits on the show; a book is not.
+#[tokio::test]
+async fn a_podcasts_host_is_among_its_credits() {
+    let store = store().await;
+    for (kind, product, names) in [
+        (resolve::WorkKind::Podcast, "S1", &["Ann Host"][..]),
+        (resolve::WorkKind::Book, "B1", &["Bo Writer"]),
+    ] {
+        let draft = resolve::ListingDraft {
+            product_id: product.into(),
+            title: product.into(),
+            work_kind: Some(kind),
+            identifiers: Vec::new(),
+            series: Vec::new(),
+            credits: vec![
+                (
+                    "Ann Host".into(),
+                    resolve::CreditRole::Host,
+                    Some(resolve::Level::Work),
+                ),
+                ("Bo Writer".into(), resolve::CreditRole::Author, None),
+            ]
+            .into_iter()
+            .filter(|(name, _, _): &(String, _, _)| {
+                kind == resolve::WorkKind::Book || name == "Ann Host"
+            })
+            .collect(),
+            ..dune("audible", product)
+        };
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        let plan = store
+            .record_listing(&listing, &account("a1"))
+            .await
+            .unwrap();
+        let work = plan.new_work.unwrap().id;
+        let work = store.get_work(&work).await.unwrap().unwrap();
+        assert_eq!(work.credits, names, "{kind:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_episode_stored_before_its_show_gains_it() {
     let store = store().await;
@@ -1375,6 +1416,7 @@ async fn a_weak_join_answers_retry_when_another_writer_gave_the_edition_another_
         resolve::IdentifierKey::new(resolve::IdentifierScheme::Asin, "B000000002", None, "us")
             .unwrap();
     edition_identifiers::ActiveModel {
+        vouched: Set(1),
         edition_id: Set(edition.clone()),
         scheme: Set(other.scheme.as_str().into()),
         value: Set(other.value.clone()),
@@ -1450,6 +1492,7 @@ async fn a_weak_join_answers_retry_when_another_edition_claimed_its_asin() {
         .unwrap()
         .clone();
     edition_identifiers::ActiveModel {
+        vouched: Set(1),
         edition_id: Set(elsewhere.listing.edition_id.clone()),
         scheme: Set(asin.scheme.as_str().into()),
         value: Set(asin.value.clone()),
@@ -2302,7 +2345,7 @@ async fn a_page_writes_what_listing_by_listing_writes_under_every_profile() {
         for (listing, holding, fill) in &items {
             let plan = by_listing.record_listing(listing, holding).await.unwrap();
             by_listing
-                .fill_work_from_book(&plan.listing.edition_id, fill)
+                .fill_work_from_book(&plan.listing.edition_id, fill, resolve::Reporter::Library)
                 .await
                 .unwrap();
         }

@@ -56,6 +56,13 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::library_evidence::post_evidence_reviewed))
         .routes(routes!(crate::library_chapters::post_chapter_realign))
         .routes(routes!(
+            crate::library_transcripts::get_edition_transcript,
+            crate::library_transcripts::post_edition_transcript
+        ))
+        .routes(routes!(
+            crate::library_transcripts::post_edition_transcript_full
+        ))
+        .routes(routes!(
             crate::library_chapters::put_edition_chapters,
             crate::library_chapters::delete_edition_chapters
         ))
@@ -79,6 +86,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::library_chapters::get_edition_chapters))
         .routes(routes!(crate::playback::get_edition_playback))
+        .routes(routes!(crate::ebooks::get_edition_ebook))
         .routes(routes!(crate::patron_places::get_edition_patrons))
         .routes(routes!(crate::patron_places::get_sharing))
         .routes(routes!(crate::patron_places::patch_my_sharing))
@@ -97,6 +105,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::playback::post_session_sync))
         .routes(routes!(crate::playback::post_session_close))
         .routes(routes!(crate::playback::get_session_track))
+        .routes(routes!(crate::captions::get_session_track_captions))
         .routes(routes!(crate::playback::list_progress))
         .routes(routes!(
             crate::playback::put_progress,

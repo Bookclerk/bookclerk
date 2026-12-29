@@ -51,8 +51,8 @@ env:
   # hold the new dependencies until the next manifest change. Each cache
   # step lists its own; test_ci_contract.py fails until they match the
   # planner (docs/contributing/ci.md#caches).
-  CI_BUILD_PLAN_LINT: "1e82035ea6a37935"
-  CI_BUILD_PLAN_DEBUG: "14d66169668da7bf"
+  CI_BUILD_PLAN_LINT: "a9885bbc58ce6b86"
+  CI_BUILD_PLAN_DEBUG: "3d117c041ee67ebf"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
   # with RUST_BACKTRACE alone, every error built by an error library such as
@@ -121,6 +121,7 @@ jobs:
       check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
       check_link_test: ${{ steps.resolve.outputs.check_link_test }}
       check_discord_test: ${{ steps.resolve.outputs.check_discord_test }}
+      check_search_words_test: ${{ steps.resolve.outputs.check_search_words_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -269,6 +270,8 @@ jobs:
           "$PY" scripts/tests/test_summary_comment.py
           "$PY" scripts/tests/test_release_baseline.py
           "$PY" scripts/tests/test_image_release_tags.py
+          "$PY" scripts/tests/test_release_assets.py
+          "$PY" scripts/tests/test_packaging_docs.py
           "$PY" scripts/tests/test_pyodide_bundle.py
           "$PY" scripts/tests/test_demo_image.py
           "$PY" scripts/tests/test_demo_inputs.py
@@ -283,6 +286,7 @@ jobs:
           "$PY" scripts/tests/test_stryker_report.py
           "$PY" scripts/tests/test_mutmut_report.py
           "$PY" scripts/tests/test_mutation_base.py
+          "$PY" scripts/tests/test_mutation_plan.py
           "$PY" scripts/tests/test_codeql_languages.py
           "$PY" scripts/tests/test_codeql_reuse.py
           "$PY" scripts/tests/test_ci_carry.py
@@ -486,6 +490,7 @@ jobs:
             crates/bookclerk-plugins/optional/metadata-hardcover/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
             crates/bookclerk-plugins/optional/metadata-wikipedia/package-lock.json
+            crates/bookclerk-plugins/optional/notifier-discord-webhook/package-lock.json
             crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
             crates/bookclerk-plugins/optional/observability-azure-monitor/package-lock.json
@@ -1815,6 +1820,10 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+          # Tests build the library schema in parallel, about 5,200 locks each
+          # in one transaction; the default of 64 fits barely three at once
+          # (docs/contributing/ci.md#jobs).
+          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256"
         ports:
           - 5432:5432
         options: >-
@@ -1999,6 +2008,7 @@ jobs:
             tools/catalog/package-lock.json
             tools/link/package-lock.json
             tools/discord/package-lock.json
+            tools/search-words/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2066,8 +2076,19 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run discord_test
 
+      # Builds the Worker's Wasm module first, with the runner's rustup and
+      # the toolchain rust-toolchain.toml pins.
+      - name: Search-words Worker tests
+        if: needs.plan.outputs.check_search_words_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run search_words_test
+
       # One artifact for the Workers that ran: site/, collector/, demo/,
-      # catalog/, link/ and discord/, each with its JUnit report. Failed tests
+      # catalog/, link/, discord/ and search-words/, each with its JUnit
+      # report. Failed tests
       # still upload their results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}

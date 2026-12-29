@@ -37,9 +37,10 @@ use serde::{Deserialize, Serialize};
 /// paused destination by hand.
 pub const PAUSE_AFTER_FAILURES: i64 = 5;
 
-/// Longest stored destination address, in bytes of its JSON text. A
-/// database whose cell limit is smaller lowers it further. 1 KiB keeps the
-/// insert inside the smallest statement payload any adapter advertises.
+/// Longest destination address, in bytes of its JSON text before it is
+/// sealed. A database whose cell limit is smaller than the sealed text
+/// lowers it further. 1 KiB keeps the insert inside the smallest statement
+/// payload any adapter advertises.
 pub const MAX_ADDRESS_BYTES: usize = 1024;
 
 /// Send attempts one delivery may make, retries included. A delivery whose
@@ -69,6 +70,26 @@ pub const TEST_NOTIFICATION_TYPE: &str = "test";
 /// The host's `follow_new_title` type: a series, author or narrator a
 /// patron follows has a title the library did not know before.
 pub const FOLLOW_NEW_TITLE_NOTIFICATION_TYPE: &str = "follow_new_title";
+
+/// The operational type raised when books arrive in the library, for shared
+/// channels. Patrons' own addresses get [`NEW_BOOKS_NOTIFICATION_TYPE`].
+pub const LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE: &str = "library_new_books";
+
+/// The patron type raised when books the patron may see arrive in the
+/// library.
+pub const NEW_BOOKS_NOTIFICATION_TYPE: &str = "new_books";
+
+/// The patron type that carries [`JOB_FAILED_NOTIFICATION_TYPE`] and
+/// [`STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE`] alerts to an Administrator's
+/// or Owner's own address.
+pub const STAFF_ALERTS_NOTIFICATION_TYPE: &str = "staff_alerts";
+
+/// The operational type raised when a job has failed with no try left.
+pub const JOB_FAILED_NOTIFICATION_TYPE: &str = "job_failed";
+
+/// The operational type raised when a scan ends because the store turned an
+/// account's saved sign-in down.
+pub const STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE: &str = "store_sign_in_expired";
 
 /// Whether a destination is a library channel or one patron's address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
@@ -427,7 +448,7 @@ impl MintedToken {
     /// Wraps a raw token the store just minted, registering it with log
     /// redaction first, since the token leaves the store for a message.
     pub(crate) fn new(raw: String) -> Self {
-        bookclerk_config::register_secret(&raw);
+        bookclerk_config::register_temporary_secret(&raw);
         Self(raw)
     }
 }
@@ -1342,12 +1363,58 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
         severity: NotificationSeverity::Info,
         title: "New title from something you follow",
     },
+    HostNotificationType {
+        id: JOB_FAILED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Warning,
+        title: "A job failed for good",
+    },
+    HostNotificationType {
+        id: STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Warning,
+        title: "A store account needs signing in again",
+    },
+    HostNotificationType {
+        id: LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Info,
+        title: "New books in the library, for a shared channel",
+    },
+    HostNotificationType {
+        id: NEW_BOOKS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "New books in the library",
+    },
+    HostNotificationType {
+        id: STAFF_ALERTS_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Warning,
+        title: "Failed jobs and expired store sign-ins",
+    },
 ];
 
 /// The host type named `id`, if it is one.
 #[must_use]
 pub fn host_notification_type(id: &str) -> Option<&'static HostNotificationType> {
     HOST_NOTIFICATION_TYPES.iter().find(|t| t.id == id)
+}
+
+/// The lowest role a patron type may be offered to: Administrators and
+/// Owners for alerts about how the library runs, everyone for the rest. An
+/// offer may narrow it ([`PatronOffer::min_role`]), never widen it.
+///
+/// # Arguments
+///
+/// * `notification_type` - A patron type, the host's or a plugin's.
+#[must_use]
+pub fn lowest_role(notification_type: &str) -> crate::UserRole {
+    if notification_type == STAFF_ALERTS_NOTIFICATION_TYPE {
+        crate::UserRole::Administrator
+    } else {
+        crate::UserRole::Member
+    }
 }
 
 /// The routed id of a plugin's type: `<plugin id>:<type id>`.
@@ -1620,8 +1687,8 @@ pub struct Destination {
     pub user_id: Option<i64>,
     /// Name shown to people.
     pub label: String,
-    /// Canonical address document (empty for a channel). May hold secrets.
-    pub address_json: String,
+    /// The sealed address of a personal destination; `None` for a channel.
+    pub address: Option<SealedAddress>,
     /// Permanent failures since the last delivery.
     pub failure_count: i64,
     /// When it was paused; `None` while active.
@@ -1630,6 +1697,112 @@ pub struct Destination {
     pub paused_reason: Option<String>,
     /// RFC 3339 creation time.
     pub created_at: String,
+}
+
+impl Destination {
+    /// Opens the address document for the notifier. Only a send needs it:
+    /// everything else about a destination reads without the library key.
+    ///
+    /// # Returns
+    ///
+    /// The canonical address document; empty for a channel. It may hold a
+    /// secret, so never log it or answer it to a client.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable, or the stored address
+    /// does not open for this destination, notifier instance and owner.
+    pub fn open_address(&self) -> crate::error::Result<zeroize::Zeroizing<String>> {
+        let Some(sealed) = &self.address else {
+            return Ok(zeroize::Zeroizing::new(String::new()));
+        };
+        let user_id = self.user_id.ok_or_else(|| {
+            crate::error::LibraryError::Invalid(format!(
+                "destination {} has an address and no owner",
+                self.id
+            ))
+        })?;
+        sealed.open(&self.id, &self.plugin_instance_id, user_id)
+    }
+}
+
+/// A personal address as stored: sealed with the library key for one
+/// destination, notifier instance and owner, so a copy on another row does
+/// not open (`docs/adr/sealed-values.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedAddress {
+    /// Ciphertext, base64.
+    pub(crate) sealed: String,
+    /// Its nonce, base64.
+    pub(crate) nonce: String,
+}
+
+impl SealedAddress {
+    /// Seals `address_json` for its row.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable or sealing fails.
+    pub(crate) fn seal(
+        address_json: &str,
+        destination_id: &str,
+        plugin_instance_id: &str,
+        user_id: i64,
+    ) -> crate::error::Result<Self> {
+        use base64::Engine as _;
+        let dek = crate::master_key::require_master_key(None)?;
+        let (sealed, nonce) = crate::master_key::seal_with_dek(
+            address_json.as_bytes(),
+            &dek,
+            &crate::sealed_for::SealedFor::NotifyAddress {
+                destination_id,
+                plugin_instance_id,
+                user_id,
+            },
+        )?;
+        let engine = base64::engine::general_purpose::STANDARD;
+        Ok(Self {
+            sealed: engine.encode(sealed),
+            nonce: engine.encode(nonce),
+        })
+    }
+
+    /// Opens the address for the row it was read from.
+    ///
+    /// # Errors
+    ///
+    /// An error when the library key is unavailable, the stored text is
+    /// malformed, or it was sealed for another row.
+    fn open(
+        &self,
+        destination_id: &str,
+        plugin_instance_id: &str,
+        user_id: i64,
+    ) -> crate::error::Result<zeroize::Zeroizing<String>> {
+        use base64::Engine as _;
+        let malformed = || {
+            crate::error::LibraryError::Invalid(format!(
+                "the stored address of destination {destination_id} is malformed"
+            ))
+        };
+        let engine = base64::engine::general_purpose::STANDARD;
+        let sealed = engine.decode(&self.sealed).map_err(|_| malformed())?;
+        let nonce = engine.decode(&self.nonce).map_err(|_| malformed())?;
+        let dek = crate::master_key::require_master_key(None)?;
+        let plain = zeroize::Zeroizing::new(crate::master_key::unseal_with_dek(
+            &sealed,
+            &nonce,
+            &dek,
+            &crate::sealed_for::SealedFor::NotifyAddress {
+                destination_id,
+                plugin_instance_id,
+                user_id,
+            },
+        )?);
+        std::str::from_utf8(&plain)
+            .map(|text| zeroize::Zeroizing::new(text.to_owned()))
+            .map_err(|_| malformed())
+    }
 }
 
 /// A destination to create.
@@ -1644,8 +1817,8 @@ pub struct NewDestination {
     /// Name shown to people; one line, at most
     /// [`MAX_DESTINATION_LABEL_BYTES`].
     pub label: String,
-    /// Canonical address document the notifier validated (empty for a
-    /// channel).
+    /// Canonical address document the notifier validated, in plain text
+    /// (empty for a channel). The store seals it.
     pub address_json: String,
 }
 
@@ -1665,6 +1838,10 @@ pub struct PatronOffer {
     pub plugin_instance_id: String,
     /// Whether a patron who has not chosen gets the type there.
     pub default_on: bool,
+    /// The lowest role the offer is open to. A patron below it is offered
+    /// nothing and gets nothing there, whatever they chose while they held
+    /// a higher role.
+    pub min_role: crate::UserRole,
 }
 
 /// One patron's choice for one patron type.
@@ -1741,6 +1918,9 @@ pub struct DeliveryRecord {
     pub attempts: i64,
     /// The service's id for the message.
     pub provider_id: Option<String>,
+    /// Where the message landed in the service (`discord:channel:1234`),
+    /// when its notifier says.
+    pub place: Option<String>,
     /// The id the notifier gave the message itself.
     pub message_id: Option<String>,
     /// What the service reported later about the whole message.
@@ -1824,7 +2004,7 @@ mod tests {
             kind: DestinationKind::Personal,
             user_id: Some(7),
             label: "Mail".into(),
-            address_json: String::new(),
+            address: None,
             failure_count: 0,
             paused_at: None,
             paused_reason: None,

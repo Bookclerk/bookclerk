@@ -3,17 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  contribute,
-  MAX_SKIPS,
-  offerIds,
-  parseWalk,
-  RUN_BYTES,
-  RUN_MS,
-  SKIPPED_SECONDS,
-  WALK_MS,
-  type RunResult,
-} from "../src/contribute.ts";
+import { contribute, offerIds, RUN_BYTES, type RunResult } from "../src/contribute.ts";
 import {
   INTAKE_PATHS,
   IntakeFailure,
@@ -22,6 +12,7 @@ import {
   signerOf,
   type IntakeReason,
 } from "../src/intake.ts";
+import { MAX_SKIPS, parseWalk, RUN_MS, SKIPPED_SECONDS, WALK_MS } from "../src/walk.ts";
 import { isbn, KEY, Library, SEED, sha256, standin, type Standin } from "./support/intake.ts";
 
 /**

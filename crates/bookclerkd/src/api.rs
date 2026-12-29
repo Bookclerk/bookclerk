@@ -896,6 +896,11 @@ pub struct PluginGrantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shared AWS credentials and profiles.")]
     host_files_reason: Option<String>,
+    /// The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`:
+    /// what the `media_host:<host>` hosts in [`Self::bindings`] serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "The catalog's cover images.")]
+    media_hosts_reason: Option<String>,
     /// The blob names each `metrics:<BINDING>` dataset declares, from
     /// `plugin.toml`: their values leave the machine as metric attributes.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1016,6 +1021,7 @@ impl PluginGrantView {
             own_user_agent_reason: grant.own_user_agent_reason.clone(),
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
+            media_hosts_reason: grant.media_hosts_reason.clone(),
             metrics_blobs: grant.metrics_blobs.clone(),
             host_file_targets: grant.host_file_targets.clone(),
             bucket_targets: grant
@@ -1586,6 +1592,10 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::observability_query::get_observability_trace))
         .routes(routes!(crate::plugin_names_api::get_plugin_names))
+        .routes(routes!(
+            crate::connected_services::get_library_link_codes,
+            crate::connected_services::post_library_link_code
+        ))
 }
 
 /// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).
@@ -1932,8 +1942,6 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         }),
     };
 
-    // The document is built from the same route groups the router serves.
-    let openapi_doc = crate::openapi::shared_document();
     let mut app: Router = Router::new();
     let mut signed_in = SignedInRoutes::default();
     for group in route_groups() {
@@ -1955,14 +1963,12 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi))
-            .with_state(openapi_doc)
             .split_for_parts()
             .0,
     );
     app = app.merge(
         OpenApiRouter::new()
             .routes(routes!(crate::openapi::get_openapi_v30))
-            .with_state(crate::openapi::shared_v30_document())
             .split_for_parts()
             .0,
     );
@@ -2079,6 +2085,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             );
         }
     }
+
+    // Background jobs give way while a request is being answered. After every
+    // route and the static files, which a layer added earlier would miss.
+    app = app.layer(middleware::from_fn(count_as_foreground));
 
     // Timeout wraps API handlers. Brand empty 4xx/5xx bodies (auth, missing
     // routes, handler StatusCode). Cache-Control by response class, outside
@@ -2356,6 +2366,17 @@ pub fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParen
         return None;
     }
     single_traceparent(headers)
+}
+
+/// Counts a request as being answered until its response is ready, so that
+/// background jobs give way to it on a small server
+/// ([`bookclerk_config::foreground`]).
+///
+/// A streamed body and an upgraded socket live on after their response and
+/// are not counted: a book that plays for hours leaves the host quiet.
+async fn count_as_foreground(request: Request, next: Next) -> Response {
+    let _answering = bookclerk_config::foreground::enter();
+    next.run(request).await
 }
 
 /// Continues the caller's trace on an Accounts (portal) request whose
@@ -5627,7 +5648,7 @@ impl PreviousConfigFile {
             }
         }
         let outcome = match &self.0 {
-            Some(bytes) => write_config_bytes(path, bytes),
+            Some(bytes) => bookclerk_config::replace_private_file(path, bytes),
             None => std::fs::remove_file(path),
         };
         match outcome {
@@ -5638,39 +5659,6 @@ impl PreviousConfigFile {
             }
         }
     }
-}
-
-/// Atomically replaces `path` with `bytes` through a sibling staging file.
-///
-/// # Errors
-///
-/// Returns when staging, syncing, or the final rename fails.
-fn write_config_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config.toml".to_string());
-    let tmp = dir.join(format!(".{name}.restore-{}", uuid::Uuid::new_v4().simple()));
-    let staged = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-    if let Err(err) = staged {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = bookclerk_config::replace_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// Reloads `config.toml` and republishes daemon runtime without a process restart.
@@ -7819,9 +7807,14 @@ async fn discover_purchase_hints(
     body.preferred_sources = preferred_sources_for_caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let mut response = bookclerk_discover::resolve_purchase_hints(&sources, Some(&library), &body)
-        .await
-        .map_err(internal_err)?;
+    let mut response = bookclerk_discover::resolve_purchase_hints(
+        &sources,
+        Some(&library),
+        &body,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await
+    .map_err(internal_err)?;
     let deadline = tokio::time::Instant::now() + bookclerk_discover::BATCH_DEADLINE;
     check_card_recording(&library, &sources, &body, &mut response, deadline).await;
     if !caller_sees_prices(&state, &headers).await {
@@ -7928,9 +7921,13 @@ async fn discover_purchase_hints_batch(
     }
     let library = state.library_snapshot().await;
     let sources = state.sources.read().await;
-    let resolved =
-        bookclerk_discover::resolve_purchase_hints_batch(&sources, Some(&library), &queries, 4)
-            .await;
+    let resolved = bookclerk_discover::resolve_purchase_hints_batch(
+        &sources,
+        Some(&library),
+        &queries,
+        bookclerk_discover::StoreWait::FirstPrices,
+    )
+    .await;
     let mut results = Vec::with_capacity(resolved.len().min(MAX_PURCHASE_HINT_QUERIES));
     for item in resolved {
         results.push(item.map_err(internal_err)?);
@@ -8254,6 +8251,7 @@ async fn discover_catalog_search(
             next_cursor: None,
             sort: String::from("relevance"),
             sort_dir: String::from("desc"),
+            unanswered: Vec::new(),
         }));
     }
     let started = Instant::now();

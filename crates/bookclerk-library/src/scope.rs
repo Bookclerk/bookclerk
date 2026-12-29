@@ -180,6 +180,23 @@ impl SourceScope {
         self.store.upsert_scanned_title(&title).await
     }
 
+    /// Records a scanned title as this plugin's and as `reported_by`'s word
+    /// (see [`LibraryStore::upsert_reported_title`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryStore::upsert_scanned_title`].
+    pub async fn upsert_reported_title(
+        &self,
+        title: &ScannedTitle,
+        reported_by: bookclerk_resolve::Reporter,
+    ) -> Result<AcquireTitle> {
+        let mut title = title.clone();
+        title.book.plugin_key = self.plugin_key.clone();
+        title.book.source = self.source_id.clone();
+        self.store.upsert_reported_title(&title, reported_by).await
+    }
+
     /// Records a page of scanned titles as this plugin's, resolving their
     /// listings as one page (see [`LibraryStore::upsert_scanned_titles`]).
     ///
@@ -212,6 +229,18 @@ impl SourceScope {
         self.store.scan_state(&self.plugin_key, account_id).await
     }
 
+    /// True when the next scan of one of this plugin's accounts must read it
+    /// whole (see [`LibraryStore::account_needs_full_scan`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub async fn account_needs_full_scan(&self, account_id: &str) -> Result<bool> {
+        self.store
+            .account_needs_full_scan(&self.plugin_key, account_id)
+            .await
+    }
+
     /// Checkpoints a pass of one of this plugin's accounts after a page.
     ///
     /// # Errors
@@ -240,9 +269,10 @@ impl SourceScope {
         account_id: &str,
         pass_id: &str,
         product_ids: &[String],
+        reporter: crate::Reporter,
     ) -> Result<()> {
         self.store
-            .mark_holdings_seen(&self.plugin_key, account_id, pass_id, product_ids)
+            .mark_holdings_seen(&self.plugin_key, account_id, pass_id, product_ids, reporter)
             .await
     }
 
@@ -905,7 +935,12 @@ mod tests {
         );
 
         libro
-            .mark_holdings_seen("bob", "p1", &["ISBN1".to_string()])
+            .mark_holdings_seen(
+                "bob",
+                "p1",
+                &["ISBN1".to_string()],
+                crate::Reporter::Library,
+            )
             .await
             .unwrap();
         let removed = libro

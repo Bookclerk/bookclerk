@@ -119,7 +119,10 @@ pub fn write_credits_statements(
     statements.pop();
     statements.into_iter().map(named::typed).collect()
 }
-pub use locks::{event_inflight_lock, job_queue_lock, lock_in_process, JOB_QUEUE_LOCK};
+pub use locks::{
+    event_inflight_lock, job_queue_lock, link_code_lock, lock_in_process, transcript_lock,
+    JOB_QUEUE_LOCK,
+};
 pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
 #[cfg(any(test, feature = "test-support"))]
 pub use vectors_typed::{

@@ -65,8 +65,9 @@ import { base64Url } from "./session.ts";
 import { BLOCK, blockFile, FooterCache, type BlockReader } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import { emptyIntake } from "./test-support/intake-db.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import worker, {
+  CLAIM_CRON,
   FOLD_CRON,
   handle,
   MATCH_PATH,
@@ -684,6 +685,142 @@ describe("the fold", () => {
     assert.equal(subjects?.["n"], 2);
   });
 
+  it("cuts the weight of a key a quorum contradicted, until others uphold it", async () => {
+    await key("k3");
+    await key("bad");
+    /**
+     * The marks the fold recorded, as text lines.
+     *
+     * @returns One line a mark: subject, key and whether contradicted.
+     */
+    const marked = async (): Promise<string[]> =>
+      (
+        await db
+          .prepare(
+            "SELECT subject, key_id, edition, contradicted FROM fingerprint_key_marks ORDER BY subject, key_id",
+          )
+          .all<{ subject: string; key_id: string; edition: string; contradicted: number }>()
+      ).results.map((r) => `${r.subject} ${r.key_id} ${r.edition} ${r.contradicted}`);
+    // Three keys agree on one recording of an edition; one key has another.
+    const right = await randomPrint(1);
+    await witness("isbn:1#0/1", right, "k1", "k2", "k3");
+    await witness("isbn:1#0/1", await randomPrint(2), "bad");
+    assert.equal((await fold()).pairs, 1);
+    assert.deepEqual(await marked(), [
+      "isbn:1#0/1 bad isbn:1 1",
+      "isbn:1#0/1 k1 isbn:1 0",
+      "isbn:1#0/1 k2 isbn:1 0",
+      "isbn:1#0/1 k3 isbn:1 0",
+    ]);
+    // Contradicted on the only edition it is known for, that key is no
+    // longer one of the two a recording needs.
+    const next = await randomPrint(3);
+    await witness("isbn:2#0/1", next, "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+    assert.equal((await marked()).length, 4);
+    // Four editions where others vest what it witnessed give it some
+    // weight back: one contradiction in five leaves a fifth.
+    for (let i = 3; i <= 6; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 4);
+    assert.equal((await marked()).filter((line) => line.includes(" bad ")).length, 5);
+    await queue("isbn:2#0/1");
+    const late = await fold();
+    assert.equal(late.pairs, 1);
+    assert.ok((await marked()).includes("isbn:2#0/1 bad isbn:2 0"));
+    // A mark follows the subject: once the other recording is found to be
+    // the same one after all, the key is upheld there.
+    const [low, high] = [right.digest, (await randomPrint(2)).digest].sort();
+    await db
+      .prepare("INSERT INTO fingerprint_comparisons (low, high, same) VALUES (?, ?, 1)")
+      .bind(low, high)
+      .run();
+    await queue("isbn:1#0/1");
+    await fold();
+    assert.ok((await marked()).includes("isbn:1#0/1 bad isbn:1 0"));
+  });
+
+  it("counts an edition with a contradicted part once, as contradicted", async () => {
+    await key("k3");
+    await key("bad");
+    // Upheld on four editions, the key is contradicted on the second file
+    // of one of them: a quarter of its editions, which leaves it nothing.
+    await witness("isbn:1#0/2", await randomPrint(1), "k1", "k2", "bad");
+    await witness("isbn:1#1/2", await randomPrint(2), "k1", "k2", "k3");
+    await witness("isbn:1#1/2", await randomPrint(3), "bad");
+    for (let i = 2; i <= 4; i++)
+      await witness(`isbn:${i}#0/1`, await randomPrint(10 + i), "k1", "k2", "bad");
+    assert.equal((await fold()).pairs, 5);
+    await witness("isbn:9#0/1", await randomPrint(20), "k1", "bad");
+    assert.equal((await fold()).stopped, "nothing");
+  });
+
+  it("never leaves a subject without its marks when a run dies while recording", async () => {
+    // Enough marks that recording them takes more than one batch.
+    const keys = Array.from({ length: 30 }, (_, i) => `w${i}`);
+    const subjects = Array.from({ length: 36 }, (_, i) => `isbn:${i}#0/1`);
+    for (const keyId of keys) await key(keyId);
+    const print = await randomPrint(1);
+    await hold(print);
+    const rows = subjects.flatMap((subject) => keys.map((keyId) => [subject, keyId]));
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 0; i < rows.length; i += 15) {
+      const run = rows.slice(i, i + 15);
+      inserts.push(
+        db
+          .prepare(
+            `INSERT INTO fingerprint_witnesses (subject, digest, key_id, duration_ms, witnessed_day) VALUES ${run.map(() => "(?, ?, ?, ?, ?)").join(", ")}`,
+          )
+          .bind(...run.flatMap(([subject, keyId]) => [subject, print.digest, keyId, 1000, TODAY])),
+      );
+    }
+    await db.batch(inserts);
+    for (const subject of subjects) await queue(subject);
+    /**
+     * How many marks the database holds.
+     *
+     * @returns The count.
+     */
+    const count = async (): Promise<number> =>
+      (await db.prepare("SELECT COUNT(*) AS n FROM fingerprint_key_marks").first<{ n: number }>())
+        ?.n ?? 0;
+    assert.equal((await fold()).pairs, subjects.length);
+    assert.equal(await count(), rows.length);
+
+    // One key's witness goes, and the next run is lost after its first
+    // full batch of statements: every mark it had is still there.
+    await db
+      .prepare("DELETE FROM fingerprint_witnesses WHERE subject = ? AND key_id = ?")
+      .bind("isbn:0#0/1", "w0")
+      .run();
+    for (const subject of subjects) await queue(subject);
+    let lost = 0;
+    const dying = new Proxy(db, {
+      get(target, property): unknown {
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]): Promise<D1Result[]> => {
+            const results = await target.batch(statements);
+            if (statements.length === 50 && lost++ === 0) throw new Error("lost");
+            return results;
+          };
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+    await assert.rejects(
+      foldFingerprints({ db: dying, bucket, now: NOW, lease: async () => true }),
+      /lost/,
+    );
+    assert.equal(lost, 1);
+    assert.equal(await count(), rows.length);
+    // The run after it finishes the work, and drops the mark of the key
+    // that no longer witnesses the subject.
+    await fold();
+    assert.equal(await count(), rows.length - 1);
+  });
+
   it("gives up on a print that has not vested long after its last witness", async () => {
     const one = await randomPrint(1);
     const two = await randomPrint(2);
@@ -950,7 +1087,7 @@ function post(
   headers: Record<string, string>,
   now: number = NOW,
 ): Promise<Response> {
-  const deps: Deps = { bucket, readBlock, now: () => now };
+  const deps: Deps = { bucket, readBlock, readRange: memoryRanges(), now: () => now };
   return handle(
     new Request(`https://api.bookclerk.app${path}`, { method: "POST", headers, body }),
     env(),
@@ -1142,7 +1279,7 @@ describe("the scheduled fold", () => {
   it("runs under the claims object's lease, and not without its bindings", async () => {
     // The cron the Worker folds on is one wrangler.toml schedules.
     const crons = JSON.parse((bindings as unknown as { CRONS: string }).CRONS) as string[];
-    assert.ok(crons.includes(FOLD_CRON));
+    assert.ok(crons.includes(FOLD_CRON) && crons.includes(CLAIM_CRON));
     await witness("isbn:1#0/1", await randomPrint(1), "k1", "k2");
     const deps = { bucket, now: () => NOW };
     assert.equal(await runFold(env(), deps, "run-1"), undefined);
@@ -1202,7 +1339,7 @@ describe("the scheduled fold", () => {
   });
 
   it("does nothing on its crons while the bindings are missing", async () => {
-    for (const cron of [FOLD_CRON, MERGE_CRON])
+    for (const cron of [FOLD_CRON, MERGE_CRON, CLAIM_CRON])
       await worker.scheduled({ cron } as ScheduledController, env());
   });
 });

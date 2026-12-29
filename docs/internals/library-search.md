@@ -1,9 +1,10 @@
 # Library search
 
 The Library has one search box. A search finds books by the words in their
-names and, when the library has an embedding model, by what they are about,
-and lists both in one order. This page says how a query is read, how each half
-scores a book and how the two scores become one.
+names, by the words of their descriptions and of what is said in them, and,
+when the library has an embedding model, by their meaning, and lists all of
+them in one order. This page says how a query is read, how each signal scores
+a book and how the scores become one.
 
 `GET /api/library/works?q=…` answers it. The player API's search
 (`/player`) uses the same order. `bookclerk library search` uses the words
@@ -24,8 +25,12 @@ punctuation it carries. A few forms mean more
 | `tolkien OR herbert` | Books that match either side. |
 
 `OR`, `AND` and `NOT` count only in capitals. A name before a colon that is
-no field is a word (`Dune: Messiah`). A query is searched by its first 32
-words and 8 sides of `OR`; the rest is ignored.
+no field is a word (`Dune: Messiah`). A query's names are searched by its
+first 32 words and 8 sides of `OR`; the rest is ignored.
+
+**A text of more than 32 words is a pasted description**, and none of these
+forms mean anything in it. Descriptions quote reviews and phrases, and a
+quote read as a condition would hide every book whose names lack it.
 
 ## Words
 
@@ -45,7 +50,7 @@ for meet:
 
 A product id or ISBN is one term, with or without hyphens.
 
-## How words are scored
+## Names
 
 A score says how much of the query a book holds. It does not depend on how
 large the library is, so it can be added to a score of another kind.
@@ -71,12 +76,58 @@ A title that is the whole query, a leading article aside, earns the last 0.1.
 A title that holds the words side by side earns 0.03, and shorter titles go
 before longer ones that match as well.
 
-**A misspelling is guessed at only for a word the library does not have.**
-`dune` never finds *June*, and `asimof` finds Asimov.
+**A misspelling is guessed at only for a word the library does not have**, in
+a name or in a description. `dune` never finds *June*, `morlocks` finds the
+book whose description names them and not *Warlocks*, and `asimof` finds
+Asimov.
 
 **Every word is wanted.** A book must hold every word except the common ones
 (*the*, *of*, *and* and twelve more). When no book does, the books that hold
 some of the words are listed, the ones that hold the most first.
+
+## Descriptions and spoken words
+
+A book's **text** is its names and its description, indexed by stem. It is a
+signal of its own beside the names, so each can be weighed and measured
+alone. The names are part of it because people mix the two: `weir astronaut`
+is one word of an author and one of a description.
+
+A book's **spoken words** are the words of its
+[transcript](../server/media.md#transcripts) and how often each is said. They
+are a field of their own, so they too can be weighed and measured alone. A
+book nobody listened to has none.
+
+A book's **text share** says how much of the query the two hold, from 0 to 1:
+
+```text
+sum over the query's stems of the larger of
+    BM25(stem, text)  and  0.5 × BM25(stem, spoken words)
+---------------------------------------------------------
+the most BM25 could give for all of them
+```
+
+- A stem that few books hold is worth more, and so is one the text repeats
+  or that stands in a short text. That is plain BM25.
+- A stem in both places counts once, by the better of the two. How rare it is
+  goes by the books that hold it in *either*: counted for each place alone, a
+  word all the recordings say and few descriptions use looks rarer than it is.
+- A spoken word is worth half. A book with a transcript has two places to
+  hold a word and one without has one, so at full worth the books somebody
+  listened to crowd out the others
+  ([measured](taste-evaluation.md#what-is-said-in-a-book)).
+- BM25 compares the length of a recording with the average over all books,
+  those without one counting as empty. While few books have a transcript,
+  each looks long and its words count for less, for the same reason.
+- A stem that no book holds counts in the whole. One known word in a query of
+  ten strange ones, such as a query in another language, is a small share.
+- The common words are left out, and only the 32 rarest stems of the query
+  are used. More changed nothing, and a pasted description of 200 words
+  then costs no more than a sentence.
+
+Neither has phrases, prefixes or guesses at a misspelling. A query with an
+`OR` or with nothing but fields asks for names, and no text is read for it.
+An excluded word leaves out books that have it in a *name*: a description
+that says it in passing does not count.
 
 ## Meaning
 
@@ -86,43 +137,67 @@ with the library's model and compared with every book's vector
 **standing** is how many standard deviations its similarity lies above the
 library's mean. Books with a standing of 1 or more take part.
 
+A book whose transcript has a vector is scored by the mean of two
+similarities: the query's to the book's own vector and to its transcript's.
+The two vectors are not averaged into one of length 1. Such a vector stands
+nearer to every query than either of the two, which would again put the books
+nobody listened to behind the others. Similar books, tastes and Discover
+read the book's own vector alone.
+
+A node keeps these vectors in memory. At most every five seconds, and less
+often where reading them is slow, a search looks whether a transcript's vector
+was stored, or a transcript made again or forgotten, and reads them again.
+
+Only the start of a long text is embedded, up to 1,600 characters, about
+what the model reads at once.
+
 A query asks for names, and the model is not asked, when it holds only
 fields or ids, or has an `OR`.
 
 ## The blend
 
-`blend` in `crates/bookclerk-search/src/blend.rs` adds the two:
+`blend` in `crates/bookclerk-search/src/blend.rs` first says how much a book
+is **about** the query. Its text and its meaning count alike:
 
 ```text
-0.6 × words  +  0.4 × min(standing / 4, 1)
+about  =  0.5 × text share  +  0.5 × min(standing / 8, 1)
 ```
 
-Two rules adjust it:
+What the names add depends on whether some book's names hold every word.
 
-- **A title that is the whole query** gets the full 0.4 for its meaning,
-  whatever the model says. A name typed in full always leads.
-- **When no book holds every word**, a book's word score is multiplied by
-  itself. The text is then likely a description, and a word it happens to
-  share with a title says little.
+| The query | A book's score |
+| --- | --- |
+| Some book's names hold every word: likely a name | `0.6 × names + 0.4 × min(standing / 4, 1)` |
+| No book's names do: likely a description | `about + 0.1 × names²` |
 
-So a name is led by its words and a description by its meaning. A book that
-does both comes before a book that does one.
+- **A title that is the whole query** gets the full 0.4, whatever the model
+  says. A name typed in full always leads.
+- **Beside a name, the text only adds books.** Every book whose names hold
+  the words has them in its text too, so the text cannot part them. A book
+  found by its text or its meaning alone follows, with 0.4 times the better
+  of the two.
+- **In a description, names count for little.** A word it happens to share
+  with a title says little about the book. With no meaning to go by they
+  count for 0.5 instead of 0.1.
+- Both halves of *about* are measured from 0 to 1 on a scale that does not
+  move with the other books found. Adding two scores after giving them the
+  same spread, the usual way to weigh them equally, did worse here: for a
+  query in another language it made one stray word the best match there is.
 
 Some books are not listed at all:
 
-- **Found by meaning alone**, when some book holds every word and this one's
-  standing is under 2. The query is then likely a name, and what is loosely
-  like a name is noise.
-- **Found by a few of the words alone**, when no book holds them all and this
-  one's word score is under 0.45.
-- **Found by meaning but against a condition** of the query: an excluded
-  word, another author.
+- **Beside a name**, a book found by its text or its meaning alone needs a
+  text share of 0.4 or a standing of 2. What is loosely like a name is noise.
+- **For a description**, a book needs a text share of 0.1, a standing of 1 or
+  a name score of 0.45. When no meaning stands out, or none was read, every
+  book the words found is listed: there is nothing better to show.
+- **Against a condition** of the query: an excluded word, another author.
 
-The function takes two lists of ids with scores and knows nothing of the
-library, so a store search over a catalog with vectors can use it too.
+The function takes lists of ids with scores and knows nothing of the library,
+so a store search over a catalog with vectors can use it too.
 
-The weights were chosen on the judged queries of the
-[taste evaluation](taste-evaluation.md#the-librarys-blended-search).
+The weights were chosen on the queries of the
+[taste evaluation](taste-evaluation.md#finding-a-book-by-its-description).
 
 ## Waiting for the model
 
@@ -139,6 +214,8 @@ The model works for a search in a task of its own that holds one of two
 slots, shared with store search. A search that stopped waiting leaves the
 query's vector for the next one.
 
+"Its words" are the names, the descriptions and the spoken words together.
+
 The cursor of a page says whether its search was blended or went by words.
 Later pages keep to it: a blended search whose model is gone by page two
 answers `503`, and one that went by words goes on by words.
@@ -146,7 +223,19 @@ answers `503`, and one that went by words goes on by words.
 ## The index
 
 Each node keeps its own index under `search_index_works/` in the files
-folder, one document per book the library holds. The daemon's search
-consumer writes a book's document again when the book changes. A new layout
+folder, one document per book the library holds. Descriptions are stored in
+it as stems with their counts, without markup and without the text itself, up
+to 25,600 characters a book, and spoken words the same way in a field of
+their own. The daemon's search consumer writes a book's document again when
+the book changes, a description found later or a new transcript included
+([edition events](../plugins/abi.md#edition-events)).
+
+A transcript is a file on the destination that holds the audio, which another
+node may not reach. The `transcribe` job therefore puts its words, each with
+its count, into the library's database
+([Words of a transcript](../server/media.md#words-of-a-transcript)), and every
+node builds its index from there.
+
+A new layout
 version of the index makes the daemon build it again at the next start; until
 the first build ends a search answers `503`.

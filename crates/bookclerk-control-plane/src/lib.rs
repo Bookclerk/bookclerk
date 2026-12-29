@@ -60,6 +60,7 @@ mod cron_fires;
 mod deployments;
 mod destination_filters;
 mod download_requests;
+mod library_key;
 mod library_links;
 mod observability;
 mod open_titles;
@@ -218,12 +219,13 @@ pub use download_requests::{
 pub use enrollment::{
     authorized_enrollment_link, check_redeem_request, enrollment_link_brings_accounts,
     format_enrollment_token, list_enrollment_links, load_branch_enrollment, load_node_credential,
-    mint_enrollment_link, parse_enrollment_token, record_authorized_enrollment_link,
-    record_node_connected, record_node_left, redeem_enrollment_link, redeem_enrollment_link_as,
-    revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
-    verify_library_owner, BranchEnrollmentSettings, BranchEnrollmentSettingsV1, EnrolledNode,
-    EnrollmentActor, EnrollmentLink, EnrollmentSecret, EnrollmentToken, MintedLink, NodeCredential,
-    RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
+    mint_enrollment_link, mint_enrollment_link_after, parse_enrollment_token,
+    record_authorized_enrollment_link, record_node_connected, record_node_left,
+    redeem_enrollment_link, redeem_enrollment_link_as, revoke_enrollment_link,
+    revoke_node_credential, set_branch_enrollment_enabled, verify_library_owner,
+    BranchEnrollmentSettings, BranchEnrollmentSettingsV1, EnrolledNode, EnrollmentActor,
+    EnrollmentLink, EnrollmentSecret, EnrollmentToken, MintCheck, MintedLink, NodeCredential,
+    RedeemProof, RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
     BRANCH_ENROLLMENT_SCHEMA_VERSION, DEFAULT_LINK_TTL, ENROLLMENT_TOKEN_PREFIX,
     MAX_LINK_LABEL_BYTES, MAX_LINK_TTL, MIN_LINK_TTL, NODE_PUBLIC_KEY_LEN,
 };
@@ -251,12 +253,13 @@ pub use ingress::{
 pub use instance_config::{
     clear_generated_secret, import_instance_config_if_absent, load_instance_config,
     parse_setting_text, reconcile_instance_configs_to_schema, replace_instance_config,
-    resolve_instance_bindings, resolve_instance_bindings_with, seal_instance_secret,
-    set_secret_ref, set_setting, InstanceBindingGrant, InstanceConfigDocument,
-    InstanceConfigReplace, InstanceSecretRefV1, PluginInstanceConfigV1, PrunedInstanceConfig,
-    RequiredSettings, ResolvedInstanceBindings, SettingCell, SettingValue,
-    MAX_INSTANCE_SECRET_BYTES, MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS,
-    MAX_INSTANCE_SETTING_BYTES, PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
+    replace_instance_config_and_secrets, resolve_instance_bindings, resolve_instance_bindings_with,
+    seal_instance_secret, set_secret_ref, set_setting, InstanceBindingGrant,
+    InstanceConfigDocument, InstanceConfigReplace, InstanceConfigWrite, InstanceSecretRefV1,
+    InstanceSecretValue, PluginInstanceConfigV1, PrunedInstanceConfig, RequiredSettings,
+    ResolvedInstanceBindings, SettingCell, SettingValue, MAX_INSTANCE_SECRET_BYTES,
+    MAX_INSTANCE_SECRET_REFS, MAX_INSTANCE_SETTINGS, MAX_INSTANCE_SETTING_BYTES,
+    PLUGIN_INSTANCE_CONFIG_SCHEMA_VERSION,
 };
 pub use instances::{
     create_node_local_instance, create_plugin_instance, default_instance_for_key,
@@ -290,9 +293,10 @@ pub use keeper::{
 pub use leases::{
     acquire_lease, acquire_lease_on, list_leases, load_lease, load_lease_on, release_lease,
     release_lease_on, renew_lease, renew_lease_on, LeaseFence, LibraryLease, SingletonDuty,
-    EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, MIGRATION_LEASE,
-    RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
+    ENTITY_RECONCILE_LEASE, EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE,
+    MIGRATION_LEASE, RECORD_RETENTION_LEASE, SESSION_EXPIRY_LEASE,
 };
+pub use library_key::{library_identity, LibraryIdentity};
 pub use library_links::{
     decode_spki_pin, join_cycle, join_overflows_ancestry, leave_library_link, library_ancestry,
     list_library_links, load_library_link, load_library_link_keys, mark_library_link_revoked,
@@ -346,7 +350,7 @@ pub use output::{
     OutputReplace, OutputSettingsV1, MAX_OUTPUT_REPLACEMENT_RULES, MAX_OUTPUT_TEMPLATE_BYTES,
     OUTPUT_NAMESPACE, OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
-pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
+pub use ownership::{confirm_branch, nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
     finish_signed_out_patron_links, forget_patron_link, hold_patron_links, list_patron_links,
     load_patron_card, load_patron_link, patron_link_refusal, patron_links_of, patron_person_link,
@@ -355,12 +359,13 @@ pub use patron_links::{
 };
 pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,
-    parse_default_scope_request, parse_user_scope_request, replace_default_patron_scope,
-    replace_patron_scope, role_is_scoped, scope_for_user, set_default_patron_scope,
-    set_patron_scope, verify_patron_administrator, work_scope_for_subject, work_scope_for_user,
-    AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
-    ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
-    MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
+    parse_default_scope_request, parse_user_scope_request, patron_is_limited,
+    replace_default_patron_scope, replace_patron_scope, role_is_scoped, scope_for_user,
+    set_default_patron_scope, set_patron_scope, verify_patron_administrator,
+    work_scope_for_subject, work_scope_for_user, AssignedScope, ExplicitContent, PatronScope,
+    PutDefaultScope, PutUserScope, RuleEffect, ScopeField, ScopeRule, ScopeVersion,
+    EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES, MAX_SCOPE_VALUE_BYTES,
+    PATRON_SCOPE_NAMESPACE,
 };
 pub use patron_sharing::{
     change_patron_sharing, parse_patron_sharing_patch, patron_sharing, PatchPatronSharing,
@@ -399,9 +404,9 @@ pub use remote_results::{
 pub use remote_work::{
     claim_remote_job, finish_remote_job, handed_secret_refs, job_secret_refs, lease_owner_node,
     live_remote_job, local_lease_owner, release_remote_job, remote_job_fence, remote_lease_owner,
-    renew_remote_job, write_back_job_secret, JobSecret, JobSecretRef, RemoteClaimSettings,
-    RemoteFinish, RemoteJobClaim, RemoteOutcome, RemoteRenew, WriteBack, MAX_WRITE_BACK_BYTES,
-    REMOTE_LEASE_OWNER_PREFIX, SECRETS_UNAVAILABLE,
+    renew_remote_job, write_back_job_secret, JobSecret, JobSecretRef, RemoteClaim,
+    RemoteClaimSettings, RemoteFinish, RemoteJobClaim, RemoteOutcome, RemoteRenew, WriteBack,
+    MAX_WRITE_BACK_BYTES, REMOTE_LEASE_OWNER_PREFIX, SECRETS_UNAVAILABLE,
 };
 pub use requirements_sweep::{
     sweep_job_requirements, RequirementsSweepReport, REQUIREMENTS_GRACE, REQUIREMENTS_SWEEP_LEASE,

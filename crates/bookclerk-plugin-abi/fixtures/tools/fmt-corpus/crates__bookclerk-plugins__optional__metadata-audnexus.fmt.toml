@@ -45,3 +45,10 @@ lists = ["audio"]
 [capabilities.network]
 mode = "outbound"
 domains = ["api.audnex.us"]
+
+[capabilities.media_hosts]
+hosts = [
+    "*.media-amazon.com",
+    "*.ssl-images-amazon.com",
+]
+reason = "Audnexus links covers and author pictures on Amazon's image hosts."

@@ -189,6 +189,7 @@ __all__ = [
     "LibraryBooks",
     "LibraryDownloads",
     "LibraryFingerprints",
+    "LibraryListings",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -2034,6 +2035,36 @@ class PatronsBinding:
         """
         await _settle(self._stub, "unlink", external_id)
 
+    async def redeem_code(
+        self,
+        kind: abi.LinkCodeKind,
+        *,
+        code: str | None = None,
+        code_hash: str | None = None,
+        external_id: str | None = None,
+        label: str | None = None,
+    ) -> str | None:
+        """Use up a link code someone made in the web app (``patrons:write``).
+
+        A patron's code links the account it was typed from to them. A code
+        that does not work, or is mistyped, raises ``not_found``.
+
+        Args:
+            kind: Whom the code is for: ``"patron"`` or ``"library"``.
+            code: The code as it was typed.
+            code_hash: Its hash instead, as ``LinkCodeMade`` gave it.
+            external_id: For a patron's code, the outside account's id.
+            label: For a patron's code, the name the patron knows it by.
+
+        Returns:
+            Whom the account is now linked to; ``None`` for a library's code.
+        """
+        params = _sent(
+            kind=kind, code=code, codeHash=code_hash, externalId=external_id, label=label
+        )
+        reply = await _settle(self._stub, "redeemCode", params) or {}
+        return reply.get("patronId") or None
+
 
 class LibraryBooks:
     """``env.LIBRARY.books``: the books the library has."""
@@ -2178,6 +2209,28 @@ class LibraryHoldings:
         return await _settle(self._stub, "holdings", query)
 
 
+class LibraryListings:
+    """``env.LIBRARY.listings``: what the stores say about the editions held.
+
+    It names no account and no patron.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, *, cursor: str | None = None, limit: int | None = None) -> abi.ListingPage:
+        """List what each store says about each edition.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most listings to return, at most ``MAX_ACTIVITY_PAGE``.
+
+        Returns:
+            One page, in an order that says nothing about the editions.
+        """
+        return await _settle(self._stub, "listings", _sent(cursor=cursor, limit=limit))
+
+
 class LibraryFingerprints:
     """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
 
@@ -2235,6 +2288,7 @@ class LibraryBinding:
         downloads: How far downloads are, and asking for one.
         holdings: Who bought or shared which editions.
         fingerprints: What the stored audio sounds like.
+        listings: What the stores say about the editions held.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2244,10 +2298,12 @@ class LibraryBinding:
         self.holdings = LibraryHoldings(stub) if "library.holdings:read" in scopes else None
         prints = "library.fingerprints:read" in scopes
         self.fingerprints = LibraryFingerprints(stub) if prints else None
+        listings = "library.listings:read" in scopes
+        self.listings = LibraryListings(stub) if listings else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings, self.fingerprints))
+        return any((self.books, self.downloads, self.holdings, self.fingerprints, self.listings))
 
 
 class DiscoverShelves:
@@ -4488,7 +4544,8 @@ PURCHASE_HINTS_BUDGET_SECONDS = 4.0
 """How long the default ``purchaseHints`` keeps starting one-title lookups
 before answering with what it has. Well under the host's 10 s batch
 deadline, so even a slow last lookup lands before it and a store without a
-bulk endpoint still returns the titles it priced."""
+bulk endpoint still returns the titles it priced. The titles it did not reach
+are answered as ``incomplete``, so the host asks for them again."""
 
 PURCHASE_HINTS_CONCURRENCY = 4
 """How many one-title lookups the default ``purchaseHints`` keeps in flight
@@ -4634,6 +4691,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         every priced listing the search matched (each ``{"record":
         CatalogHit, "hint": PurchaseHint}``) so the host can keep the
         recording it asked for; a bare ``PurchaseHint`` or ``None`` also works.
+
+        ``None`` says the store does not sell the title. When the store's site
+        did not answer, return ``{"hint": None, "records": [], "incomplete":
+        True}`` instead (with whatever was found), so the host asks again.
         """
         raise _unsupported("purchaseHint")
 
@@ -4644,9 +4705,10 @@ class StorefrontEntrypoint(NamedEntrypoint):
         :data:`PURCHASE_HINTS_CONCURRENCY` at a time, those that already name
         a product id first (one lookup each) and title searches after, and
         starts nothing once :data:`PURCHASE_HINTS_BUDGET_SECONDS` has passed,
-        so the host's batch gets what the store managed instead of nothing.
-        A store whose catalog prices many products per request overrides
-        this to make one request. Raise a ``rate_limited``
+        answering the rest as ``incomplete``, so the host's batch gets what
+        the store managed and asks for the others again. A store whose catalog
+        prices many products per request overrides this to make one request,
+        and marks what it did not finish the same way. Raise a ``rate_limited``
         :class:`PluginError` (with ``details.retryAfterMs``) when the store
         asks to slow down.
 
@@ -4654,11 +4716,12 @@ class StorefrontEntrypoint(NamedEntrypoint):
             params: The titles to price, in order.
 
         Returns:
-            One ``PurchaseHint`` or ``None`` per query.
+            One ``PurchaseHint``, answer with records, or ``None`` per query.
         """
         started = time.monotonic()
         queries = params["queries"]
-        out: list[abi.PurchaseHint | None] = [None] * len(queries)
+        # Every title starts as not looked up yet; an answer replaces it.
+        out: list[Any] = [{"hint": None, "records": [], "incomplete": True} for _ in queries]
         order = sorted(
             range(len(queries)),
             key=lambda i: not (queries[i].get("productId") or "").strip(),

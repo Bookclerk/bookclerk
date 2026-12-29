@@ -98,10 +98,58 @@ A branch's node appears among the nodes (`bookclerk nodes list`,
 
 - A Member's branch receives only jobs whose store accounts
   belong to that user.
-- An Administrator's or Owner's branch may receive any job, but takes
+- An Administrator's or Owner's branch may receive any job, once
+  [confirmed](#confirming-a-trusted-branch) for them, but takes
   only that user's own work unless the branch's operator turns on
   **Download for other members** for the library (see
   [Work settings on the branch](#work-settings-on-the-branch)).
+
+A branch that joined while its owner was a Member stays a Member's branch
+when they become an Administrator or Owner. **Settings → Branches** then
+shows **Confirm this branch** on it, and
+[the same second factor](#confirming-a-trusted-branch) gives it the new
+role's work.
+
+#### Branches of patrons with a reading limit
+
+A patron always sees the books they own, even ones their
+[reading limit](../guide/sharing.md#limit-what-a-patron-sees) would hide.
+Their own branch runs on their own computer, so the library doesn't take
+its word for what they own. While a Member has a reading limit (rules, or
+explicit books hidden), set for them or as the library's default, their
+branch:
+
+- receives no scans. The library's own nodes, or a confirmed branch of an
+  Administrator or Owner, scan their stores instead.
+- shares no books and answers no catalog questions. Books it shared
+  before are withdrawn, as when a branch
+  [stops sharing](#branches-of-branches).
+
+It keeps downloading the patron's own books and syncing their listening.
+
+> [!NOTE]
+> When a limit is first set, books the patron's own branch had last
+> reported are hidden until the library's next scan of that account finds
+> them in the store. That scan lists the whole account again.
+
+#### What a Member's branch can change
+
+A Member's branch scans its owner's stores and may share its books, but it
+can't change a title the library already knows. What it reports adds the
+product and shows who has it. The title, authors, series, description, cover
+and identifiers stay as the library, or an Administrator's or Owner's branch,
+found them. The same holds for books a Member uploads.
+
+A book only a Member's branch has reported shows that branch's details. They
+are replaced when the library finds the same book in a store itself. If the
+two disagree about which book a product is, the library files the product
+again by what it found.
+
+> [!NOTE]
+> The library's scan takes a book over only when it accounts for every
+> identifier the branch gave it. Until then a patron with a reading limit
+> doesn't see the book just because they own it. An Administrator can still
+> share it with them through their limit.
 
 Revoke a branch at any time from **Settings → Branches** or with
 `bookclerk nodes revoke <node_id>`. Its socket closes with 4403 and it
@@ -157,16 +205,40 @@ refused (`403`); see
 [Sharing](../guide/sharing.md#limit-what-an-administrator-may-do).
 
 An invite looks like
-`<public_origin>/enroll#bcn1.<link_id>.<secret>[.<spki_pin>]`. It is a
-single-use secret:
+`<public_origin>/enroll#bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]`.
+It is a single-use secret:
 
 - The secret sits in the URL fragment, so proxies and access logs never
-  see it.
-- The database keeps only its hash.
+  see it. The branch never sends it either: it proves it holds the invite
+  with a signature.
+- The database keeps only a public key made from it.
+- It names [the library's own key](#the-library-key), so the branch knows it
+  reached the right library.
 - It expires, and it can be revoked.
 - The dialog's answer is sent `Cache-Control: no-store`. The invite is
   never kept in stored SPA state or logged, and is dropped when the
   dialog closes.
+
+### The library key
+
+A library has a key of its own, separate from its TLS certificate. A branch
+keeps the public half when it joins and refuses answers the key did not
+sign. A reverse proxy or a tunnel in front of the library therefore can't
+hand the branch keys of its own to read store sign-ins with.
+
+- **Invites** carry the key, so nobody has to compare anything.
+- **Signing in** takes the key the library shows on that first visit, which
+  you can compare with **Library key** on the library's **Settings →
+  Branches** page. The sign-in itself still passes through whatever ends
+  the library's TLS. If a tunnel or proxy that you don't trust sits in front
+  of the library, join with an invite.
+- **A changed key** stops a sign-in (`library_key_changed`). If the library
+  really was set up again under the same address, join it with a new
+  invite.
+
+The key does not hide everything from such a proxy: it can still read the
+web pages it carries, including passwords typed at the library's sign-in
+page.
 
 ## On the branch: Join a library
 
@@ -186,6 +258,8 @@ Open **Settings → Branches → Join a library**, or the welcome screen.
    the one on the library's **Settings → Branches** page and tick "It
    matches". The fingerprint is pinned with the link (trust on first use).
    Other modes need the certificate to chain to the public web roots.
+   The wizard also shows [the library's own key](#the-library-key), which
+   you can compare on the same page.
 3. **Sign in.** Name the branch (the library's users see this name; it
    defaults to this machine's name) and choose **Sign in to <library>**.
    The browser goes to the library, which shows its normal sign-in
@@ -216,6 +290,9 @@ its owner's work, so allowing it takes one click. The branch of an **Owner
 or Administrator** can be given any patron's work, with the store sign-ins
 that work needs. Allowing one therefore needs a fresh second factor on the
 same page: the 6-digit code from your authenticator app, or your passkey.
+
+The same confirmation gives a branch that joined while you were a Member
+the work of your new role (`POST /api/config/branches/confirm`).
 
 If your account has neither, set one up first: the page can't allow the
 branch until you do. Too many wrong
@@ -263,7 +340,8 @@ The exchange runs in five steps:
    active. Then it runs the **same canonical redeem batch** as an invite:
    one `nodes` row (`kind = branch`, owned by the signed-in user),
    `node_credentials` and a receipt.
-5. **Done.** The daemon checks that the answer names the library it read.
+5. **Done.** The daemon checks that the answer names the library it read
+   and is signed with that library's key.
    It seals both private keys into its `encrypted_secrets`, records the
    link in `library_links`, and starts the link's client. A library card
    this install held for the library is signed out, as with
@@ -1087,6 +1165,25 @@ A branch's own books reach the library the same way (see
 sends goes through the library's own acquire, which names, records and
 stores the files itself.
 
+### Who sent a copy
+
+The library checks a copy's size, format and streams, but that the audio
+is this book is the branch's word. So it records the branch, and the
+person who owned it then, with every copy it takes. Another format or
+another destination's copy made from it keeps the same record. The
+library's own download replaces it.
+
+Owners and Administrators see it under **Look after this book** on the
+book's page: **Stored copies** lists what each destination holds and
+whether the library downloaded it or a branch sent it. A Member doesn't
+see it. The record stays when the branch leaves.
+
+An offered copy never replaces one the library already stores, whoever
+acquired it. When the branch sends it for a job, the take is refused with
+`edition_acquired`. When it offers one of its own books, the offer is
+recorded as delivered and the library keeps the copy it has, so the
+branch doesn't offer the same files again.
+
 ## The upload endpoint
 
 Every offered file, a job's or a branch's own book's, goes through the
@@ -1537,8 +1634,9 @@ libraries:
   another edition, the answer is dropped rather than moving it.
 
 An answer names no store account, user, or other library. A asks only
-branches it still trusts, and records answers only for questions it sent
-that branch.
+branches it still trusts whose owner has no
+[reading limit](#branches-of-patrons-with-a-reading-limit), and records
+answers only for questions it sent that branch.
 
 **What B lists.** B always lists its owner's books. It never lists books on a store account linked to no one, such as one a member disconnected. It lists its members'
 books too while **List my members' books to <library>** is on (the

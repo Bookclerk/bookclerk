@@ -5,9 +5,9 @@
 
 use bookclerk_resolve::memory::MemoryCatalog;
 use bookclerk_resolve::{
-    Abridgement, Conflict, CreditRole, Entitlement, Event, ExpressionKind, Holder, HoldingAccess,
-    HoldingDraft, IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey, MediaKind,
-    Override, WorkKind, WorkReason, WorkRow,
+    Abridgement, Conflict, CreditRole, DraftStoreId, Entitlement, Event, ExpressionKind, Holder,
+    HoldingAccess, HoldingDraft, IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey,
+    MediaKind, Override, Reporter, StoreEntityKind, WorkKind, WorkReason, WorkRow,
 };
 
 /// An Audible-style unabridged English narration of Dune.
@@ -290,6 +290,7 @@ fn two_matching_works_join_neither() {
                     .unwrap()
                     .work_match_key(),
                 parent_work_id: None,
+                vouched: true,
             },
         );
     }
@@ -394,6 +395,266 @@ fn new_entities_carry_their_credits_and_series() {
     assert!(roles.contains(&(bookclerk_resolve::Level::Edition, CreditRole::Publisher)));
 }
 
+/// `draft` as a patron's branch says it.
+fn outside(mut draft: ListingDraft) -> ListingDraft {
+    draft.reported_by = Reporter::Outside;
+    draft
+}
+
+/// A book by one author, with an ISBN.
+fn titled(product: &str, title: &str, isbn: &str) -> ListingDraft {
+    let mut d = with_id(dune("libro", product), IdentifierScheme::Isbn, isbn);
+    d.title = title.into();
+    d
+}
+
+/// The work a listing is linked to, when both the link and the work are the
+/// library's word.
+fn vouched_work(c: &MemoryCatalog, product: &str) -> Option<String> {
+    let row = c
+        .listings
+        .values()
+        .find(|row| row.key.product_id == product && row.vouched)?;
+    let work = c.work_of_edition(&row.edition_id)?;
+    work.vouched.then(|| work.id.clone())
+}
+
+const CHEAP: (&str, &str, &str) = ("cheap", "Cheap Book", "9780306406157");
+const HIDDEN: (&str, &str, &str) = ("hidden", "Hidden Book", "9780441013593");
+
+#[test]
+fn outside_word_adds_only_a_listing_to_the_librarys_work() {
+    let mut c = MemoryCatalog::default();
+    let own = record(&mut c, &titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "a1");
+    let before = c.clone();
+    let mut claim = titled(CHEAP.0, HIDDEN.1, HIDDEN.2);
+    claim.series = vec![("Kids".into(), None)];
+    claim.subtitle = Some("For children".into());
+    let p = record(&mut c, &outside(claim), "a2");
+    assert_eq!(
+        work_of(&c, &p.listing.edition_id),
+        work_of(&c, &own.listing.edition_id)
+    );
+    assert!(!p.listing.vouched);
+    assert_eq!(c.works, before.works);
+    assert_eq!(c.edition_identifiers, before.edition_identifiers);
+    assert_eq!(c.credits, before.credits);
+    assert_eq!(c.series, before.series);
+    assert_eq!(
+        c.editions[&own.listing.edition_id],
+        before.editions[&own.listing.edition_id]
+    );
+}
+
+#[test]
+fn the_librarys_first_listing_of_an_edition_replaces_what_outside_word_said_of_it() {
+    // A branch adds a product of a book the library vouches for, or knows
+    // nothing of yet, and the library reports that product next.
+    for vouched_first in [true, false] {
+        let mut c = MemoryCatalog::default();
+        if vouched_first {
+            record(&mut c, &titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "a1");
+        }
+        let mut claim = titled(CHEAP.0, HIDDEN.1, CHEAP.2);
+        claim.subtitle = Some("Told by a branch".into());
+        claim.duration_minutes = Some(7);
+        let told = record(&mut c, &outside(claim), "a2");
+        let mut own = titled(CHEAP.0, HIDDEN.1, CHEAP.2);
+        own.subtitle = Some("As the store says".into());
+        let p = record(&mut c, &own, "a2");
+        assert_eq!(p.listing.edition_id, told.listing.edition_id);
+        assert_eq!(p.edition_retold, vouched_first);
+        let edition = &c.editions[&p.listing.edition_id];
+        assert_eq!(edition.subtitle.as_deref(), Some("As the store says"));
+        assert_eq!(edition.duration_minutes, None);
+        // Once: what the library said is not replaced by its next listing.
+        assert!(record(&mut c, &own, "a2").is_noop());
+        let mut again = own.clone();
+        again.subtitle = Some("Another subtitle".into());
+        assert!(!record(&mut c, &again, "a2").edition_retold);
+        assert_eq!(
+            c.editions[&p.listing.edition_id].subtitle.as_deref(),
+            Some("As the store says")
+        );
+    }
+}
+
+#[test]
+fn outside_word_never_moves_a_listing_the_library_linked() {
+    let mut c = MemoryCatalog::default();
+    let own = record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a1");
+    record(&mut c, &titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "a1");
+    let p = record(&mut c, &outside(titled(CHEAP.0, HIDDEN.1, HIDDEN.2)), "a1");
+    assert_eq!(p.listing, own.listing);
+}
+
+#[test]
+fn the_librarys_scan_places_a_listing_again_when_outside_word_misplaced_it() {
+    let mut c = MemoryCatalog::default();
+    record(&mut c, &titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "a1");
+    record(&mut c, &outside(titled(CHEAP.0, HIDDEN.1, HIDDEN.2)), "a2");
+    let p = record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a2");
+    assert!(p.listing_confirmed);
+    assert_eq!(p.link, LinkReason::New);
+    assert_ne!(vouched_work(&c, CHEAP.0), None);
+    assert_ne!(vouched_work(&c, CHEAP.0), vouched_work(&c, HIDDEN.0));
+    assert!(record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a2").is_noop());
+}
+
+#[test]
+fn the_librarys_listing_takes_its_store_id_back_from_a_made_up_title() {
+    let asin = |d: ListingDraft| with_id(d, IdentifierScheme::Asin, "B0CHEAP001");
+    let mut c = MemoryCatalog::default();
+    let told = record(
+        &mut c,
+        &outside(asin(titled(CHEAP.0, "Made Up", HIDDEN.2))),
+        "a2",
+    );
+    let p = record(&mut c, &asin(titled(CHEAP.0, CHEAP.1, CHEAP.2)), "a1");
+    assert_eq!(p.link, LinkReason::New);
+    assert_eq!(p.identifiers_taken.len(), 1);
+    assert_ne!(p.listing.edition_id, told.listing.edition_id);
+    let work = vouched_work(&c, CHEAP.0).unwrap();
+    assert_eq!(c.works[&work].title, CHEAP.1);
+    let owners: Vec<_> = c
+        .edition_identifiers
+        .iter()
+        .filter(|row| row.key.scheme == IdentifierScheme::Asin)
+        .map(|row| row.edition_id.clone())
+        .collect();
+    assert_eq!(owners, [p.listing.edition_id]);
+    assert!(record(&mut c, &asin(titled(CHEAP.0, CHEAP.1, CHEAP.2)), "a1").is_noop());
+}
+
+#[test]
+fn a_work_prepared_to_tie_two_books_is_never_confirmed() {
+    // The branch names one book's title and both books' ISBNs before the
+    // library has seen either, in both orders of the library's own scans.
+    for first in [CHEAP, HIDDEN] {
+        let mut c = MemoryCatalog::default();
+        let bait = with_id(
+            titled("bait", CHEAP.1, CHEAP.2),
+            IdentifierScheme::Isbn,
+            HIDDEN.2,
+        );
+        record(&mut c, &outside(bait), "a2");
+        let second = if first == CHEAP { HIDDEN } else { CHEAP };
+        for book in [first, second, first, second] {
+            record(&mut c, &titled(book.0, book.1, book.2), "a1");
+        }
+        let (cheap, hidden) = (vouched_work(&c, CHEAP.0), vouched_work(&c, HIDDEN.0));
+        assert!(cheap.is_none() || cheap != hidden, "{first:?}");
+    }
+}
+
+#[test]
+fn the_librarys_scan_confirms_an_honest_branchs_book() {
+    let mut c = MemoryCatalog::default();
+    let mut told = titled(CHEAP.0, CHEAP.1, CHEAP.2);
+    told.series = vec![("Made Up".into(), None)];
+    let first = record(&mut c, &outside(told), "a1");
+    assert_eq!(vouched_work(&c, CHEAP.0), None);
+    let p = record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a1");
+    assert_eq!(p.listing.edition_id, first.listing.edition_id);
+    assert!(p.work_confirmed.is_some());
+    assert!(vouched_work(&c, CHEAP.0).is_some());
+    assert!(c.series.is_empty(), "outside word's series is dropped");
+    assert!(!c.credits.is_empty(), "the scan's credits replace it");
+    assert!(record(&mut c, &titled(CHEAP.0, CHEAP.1, CHEAP.2), "a1").is_noop());
+}
+
+/// A listing that confirms a work by a new edition of its stored expression
+/// writes that expression's credits again too: the confirmation dropped
+/// what outside word said there.
+#[test]
+fn a_confirmed_works_stored_expression_keeps_its_credits() {
+    let mut c = MemoryCatalog::default();
+    record(&mut c, &outside(dune("audible", "B001")), "a1");
+    let p = record(&mut c, &dune("libro", "L1"), "a1");
+    assert!(p.work_confirmed.is_some());
+    assert!(p.new_edition.is_some() && p.new_expression.is_none());
+    let expression = &c.editions[&p.listing.edition_id].expression_id;
+    assert!(c.credits.iter().any(|(level, target, _, _)| *level
+        == bookclerk_resolve::Level::Expression
+        && target == expression));
+}
+
+/// A listing that carries none of outside word's identifiers joins the work
+/// without confirming it. When another listing confirms the work, the first
+/// one's recording keeps the credits it gave.
+#[test]
+fn a_confirmation_keeps_the_credits_the_librarys_other_recordings_have() {
+    let read_by = |mut d: ListingDraft, narrator: &str, publisher: &str| {
+        d.credits[1].0 = narrator.into();
+        d.credits
+            .push((publisher.into(), CreditRole::Publisher, None));
+        d
+    };
+    let mut c = MemoryCatalog::default();
+    let claim = read_by(titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "Made Up", "Nobody");
+    let told = record(&mut c, &outside(claim), "a2");
+    let other = read_by(titled("other", HIDDEN.1, CHEAP.2), "Kate Reading", "Tor");
+    let kept = record(&mut c, &other, "a1");
+    assert!(kept.work_confirmed.is_none());
+    let own = read_by(titled(HIDDEN.0, HIDDEN.1, HIDDEN.2), "Scott Brick", "Ace");
+    let p = record(&mut c, &own, "a1");
+    assert!(p.work_confirmed.is_some());
+    let work = work_of(&c, &p.listing.edition_id);
+    assert_eq!(work_of(&c, &kept.listing.edition_id), work);
+    assert_eq!(told.listing.edition_id, p.listing.edition_id);
+    let mut names: Vec<&str> = c
+        .credits
+        .iter()
+        .map(|(_, _, credit, _)| credit.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Ace", "Frank Herbert", "Kate Reading", "Scott Brick", "Tor"]
+    );
+}
+
+#[test]
+fn an_episode_never_follows_a_show_only_outside_word_placed() {
+    let show = |product: &str, title: &str| {
+        let mut d = dune("libro", product);
+        d.title = title.into();
+        d.work_kind = Some(WorkKind::Podcast);
+        d.expression_kind = Some(ExpressionKind::OriginalAudio);
+        d
+    };
+    let mut c = MemoryCatalog::default();
+    let hidden = record(&mut c, &show("hidden", "Hidden Show"), "a1");
+    record(&mut c, &outside(show("cheap", "Hidden Show")), "a2");
+    let mut episode = show("episode", "Episode One");
+    episode.parent_product_id = Some("cheap".into());
+    let e = record(&mut c, &episode, "a2");
+    let parent = |c: &MemoryCatalog| {
+        c.work_of_edition(&e.listing.edition_id)
+            .unwrap()
+            .parent_work_id
+            .clone()
+    };
+    assert_eq!(parent(&c), None);
+    let own = record(&mut c, &show("cheap", "Cheap Show"), "a2");
+    record(&mut c, &episode, "a2");
+    assert_eq!(parent(&c), Some(work_of(&c, &own.listing.edition_id)));
+    assert_ne!(parent(&c), Some(work_of(&c, &hidden.listing.edition_id)));
+}
+
+#[test]
+fn outside_word_carries_no_store_ids_for_people_or_series() {
+    let mut d = outside(dune("audible", "B001"));
+    d.series = vec![("Dune Chronicles".into(), None)];
+    d.store_ids = vec![bookclerk_resolve::DraftStoreId {
+        kind: Some(bookclerk_resolve::StoreEntityKind::Contributor),
+        name: "Frank Herbert".into(),
+        value: "AU1".into(),
+    }];
+    let listing = Listing::from_draft(&d).unwrap();
+    assert!(listing.credits.iter().all(|c| c.store_id.is_none()));
+}
+
 /// A small deterministic generator for the corpus-free smoke run.
 struct Lcg(u64);
 
@@ -414,6 +675,18 @@ fn random_inputs_keep_every_invariant() {
         let len = usize::from(rng.next()) * 2;
         let data: Vec<u8> = (0..len).map(|_| rng.next()).collect();
         if let Err(err) = bookclerk_resolve::fuzzing::run_case(&data) {
+            panic!("{err}\ninput: {data:?}");
+        }
+    }
+}
+
+#[test]
+fn random_reporters_never_decide_what_the_library_believes() {
+    let mut rng = Lcg(0xb0a7);
+    for _ in 0..1500 {
+        let len = usize::from(rng.next()) * 4;
+        let data: Vec<u8> = (0..len).map(|_| rng.next()).collect();
+        if let Err(err) = bookclerk_resolve::fuzzing::run_reporters_case(&data) {
             panic!("{err}\ninput: {data:?}");
         }
     }
@@ -528,6 +801,31 @@ fn an_episode_seen_before_its_show_gains_it_later() {
         Some(link.parent_work_id.as_str())
     );
     assert!(record(&mut c, &episode, "a1").is_noop());
+}
+
+#[test]
+fn a_store_id_finds_a_name_with_a_role_note() {
+    for role in [CreditRole::Author, CreditRole::Translator] {
+        let listing = Listing::from_draft(&ListingDraft {
+            credits: vec![
+                ("Leo Tolstoy".into(), CreditRole::Author, None),
+                ("Louise Maude - translator".into(), role, None),
+            ],
+            store_ids: vec![DraftStoreId {
+                kind: Some(StoreEntityKind::Contributor),
+                name: "Louise Maude - translator".into(),
+                value: "B000APXYZ1".into(),
+            }],
+            ..dune("audible", "p1")
+        })
+        .unwrap();
+        let ids: Vec<_> = listing
+            .credits
+            .iter()
+            .map(|credit| credit.store_id.as_deref())
+            .collect();
+        assert_eq!(ids, [None, Some("B000APXYZ1")], "{role:?}");
+    }
 }
 
 #[test]

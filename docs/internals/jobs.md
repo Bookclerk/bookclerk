@@ -23,7 +23,9 @@ without an instance (`plugin_id` stores the canonical PluginKey, not the
 display alias) and does **not** delete other nodes’ rows. The catalog key is
 the node id from `node-identity.json`, the same id the node registers with
 the library and claims its `node.<node_id>` queue under. Dispatch uses
-the live union (any enabled node whose heartbeat is within 60s). Optional
+the live union (any enabled node whose heartbeat is within 60s). The events of
+one pass are dispatched together: one read finds them, and one atomic batch
+writes every event's deliveries. Optional
 payload-object filters and `resource_class` (currently `network` only) are
 matched host-side. Each dispatcher tick dispatches at most 32 undispatched
 events, then always runs a wake slice (so a backlog cannot starve sleepers or
@@ -63,7 +65,8 @@ about. Publish commits `domain_events.wake_pending = 1` and
 returns; the dispatcher claims bounded wake slices with a unique UUID fence
 token (`wake_lease_*` + delivery cursor, at most 32 events and one page
 each sized from negotiated `maxBinds`)
-so producer latency does not track sleeper count. Cursor release, finish,
+so producer latency does not track sleeper count. Events that no parked
+delivery waits for are finished together in one write. Cursor release, finish,
 and the sleeper UPDATE require that token in the same statement; a lost
 fence does not clobber another owner or a later wake registration.
 Accepting a wake clears the registration so a later matching event does not
@@ -254,6 +257,7 @@ stateDiagram-v2
 | `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
+| `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts), and, when the node also serves the text embedding model, embeds each stored transcript into `transcript` and `section` vectors); the walk is queued at priority -10, a job someone asked for at 0 |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -353,6 +357,33 @@ that fingerprinted nothing (a destination that did not answer), or a job
 that found no media worker, the node waits a day before it queues
 another.
 
+A `transcribe` job is pinned to one node too. Unless `media.transcripts`
+is `off`, the heartbeat queues a walk every other beat while a plugin on
+the node serves the library's speech-to-text model and a destination
+deployed on it holds a book with no transcript, while a destination holds a
+transcript whose words are not in the library's database, or while a plugin
+on it serves the text embedding model and a destination holds a transcript
+with no vectors in that model's space; with the default `idle`
+it does so only while other work uses under 35 % of the node's
+processors. The walk starts no further book after two minutes of work,
+and with `idle` it measures the processors every 20 seconds and stops in
+the middle of a book when they are busy. What it heard of that book is
+kept in a checkpoint file under the cache folder (`cache/transcribe/`,
+dropped after 30 days), and the next walk continues from it. A walk
+reads four lists in turn: the books a full transcript was asked of, the
+books with none, the transcripts whose words are not counted, and those with
+no vectors; when it reaches the end it removes the words and vectors of
+transcripts that are gone. The
+node's heartbeat removes them too, once an hour and whatever
+`media.transcripts` says, since a book that left a library with nothing
+else to do would queue no walk. After a
+walk that got nothing done, the node waits a day. A job for one
+edition, queued by `POST /api/library/editions/{id}/transcript` or
+`bookclerk library transcribe`, has `payload.title` set to the edition
+and runs to its end whatever else the node is doing. So does a walk
+someone asked for (`bookclerk library transcribe` with no book named),
+which is a job of its own beside a scheduled walk.
+
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
 
@@ -366,8 +397,9 @@ When filtering discards candidates, it expands the read up to the existing
 Searches read a Tantivy works index on the node's own disk, so each
 daemon keeps its own copy current. `GET /api/library/works?q=` and
 `bookclerk library search` read it, under `search_index_works/`, with one
-document per held top-level work (its titles, authors, narrators, series
-and store identifiers). It is kept current two ways:
+document per held top-level work (its titles, authors, narrators, series,
+store identifiers, description and spoken words). It is kept current two
+ways:
 
 - **From events.** Each node registers its own consumer,
   `host:search-index:{node id}`, on the `core.events` outbox for
@@ -384,7 +416,9 @@ and store identifiers). It is kept current two ways:
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they
   touch once, so a podcast scan's event per episode does not read the
-  whole show once per episode.
+  whole show once per episode. The ready deliveries are leased in one
+  write and acknowledged in one write, so a scan's thousands of events
+  cost the database a few statements per 64 of them, not a dozen each.
 - **Rebuild job.** A finished rebuild leaves a marker for the current
   document layout in the index folder. When it is missing (a new node, a
   deleted folder, or an index of an older layout, which is discarded), the
@@ -423,6 +457,17 @@ filters. Relevance is computed again for each page, so a work indexed or
 dropped between two requests can make the next page repeat or skip a
 match.
 
+## New-book notices
+
+Every daemon registers one consumer, `host:new-books`, for `book_acquired`,
+and the catalog folds the registrations into one subscriber, so each arrival
+is handled once in the library. It takes the deliveries that are ready (up to
+64) together and raises the
+[new-book notifications](../server/notifications.md#new-books). When no
+channel is routed and no patron asked for them, it acknowledges the
+deliveries without reading the books. A failed read or write is retried up to
+five times; a book already named is not named again by the retry.
+
 ## Library index
 
 `GET /api/library/works` pages one row per held work from the
@@ -444,7 +489,7 @@ library database, so the whole library shares one index:
   listing of it is held; a refresh that ran between them is followed by
   one that sees them. Like the search consumer, this one folds the
   deliveries that are ready (up to 64) into one refresh of the works they
-  touch; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
+  touch, leasing and acknowledging them together; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
   with a holding count of 0, which pages skip, and the row is deleted
   only when the work itself is. A failed refresh is retried up to ten
   times, then dead-lettered.
@@ -488,7 +533,7 @@ acquired one, then audio. A held work always names one, even before any
 cover is known, because store text and a title's enrichment are written
 after the link whose event refreshed the row. The route reads the cover
 when it serves the page: the edition's own (the first store cover a
-listing of it reported), else the first store cover among its listings, else its work's (or, for an episode, its show's), so
+listing of it reported), else the first store cover among its listings (on a title the library vouches for, only the listings it vouches for), else its work's (or, for an episode, its show's), so
 a cover stored later shows without another refresh. A store cover that
 may make another edition the better choice (store text, or a catalog
 answer such as a Discover expansion naming a held edition) refreshes the
@@ -546,8 +591,11 @@ values (`{"genre":["fantasy","horror"],"status":["acquired"]}`): a work
 passes when it has any value of every facet named. The first page of a
 browse says how many works pass in all (`total`).
 `GET /api/library/works/facets/{facet}` pages a facet's values with how
-many held works have each; `status`, `media_kind` and `kind` are counted
-from the rows themselves.
+many held works have each; `status` and `format` are counted from the rows
+themselves. `format` (`audiobook`, `podcast`, `ebook`, `comic` or `print`) is
+a parameter of its own on the works list, beside `filters`, and of the series,
+author and narrator lists: it keeps the works the library has in that format
+(see [Work formats and shared pages](../adr/work-formats.md)).
 
 Tags and progress are per person, so they are read from the caller's own
 rows instead: `user_work_tags`, `user_title_state` (finished),
@@ -1179,10 +1227,43 @@ historical `work_lock` still wraps `run_*` so the shared `StorageIndex` stays
 single-writer within one process. Codec work stays in the `[media].workers`
 pool.
 
+## Giving way to pages
+
+A job nobody waits for steps aside while a page loads, on hosts with one or
+two cores. A NAS or a small VPS has no core to spare: a job that embeds the
+library would otherwise compete with every request for the only one.
+
+- The daemon counts each HTTP request from its arrival until its response is
+  ready. A streamed body and an open socket are not counted.
+- The worker runs a job whose `JobKind::is_background()` is true as
+  background work. Scans, downloads, uploads and mail are not background
+  work: someone asked for them. Neither is a `transcribe` job someone asked
+  for; only a scheduled walk gives way.
+- Background work waits before each unit until no request is being answered.
+  A unit is one database request (at most 100 ms of waiting), one batch of
+  texts for the embedding model (at most 1 second) or one stretch of speech
+  for the transcription model (at most 5 seconds).
+- Work that waited then runs for as long as it waited without waiting again,
+  also when the server became quiet first. So a server that is never quiet, or
+  only for moments, slows these jobs to about half speed and never stops them.
+- Tasks a job starts through `bookclerk_config::task` give way too, except
+  `spawn_detached` and `spawn_service`, which start work of their own. Work
+  whose result requests also wait for, such as rebuilding the index of work
+  vectors, is marked `foreground::shared` and does not.
+- The core count is what the process may use, so a container's CPU quota
+  counts. With more than two cores nothing waits.
+
+The code is
+[`crates/bookclerk-config/src/foreground.rs`](../../crates/bookclerk-config/src/foreground.rs),
+and the reasons are in the
+[Responsive on small servers](../adr/responsive-small-servers.md) decision.
+
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs),
+   and say in `JobKind::is_background()` whether it
+   [gives way to pages](#giving-way-to-pages).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the
@@ -1213,6 +1294,7 @@ refused before it deletes anything.
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
 | `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
+| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan runs it too, while it goes on and after it brought titles |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than
@@ -1231,6 +1313,8 @@ visible:
 | `notifications` with their delivery log and inbox rows | 30 days old |
 | Records of sent account mail | 30 days old, once no longer pending |
 | Email-verification and password-reset links | Past `expires_at` |
+| Sign-in counts (`sign_in_counts`) | 24 hours after the last miss, once any lockout is over |
+| Clients an account knows (`sign_in_clients`) | 30 days after their last completed sign-in |
 | Chapter lists (`chapter_lists`, `chapter_list_entries`) | No claim (`metadata_claims.value_digest` or `input_digest`) and no `edition_chapters` row names them, in steps of 16 lists, at most 20 steps a pass; see [Edition chapters](../adr/edition-chapters.md) |
 | Replay receipts (`bookclerk_receipts`) | Past `expires_at` (24 hours after commit), in steps of 500, at most 20 steps a pass; an unresolved `claimed` or `applied` guest claim is kept |
 

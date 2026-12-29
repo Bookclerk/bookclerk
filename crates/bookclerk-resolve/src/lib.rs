@@ -25,6 +25,7 @@ pub mod model;
 pub mod names;
 pub mod normalize;
 mod resolve;
+mod volume;
 
 pub use bookclerk_language::normalize_language;
 pub use identifiers::{
@@ -32,16 +33,18 @@ pub use identifiers::{
 };
 pub use kinds::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
-    MediaKind, Strength, WorkKind,
+    MediaKind, Strength, WorkFormat, WorkKind,
 };
 pub use labels::{clean_series_name, series_key, strip_edition_marker};
 pub use listing::{
     stored_marketplace, stored_product_id, work_match_key, Credit, DraftStoreId, Holder,
-    HoldingDraft, Listing, ListingDraft, ListingError, ListingKey, SeriesEntry, StoreEntityKind,
+    HoldingDraft, Listing, ListingDraft, ListingError, ListingKey, Reporter, SeriesEntry,
+    StoreEntityKind,
 };
 pub use model::{
     Conflict, CreditWrite, EditionIdentifierRow, EditionRow, Event, ExpressionRow, HoldingRow,
-    LinkReason, ListingRow, Override, Plan, SeriesWrite, Snapshot, WorkIdentifierRow, WorkMatchKey,
-    WorkParent, WorkReason, WorkRow,
+    LinkReason, ListingRow, Override, Plan, SeriesWrite, Snapshot, WorkConfirmation,
+    WorkIdentifierRow, WorkMatchKey, WorkParent, WorkReason, WorkRow,
 };
 pub use resolve::{resolve, resolve_catalog, EntityKind, IdSource};
+pub use volume::{title_with_subtitle, BookTitle, Place};

@@ -84,6 +84,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_MEDIA_ISOLATION` | `required`, `best-effort` or `off` |
 | `BOOKCLERK_MEDIA_WORKER` | Path to `bookclerk-media-worker` |
 | `BOOKCLERK_MEDIA_FINGERPRINTS` | `true` or `false`: whether stored audio is [fingerprinted](media.md#audio-fingerprints) in the background (default `true`) |
+| `BOOKCLERK_MEDIA_TRANSCRIPTS` | `off`, `idle` or `always`: when stored books are [transcribed](media.md#transcripts) in the background (default `idle`) |
 | `BOOKCLERK_PLUGIN_DIRS` | Extra plugin search folders (an OS path list) |
 | `BOOKCLERK_PLUGIN_ISOLATION` | `required`, `best-effort` or `off`, for plugins |
 | `BOOKCLERK_PLUGIN_JAIL` | Path to `bookclerk-jail` |
@@ -118,6 +119,7 @@ the system or to another program, so it keeps its own name.
 | Variable | Why it is read |
 | --- | --- |
 | `RUST_LOG` | Log filter, when `BOOKCLERK_LOG` is not set |
+| `TOKIO_WORKER_THREADS` | How many threads run the server's tasks. Without it there is one per processor core, and at least two |
 | `CREDENTIALS_DIRECTORY` | The folder systemd puts a service's credentials in |
 | `PATH` | Finds helper programs that are not beside the host |
 | `HOME` | The home folder: your own one, which the host keeps plugins out of, and the private one a plugin gets in its jail |
@@ -323,11 +325,13 @@ host. Any signed-in user can also revoke a host they own with
 Owner can revoke any host.
 
 **What the link looks like:**
-`<public_origin>/enroll#bcn1.<link_id>.<secret>[.<spki_pin>]`. The pin is
-there only in `self_signed` mode.
+`<public_origin>/enroll#bcn1.<link_id>.<secret>.<library_key>[.<spki_pin>]`.
+The pin is there only in `self_signed` mode;
+[the library key](branches.md#the-library-key) always is.
 
 - The secret is in the URL fragment, so proxies and access logs never see
-  it. The database keeps only its hash.
+  it, and the host never sends it. The database keeps only a public key
+  made from it.
 - Set `integrations.public_origin` so the link points somewhere a host
   can reach.
 - A link lasts 24 hours by default (5 minutes to 7 days) and works once.
@@ -369,6 +373,9 @@ Notes on each mode:
 - **Loopback** is allowed in every mode, even on a wildcard
   `daemon.listen` (`0.0.0.0` or `[::]`). The check reads each
   connection's own local address, not the bind address.
+  A forwarder on the same host that adds no forwarding header, such as
+  `ssh -R` or `socat`, makes remote traffic look like loopback, so don't
+  put one in front of Bookclerk; use a proxy with `proxy` mode.
 - **`proxy`** checks every connection from a trusted proxy this way,
   even one with no forwarding headers. So with a proxy on the same host
   (`127.0.0.1` trusted), loopback enrollment goes through the proxy too.
@@ -488,6 +495,7 @@ workers = 0             # 0 derives one per core, capped at 8
 isolation = "required"  # required | best-effort | off
 # worker_bin = "/usr/local/bin/bookclerk-media-worker"
 fingerprints = true     # fingerprint stored audio in the background
+transcripts = "idle"    # off | idle | always: when to transcribe stored books in the background
 ```
 
 Decoding, encoding and packaging run in `bookclerk-media-worker` child
@@ -496,7 +504,10 @@ refuses media work when the jail doesn't engage, `off` runs the worker
 unconfined, and every mode needs the worker installed. A reload applies changes to new jobs and lets the
 old pool drain, so no restart is needed. `fingerprints` turns the
 background [audio fingerprint](media.md#audio-fingerprints) walk on or
-off. See [Media worker](media.md).
+off. `transcripts` says when the background
+[transcript](media.md#transcripts) walk runs on a node with a
+speech-to-text model: while the node is idle, always, or never. See
+[Media worker](media.md).
 
 ## Upload limits
 

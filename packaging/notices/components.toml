@@ -116,8 +116,10 @@ with = ["bookclerkd"]
 texts = ["ui/public/fonts/OFL-googlesans.txt"]
 
 # Only the hosted demo's image carries a model; other installs download it.
+# The model is bookclerk-a8m-1, trained from this one: its token rows are
+# the published ones unchanged (docs/adr/own-embedding-model.md).
 [[component]]
-name = "bekko-embedding-v1-a8m (embedding model)"
+name = "bekko-embedding-v1-a8m (embedding model that bookclerk-a8m-1 is trained from)"
 license = "MIT"
 url = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m"
 copyright = "Copyright (c) hotchpotch"

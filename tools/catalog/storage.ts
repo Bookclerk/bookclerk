@@ -23,6 +23,7 @@ import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
+import type { RangeReader } from "./search.ts";
 import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
@@ -171,6 +172,30 @@ export function bucketBlocks(bucket: CatalogBucket, cache: Cache): BlockReader {
     const offset = index * BLOCK;
     const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
     if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
+    await cache.put(
+      url,
+      new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
+    );
+    return bytes;
+  };
+}
+
+/**
+ * A range reader backed by the catalog bucket and Cloudflare's cache, for
+ * files whose readers ask for the same ranges again and again (search.ts).
+ * A range is one read and one cached answer, however long it is.
+ *
+ * @param bucket - The catalog bucket.
+ * @param cache - The cache to keep ranges in (`caches.default`).
+ * @returns The reader.
+ */
+export function bucketRanges(bucket: CatalogBucket, cache: Cache): RangeReader {
+  return async (path, offset, length) => {
+    const url = `https://catalog-ranges.invalid/${path}?offset=${offset}&length=${length}`;
+    const hit = await cache.match(url);
+    if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+    const bytes = await bucket.get(path, { offset, length });
+    if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
     await cache.put(
       url,
       new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
@@ -345,7 +370,7 @@ export async function lookupRecords(
     for (const files of [manifest.records, ...layers]) {
       const found = await readPrefixEntries(
         files,
-        prefix,
+        formatPrefix(prefix),
         RECORD_GROUPS_PER_PREFIX,
         MAX_RECORD_ROWS,
         readBlock,
@@ -359,13 +384,49 @@ export async function lookupRecords(
   return results;
 }
 
+/** Row groups one record's own read may decode in each source's files. */
+const RECORD_GROUPS_PER_ID = 4;
+
 /**
- * Reads every entry under one 20-bit prefix from a set of record-layout
+ * Reads one record by its whole id, for a caller of our own that has
+ * nothing to hide from the Worker. Only the row groups that can hold the id
+ * are read, so records that share its prefix do not use up the budget.
+ *
+ * @param key - The record's key, its id as 32 hex digits.
+ * @param manifest - The live manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @param layers - Other sources' record files, as in lookupRecords.
+ * @returns The record, or undefined when the catalog has none.
+ * @throws Error when the read stopped at its budget before it met the
+ *   record's own data: unread is not absent.
+ */
+export async function readRecord(
+  key: string,
+  manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+  layers: readonly (readonly NameFile[])[] = [],
+): Promise<RecordAnswer | undefined> {
+  const read = await Promise.all(
+    [manifest.records, ...layers].map((files) =>
+      readPrefixEntries(files, key, RECORD_GROUPS_PER_ID, MAX_RECORD_ROWS, readBlock, footers),
+    ),
+  );
+  const [record] = recordAnswers(read.flatMap((found) => found.entries));
+  // Links alone also make a record, so what tells is its own data.
+  if (record?.data === undefined && read.some((found) => found.truncated))
+    throw new Error("a record's read was cut short");
+  return record;
+}
+
+/**
+ * Reads every entry whose key starts with some digits from a set of record-layout
  * files. Each prefix has a budget of its own, so its answer never depends
  * on the other prefixes in a batch or their order.
  *
  * @param files - The files, in key order.
- * @param prefix - The prefix.
+ * @param key - The key's first hex digits, or all of them.
  * @param groups - Row groups the read may decode.
  * @param maxRows - Most entries kept.
  * @param readBlock - Reads file blocks.
@@ -375,14 +436,13 @@ export async function lookupRecords(
  */
 async function readPrefixEntries(
   files: readonly NameFile[],
-  prefix: number,
+  key: string,
   groups: number,
   maxRows: number,
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<{ entries: NameEntry[]; truncated: boolean }> {
   const budget: ReadBudget = { groups };
-  const key = formatPrefix(prefix);
   const entries: NameEntry[] = [];
   for (const i of prefixFiles(files, key)) {
     if (entries.length >= maxRows || budget.groups <= 0) {
@@ -434,7 +494,7 @@ export async function lookupFacts(
   for (const prefix of prefixes) {
     const found = await readPrefixEntries(
       manifest.files,
-      prefix,
+      formatPrefix(prefix),
       FACT_GROUPS_PER_PREFIX,
       MAX_FACT_ROWS,
       readBlock,

@@ -106,6 +106,7 @@ async fn add_branch_node(store: &LibraryStore, node_id: &str, owner: i64) {
         labels_json: Set("[]".into()),
         kind: Set("branch".into()),
         owner_user_id: Set(Some(owner)),
+        owner_confirmed: Set(1),
         ..Default::default()
     }
     .insert(store.db())
@@ -245,6 +246,7 @@ async fn claim(store: &LibraryStore) -> Option<RemoteJobClaim> {
     claim_remote_job(store, HOST, JobResourceClass::Network, SETTINGS, None)
         .await
         .unwrap()
+        .claimed()
 }
 
 /// Expires the job's lease as if the Host vanished, and reclaims it.
@@ -894,6 +896,7 @@ async fn claim_filtered(store: &LibraryStore, filter: &JobClaimFilter) -> Option
     )
     .await
     .unwrap()
+    .claimed()
 }
 
 /// A Host's own filter narrows its claims: a plugin it did not consent to
@@ -1396,6 +1399,156 @@ async fn a_members_host_writes_scan_rows_only_for_its_own_accounts() {
         "trust is re-checked on every batch"
     );
     assert!(book_row(&w.store, "riley-acct", "p5").await.is_none());
+}
+
+/// A reading limit that hides every horror title from `user_id`.
+async fn limit(store: &LibraryStore, user_id: i64) {
+    let scope = crate::PatronScope {
+        rules: vec![crate::ScopeRule {
+            field: crate::ScopeField::Genre,
+            value: "Horror".into(),
+            effect: crate::RuleEffect::Exclude,
+        }],
+        explicit: Default::default(),
+    };
+    crate::set_patron_scope(store, user_id, Some(scope))
+        .await
+        .unwrap();
+}
+
+/// The branch of a patron with a reading limit reports no scan: a limit set
+/// while it runs one loses the job, no later one goes to it, and the scan
+/// that replaces it reads the account whole. Its acquires still run.
+#[tokio::test]
+async fn a_limited_patrons_host_reports_no_scan() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let report = |product: &str| {
+        let rows = vec![scanned("riley-acct", product)];
+        accept_scan_results(&w.store, HOST, &job_id, fence, PLUGIN, rows)
+    };
+    assert_eq!(
+        report("p1").await.unwrap(),
+        ScanAccept::Accepted { upserted: 1 }
+    );
+    let end = HandedPassEnd {
+        account_id: "riley-acct",
+        sync_token: "t1",
+        complete: true,
+        full: true,
+    };
+    accept_scan_pass_end(&w.store, HOST, &job_id, fence, PLUGIN, end)
+        .await
+        .unwrap();
+    let handed = || handed_sync_token(&w.store, PLUGIN, "riley-acct");
+    assert_eq!(handed().await.unwrap(), "t1");
+
+    limit(&w.store, w.riley).await;
+    assert_eq!(report("p2").await.unwrap(), ScanAccept::Lost);
+    assert!(book_row(&w.store, "riley-acct", "p2").await.is_none());
+    assert_eq!(handed().await.unwrap(), "", "the next pass is a full one");
+    expire_lease(&w.store, &job_id).await;
+    assert!(claim(&w.store).await.is_none(), "not theirs to scan");
+
+    let acquire = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
+    assert_eq!(claim(&w.store).await.expect("an acquire").job.id, acquire);
+}
+
+/// A Member's branch that sends a row for a title the library confirmed ends
+/// the confirmation before it writes, so a batch that fails after that row
+/// leaves nothing confirmed.
+#[tokio::test]
+async fn a_failed_batch_leaves_no_rewritten_holding_confirmed() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let report = |rows: Vec<_>| accept_scan_results(&w.store, HOST, &job_id, fence, PLUGIN, rows);
+    let confirmed = || async {
+        crate::entities::holdings::Entity::find()
+            .filter(crate::entities::holdings::Column::Vouched.eq(1))
+            .all(w.store.db())
+            .await
+            .unwrap()
+            .len()
+    };
+    let rows = vec![scanned("riley-acct", "p1"), scanned("riley-acct", "p2")];
+    report(rows).await.unwrap();
+    let listed = ["p1".to_string(), "p2".to_string()];
+    let library = crate::Reporter::Library;
+    w.store
+        .mark_holdings_seen(PLUGIN, "riley-acct", "pass", &listed, library)
+        .await
+        .unwrap();
+    assert_eq!(confirmed().await, 2);
+
+    let mut broken = scanned("riley-acct", "p3");
+    broken.title = String::new();
+    let rows = vec![scanned("riley-acct", "p1"), broken];
+    report(rows).await.unwrap_err();
+    assert_eq!(confirmed().await, 1, "p2 was not in the batch");
+}
+
+/// A Member's branch may report a title the library already knows under any
+/// words: the title keeps the library's. An Owner's branch speaks for the
+/// library, so what it reports is the library's word.
+#[tokio::test]
+async fn a_members_host_changes_no_title_the_library_knows() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let known = |account: &str, product: &str| {
+        let mut book = scanned(account, product);
+        book.plugin_key = PLUGIN.into();
+        book.title = "Known Book".into();
+        book.authors = Some("Ann Known".into());
+        book.isbn = Some("9780441013593".into());
+        book
+    };
+    w.store.upsert_book(&known("sam-acct", "s1")).await.unwrap();
+    let works = || async {
+        crate::entities::works::Entity::find()
+            .all(w.store.db())
+            .await
+            .unwrap()
+    };
+    let before = works().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let report = |rows: Vec<_>| accept_scan_results(&w.store, HOST, &job_id, fence, PLUGIN, rows);
+
+    let mut renamed = known("riley-acct", "s1");
+    renamed.title = "Other Name".into();
+    renamed.categories = Some("Children".into());
+    report(vec![renamed, scanned("riley-acct", "p1")])
+        .await
+        .unwrap();
+    let after = works().await;
+    assert_eq!(after.len(), 2);
+    assert!(after.contains(&before[0]), "{after:#?}");
+    let vouched = |title: &str| {
+        let row = after.iter().find(|work| work.title == title);
+        row.map(|work| work.vouched)
+    };
+    assert_eq!(vouched("Known Book"), Some(1));
+    assert_eq!(vouched("Title p1"), Some(0), "only the branch named it");
+    assert!(book_row(&w.store, "riley-acct", "s1").await.is_some());
+
+    // The same rows from a branch confirmed as an Owner's are the library's.
+    crate::entities::users::Entity::update_many()
+        .col_expr(
+            crate::entities::users::Column::Role,
+            sea_orm::sea_query::Expr::value("owner"),
+        )
+        .filter(crate::entities::users::Column::Id.eq(w.riley))
+        .exec(w.store.db())
+        .await
+        .unwrap();
+    report(vec![scanned("riley-acct", "p2")]).await.unwrap();
+    let named = works().await;
+    let p2 = named.iter().find(|work| work.title == "Title p2").unwrap();
+    assert_eq!(p2.vouched, 1);
 }
 
 /// A Host's pass reports go through the same checks as its rows: a
@@ -3395,7 +3548,13 @@ async fn a_token_that_does_not_unseal_fails_the_attempt() {
         .await
         .unwrap();
 
-    assert!(claim(&w.store).await.is_none(), "nothing is handed out");
+    let claim = claim_remote_job(&w.store, HOST, JobResourceClass::Network, SETTINGS, None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&claim, RemoteClaim::Failed { job_id: id } if *id == job_id),
+        "nothing is handed out, and the caller learns which job: {claim:?}"
+    );
     let job = w.store.get_job(&job_id).await.unwrap().unwrap();
     assert_eq!(job.error_kind.as_deref(), Some(SECRETS_UNAVAILABLE));
     assert_eq!(

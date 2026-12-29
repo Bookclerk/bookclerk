@@ -748,6 +748,31 @@ fn activity_route_seeds_are_current() {
         ),
         ("linked.bin", route_seed(4, r#"{"externalId":"42"}"#)),
         ("unlink_empty.bin", route_seed(5, r#"{"externalId":""}"#)),
+        (
+            "redeem_patron.bin",
+            route_seed(
+                6,
+                r#"{"kind":"patron","code":"abcd-2o4l","externalId":"42","label":"@riley on Discord"}"#,
+            ),
+        ),
+        (
+            "redeem_library_hash.bin",
+            route_seed(
+                6,
+                r#"{"kind":"library","codeHash":"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"}"#,
+            ),
+        ),
+        (
+            "redeem_not_a_code.bin",
+            route_seed(6, r#"{"kind":"library","code":"UUUU-UUUU"}"#),
+        ),
+        (
+            "redeem_two_codes.bin",
+            route_seed(
+                6,
+                r#"{"kind":"library","code":"ABCD-2345","codeHash":"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"}"#,
+            ),
+        ),
         ("unknown_path.bin", route_seed(9, "{}")),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/activity_route");
@@ -871,6 +896,11 @@ fn library_route_seeds_are_current() {
                 10,
                 r#"{"digest":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF","offset":0}"#,
             ),
+        ),
+        ("listings.bin", route_seed(11, r#"{"limit":3}"#)),
+        (
+            "listings_too_many.bin",
+            route_seed(11, r#"{"cursor":"c","limit":201}"#),
         ),
         ("unknown_path.bin", route_seed(255, r#"{}"#)),
     ];

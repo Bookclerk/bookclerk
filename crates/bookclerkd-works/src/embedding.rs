@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use async_trait::async_trait;
+use bookclerk_config::foreground;
 use bookclerk_discover::{DiscoverError, Embedder, VectorSource};
 use bookclerk_integrations::{AiRouter, AI_RUN_TIMEOUT};
 use bookclerk_library::{
@@ -40,6 +41,15 @@ use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 /// job stops soon.
 const MODEL_BATCH_TEXTS: usize = 16;
 
+/// Texts in one background request on a small server. The model runs a
+/// request to its end, so page loads and searches wait for at most this
+/// many texts (about a tenth of a second of one core).
+const SMALL_HOST_BATCH_TEXTS: usize = 4;
+
+/// The longest a background batch waits for page loads to finish, and how
+/// long the embedding then runs before it waits again.
+const BATCH_WAIT: Duration = Duration::from_secs(1);
+
 /// How long a `discover_embed` job embeds before it lets a waiting ranking
 /// run and looks for cancellation.
 const EMBED_SLICE: Duration = Duration::from_secs(10);
@@ -57,6 +67,10 @@ const EMBED_TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(2);
 
 /// Version of [`EmbedTurn`] as a job checkpoint.
 const EMBED_TURN_VERSION: u32 = 1;
+
+/// How long after a start, or a change of the served models, a library in
+/// which every work has a vector is looked through for changed works.
+const SETTLED_LOOK_DELAY: Duration = Duration::from_secs(10 * 60);
 
 /// Where a `discover_embed` job that gave its worker up goes on: its
 /// checkpoint while it is parked.
@@ -150,7 +164,7 @@ const EMBED_RECHECK_INTERVAL: chrono::Duration = chrono::Duration::hours(1);
 static LAST_EMBED_RECHECK: AtomicI64 = AtomicI64::new(0);
 
 /// The model the library chose for text embeddings, run in its plugin.
-pub(crate) struct ModelEmbedder {
+pub struct ModelEmbedder {
     /// The node's model router.
     router: Arc<AiRouter>,
     /// The model's full name, `@<plugin id>/<model id>`.
@@ -159,6 +173,8 @@ pub(crate) struct ModelEmbedder {
     space: VectorSpace,
     /// Numbers in each vector.
     dimensions: usize,
+    /// Most tokens of one text the model reads, when it lists a limit.
+    max_tokens: Option<u32>,
 }
 
 impl ModelEmbedder {
@@ -172,7 +188,7 @@ impl ModelEmbedder {
     ///
     /// The embedder, or `None` when no plugin deployed here serves a text
     /// embedding model (none is installed yet, or the plugin is off).
-    pub(crate) async fn current(router: &Arc<AiRouter>) -> Option<Self> {
+    pub async fn current(router: &Arc<AiRouter>) -> Option<Self> {
         let routed = router.model_for(AiTask::TextEmbeddings).await?;
         let dimensions = routed
             .model
@@ -189,6 +205,7 @@ impl ModelEmbedder {
             },
             name,
             dimensions,
+            max_tokens: routed.model.max_tokens,
         })
     }
 }
@@ -220,10 +237,15 @@ impl Embedder for ModelEmbedder {
     }
 
     fn max_batch(&self) -> usize {
-        MODEL_BATCH_TEXTS
+        if foreground::is_small_host() {
+            SMALL_HOST_BATCH_TEXTS
+        } else {
+            MODEL_BATCH_TEXTS
+        }
     }
 
     async fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, DiscoverError> {
+        foreground::give_way(BATCH_WAIT).await;
         self.run(texts, AiTextRole::Document, AI_RUN_TIMEOUT).await
     }
 }
@@ -289,7 +311,9 @@ impl ModelEmbedder {
         // A book's genre line is embedded beside its text.
         let plan = bookclerk_discover::KindPlan::of(texts);
         let mut vectors = Vec::with_capacity(plan.texts().len());
-        for batch in plan.texts().chunks(MODEL_BATCH_TEXTS) {
+        let most = self.max_batch();
+        for batch in plan.texts().chunks(most) {
+            foreground::give_way(BATCH_WAIT).await;
             vectors.extend(self.run(batch, AiTextRole::Document, deadline).await?);
         }
         plan.vectors(vectors).ok_or_else(|| {
@@ -298,6 +322,13 @@ impl ModelEmbedder {
                 self.name
             ))
         })
+    }
+
+    /// Most tokens of one text the model reads, when it lists a limit;
+    /// what follows them in a text takes no part in its vector.
+    #[must_use]
+    pub fn max_tokens(&self) -> Option<u32> {
+        self.max_tokens
     }
 
     /// The space of this model's vectors.
@@ -876,23 +907,49 @@ async fn rerank_every_feed(state: &AppState, library: &LibraryStore) -> usize {
 
 /// Starts the task that queues a `discover_embed` job at start and when
 /// the models served on this node change: a model was installed, which is
-/// when the library can first be embedded with it. A job that finds every
-/// work embedded writes nothing.
+/// when the library can first be embedded with it.
+///
+/// When every work already has a vector of the model, the job could only
+/// find works that changed while the daemon was away, and it reads the
+/// whole library to do so. That look waits [`SETTLED_LOOK_DELAY`], so it
+/// does not compete with the first pages after a start.
 ///
 /// # Arguments
 ///
 /// * `state` - The daemon.
 #[doc(hidden)]
 pub fn spawn_model_watcher(state: Arc<AppState>) {
+    spawn_model_watcher_with(state, SETTLED_LOOK_DELAY);
+}
+
+/// [`spawn_model_watcher`] with its own wait before a library whose works
+/// all have a vector is looked through.
+fn spawn_model_watcher_with(state: Arc<AppState>, settled_look_delay: Duration) {
     let mut changes = state.deployment_runtime().ai.changes();
     // Look once at start as well: a model that was already on disk may
     // have been listed before this task subscribed, and nothing would
     // report it again.
     changes.mark_changed();
     bookclerk_config::task::spawn_service("embedding.model_watcher", async move {
-        while changes.changed().await.is_ok() {
+        let mut look_at: Option<Instant> = None;
+        loop {
+            let settled = tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    false
+                }
+                () = until(look_at) => true,
+            };
+            look_at = None;
             let router = Arc::clone(&state.deployment_runtime().ai);
-            if ModelEmbedder::current(&router).await.is_none() {
+            let Some(embedder) = ModelEmbedder::current(&router).await else {
+                continue;
+            };
+            if !settled && every_work_has_a_vector(&state, embedder.space()).await {
+                look_at = Some(Instant::now() + settled_look_delay);
+                warm_work_vectors(&state).await;
                 continue;
             }
             // A job parked before a restart was asked nothing of the
@@ -902,6 +959,27 @@ pub fn spawn_model_watcher(state: Arc<AppState>) {
             warm_work_vectors(&state).await;
         }
     });
+}
+
+/// Waits until `at`, or for ever when there is no such time.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether no work of the library lacks a vector of `space`. A failed read
+/// answers no, so the caller embeds at once as if works were missing.
+async fn every_work_has_a_vector(state: &AppState, space: &VectorSpace) -> bool {
+    let library = state.library_snapshot().await;
+    match works_without_vector(&library, space).await {
+        Ok(missing) => missing == 0,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not count the works without a vector");
+            false
+        }
+    }
 }
 
 /// Reads the work vector index into memory before anyone asks for it:
@@ -1628,6 +1706,25 @@ pub(crate) mod tests {
         // Listed, and its change reported, before anything watches.
         state.deployment_runtime().ai.forget_listings().await;
         spawn_model_watcher(Arc::clone(&state));
+        wait_for_embed_job(&library).await;
+    }
+
+    #[tokio::test]
+    async fn an_embedded_library_is_looked_through_only_after_the_start() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = daemon(&files, &["Dune"], Some(&model)).await;
+        run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        spawn_model_watcher_with(Arc::clone(&state), Duration::from_secs(3600));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            pending(&library, JobKind::DiscoverEmbed).await,
+            0,
+            "nothing lacks a vector, so the start is left alone"
+        );
+        spawn_model_watcher_with(Arc::clone(&state), Duration::from_millis(50));
         wait_for_embed_job(&library).await;
     }
 

@@ -11,6 +11,10 @@ pub use bookclerk_library::store::event_outbox::*;
 #[path = "event_outbox_guard_tests.rs"]
 pub mod guard_tests;
 
+/// Tests of the batched outbox work.
+#[path = "event_outbox_batch_tests.rs"]
+mod batch_tests;
+
 use super::edition_files::TitleHolding;
 use super::{current_trace_parent, now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;

@@ -254,7 +254,12 @@ export type Manifest = {
    * consumers are `queue(batch)` triggers on the host outbox.
    */
   queues?: QueuesToml;
-  /** `[work_fs]` — scratch filesystem binding (default name `WORK_FS`). */
+  /**
+   * `[link_codes]` — codes made in the web app that link an account
+   * elsewhere to a patron, or connect something for the whole library.
+   */
+  link_codes?: LinkCodesToml;
+  /** `[work_fs]`: native plugins only; refused with `runtime = "workerd"`. */
   work_fs?: { binding?: string };
   /**
    * `[oauth]` — browser sign-in (default name `OAUTH`): the host serves the
@@ -295,6 +300,8 @@ export type Manifest = {
     host_env?: { names: string[]; reason: string };
     /** Host files or folders (`~/…`, `xdg-config/…` and the other named folders, or absolute), delivered as `env.HOST_FILES`. */
     host_files?: { paths: string[]; reason: string };
+    /** Hosts beyond the network grant that serve the covers, pictures and samples the plugin's replies name. */
+    media_hosts?: { hosts: string[]; reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -407,6 +414,8 @@ export type BindingsToml = {
     holdings?: IdentityBindingRowToml;
     /** What the stored audio sounds like; `read` only. */
     fingerprints?: BindingRowToml;
+    /** What the stores say about the editions held; `read` only. */
+    listings?: BindingRowToml;
   };
   /** What patrons do with books, through `env.ACTIVITY`. */
   activity?: {
@@ -451,6 +460,7 @@ export const BINDING_PARTS: readonly BindingPart[] = [
   { area: "library.downloads", writable: true, identity: false },
   { area: "library.holdings", writable: false, identity: true },
   { area: "library.fingerprints", writable: false, identity: false },
+  { area: "library.listings", writable: false, identity: false },
   { area: "activity.wishlist", writable: true, identity: true },
   { area: "activity.follows", writable: true, identity: true },
   { area: "activity.progress", writable: true, identity: true },
@@ -492,6 +502,24 @@ export type EventProducerToml = {
   /** Why the plugin publishes the event, shown on the consent screen (one line). */
   reason?: string;
 };
+
+/** `[link_codes]`: the link codes the plugin takes, at least one kind. */
+export interface LinkCodesToml {
+  /** The plugin's queue the host announces each code on, as a JSON `LinkCodeMade`. */
+  queue: string;
+  /** Codes that link a patron's account elsewhere to them. */
+  patron?: LinkCodeKindToml;
+  /** Codes an Administrator makes, that connect something for everyone. */
+  library?: LinkCodeKindToml;
+}
+
+/** What the web app says about one kind of link code. */
+export interface LinkCodeKindToml {
+  /** What is linked, such as `Discord`: one line of at most 40 characters. */
+  name: string;
+  /** Where to type the code: one line of at most 200 characters. */
+  hint: string;
+}
 
 /** `[queues]` producers and consumers. */
 export type QueuesToml = {
@@ -2304,6 +2332,7 @@ export function validateManifest(m: Manifest): void {
   validateEventTables(m);
   validateBindingRows(m);
   validateQueues(m);
+  validateLinkCodes(m);
   validateKvNamespaces(m);
 }
 
@@ -2574,6 +2603,9 @@ function validateAcquire(m: Manifest): void {
 
 /** Most hosts one `[capabilities.network.own_user_agent]` table may list. */
 const MAX_OWN_USER_AGENT_HOSTS = 32;
+
+/** Most hosts one `[capabilities.media_hosts]` table may list. */
+const MAX_MEDIA_HOSTS = 32;
 
 /** Longest `own_user_agent.reason`, in characters. */
 const MAX_OWN_USER_AGENT_REASON_CHARS = 300;
@@ -2923,11 +2955,12 @@ const HOST_FILE_RULE =
   `${MAX_HOST_FILE_PATH_LEN} bytes, and not inside a protected system folder`;
 
 /**
- * Validates one of `[capabilities.host_env]` / `[capabilities.host_files]`.
+ * Validates one of `[capabilities.host_env]`, `[capabilities.host_files]` and
+ * `[capabilities.media_hosts]`.
  *
  * @param src - The table, when present.
- * @param table - `host_env` or `host_files`.
- * @param key - The list key, `names` or `paths`.
+ * @param table - `host_env`, `host_files` or `media_hosts`.
+ * @param key - The list key, `names`, `paths` or `hosts`.
  * @param limit - Most entries the list may hold.
  * @param valid - Predicate for one entry.
  * @param rule - What a valid entry looks like, for the error message.
@@ -2936,7 +2969,7 @@ const HOST_FILE_RULE =
 function validateHostList(
   src: Record<string, unknown> | undefined,
   table: string,
-  key: string,
+  key: "names" | "paths" | "hosts",
   limit: number,
   valid: (entry: string) => boolean,
   rule: string,
@@ -2948,7 +2981,7 @@ function validateHostList(
     throw new Error(`${field}: unknown field \`${unknown[0]}\` (expected ${key}, reason)`);
   }
   const entries = Array.isArray(src[key]) ? (src[key] as unknown[]) : [];
-  const noun = key === "names" ? "variables" : "paths";
+  const noun = key === "names" ? "variables" : key;
   if (entries.length === 0 || entries.length > limit) {
     throw new Error(`${field}.${key} must list between 1 and ${limit} ${noun}`);
   }
@@ -2964,11 +2997,11 @@ function validateHostList(
 }
 
 /**
- * Validates `[capabilities.host_env]` and `[capabilities.host_files]` the way
- * the host does.
+ * Validates `[capabilities.host_env]`, `[capabilities.host_files]` and
+ * `[capabilities.media_hosts]` the way the host does.
  *
  * @param m - Manifest under validation.
- * @throws {Error} When either table is present and malformed.
+ * @throws {Error} When any of the tables is present and malformed.
  */
 function validateHostGrants(m: Manifest): void {
   validateHostList(
@@ -2986,6 +3019,14 @@ function validateHostGrants(m: Manifest): void {
     MAX_HOST_FILE_PATHS,
     isValidHostFilePath,
     HOST_FILE_RULE,
+  );
+  validateHostList(
+    m.capabilities?.media_hosts as Record<string, unknown> | undefined,
+    "media_hosts",
+    "hosts",
+    MAX_MEDIA_HOSTS,
+    isOwnUserAgentHost,
+    "a hostname or `*.` wildcard (`*` is not allowed)",
   );
 }
 
@@ -3230,6 +3271,12 @@ function validateBindings(m: Manifest): void {
   // error that includes it is logged as clear text.
   const named: Array<[string, string, number]> = [];
   if (m.secrets) named.push(["secrets", m.secrets.binding || "SECRETS", 0]);
+  if (m.work_fs && m.runtime === "workerd") {
+    throw new Error(
+      "plugin.toml: [work_fs] is not available to a workerd plugin: the host has no file store " +
+        "to hand it. Use [[buckets]] for files and [[databases]] or [[kv_namespaces]] for state",
+    );
+  }
   if (m.work_fs) named.push(["work_fs", m.work_fs.binding || "WORK_FS", 0]);
   if (m.oauth) named.push(["oauth", m.oauth.binding || "OAUTH", 0]);
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
@@ -3495,6 +3542,62 @@ function validateBindingRows(m: Manifest): void {
   const rows = new Map<string, unknown>(bindingRows(m).map(({ area, row }) => [area, row]));
   for (const part of BINDING_PARTS) {
     if (rows.has(part.area)) validateBindingRow(part, rows.get(part.area));
+  }
+}
+
+/** Longest `name` of a kind of link code, in Unicode scalar values. */
+export const MAX_LINK_CODE_NAME_CHARS = 40;
+
+/** Longest `hint` of a kind of link code, in Unicode scalar values. */
+export const MAX_LINK_CODE_HINT_CHARS = 200;
+
+/**
+ * Validates `[link_codes]` as the host does.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad field.
+ */
+function validateLinkCodes(m: Manifest): void {
+  const table = "plugin.toml: link_codes";
+  const codes: unknown = m.link_codes;
+  if (codes === undefined) return;
+  const fields = (field: string, value: unknown, known: string[]): Record<string, unknown> => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`${field} must be a table`);
+    }
+    const unknown = Object.keys(value).find((key) => !known.includes(key));
+    if (unknown !== undefined) throw new Error(`${field} has an unknown field \`${unknown}\``);
+    return value as Record<string, unknown>;
+  };
+  const { queue, ...kinds } = fields(table, codes, ["queue", "patron", "library"]);
+  if (typeof queue !== "string") throw new Error(`${table}.queue must be a string`);
+  if (!(m.queues?.consumers ?? []).some((consumer) => consumer.queue === queue)) {
+    throw new Error(`${table}.queue \`${queue}\` must be one of the plugin's [[queues.consumers]]`);
+  }
+  if (!m.bindings?.patrons?.access.includes("write")) {
+    throw new Error(`${table} needs \`[bindings.patrons]\` with \`write\` in \`access\``);
+  }
+  if (Object.keys(kinds).length === 0) {
+    throw new Error(`${table} needs \`[link_codes.patron]\` or \`[link_codes.library]\``);
+  }
+  for (const kind of ["patron", "library"]) {
+    if (kinds[kind] === undefined) continue;
+    const row = fields(`${table}.${kind}`, kinds[kind], ["name", "hint"]);
+    for (const [key, max] of [
+      ["name", MAX_LINK_CODE_NAME_CHARS],
+      ["hint", MAX_LINK_CODE_HINT_CHARS],
+    ] as const) {
+      const text = row[key];
+      if (
+        typeof text !== "string" ||
+        !text.trim() ||
+        [...text].length > max ||
+        // eslint-disable-next-line no-control-regex
+        /[\u0000-\u001f\u007f-\u009f]/.test(text)
+      ) {
+        throw new Error(`${table}.${kind}.${key} must be one line of 1 to ${max} characters`);
+      }
+    }
   }
 }
 

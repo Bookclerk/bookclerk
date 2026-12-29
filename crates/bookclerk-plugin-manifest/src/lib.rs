@@ -60,7 +60,9 @@ pub mod error;
 pub mod fmt;
 pub mod host_paths;
 pub mod id;
+pub mod link_codes;
 pub mod logo;
+pub mod media_address;
 pub mod scope;
 pub mod setting_network;
 pub mod types;
@@ -80,7 +82,7 @@ pub use cron::{CronError, CronSchedule, UnixMinute, MAX_CRON_SOURCE_BYTES};
 pub use description::{validate_description, MAX_DESCRIPTION_CHARS};
 pub use egress::{
     consent_domains_for, host_matches, host_user_agent, manifest_needs_python,
-    normalize_domain_pattern, normalize_hostname, normalize_local_name,
+    normalize_domain_pattern, normalize_hostname, normalize_local_name, normalize_media_host,
     normalize_own_user_agent_host, normalize_tcp_host, split_domain_entry,
     with_python_runtime_hosts, EgressPolicy, PendingSettingDestination, TcpGrant, ANY_PUBLIC_HOST,
     DEFAULT_MAX_REDIRECTS, FETCH_DEFAULT_PORTS, HOST_USER_AGENT_URL, PYODIDE_EGRESS_HOSTS,
@@ -92,10 +94,14 @@ pub use host_paths::{
     PROTECTED_HOME_PATHS, PROTECTED_UNIX_PATHS, PROTECTED_WINDOWS_PATHS, UNPROTECTED_UNIX_HOLES,
 };
 pub use id::validate_plugin_id;
+pub use link_codes::{
+    LinkCodeKindManifest, LinkCodesManifest, MAX_LINK_CODE_HINT_CHARS, MAX_LINK_CODE_NAME_CHARS,
+};
 pub use logo::{
     embedded_logo_api_path, logo_content_type, validate_logo, LogoKind, LOGO_EXTENSIONS,
     MAX_EMBEDDED_LOGO_BYTES,
 };
+pub use media_address::MediaAddresses;
 pub use scope::{
     event_access, event_identity_fields, scope_granted, validate_publisher_key, EventAccess,
     IdentityRequest, Scope, ScopeAccess, ScopeArea, ScopeRequest, MAX_PUBLISHER_KEY_BYTES,

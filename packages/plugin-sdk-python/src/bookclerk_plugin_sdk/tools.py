@@ -698,6 +698,9 @@ _PUBLISHER_KEY_RE = re.compile(
 )
 """Longest ``own_user_agent.reason``, in characters."""
 
+MAX_MEDIA_HOSTS = 32
+"""Most hosts one ``[capabilities.media_hosts]`` table may list."""
+
 
 _FORBIDDEN_HOST_CHARS = frozenset("#%,/:<>?@[\\]^|\x7f")
 """Code points a URL host may not contain (WHATWG forbidden domain code points)."""
@@ -1131,12 +1134,12 @@ def _validate_host_list(
     valid: Any,
     rule: str,
 ) -> None:
-    """Validate ``[capabilities.host_env]`` or ``[capabilities.host_files]``.
+    """Validate one of ``host_env``, ``host_files`` and ``media_hosts``.
 
     Args:
         caps: The ``[capabilities]`` table.
-        table: ``host_env`` or ``host_files``.
-        key: The list key, ``names`` or ``paths``.
+        table: ``host_env``, ``host_files`` or ``media_hosts``.
+        key: The list key, ``names``, ``paths`` or ``hosts``.
         limit: Most entries the list may hold.
         valid: Predicate for one entry.
         rule: What a valid entry looks like, for the error message.
@@ -1154,7 +1157,7 @@ def _validate_host_list(
     if unknown:
         raise ValueError(f"{field}: unknown field `{unknown[0]}` (expected {key}, reason)")
     entries = src.get(key)
-    noun = "variables" if key == "names" else "paths"
+    noun = "variables" if key == "names" else key
     if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
         raise ValueError(f"{field}.{key} must list between 1 and {limit} {noun}")
     seen: set[str] = set()
@@ -1168,13 +1171,13 @@ def _validate_host_list(
 
 
 def _validate_host_grants(m: dict[str, Any]) -> None:
-    """Validate ``[capabilities.host_env]`` and ``[capabilities.host_files]``.
+    """Validate the ``host_env``, ``host_files`` and ``media_hosts`` capabilities.
 
     Args:
         m: Parsed manifest.
 
     Raises:
-        ValueError: When either table is present and malformed.
+        ValueError: When any of the tables is present and malformed.
     """
     caps = m.get("capabilities") or {}
     _validate_host_list(
@@ -1193,6 +1196,14 @@ def _validate_host_grants(m: dict[str, Any]) -> None:
         MAX_HOST_FILE_PATHS,
         is_valid_host_file_path,
         _HOST_FILE_RULE,
+    )
+    _validate_host_list(
+        caps,
+        "media_hosts",
+        "hosts",
+        MAX_MEDIA_HOSTS,
+        _is_own_user_agent_host,
+        "a hostname or `*.` wildcard (`*` is not allowed)",
     )
 
 
@@ -2271,6 +2282,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_event_tables(m)
     _validate_binding_rows(m)
     _validate_queues(m)
+    _validate_link_codes(m)
     _validate_kv_namespaces(m)
 
 
@@ -2529,6 +2541,12 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("secrets", str(secrets.get("binding") or _SEALED_ENV), 0))
     work_fs = m.get("work_fs")
     if isinstance(work_fs, dict):
+        if m.get("runtime") == "workerd":
+            raise ValueError(
+                "plugin.toml: [work_fs] is not available to a workerd plugin: the host has no "
+                "file store to hand it. Use [[buckets]] for files and [[databases]] or "
+                "[[kv_namespaces]] for state"
+            )
         named.append(("work_fs", str(work_fs.get("binding") or "WORK_FS"), 0))
     oauth = m.get(_SIGN_IN_TABLE)
     if isinstance(oauth, dict):
@@ -2703,6 +2721,7 @@ BINDING_PARTS = {
     "library.downloads": (True, False),
     "library.holdings": (False, True),
     "library.fingerprints": (False, False),
+    "library.listings": (False, False),
     "activity.wishlist": (True, True),
     "activity.follows": (True, True),
     "activity.progress": (True, True),
@@ -2833,6 +2852,67 @@ def _validate_binding_rows(m: dict[str, Any]) -> None:
                 raise ValueError(f"{table}.{binding} has an unknown field `{key}`")
     for area, row in _binding_rows(m):
         _validate_binding_row(area, row)
+
+
+MAX_LINK_CODE_NAME_CHARS = 40
+"""Longest ``name`` of a kind of link code, in Unicode scalar values."""
+
+MAX_LINK_CODE_HINT_CHARS = 200
+"""Longest ``hint`` of a kind of link code, in Unicode scalar values."""
+
+
+def _validate_link_codes(m: dict[str, Any]) -> None:
+    """Validate ``[link_codes]`` as the host does.
+
+    Args:
+        m: Manifest under validation.
+
+    Raises:
+        ValueError: Naming the first bad field.
+    """
+
+    def fields(field: str, value: Any, known: tuple[str, ...]) -> dict[str, Any]:
+        """Return ``value`` when it is a table with only ``known`` keys."""
+        if not isinstance(value, dict):
+            raise ValueError(f"{field} must be a table")
+        for key in value:
+            if key not in known:
+                raise ValueError(f"{field} has an unknown field `{key}`")
+        return value
+
+    table = "plugin.toml: link_codes"
+    if "link_codes" not in m:
+        return
+    codes = fields(table, m["link_codes"], ("queue", "patron", "library"))
+    queue = codes.get("queue")
+    if not isinstance(queue, str):
+        raise ValueError(f"{table}.queue must be a string")
+    consumers = (m.get("queues") or {}).get("consumers") or []
+    if not any(consumer.get("queue") == queue for consumer in consumers):
+        raise ValueError(
+            f"{table}.queue `{queue}` must be one of the plugin's [[queues.consumers]]"
+        )
+    patrons = (m.get("bindings") or {}).get("patrons") or {}
+    if "write" not in patrons.get("access", []):
+        raise ValueError(f"{table} needs `[bindings.patrons]` with `write` in `access`")
+    if "patron" not in codes and "library" not in codes:
+        raise ValueError(f"{table} needs `[link_codes.patron]` or `[link_codes.library]`")
+    for kind in ("patron", "library"):
+        if kind not in codes:
+            continue
+        row = fields(f"{table}.{kind}", codes[kind], ("name", "hint"))
+        for key, most in (
+            ("name", MAX_LINK_CODE_NAME_CHARS),
+            ("hint", MAX_LINK_CODE_HINT_CHARS),
+        ):
+            text = row.get(key)
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > most
+                or _is_control(text)
+            ):
+                raise ValueError(f"{table}.{kind}.{key} must be one line of 1 to {most} characters")
 
 
 def _event_identity_fields(event_type: str) -> tuple[str, ...]:

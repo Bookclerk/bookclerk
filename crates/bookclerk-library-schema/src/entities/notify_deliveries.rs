@@ -26,6 +26,9 @@ pub struct Model {
     /// The service's id for the last attempt that got one; every one is in
     /// `notify_sent_ids`.
     pub provider_id: Option<String>,
+    /// Where the message landed in the service (`discord:channel:1234`),
+    /// when its notifier says; never a secret.
+    pub place: Option<String>,
     /// The id the notifier gave the message itself (its `Message-ID`).
     pub message_id: Option<String>,
     /// What the service reported later: `delayed`, `delivered`, `bounced`

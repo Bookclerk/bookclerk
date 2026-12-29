@@ -531,7 +531,10 @@ def _bindings(src: Table) -> Any:
     return _non_empty_table(
         _table(
             [
-                ("library", parts("library", "books", "downloads", "holdings", "fingerprints")),
+                (
+                    "library",
+                    parts("library", "books", "downloads", "holdings", "fingerprints", "listings"),
+                ),
                 ("activity", parts("activity", *activity)),
                 ("discover", parts("discover", "search", "shelves")),
                 ("patrons", row(src, "patrons")),
@@ -626,6 +629,31 @@ def _queues(src: Table) -> Any:
                 ("consumers", _non_empty_tables(src, "consumers", consumer)),
             ]
         )
+    )
+
+
+def _link_codes(src: Table | None) -> Any:
+    """Return the canonical ``[link_codes]`` table.
+
+    Args:
+        src: Parsed table, or ``None`` when absent.
+
+    Returns:
+        The table, or ``_SKIP`` when it is absent.
+    """
+    if src is None:
+        return _SKIP
+
+    def kind(row: Table | None) -> Any:
+        """Project one kind of code; both fields are always written."""
+        return _SKIP if row is None else {"name": _str(row, "name"), "hint": _str(row, "hint")}
+
+    return _table(
+        [
+            ("queue", _str(src, "queue")),
+            ("patron", kind(_table_at(src, "patron"))),
+            ("library", kind(_table_at(src, "library"))),
+        ]
     )
 
 
@@ -792,6 +820,7 @@ def _capabilities(m: Table) -> Table:
     own = _table_at(network, "own_user_agent")
     host_env = _table_at(_table_at(m, "capabilities") or {}, "host_env")
     host_files = _table_at(_table_at(m, "capabilities") or {}, "host_files")
+    media_hosts = _table_at(_table_at(m, "capabilities") or {}, "media_hosts")
 
     def tcp(t: Table) -> Table:
         """Project one ``[[capabilities.network.tcp]]`` row; ``ports`` keeps its integers."""
@@ -831,6 +860,15 @@ def _capabilities(m: Table) -> Table:
                     else {
                         "paths": _strings(host_files, "paths"),
                         "reason": _str(host_files, "reason"),
+                    },
+                ),
+                (
+                    "media_hosts",
+                    _SKIP
+                    if media_hosts is None
+                    else {
+                        "hosts": _strings(media_hosts, "hosts"),
+                        "reason": _str(media_hosts, "reason"),
                     },
                 ),
             ]
@@ -981,6 +1019,7 @@ def canonical_manifest(m: Table) -> Table:
                 _non_empty_tables(m, "buckets", lambda b: {"binding": _str(b, "binding")}),
             ),
             ("queues", _queues(_table_at(m, "queues") or {})),
+            ("link_codes", _link_codes(_table_at(m, "link_codes"))),
             ("work_fs", _named_binding(_table_at(m, "work_fs"))),
             ("oauth", _named_binding(_table_at(m, "oauth"))),
             ("sockets", _named_binding(_table_at(m, "sockets"))),

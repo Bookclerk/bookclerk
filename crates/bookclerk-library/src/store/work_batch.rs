@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-use super::library_index::WorkRowInputs;
+use super::library_index::{counted_listings, WorkRowInputs};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::work_search::WorkNames;
 use super::LibraryStore;
@@ -22,7 +22,7 @@ use crate::entities::{
     series, series_entries, store_listings, work_tags, works,
 };
 use crate::error::Result;
-use crate::WorkKind;
+use crate::{ExpressionKind, WorkKind};
 
 /// Credit target kinds the derived rows read.
 const CREDIT_TARGET_KINDS: [&str; 3] = ["work", "expression", "edition"];
@@ -68,6 +68,9 @@ fn author_role(work: &works::Model) -> &'static str {
 struct Assembler<'a> {
     /// Editions by the top-level work they belong to, each list in id order.
     editions_of: HashMap<&'a str, Vec<&'a editions::Model>>,
+    /// The kind of each expression, by its id; one this binary does not
+    /// know is left out.
+    expression_kinds: HashMap<&'a str, ExpressionKind>,
     /// Listings by edition id, each list in id order.
     listings_of: HashMap<&'a str, Vec<&'a store_listings::Model>>,
     /// Holdings by listing id, each list in id order.
@@ -247,7 +250,7 @@ impl Assembler<'_> {
                 names.series.insert((*name).to_string());
             }
         }
-        for listing in &listings {
+        for listing in counted_listings(work, &listings) {
             add_names(&mut names.authors, listing.authors.as_deref());
             if read_aloud.iter().any(|e| e.id == listing.edition_id) {
                 add_names(&mut names.narrators, listing.narrators.as_deref());
@@ -258,17 +261,26 @@ impl Assembler<'_> {
                 }
             }
             if let Some(name) = listing.series.as_deref().map(str::trim) {
-                if !name.is_empty() {
+                // A translation's series is not the original's.
+                if !name.is_empty() && read_aloud.iter().any(|e| e.id == listing.edition_id) {
                     names.series.insert(name.to_string());
                 }
             }
         }
 
         let collections = self.collections_of(&editions);
+        let expression_kinds = editions
+            .iter()
+            .filter_map(|e| {
+                let kind = self.expression_kinds.get(e.expression_id.as_str())?;
+                Some((e.expression_id.clone(), *kind))
+            })
+            .collect();
         WorkModel {
             inputs: WorkRowInputs {
                 work: Some(work.clone()),
                 editions,
+                expression_kinds,
                 listing_editions,
                 listings,
                 holdings,
@@ -429,19 +441,7 @@ impl LibraryStore {
                 .filter(contributors::Column::Id.is_in(part.iter().cloned()))
         })
         .await?;
-        let entries = find_chunked_paged::<series_entries::Entity, _>(
-            self,
-            &top_ids,
-            &[
-                series_entries::Column::WorkId,
-                series_entries::Column::SeriesId,
-            ],
-            |part| {
-                series_entries::Entity::find()
-                    .filter(series_entries::Column::WorkId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?;
+        let entries = self.series_entries_of(&top_ids).await?;
         let series_ids: Vec<String> = entries
             .iter()
             .map(|e| e.series_id.clone())
@@ -491,6 +491,10 @@ impl LibraryStore {
 
         let mut assembler = Assembler {
             editions_of: HashMap::new(),
+            expression_kinds: expressions
+                .iter()
+                .filter_map(|x| Some((x.id.as_str(), ExpressionKind::parse(&x.kind)?)))
+                .collect(),
             listings_of: HashMap::new(),
             holdings_of: HashMap::new(),
             acquisitions_of: HashMap::new(),

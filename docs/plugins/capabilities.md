@@ -412,7 +412,9 @@ reason = "Shared AWS credentials and profiles."
   link, so a folder swapped between the check and the read is not read.
   The same list guards the local destination's output root, which also
   may not hold a protected folder (so it can't be `/`, a drive's root,
-  the home folder or the files directory itself).
+  the home folder or the files directory itself). It may be a folder in the
+  files directory even where that is under a system folder, as the server
+  package's `/var/lib/bookclerk` is, but not one of the state folders above.
 - Both are **read-only**. There is no way for a manifest to ask for
   write access, and the host never writes these paths.
 - Each table needs a one-line reason of at most 300 characters. The
@@ -443,6 +445,41 @@ reason = "Shared AWS credentials and profiles."
 > Values come from the computer that runs the plugin. A plugin deployed on
 > several nodes reads each node's own variables and files, the way an
 > instance role differs per machine.
+
+### Covers and samples on other hosts
+
+A storefront or metadata plugin names covers, pictures and audio samples
+by address (`coverUrl`, `imageUrl`, `sampleUrl`). It doesn't fetch them:
+the [media downloader](../server/integrations.md#cover-images-and-samples)
+does, and that plugin may reach any public website. So the host holds each
+address to the plugin that named it. Otherwise a plugin approved for one
+store could send data to any host by putting it in an address.
+
+An address is kept when it is a plain `https` URL (default port, a host
+name rather than an IP address, no user name) and its host is one of:
+
+- a host the plugin's own network grant reaches on port 443, through
+  `domains` or `tcp`, including hosts the operator added;
+- a host in `[capabilities.media_hosts]` that the operator approved.
+
+```toml
+[capabilities.media_hosts]
+hosts = ["covers.openlibrary.org"]
+reason = "Open Library serves its covers from this host."
+```
+
+- `hosts` lists 1 to 32 exact names or `*.` wildcards, never `*`. The
+  plugin itself gains no reach to them.
+- `reason` is one line of at most 300 characters. The consent form shows it
+  with every host, and the operator approves or clears each one. The consent
+  tokens are `media_host:<host>`.
+- Any other address is dropped and the rest of the record is kept: the title
+  has no cover from that plugin, or no sample. A person's picture is left out
+  whole. The host logs a warning with the plugin and the refused hosts.
+- A list added in an update waits for approval like any new request. Until
+  then, new addresses on those hosts are dropped.
+- The check covers the address the plugin names. The media downloader may
+  still follow that host's own redirects to another public host.
 
 ### Buckets
 
@@ -530,8 +567,8 @@ Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 it receives (`webhook:<name>`) or answers (`webhook_respond:<name>`), every
 `[[kv_namespaces]]` row (`kv:<BINDING>`), every notification type it raises
 (`notify:<type>`), every `[triggers] crons` schedule (`cron:<schedule>`), every model task under
-`[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
-`host_file:<path>`). There is no separate method list.
+`[ai].calls` (`ai:<task>`), every host value (`host_env:<NAME>`,
+`host_file:<path>`), and every media host (`media_host:<host>`). There is no separate method list.
 
 ### Scopes: what a plugin learns and sends
 
@@ -554,6 +591,7 @@ changes. Neither includes the other.
 | `library.downloads:read` | Which books are downloaded or uploaded, and when | `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset`, `ingest_batch_finished` |
 | `library.holdings:read` | Which books are bought or shared, and when one is lost | `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` |
 | `library.fingerprints:read` | Which recordings the library has stored, by what they sound like, and the stores they came from | None: a lookup |
+| `library.listings:read` | What the stores say about the books that store accounts here hold, without whose they are | None: a lookup |
 | `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
 | `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
@@ -575,7 +613,7 @@ These let a plugin change something:
 | `activity.ratings:write` | Rate books for any patron |
 | `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
 | `library.downloads:write` | Ask for downloads of books that accounts here hold |
-| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
+| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it or type a [link code](abi.md#link-codes-link_codes) they made |
 
 > [!WARNING]
 > "For any patron" means that the plugin decides who a change is for. Approve
@@ -585,7 +623,8 @@ These let a plugin change something:
 
 **Who it is about** is a scope of its own: `activity.wishlist.identity:read`
 adds the patron to `activity.wishlist:read`. Every scope above but
-`library.books`, `library.fingerprints`, `patrons`, `discover` and `:write` has one. Without it the host removes names
+`library.books`, `library.fingerprints`, `library.listings`, `patrons`,
+`discover` and `:write` has one. Without it the host removes names
 before the plugin gets the event or the entry it looked up (see
 [Who an event is about](abi.md#who-an-event-is-about)). Turning down a scope
 also turns down its identity.
@@ -679,8 +718,9 @@ the machine, since an S3 or R2 destination sends them to that service.
 Third-party (and newly installed) plugins need an explicit permission
 grant before **enable**, and again before **every external spawn**.
 Privileged delivery also checks individual bindings: spawn `config`,
-host-injected secrets, `work_fs` (jail `tmp` and streams), and the
-browser sign-in route (`oauth`).
+host-injected secrets, and the browser sign-in route (`oauth`).
+`work_fs` says a native plugin keeps files in its own jail folders; the
+host hands out no store for it, and a workerd plugin can't declare it.
 
 ### Approving in Settings
 

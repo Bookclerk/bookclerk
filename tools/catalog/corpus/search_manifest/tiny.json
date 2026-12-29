@@ -1,0 +1,1 @@
+{"version": 1, "generation": "t", "model": "tiny", "revision": "r1", "dims": 16, "works": 3, "clusters": 1, "sample": 1, "sizes": {"works": 816, "centers": 48, "terms": 4096, "postings": 0}}

@@ -125,7 +125,8 @@ impl SampleStream {
         self.stream.header
     }
 
-    /// The format the sample is encoded in.
+    /// The format the sample is encoded in: the one asked for, or MP3 when
+    /// its source states no duration ([`SampleCodec::for_duration`]).
     #[must_use]
     pub fn codec(&self) -> SampleCodec {
         self.codec
@@ -410,6 +411,7 @@ where
     // The worker lays the sample out from the same facts (see
     // `pcm_worker::sample`), so its size is known now.
     let header = stream.header;
+    let codec = codec.for_duration(header.duration_ms);
     let encoding = SampleEncoding::stated(
         codec,
         header.sample_rate,

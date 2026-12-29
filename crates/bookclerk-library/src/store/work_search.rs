@@ -3,11 +3,13 @@
 //! `GET /api/library/works?q=` matches works in a node-local Tantivy index
 //! (`bookclerk-search`), one document per top-level work. This module reads
 //! the text a work's document is built from: its title, its editions'
-//! titles and subtitles, authors, narrators, series and every identifier
-//! its listings and editions carry. The index decides how to tokenize it.
+//! titles and subtitles, authors, narrators, series, every identifier
+//! its listings and editions carry, its description and the words said in
+//! its recordings. The index decides how to tokenize it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use bookclerk_transcript::words::SpokenWords;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::find_chunked_paged;
@@ -15,6 +17,11 @@ use super::work_batch::WorkModel;
 use super::LibraryStore;
 use crate::entities::edition_identifiers;
 use crate::error::Result;
+
+/// Most characters of a description the index holds: as much of it as the
+/// work's vector is made from. Store descriptions run to a few thousand;
+/// this bounds what one malformed record costs.
+const MAX_DESCRIPTION_CHARS: usize = 25_600;
 
 /// The searchable text of one held top-level work.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +43,13 @@ pub struct WorkSearchDoc {
     /// Product ids of the listings and identifier values (ISBN, ASIN and
     /// others) of the editions, lowercased.
     pub identifiers: Vec<String>,
+    /// What the book is about, as plain text without markup; `None` when no
+    /// source described it.
+    pub description: Option<String>,
+    /// The words said in its recordings and how often, from the stored
+    /// transcripts of its editions (every episode's, for a show); empty
+    /// when none was listened to.
+    pub spoken: SpokenWords,
 }
 
 impl LibraryStore {
@@ -121,6 +135,7 @@ impl LibraryStore {
                 .or_default()
                 .push(identifier.value.as_str());
         }
+        let mut words = self.transcript_words(&edition_ids).await?;
         let held: HashSet<String> = held
             .iter()
             .filter_map(|model| model.inputs.work.as_ref().map(|w| w.id.clone()))
@@ -128,7 +143,9 @@ impl LibraryStore {
         let mut out = Vec::with_capacity(tops.len());
         for top in tops {
             let doc = match models.remove(&top) {
-                Some(model) if held.contains(&top) => search_doc(model, &identifiers_of),
+                Some(model) if held.contains(&top) => {
+                    search_doc(model, &identifiers_of, &mut words)
+                }
                 _ => None,
             };
             out.push((top, doc));
@@ -138,19 +155,34 @@ impl LibraryStore {
 }
 
 /// Builds a held work's search document from its model and its editions'
-/// identifier values.
+/// identifier values, taking its editions' spoken words out of `words`.
 fn search_doc(
     model: WorkModel,
     identifiers_of: &HashMap<&str, Vec<&str>>,
+    words: &mut HashMap<String, SpokenWords>,
 ) -> Option<WorkSearchDoc> {
     let WorkModel { inputs, names } = model;
     let work = inputs.work.as_ref()?;
+    // Neither a listing nor an edition only outside word made gives a work
+    // the library vouches for another title to be found by.
+    let counted: BTreeSet<&str> = super::library_index::counted_listings(work, &inputs.listings)
+        .map(|listing| listing.edition_id.as_str())
+        .collect();
+    let told: BTreeSet<&str> = inputs
+        .listings
+        .iter()
+        .map(|listing| listing.edition_id.as_str())
+        .filter(|edition| !counted.contains(edition))
+        .collect();
     let mut titles = BTreeSet::new();
     for edition in &inputs.editions {
+        if told.contains(edition.id.as_str()) {
+            continue;
+        }
         titles.insert(edition.title.clone());
         titles.extend(edition.subtitle.clone());
     }
-    for listing in &inputs.listings {
+    for listing in super::library_index::counted_listings(work, &inputs.listings) {
         titles.insert(listing.title.clone());
         titles.extend(listing.subtitle.clone());
     }
@@ -171,6 +203,12 @@ fn search_doc(
         }
     }
     ids.retain(|id| !id.is_empty());
+    let mut spoken = SpokenWords::default();
+    for edition in &inputs.editions {
+        if let Some(said) = words.remove(&edition.id) {
+            spoken.merge(said);
+        }
+    }
 
     Some(WorkSearchDoc {
         work_id: work.id.clone(),
@@ -180,7 +218,52 @@ fn search_doc(
         narrators: names.narrators.into_iter().collect(),
         series: names.series.into_iter().collect(),
         identifiers: ids.into_iter().collect(),
+        description: work
+            .description
+            .as_deref()
+            .map(|text| {
+                let plain = plain_description(text);
+                match plain.char_indices().nth(MAX_DESCRIPTION_CHARS) {
+                    Some((end, _)) => plain[..end].to_string(),
+                    None => plain,
+                }
+            })
+            .filter(|text| !text.is_empty()),
+        spoken,
     })
+}
+
+/// A description as the model reads it: markup dropped (everything
+/// between `<` and `>`), the common entities decoded, and runs of white
+/// space and control characters made one space. Stores send descriptions
+/// as HTML, and the tags would otherwise fill the pieces a description is
+/// cut into; a control character could be taken for a mark that parts a
+/// text.
+#[must_use]
+pub fn plain_description(description: &str) -> String {
+    let mut text = String::with_capacity(description.len());
+    let mut in_tag = false;
+    for c in description.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag && c.is_control() => text.push(' '),
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Every author, series and publisher name of a work, and the narrators of
