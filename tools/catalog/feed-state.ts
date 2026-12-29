@@ -191,6 +191,11 @@ export interface FeedChanges {
  * none of the remembered ones, it is another feed than before, and all of
  * its episodes replace the show's.
  *
+ * A document that was cut short says nothing of what it does not list. When
+ * it lists none of the remembered episodes, they are past the cut and those
+ * it lists are new; the missing ones stay remembered until a whole document
+ * is read.
+ *
  * @param before - What is remembered; undefined the first time, when every
  *   episode is new.
  * @param feed - The feed.
@@ -229,11 +234,11 @@ export async function compareFeed(
   });
 
   const lastKnown = matched.findLastIndex(({ entry }) => old.has(entry.id));
-  if (before?.all === false && lastKnown < 0 && matched.length > 0) {
+  if (before?.all === false && lastKnown < 0 && matched.length > 0 && !cut) {
     const whole = await compareFeed(undefined, feed, cut);
     return { ...whole, replaced: true };
   }
-  const everything = before === undefined || before.all;
+  const everything = before === undefined || before.all || (cut && lastKnown < 0);
   const added: ListedEpisode[] = [];
   const changed: ListedEpisode[] = [];
   for (const [i, { episode, entry }] of matched.entries()) {
@@ -254,9 +259,12 @@ export async function compareFeed(
     removed: cut ? [] : ids.slice(0, oldest + 1).filter((id) => !present.has(id)),
     replaced: false,
     known: {
-      episodes: matched
+      episodes: [
+        ...matched.map(({ entry }) => entry),
+        ...(cut ? [...old.values()].filter(({ id }) => !present.has(id)) : []),
+      ]
         .slice(0, KNOWN_EPISODES)
-        .map(({ entry: { id, written, own } }) => id + written + own)
+        .map(({ id, written, own }) => id + written + own)
         .join(""),
       all: !cut && feed.episodes.length <= KNOWN_EPISODES,
     },

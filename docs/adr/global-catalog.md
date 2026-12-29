@@ -1363,7 +1363,8 @@ and two hashes of what it says).
   at most 50 episodes every unknown one is new. An old episode added far
   back in a longer feed is therefore missed.
 - One of the 50 that is missing was removed when an older one is still
-  listed. A document cut short at 8 MB removes nothing.
+  listed. A document cut short at 8 MB removes nothing, also when it ends
+  before the first remembered one.
 - Some feeds give their episodes new ids. An episode that says exactly
   what a missing one said keeps that one's id.
 - A line of text in more than three episodes and more than a tenth of them,
@@ -1378,7 +1379,8 @@ publishes which shows changed. A part checks at most 300 feeds a round and
 takes up to three rounds. It writes the changes it found under
 `podcasts/changes/<hour>/`, and the changed shows' episodes, before what it
 remembers, so a round that stops
-halfway is done again and loses nothing. A lease keeps two hours from
+halfway is done again and loses nothing. One that is done again after it
+had ended writes under the next free number. A lease keeps two hours from
 checking one part at the same time.
 
 **What libraries read.** A show's episodes are a file of its own

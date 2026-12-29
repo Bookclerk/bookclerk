@@ -56,7 +56,7 @@ import {
   podcastManifestBytes,
 } from "./podcast-files.ts";
 import { NEWEST_CHANGES, type Signals } from "./podcast-signals.ts";
-import type { TextVectorsService } from "./episode-embed.ts";
+import { waitingChanges, type TextVectorsService } from "./episode-embed.ts";
 import { readShowEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
@@ -479,6 +479,24 @@ describe("a part's round", () => {
       [...(parseFeedState(textOf(objects, feedStateKey(1)))?.keys() ?? [])],
       [1, 65],
     );
+  });
+
+  it("keeps what a round found that is done again", async () => {
+    const objects = await catalog([1, 65]);
+    const bucket = memoryBucket(objects);
+    const state = (next: number): Uint8Array =>
+      new TextEncoder().encode(feedStateText([fresh(1), fresh(65, { next })]));
+    objects.set(feedStateKey(1), state(NOW + 60));
+    const world = tools(() => new Response(rss([1])));
+    const run = { hour: HOUR, part: 1 };
+    assert.equal((await checkPart(bucket, run, 0, world)).changed, 1);
+    // The other show falls due before the step is tried again.
+    const later = { ...world, clock: () => (NOW + 61) * 1000 };
+    assert.equal((await checkPart(bucket, run, 0, later)).changed, 1);
+    const found = [0, 1].map((n) => textOf(objects, changesKeys(HOUR, 1, n).shows));
+    assert.deepEqual(found, ["1\n", "65\n"]);
+    assert.equal((await waitingChanges(bucket)).length, 2);
+    assert.equal(await publishChanged(bucket, HOUR), 2);
   });
 
   it("stops rather than forget its shows", async () => {

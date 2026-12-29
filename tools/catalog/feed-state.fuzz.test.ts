@@ -268,6 +268,22 @@ describe("compareFeed", () => {
     assert.equal((await compared(known, [episode(30), episode(5)])).removed, 24);
   });
 
+  it("keeps a show's episodes when a cut document reaches none of them", async () => {
+    for (const oldest of [1, 40]) {
+      const { known } = await compared(undefined, range(80, oldest));
+      const found = await compared(known, range(82, 81), true);
+      assert.deepEqual([found.added, found.removed, found.replaced], [["g82", "g81"], 0, false]);
+      assert.equal(entriesOf(found.known).length, Math.min(50, 80 - oldest + 3));
+      // Read whole again, it says nothing new, and what went meanwhile.
+      const whole = range(82, oldest).filter(({ guid }) => guid !== "g79");
+      const later = await compared(found.known, whole);
+      assert.deepEqual([later.added, later.removed, later.replaced], [[], 1, false]);
+    }
+    const { known } = await compared(undefined, range(80, 1));
+    const nothing = await compared(known, [], true);
+    assert.deepEqual(entriesOf(nothing.known), entriesOf(known));
+  });
+
   it("keeps the id of an episode the feed gives another", async () => {
     const { known } = await compared(undefined, range(60, 1));
     const renamed = range(60, 1).map((e) => ({ ...e, guid: `new ${e.guid}` }));

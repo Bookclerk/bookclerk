@@ -111,7 +111,7 @@ export function feedStateKey(part: number): string {
  *
  * @param hour - The run's hour.
  * @param part - The part.
- * @param round - The round, from 0.
+ * @param round - The round, from 0; a later number when that was taken (checkPart).
  * @returns The changes (a changesLine a show), and the numbers of those
  *   shows, a line each, written after them.
  */
@@ -334,6 +334,10 @@ export interface PartRound {
  * list, checks, and writes what changed, the changed shows' episodes and
  * then what to remember.
  *
+ * A round may be done again although it had ended, when only the note that
+ * it did was lost. It then checks other feeds, so what the first try found
+ * is kept: the files go under the next number that is free.
+ *
  * @param bucket - The catalog bucket.
  * @param run - The hour and the part.
  * @param round - The round, from 0.
@@ -373,7 +377,10 @@ export async function checkPart(
   }));
   const changes = [...result.changes, ...gone].sort((a, b) => a.show - b.show);
   if (changes.length > 0) {
-    const keys = changesKeys(hour, part, round);
+    let file = round;
+    // The numbers come last before the state, so without them the state is as it was.
+    while ((await bucket.get(changesKeys(hour, part, file).shows)) !== undefined) file++;
+    const keys = changesKeys(hour, part, file);
     await bucket.put(keys.changes, encoder.encode(changes.map(({ line }) => line).join("")));
     await publishEpisodes(
       bucket,
