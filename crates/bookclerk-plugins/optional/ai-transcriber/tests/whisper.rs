@@ -297,6 +297,27 @@ fn hint_tokens_are_the_vocabularys() {
 }
 
 #[test]
+fn a_loaded_model_describes_itself_without_its_weights() {
+    let model = changed(|_| {}).unwrap();
+    let described = format!("{model:?}");
+    assert!(described.contains("Graphs") && described.contains("mel_bins"));
+}
+
+#[test]
+fn a_run_that_fails_is_the_models_failure() {
+    use bookclerk_plugin_ai_transcriber::words::WordsError;
+
+    assert!(matches!(
+        ModelError::from(WhisperError::Engine(EngineError::TooLong)),
+        ModelError::Engine(EngineError::TooLong)
+    ));
+    assert!(matches!(
+        ModelError::from(WhisperError::Words(WordsError::TooLong)),
+        ModelError::Words(WordsError::TooLong)
+    ));
+}
+
+#[test]
 fn graphs_that_do_not_fit_the_description_are_refused() {
     let samples = audio(3_000, LOW);
     // A layer the graphs do not have is missed at load.

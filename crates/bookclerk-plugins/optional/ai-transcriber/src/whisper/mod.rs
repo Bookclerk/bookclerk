@@ -505,5 +505,10 @@ mod tests {
             pick(&[f32::NAN, 0.0], &[true, true]).map(|(i, _)| i),
             Some(1)
         );
+        // Logits without bound leave no share to give.
+        assert_eq!(
+            pick(&[f32::INFINITY, f32::INFINITY], &[true, true]),
+            Some((0, 0.0))
+        );
     }
 }
