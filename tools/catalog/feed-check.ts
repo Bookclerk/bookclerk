@@ -419,8 +419,9 @@ const LATE_ANNOUNCEMENT = 6 * 3600;
  *
  * @param state - What is remembered of the feed.
  * @param now - Current time, seconds since the Unix epoch.
- * @returns What to remember. A feed that was checked too recently to be
- *   checked now is due once it allows.
+ * @returns What to remember. The feed is due now, or once it allows when it
+ *   was checked too recently, and stays so when the run's rounds end first:
+ *   the next hour does not hear this announcement again.
  */
 function heard(state: FeedState, now: number): FeedState {
   const { found, ...rest } = state;
@@ -433,7 +434,7 @@ function heard(state: FeedState, now: number): FeedState {
           ...(rest.push === undefined ? {} : { push: { ...rest.push, missed: 0 } }),
         }
       : state),
-    next: state.earliest > now ? Math.min(state.next, state.earliest) : state.next,
+    next: Math.min(state.next, Math.max(state.earliest, now)),
   };
 }
 

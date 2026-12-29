@@ -330,6 +330,21 @@ describe("a round of checks", () => {
     assert.equal(feeds.get(4)?.next, NOW + 7200);
   });
 
+  it("keeps an announced feed due when the round ends before it", async () => {
+    const world = tools(() => new Response(rss([1])));
+    const later = NOW + 86_400;
+    const feeds = byShow(fresh(1, { next: later }), fresh(2, { next: later }));
+    const limits = { ...ROUND_LIMITS, checks: 1 };
+    assert.equal((await checkDue(feeds, new Set([1, 2]), world, limits)).more, true);
+    // The next hour has announcements of its own only.
+    const { checked, more } = await checkDue(feeds, new Set(), world, limits);
+    assert.deepEqual([checked, more], [1, false]);
+    assert.deepEqual(
+      world.asked,
+      [1, 2].map((n) => `https://feeds.example.com/${n}.xml`),
+    );
+  });
+
   it("asks one host one thing at a time, with a pause", async () => {
     let open = 0;
     const world = tools(async () => {

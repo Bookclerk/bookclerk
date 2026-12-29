@@ -1435,7 +1435,8 @@ and two hashes of what it says).
 announcements, starts an instance for each part, 35 seconds apart so that
 one host is not asked by all of them at once, and 50 minutes later
 publishes which shows changed. A part checks at most 300 feeds a round and
-takes up to three rounds. It writes the changes it found under
+takes up to three rounds. Announced feeds come first, and one that is not
+reached stays due for the next hour. It writes the changes it found under
 `podcasts/changes/<hour>/`, and the changed shows' episodes, before what it
 remembers, so a round that stops
 halfway is done again and loses nothing. One that is done again after it
