@@ -23,7 +23,6 @@
 pub mod account_mail;
 pub mod admin_controls;
 pub mod auth;
-pub mod branch_authorize;
 pub mod connected_services;
 pub mod local_identity;
 pub mod local_wake;
@@ -68,7 +67,7 @@ mod library_link {
 mod node_api {
     /// See [`super::node_api`].
     pub(crate) mod branch {
-        pub(crate) use crate::branch_authorize::{branch_request_problem, parse_branch_query};
+        pub(crate) use bookclerk_node_proto::{branch_request_problem, parse_branch_query};
     }
 
     /// See [`super::node_api`].

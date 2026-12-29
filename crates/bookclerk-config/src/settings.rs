@@ -313,8 +313,9 @@ pub struct DaemonConfig {
     /// Peer addresses trusted to set `X-Forwarded-For` / `Forwarded` (CIDR or IP).
     ///
     /// Empty (default): always use the direct TCP peer — safe behind no proxy.
-    /// When the peer matches an entry, login throttling uses the leftmost
-    /// `X-Forwarded-For` client address (typical single reverse-proxy layout).
+    /// When the peer matches an entry, login throttling uses the rightmost
+    /// `X-Forwarded-For` address that is not itself a match, because anything
+    /// left of it came from the client.
     ///
     /// In `[daemon.node_api] mode = "proxy"`, a matching peer is also the only
     /// one whose `X-Forwarded-Proto` the node API believes.

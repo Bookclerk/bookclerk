@@ -4,7 +4,7 @@
 //! holds the embedder package's model list to the pins the pack builder
 //! publishes under.
 //!
-//! The `artifact_url` corpus has its own module.
+//! The `artifact_url` and `package_registry` corpora have their own modules.
 //!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
@@ -20,6 +20,9 @@ mod oracle;
 
 #[path = "fuzz_corpus/artifact_url.rs"]
 mod artifact_url;
+
+#[path = "fuzz_corpus/package_registry.rs"]
+mod package_registry;
 
 /// The repository root.
 fn root() -> PathBuf {

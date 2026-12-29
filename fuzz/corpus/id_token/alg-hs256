@@ -1,0 +1,2 @@
+{"alg":"HS256"}
+{"iss":"https://idp.example","aud":"bookclerk","sub":"user-1","exp":4102444800,"iat":1700000000,"nonce":"n-0S6_WzA2Mj"}

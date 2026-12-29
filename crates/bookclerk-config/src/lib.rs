@@ -20,6 +20,7 @@ mod atomic_replace;
 /// Where the password that wraps `master.key` comes from.
 mod auth_password;
 mod cache_settings;
+mod client_address;
 mod cookie_flags;
 mod cookie_write;
 mod database;
@@ -78,6 +79,7 @@ pub use cache_settings::{
     DEFAULT_CACHE_UNVIEWED_DAYS, MAX_CACHE_BUDGET_BYTES, MAX_CACHE_UNVIEWED_DAYS,
     MIN_CACHE_BUDGET_BYTES,
 };
+pub use client_address::{client_address_key, peer_is_trusted};
 pub use cookie_flags::{cookie_secure_suffix, oidc_transaction_cookie_flags, session_cookie_flags};
 pub use cookie_write::{
     cookie_write_exempt, CookieWrite, LibraryAddress, OPERATOR_SESSION_COOKIE,
