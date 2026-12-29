@@ -511,7 +511,7 @@ describe("records", () => {
     assert.deepEqual(data.languages, ["nor"]);
   });
 
-  it("lists an edition stores call audio, unless Wikidata says it is not", () => {
+  it("lists the editions libraries call audio, whatever the imports say", () => {
     const [work, edition] = [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)];
     const says = (kind: NameEntry["kind"], data: object): NameEntry => ({
       key: recordKey(work),
@@ -524,7 +524,24 @@ describe("records", () => {
     const printed = says(RECORD_KINDS.workEditionMedia, { identifiers, media: "print" });
     const id = formatId({ kind: "edition", bytes: edition });
     assert.deepEqual(recordAnswers([sold])[0]?.audio, [{ id, identifiers }]);
-    assert.equal(recordAnswers([sold, printed])[0]?.audio, undefined);
+    for (const entries of [
+      [sold, printed],
+      [printed, sold],
+    ])
+      assert.deepEqual(recordAnswers(entries)[0]?.audio, [{ id, identifiers }]);
+    // And one they call print is not listed, though an import calls it audio.
+    const listed = says(RECORD_KINDS.audioEdition, { audio: identifiers });
+    const recorded = says(RECORD_KINDS.workEditionMedia, { audio: identifiers, media: "audio" });
+    const print = says(RECORD_KINDS.contributedEditionOf, { identifiers, media: "print" });
+    const silent = says(RECORD_KINDS.contributedEditionOf, { identifiers });
+    assert.equal(recordAnswers([listed, recorded, print])[0]?.audio, undefined);
+    assert.equal(recordAnswers([listed, recorded, silent])[0]?.audio?.length, 1);
+    assert.equal(recordAnswers([silent, printed])[0]?.audio, undefined);
+    for (const entries of [
+      [print, sold],
+      [sold, print],
+    ])
+      assert.equal(recordAnswers(entries)[0]?.audio?.length, 1);
   });
 
   it("lets Wikidata's carrier correct a work's audio editions, in any order", () => {
@@ -661,5 +678,67 @@ describe("records", () => {
     assert.equal(workSameKey(work("A", [])), undefined);
     assert.equal(workSameKey(work("!!", ["OL1A"])), undefined);
     assert.equal(workSameKey(work("A", new Array<string>(9).fill("OL1A"))), undefined);
+  });
+
+  it("puts what libraries state before every import, field by field", () => {
+    const data: EditionData = {
+      title: "Hobbit",
+      publishers: ["Old House"],
+      published: "1995",
+      media: "print",
+      authors: [],
+      series: ["Old series"],
+      inSeries: [{ name: "Old series" }],
+      languages: ["eng"],
+      covers: [],
+      identifiers: [],
+      recording: { seconds: 40_990, narrators: [{ name: "Old Reader" }], archive: "x" },
+    } as unknown as EditionData;
+    const contributed = (facts: object) => ({
+      facts: { title: "The Hobbit", ...facts },
+      identifiers: [],
+      sources: [],
+    });
+    const resolve = (facts: object) =>
+      resolveRecord({
+        type: "edition",
+        data,
+        contributed: contributed(facts) as never,
+      });
+    const said = (value: unknown) => ({ value, source: "contributed" });
+    const full = resolve({
+      subtitle: "There and Back Again",
+      authors: ["J. R. R. Tolkien"],
+      narrators: ["Rob Inglis"],
+      publisher: "Recorded Books",
+      published: "2012-10-02",
+      minutes: 700,
+      language: "en",
+      media: "audio",
+      series: [{ name: "Middle-earth", position: "0.5" }],
+    });
+    assert.deepEqual(full, {
+      series: [said({ name: "Middle-earth", place: "0.5" })],
+      published: said("2012-10-02"),
+      media: said("audio"),
+      seconds: said(42_000),
+      narrators: [said("Rob Inglis")],
+      authors: [said("J. R. R. Tolkien")],
+      title: said("The Hobbit"),
+      subtitle: said("There and Back Again"),
+      publisher: said("Recorded Books"),
+      language: said("en"),
+    });
+    // What no library states stays the import's, and a length that rounds to
+    // the minutes stated keeps its seconds.
+    const some = resolve({ minutes: 683, narrators: [], series: [] });
+    assert.deepEqual(some?.series, [{ value: { name: "Old series" }, source: "openlibrary" }]);
+    assert.deepEqual(some?.published, { value: "1995", source: "openlibrary" });
+    assert.deepEqual(some?.media, { value: "print", source: "openlibrary" });
+    assert.deepEqual(some?.seconds, { value: 40_990, source: "openlibrary" });
+    assert.deepEqual(
+      some?.narrators?.map((n) => n.value),
+      ["Old Reader"],
+    );
   });
 });

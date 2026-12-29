@@ -1,0 +1,12 @@
+{
+  "generation": "ol-2026-12-31-changes",
+  "url": "https://archive.org/download/ol_dump_2026-12-31/ol_dump_editions_2026-12-31.txt.gz",
+  "authorsUrl": "https://archive.org/download/ol_dump_2026-12-31/ol_dump_authors_2026-12-31.txt.gz",
+  "worksUrl": "https://archive.org/download/ol_dump_2026-12-31/ol_dump_works_2026-12-31.txt.gz",
+  "changes": {
+    "base": "ol-2026-11-30-b",
+    "since": "2026-11-28"
+  },
+  "deletesUrl": "https://archive.org/download/ol_dump_2026-12-31/ol_dump_deletes_2026-12-31.txt.gz",
+  "redirectsUrl": "https://archive.org/download/ol_dump_2026-12-31/ol_dump_redirects_2026-12-31.txt.gz"
+}

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "generation": "ol-a",
+  "indexSizes": "SIZES",
+  "changes": { "generation": "ol-b", "indexSizes": "SIZES" },
+  "retired": [{ "generation": "ol-b", "at": 5 }]
+}

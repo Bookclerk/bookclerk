@@ -38,9 +38,10 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 - One identifier of a book is asked at a time, and another only when the
   first is unknown. A call for a plot or an author repeats the requests of
   the book's lookup, since reading that one record alone would name it.
-- The records behind a row are read for a fixed run of at least four
+- The records behind an identifier are read for a fixed run of at least four
   neighbours (`coverOf` in `src/protocol.ts`), so the chain from edition to
-  work to authors does not single a book out.
+  work to authors does not single a book out. Up to three records of each
+  identifier are read, and the first that still exists answers.
 - Each sign-in uses a new Ed25519 key pair that is never stored. It hashes
   about 260,000 short texts, about a second, once an hour while the plugin
   is awake and again after the host has put it to sleep. A failed sign-in is

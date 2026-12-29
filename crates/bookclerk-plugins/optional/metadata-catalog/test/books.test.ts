@@ -139,6 +139,52 @@ test("an edition only stores describe is read with its people, length and abridg
   assert.ok(bare !== undefined && !("lengthMinutes" in bare));
 });
 
+test("what libraries state leads, and an author the catalog knows keeps their id", async () => {
+  const said = <T>(value: T) => ({ value, source: "contributed" });
+  const answer = fixture("editions");
+  const [digits, records] =
+    Object.entries(answer.records as Record<string, Record<string, unknown>[]>).find(([, all]) =>
+      all.some((r) => r["id"] === EDITION_ID),
+    ) ?? [];
+  assert.ok(digits !== undefined && records !== undefined);
+  const { client } = service((request) =>
+    request.path !== PATHS.records || !request.prefixes.includes(digits)
+      ? undefined
+      : Response.json({
+          records: {
+            ...(answer.records as object),
+            [digits]: records.map((r) =>
+              r["id"] === EDITION_ID
+                ? {
+                    ...r,
+                    resolved: {
+                      title: said("Hail Mary"),
+                      subtitle: said("Unabridged"),
+                      publisher: said("Audible Studios"),
+                      language: said("en-us"),
+                      authors: [said("ANDY WEIR"), said("Someone Else")],
+                      series: [said({ name: "Stated", place: "2" })],
+                    },
+                  }
+                : r,
+            ),
+          },
+        }),
+  );
+  const [record] = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }]));
+  assert.equal(record?.title, "Hail Mary");
+  assert.equal(record?.subtitle, "Unabridged");
+  assert.equal(record?.publisher, "Audible Studios");
+  assert.equal(record?.language, "en-us");
+  assert.deepEqual(record?.seriesEntries, [{ name: "Stated", position: "2" }]);
+  assert.deepEqual(
+    record?.credits.map(({ name }) => name),
+    ["ANDY WEIR", "Someone Else"],
+  );
+  assert.match(record?.credits[0]?.storeContributorId ?? "", /^P[0-9A-Z]{26}$/);
+  assert.ok(record?.credits[1] !== undefined && !("storeContributorId" in record.credits[1]));
+});
+
 test("a translation names its original's work beside its own", async () => {
   const original = "W4248YMH56E3TK7BBM5ZTXG2YCD";
   const works = fixture("works");
@@ -198,6 +244,56 @@ test("every book of a run sends the same requests", async () => {
   // Only prefixes leave: never the ISBN, its key or an id.
   for (const request of seen)
     for (const sent of request.prefixes) assert.match(sent, /^[0-9a-f]{5}$/);
+});
+
+test("an identifier of a merged record leads to the one that is left", async () => {
+  const isbn: Identifier = { scheme: "isbn", value: ISBN };
+  const key = await indexKey({ scheme: "isbn", value: ISBN });
+  const answer = fixture("lookup");
+  const [prefix, all] =
+    Object.entries(answer.rows as Record<string, [string, number, string][]>)[0] ?? [];
+  assert.ok(prefix !== undefined && all !== undefined);
+  const at = all.findIndex(([k]) => k === key);
+  const own = all[at];
+  assert.ok(own !== undefined);
+  // The record that is gone comes first: its id is the lower one.
+  const gone = "0".repeat(32);
+  const rows = [...all.slice(0, at), [key, own[1], gone], ...all.slice(at)];
+  const answering = (rowsGiven: unknown): ReturnType<typeof service> =>
+    service((request) =>
+      request.path === PATHS.lookup
+        ? Response.json({ ...answer, rows: { [prefix]: rowsGiven } })
+        : undefined,
+    );
+  const { client, seen } = answering(rows);
+  const [record] = await lookup(client, lookupParams([isbn]));
+  assert.equal(record?.title, "Project Hail Mary");
+  assert.ok(seen[2]?.prefixes.includes(gone.slice(0, 5)));
+  const { groups } = await editions(client, editionsParams([isbn]));
+  assert.deepEqual(groups[0]?.workIdentifiers, [{ scheme: "catalogWork", value: WORK_ID }]);
+  // A record after the one that answers may be cut short, one before it not:
+  // it may be the one to answer with.
+  const cutShort = (rowsGiven: unknown, digits: string): ReturnType<typeof service>["client"] => {
+    const cut = service((request) => {
+      if (request.path === PATHS.lookup)
+        return Response.json({ ...answer, rows: { [prefix]: rowsGiven } });
+      if (request.path !== PATHS.records || !request.prefixes.includes(digits)) return undefined;
+      const { records } = fixture("editions") as { records: Record<string, unknown[]> };
+      const asked = request.prefixes.map((p): [string, unknown[]] => [p, records[p] ?? []]);
+      return Response.json({ records: Object.fromEntries(asked), truncated: [digits] });
+    });
+    return cut.client;
+  };
+  await assert.rejects(lookup(cutShort(rows, "00000"), lookupParams([isbn])), {
+    code: "unavailable",
+  });
+  const last = "f".repeat(32);
+  const after = [...all.slice(0, at + 1), [key, own[1], last], ...all.slice(at + 1)];
+  const [first] = await lookup(cutShort(after, "fffff"), lookupParams([isbn]));
+  assert.equal(first?.title, "Project Hail Mary");
+  // Nothing is left when every record is gone.
+  const none = answering(rows.filter((row) => row !== own));
+  assert.deepEqual(await lookup(none.client, lookupParams([isbn])), []);
 });
 
 test("lookup by an Open Library work id skips the index", async () => {
@@ -756,6 +852,72 @@ test("a wanted record in a part cut short is a failure to try again", async () =
       { code: "unavailable" },
       `request ${step}`,
     );
+  }
+});
+
+test("an answer cut short sends the same requests whichever book was wanted", async () => {
+  const key = await indexKey({ scheme: "isbn", value: ISBN });
+  const prefix = key.slice(0, 5);
+  /** A made-up record's 32 digits: `n` in a prefix of its own. */
+  const digits = (n: number): string => n.toString(16).padStart(5, "0").padEnd(32, "0");
+  // Four keys of three editions each, every one with a work and six authors
+  // of its own: more authors than one request takes.
+  const editionAt = (n: number): object => ({
+    id: catalogId("E", digits(0x100 + n)),
+    type: "edition",
+    data: {
+      title: `Book ${n}`,
+      publishers: [],
+      work: catalogId("W", digits(0x200 + n)),
+      authors: [0, 1, 2, 3, 4, 5].map((i) => catalogId("P", digits(0x300 + 6 * n + i))),
+      series: [],
+      languages: [],
+      covers: [],
+      identifiers: [],
+    },
+  });
+  const recordAt = (n: number): object => {
+    if (n < 0x200) return editionAt(n - 0x100);
+    if (n < 0x300)
+      return {
+        id: catalogId("W", digits(n)),
+        type: "work",
+        data: { title: `Book ${n - 0x200}`, authors: [], subjects: [] },
+      };
+    return { id: catalogId("P", digits(n)), type: "person", data: { name: `Person ${n}` } };
+  };
+  const keys = [key, ...["1", "2", "3"].map((n) => prefix.padEnd(31, "0") + n)].sort();
+  /** What a lookup sends when the asked key has the editions of `group`. */
+  const sent = async (group: number, missing: number) => {
+    const others = [0, 1, 2, 3].filter((g) => g !== group);
+    const rows = keys.flatMap((k) => {
+      const g = k === key ? group : (others.shift() ?? 0);
+      return [0, 1, 2].map((i) => [k, 1, digits(0x100 + 3 * g + i)]);
+    });
+    const { client, seen } = service((request) => {
+      if (request.path === PATHS.lookup) return Response.json({ rows: { [prefix]: rows } });
+      if (request.path !== PATHS.records) return undefined;
+      const records = request.prefixes.map((p): [string, object[]] => {
+        const n = Number.parseInt(p, 16);
+        return [p, n === missing ? [] : [recordAt(n)]];
+      });
+      const truncated = request.prefixes.filter((p) => Number.parseInt(p, 16) === missing);
+      return Response.json({ records: Object.fromEntries(records), truncated });
+    });
+    const code = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }])).then(
+      () => "found",
+      (err: unknown) => (err as { code?: string }).code,
+    );
+    return { code, requests: seen.slice(1).map((s) => `${s.path} ${s.prefixes.join()}`) };
+  };
+  // An edition, a work and an author of the first key's editions.
+  for (const missing of [0x100, 0x200, 0x300]) {
+    const wanted = await sent(0, missing);
+    const cover = await sent(1, missing);
+    assert.equal(wanted.code, "unavailable");
+    assert.equal(cover.code, "found");
+    assert.equal(wanted.requests.length, 5, "the authors take two requests");
+    assert.deepEqual(wanted.requests, cover.requests);
   }
 });
 

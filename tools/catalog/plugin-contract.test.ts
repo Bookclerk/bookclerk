@@ -433,14 +433,14 @@ describe("the catalog plugin's client", () => {
     assert.equal(rows.length, NEIGHBOURS);
     assert.equal(rows.find((r) => r.key === isbnKey)?.cid, recordKey(wanted.edition));
 
-    const editions = await client.records(
+    const { records: editions } = await client.records(
       rows.map((r) => plugin.catalogId("E", r.cid)),
       "E",
       [],
     );
     const edition = editions.get(plugin.catalogId("E", recordKey(wanted.edition)));
     assert.equal(edition?.name, "Project Hail Mary");
-    const works = await client.records(
+    const { records: works } = await client.records(
       [...editions.values()].flatMap((e) => e.work ?? []),
       "W",
       [],
@@ -455,7 +455,7 @@ describe("the catalog plugin's client", () => {
     ]);
     assert.deepEqual(work?.genres, ["science fiction", "Astronauts"]);
     assert.deepEqual(work?.series, [{ name: "Hail Mary", place: "1" }]);
-    const people = await client.records(
+    const { records: people } = await client.records(
       [...editions.values()].flatMap((e) => e.authors),
       "P",
       [],
