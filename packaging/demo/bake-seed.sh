@@ -27,7 +27,9 @@
 #      shelves, the Library, its authors); bookclerkd then runs again while
 #      bookclerk-demo-seed --bake-covers requests each one, so the cover
 #      cache ships with them and a container does not download them while
-#      the visitor waits. The cache is keyed by image URL, not by the
+#      the visitor waits. Both this and --queue-visitor-fetch first join the
+#      authors, narrators, series and books the bookclerkd before them left
+#      in several rows, so a session starts with one of each. The cache is keyed by image URL, not by the
 #      signing key step 4 deletes, so the entries stay valid.
 #   4. bookclerk-demo-seed --bake-finish strips this install's own state:
 #      the library secret fingerprint, leases, heartbeats and delivery
