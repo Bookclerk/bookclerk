@@ -25,7 +25,7 @@ use super::patron_activity::refusal;
 use super::patron_activity_lists::{PageOrder, Position};
 use super::plugin_library::media_kind;
 use super::LibraryStore;
-use crate::entities::{editions, expressions, holdings, store_listings, works};
+use crate::entities::{accounts, editions, expressions, holdings, store_listings, works};
 use crate::error::Result;
 
 /// The listings a store account holds.
@@ -168,6 +168,86 @@ fn edition_listing(
 }
 
 impl LibraryStore {
+    /// The ISBNs and ASINs that are a store's own product id of an edition, by
+    /// the edition and the store's plain id (the alias its plugin's accounts
+    /// carry, as [`Self::sole_store_of_edition`] names stores), over the
+    /// listings a store account holds and the library vouches for.
+    ///
+    /// This is narrower than [`stated_identifiers`]: an identifier row does
+    /// not say who gave it, and a metadata lookup writes the ISBN it found
+    /// by the title beside the store's, so only the identifier that equals
+    /// the store's product id is certain to be the store's.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_ids` - The editions.
+    /// * `identifiers` - Their identifiers ([`Self::wire_identifiers_of`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read fails.
+    pub(super) async fn product_identifiers_of(
+        &self,
+        edition_ids: &[String],
+        identifiers: &HashMap<String, Vec<Identifier>>,
+    ) -> Result<HashMap<(String, String), Vec<Identifier>>> {
+        use store_listings::Column as C;
+        let held =
+            find_chunked_paged::<store_listings::Entity, _>(self, edition_ids, &[C::Id], |part| {
+                store_listings::Entity::find()
+                    .filter(C::EditionId.is_in(part.iter().cloned()))
+                    // A listing only outside word reported is not the
+                    // library's own evidence of what the store sells.
+                    .filter(C::Vouched.ne(0))
+                    .filter(C::Id.in_subquery(held_by_an_account()))
+            })
+            .await?;
+        let plugins: Vec<String> = held
+            .iter()
+            .map(|listing| listing.plugin_key.clone())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let mut aliases: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let of_plugins =
+            find_chunked_paged::<accounts::Entity, _>(self, &plugins, &[accounts::Column::Id], {
+                |part| {
+                    accounts::Entity::find()
+                        .filter(accounts::Column::PluginKey.is_in(part.iter().cloned()))
+                }
+            })
+            .await?;
+        for account in of_plugins {
+            aliases
+                .entry(account.plugin_key)
+                .or_default()
+                .insert(account.source);
+        }
+        let mut given: HashMap<(String, String), Vec<Identifier>> = HashMap::new();
+        for listing in &held {
+            let own: Vec<&Identifier> = identifiers
+                .get(&listing.edition_id)
+                .into_iter()
+                .flatten()
+                // A source's own id matches by its value alone, whichever
+                // source it is of, so it proves nothing here.
+                .filter(|id| matches!(id.scheme, WireScheme::Asin | WireScheme::Isbn))
+                .filter(|id| names_product(id, &listing.product_id))
+                .collect();
+            for store in aliases.get(&listing.plugin_key).into_iter().flatten() {
+                let of_store = given
+                    .entry((listing.edition_id.clone(), store.clone()))
+                    .or_default();
+                for id in &own {
+                    if !of_store.contains(id) {
+                        of_store.push((*id).clone());
+                    }
+                }
+            }
+        }
+        Ok(given)
+    }
+
     /// One page of what the stores say about the editions of books the
     /// library's store accounts hold, by listing id.
     ///

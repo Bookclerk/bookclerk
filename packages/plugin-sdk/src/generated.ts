@@ -8375,6 +8375,14 @@ export interface FingerprintedCopy {
   store?: string;
   /** Its audio files in playing order, at most `maxFingerprintFiles`. */
   files: AudioFingerprint[];
+  /**
+   * Those of `identifiers` that are the product id of the edition at the
+   * store this copy came from (`store`); empty when `store` is absent or it
+   * numbers its products with ids of its own. The rest may be another
+   * store's, or come from a lookup that found them by the title, so only
+   * these say for certain what the audio is a copy of.
+   */
+  storeIdentifiers: Identifier[];
 }
 
 /** Success payload of `Library.fingerprints`. */
