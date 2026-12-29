@@ -366,6 +366,9 @@ impl LibraryStore {
             .map(|(file, (_, print))| (file, print))
             .collect();
         let mut identifiers = self.wire_identifiers_of(edition_ids).await?;
+        let given = self
+            .product_identifiers_of(edition_ids, &identifiers)
+            .await?;
         let works = self
             .works_of_editions(edition_ids.iter().cloned().collect())
             .await?;
@@ -396,6 +399,13 @@ impl LibraryStore {
                         work_id: works.get(&edition).cloned(),
                         edition_id: edition.clone(),
                         identifiers: named.clone(),
+                        // What a store gave says nothing of an upload, nor
+                        // of a copy from another store.
+                        store_identifiers: store
+                            .as_ref()
+                            .and_then(|store| given.get(&(edition.clone(), store.clone())))
+                            .cloned()
+                            .unwrap_or_default(),
                         store,
                         files,
                     })

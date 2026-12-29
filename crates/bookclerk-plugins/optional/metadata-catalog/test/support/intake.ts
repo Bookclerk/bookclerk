@@ -231,7 +231,11 @@ export class Library {
    * @param files - Its files.
    */
   buy(isbn: string, ...files: StoredPrint[]): void {
-    this.copies.push({ identifiers: [{ scheme: "isbn", value: isbn }], store: "libro", files });
+    this.copies.push({
+      storeIdentifiers: [{ scheme: "isbn", value: isbn }],
+      store: "libro",
+      files,
+    });
   }
 
   /**

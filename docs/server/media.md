@@ -474,7 +474,10 @@ captions and ebooks made from audiobooks. The
 [transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
 transcribed until a plugin serves the model: install and deploy the
 optional `transcriber` plugin and choose its model (see
-[Speech model packs](../internals/speech-model-packs.md)).
+[Speech model packs](../internals/speech-model-packs.md#how-a-node-gets-a-model)):
+Parakeet, the default, for speed in 25 European languages, or Whisper
+for about 100 languages and for names spelled as the book's details
+spell them.
 
 A `transcribe` job makes the transcript of one copy of an edition:
 

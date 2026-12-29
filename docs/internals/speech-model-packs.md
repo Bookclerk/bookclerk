@@ -21,10 +21,18 @@ models/
     model.json      the model description, with the vocabulary in it
     encoder.onnx    the published encoder, 8-bit weights
     decoder.onnx    the published decoder and joint network, 8-bit weights
+  whisper-large-v3-turbo/
+    model.json              the model description
+    encoder.onnx            the encoder, 8-bit weights
+    decoder.onnx            the decoder for the first step of a run
+    decoder-with-past.onnx  the decoder for every later step
+    tokens.bin              the text of every token
 ```
 
-The graphs are the published files, unchanged. Everything the plugin
-needs to drive them is in `model.json`, so a new model of the same family
+Parakeet's graphs are the published files, unchanged. Whisper's are made
+by the pack builder from the published full-precision ones (see
+[A Whisper pack](#a-whisper-pack)). Everything the plugin needs to drive
+a model is in `model.json`, so a new model of a family the plugin knows
 is a new pack and not a change to the plugin.
 
 `model.json` (`SpeechManifest` in `bookclerk-model-pack`) holds:
@@ -35,12 +43,35 @@ is a new pack and not a change to the plugin.
 - the model id, the language tags the model transcribes, the longest
   audio one run takes (at most 60 seconds) and whether it gives each word
   a time;
+- `architecture`: the kind of model, `tdt` (a token-and-duration
+  transducer such as Parakeet) or `whisper`, and what that kind needs.
+
+For `tdt`:
+
 - `features`: how samples become the model's input (mel bands, transform
   and window sizes, hop, pre-emphasis);
-- `architecture`: the kind of model (`tdt`), and for the encoder and the
-  decoder the file with its size and SHA-256, the names of its inputs and
-  outputs, and its shape;
+- in `architecture`, for the encoder and the decoder the file with its
+  size and SHA-256, the names of its inputs and outputs, and its shape;
 - `vocabulary`: the model's text pieces, by token id.
+
+For `whisper`, all in `architecture`:
+
+- the four files, each with its size and SHA-256;
+- the model's sizes: mel bands, encoder width, decoder layers, tokens in
+  the vocabulary, tokens of context and alignment heads;
+- the control tokens a prompt is built from (end of text, start of
+  transcript, transcribe, start of previous text, no time marks, the
+  first time mark) and one token for each language, in the order of the
+  language tags;
+- the tokens the decoder may never write, and those it may not write
+  first.
+
+A Whisper description has no `features` and no `vocabulary`: its features
+are the same for every Whisper model, and its 51,866 tokens are in
+`tokens.bin` (`TokenTable`): a signature, the token count, then each
+token as one length byte and its bytes. A token need not be whole
+characters, because one character may be split over two tokens. A run
+takes at most 30 seconds, the model's window.
 
 A file name follows the same rule as in an embedding pack, so no name can
 leave the directory. Unknown fields, unknown layout versions and numbers
@@ -48,8 +79,8 @@ outside the limits in `speech.rs` are refused.
 
 The plugin reports a **revision** with every reply: the first 32
 hexadecimal characters of a SHA-256 over the digest of `model.json`. That
-digest fixes both graphs and the vocabulary, so two transcripts with the
-same revision came from the same model.
+digest fixes every graph and the vocabulary or token table, so two
+transcripts with the same revision came from the same model.
 
 ## What the plugin does
 
@@ -62,7 +93,7 @@ same revision came from the same model.
 - **`health`** reports how many models are installed, and any directory
   it skipped.
 
-A run has four steps, all in the plugin's own Rust code:
+A run of Parakeet has four steps, all in the plugin's own Rust code:
 
 1. **Features.** The samples become log-mel features: pre-emphasis, a
    Hann window, a power spectrum, Slaney mel bands, a logarithm, then
@@ -77,22 +108,68 @@ A run has four steps, all in the plugin's own Rust code:
    end the frame after its last. The confidence is the mean probability
    of the emitted tokens.
 
-The plugin loads a model on its first run: it checks both graphs against
-`model.json` and prepares them. One model is in memory at a time, until
+A run of Whisper has five (see [How Whisper runs](#how-whisper-runs)).
+
+The plugin loads a model on its first run: it checks every file against
+`model.json` and prepares the graphs. One model is in memory at a time, until
 the plugin sleeps. A run uses half the machine's processors, at most
 four, because books are transcribed in the background.
 
 - A language the model does not list is refused, by the tag's first part
   (`en-GB` is `en`). No language means "whatever the model hears".
-- Parakeet takes no hints, so the plugin ignores them.
+- Parakeet takes no hints, so the plugin ignores them. Whisper reads
+  them before it writes.
+- Parakeet does not say which language it heard. Whisper does, and the
+  reply carries it.
 - Audio too short to fill one frame gives an empty transcript.
 - More than 1,024 words or 16 KiB of text in one run is refused, the
   limits of the task's reply.
 
+### How Whisper runs
+
+1. **Loudness.** The plugin measures how loud each hundredth of a second
+   is. Audio that is silent, shorter than half a second, or one level
+   sound throughout (a tone, steady noise) is not passed to the model and
+   gives an empty transcript. Whisper writes a word for such audio
+   ("you" for silence), and its own score for "no speech" does not tell
+   the two apart.
+2. **Features and encoder.** The samples, padded to 30 seconds, become
+   log-mel features as OpenAI's program computes them, and the encoder
+   turns those into 1,500 frames of 20 ms.
+3. **Language.** With no language given, the decoder reads the start
+   mark once and the most likely language token is the language. The
+   reply names the language the text was written in.
+4. **Writing.** The decoder writes the text token by token, always the
+   most likely one it may write. Hints are joined into one line and
+   passed as the text said before, which makes the model spell the names
+   in them the same way and write punctuation. They take at most half
+   the model's context, less 24 tokens. Text in a hint that spells a
+   control token is read as its letters, never as the token.
+5. **A second writing without hints.** Hints can set off a loop or make
+   the model skip speech. A run that wrote up to its limit, or fewer
+   than 0.8 words a second, is written again without hints: a text that
+   ended by itself beats one that ran to the limit, and of two alike the
+   one with more words is kept.
+
+**Word times.** Whisper writes no times in this mode. The builder gives
+both decoder graphs one more output, `alignment_attention`: how much six
+attention heads, the ones that follow the speech, listened to each
+encoder frame while writing each token. The plugin smooths that over
+seven frames, averages the heads and finds the path through tokens and
+frames that gathers the most attention (dynamic time warping); a token
+begins where the path enters its row. A word lasts from its first letter
+or digit to its last, so punctuation does not stretch it. Then the
+loudness from step 1 is used once more: a word that the path started
+inside a pause of 0.2 seconds or more, or shortly after it, starts where
+the pause ends, and a word that ran into the pause ends where it begins.
+
+The confidence is the mean share of each token written among those the
+decoder was allowed to write.
+
 ## The runtime
 
-[`rten`](https://crates.io/crates/rten) runs both graphs, the same Rust
-runtime as the embedder, pinned to one exact version. The decoder's 8-bit
+[`rten`](https://crates.io/crates/rten) runs the graphs, the same Rust
+runtime as the embedder, pinned to one exact version. Parakeet's 8-bit
 LSTM needs its `contrib` operators. Nothing is linked into a host
 process: the runtime runs only inside the plugin's jail, which has no
 network grant.
@@ -111,6 +188,9 @@ every upstream file is pinned by repository, commit, size and SHA-256 in
 | Model id | Published model | License |
 | --- | --- | --- |
 | `parakeet-tdt-v3` | NVIDIA Parakeet TDT 0.6b v3, the 8-bit ONNX files of `istupakov/parakeet-tdt-0.6b-v3-onnx` | CC-BY-4.0 |
+| `whisper-large-v3-turbo` | OpenAI Whisper large-v3-turbo, from the full-precision ONNX files of `onnx-community/whisper-large-v3-turbo` | MIT |
+
+For Parakeet:
 
 1. **`fetch`** downloads the pinned encoder, decoder and piece list, the
    published feature graph and four short recordings (German, English,
@@ -128,6 +208,39 @@ every upstream file is pinned by repository, commit, size and SHA-256 in
 Packs are published and attested exactly as embedding packs are (see
 [Where packs are published](model-packs.md#where-packs-are-published)).
 
+### A Whisper pack
+
+An entry with `"architecture": "whisper"` pins the published encoder
+(a graph and its weights file), the two decoder graphs, `tokenizer.json`,
+`generation_config.json` and the recordings. `build` makes the pack's
+files from them:
+
+1. **`tokens.bin`** from the tokenizer: every piece of its byte-level
+   vocabulary turned back into the bytes it stands for, then the control
+   tokens by name.
+2. **The attention output.** Each decoder graph gets the output
+   `alignment_attention`, gathered from the attention of the heads the
+   entry lists (`alignment_heads`, as `[layer, head]`). A run that does
+   not ask for the output pays nothing for it.
+3. **8-bit weights.** The weights of every matrix product in the three
+   graphs are rounded to 8 bits, one scale per output channel, kept to
+   7 bits of range. The published 8-bit files use the full range, which
+   saturates on a processor without the exact 8-bit multiply-add
+   instruction: on such a machine they write rows of dots.
+4. **`model.json`** from the entry's sizes and the published decoding
+   settings: the control tokens, a token per language and the tokens
+   never written.
+
+The same pinned sources give the same bytes, so the pack's digests are
+pinned like any other. The build needs about 8 GB of memory and a
+minute; the upstream files are 3.9 GB.
+
+> [!NOTE]
+> The workflow keeps neither Whisper's upstream files nor its pack in
+> the Actions cache: both are over 1 GiB, and a few entries that size
+> would push the Rust build caches out of the repository's allowance.
+> Every run fetches and builds them.
+
 ## How a node gets a model
 
 The plugin has no network, so the host downloads its model, as it does
@@ -138,7 +251,18 @@ uses:
 
 ```bash
 bookclerk plugins config set transcriber model parakeet-tdt-v3
+bookclerk plugins config set transcriber model whisper-large-v3-turbo
 ```
+
+| Model | Reads | Speed on four cores | Download | Memory to allow |
+| --- | --- | --- | --- | --- |
+| `parakeet-tdt-v3` (default) | 25 European languages | about 27 times real time | 660 MB | 2,304 MiB |
+| `whisper-large-v3-turbo` | about 100 languages; takes hints | about 6 times real time | 1.4 GB | 2,560 MiB |
+
+Choose Whisper for a library in a language Parakeet does not read, or
+where names matter more than speed: the host passes the book's title,
+series, authors and narrators as hints, and Whisper spells names the way
+they do.
 
 The host downloads with its own network, to a registry the operator
 never approved for this plugin. So it does this only for Bookclerk's own
@@ -157,10 +281,11 @@ name, or one that names another registry, is ignored and logged.
 ### Memory
 
 Parakeet needs about 2.1 GiB while it runs, and the package lists
-2,304 MiB. A plugin may use 512 MiB by default, so the model picker
-marks the model as not fitting until an administrator raises **Memory
-MiB** to at least 2,304 in the plugin's permissions dialog (the most a
-plugin may be given is 4,096). The download is about 660 MB.
+2,304 MiB. Whisper needs about 2.2 GiB and the package lists 2,560 MiB.
+A plugin may use 512 MiB by default, so the model picker marks a model
+as not fitting until an administrator raises **Memory MiB** to at least
+the listed number in the plugin's permissions dialog (the most a plugin
+may be given is 4,096).
 
 ## How it was checked
 
@@ -190,9 +315,41 @@ runners, which lack it, ONNX Runtime hears one more word (`tú`) in the
 Spanish recording than the plugin does. The plugin gave the same text on
 both.
 
+### Whisper against the published model
+
+Whisper's pack is not the published files, so its `check` compares the
+plugin with a second implementation in the build script, both on the
+pack's graphs:
+
+- **Tokens.** Every check text of the
+  [embedding packs](model-packs.md#against-the-published-model) and the
+  entry's hints are turned into tokens by the plugin's
+  `hint_tokens` example and by the published tokenizer (the `tokenizers`
+  library on the pinned `tokenizer.json`). The ids must be equal.
+- **Transcripts.** Each recording is transcribed by ONNX Runtime, with
+  the script's own features and its own decoding loop, and by the
+  plugin's `transcribe` example. Both are given the entry's hints and no
+  language. The language heard must be the same, and the texts must
+  agree within the same allowance as Parakeet's.
+- **Word times.** The plugin must give every word a time inside the
+  recording, in order.
+
+Measured on the four recordings (64 words) on a cloud machine: the same
+language for each, and no word differs.
+
+The [transcripts ADR](../adr/transcripts.md#context) has the measurement
+behind the choice of model: the same 8-bit recipe on three hours of
+public-domain readings in four languages, where hints took the names
+they held from about 90 % right to 98 %, and nine in ten word starts
+fell within 0.2 seconds of Parakeet's.
+
 ### Speed and memory
 
-Three minutes of a LibriVox reading of *Pride and Prejudice*, cut into
+Thirty seconds of speech in one run of Whisper, on four cores of a cloud
+machine: 4.4 to 4.9 seconds with the language heard first, about 6 times
+real time. Loading takes about 3 seconds and peak memory is 2.2 GiB.
+
+Parakeet, on three minutes of a LibriVox reading of *Pride and Prejudice*, cut into
 25-second runs, on four cores of a cloud machine:
 
 | | |
@@ -211,20 +368,29 @@ hints to models that take them.
   and the `model_pack` [fuzz target](../contributing/fuzzing.md) checks
   them against an oracle written apart from the reader.
 - The builder and the Rust reader write the same bytes for the same
-  description: `tests/fixtures/builder-speech-model.json` is written by
+  description and token table: `tests/fixtures/builder-speech-model.json`,
+  `builder-whisper-model.json` and `builder-tokens.bin` are written by
   the builder's tests and read back by the crate's.
 - The plugin's tests run a tiny model whose weights are a formula
   (`tests/fixtures/make_fixture.py`). The test works out the frames the
   encoder must give and the tokens the decoder must give with its own
   arithmetic, and requires the plugin's reply to match: text, word
   times and confidence.
-- The staged-plugin suite runs the same tiny model inside the plugin's
-  jail.
+- A second tiny model has the inputs and outputs of a Whisper pack. Its
+  graphs follow a few rules the test restates (which token follows
+  which, where the text ends, which frames each step listens to, which
+  language a low or a high tone is), so the test works out the text, the
+  word times, the language and the confidence, and what hints and a
+  short context must change.
+- The staged-plugin suite runs the tiny Parakeet-like model inside the
+  plugin's jail.
 - The host's delivery tests cover who gets a model: the published
   package verified, and not a tree, an unverified copy, another id or
   another registry.
 
 ## Next steps
 
-- A Whisper pack for languages Parakeet does not read.
 - Running on a GPU where a node has one.
+- Whisper's decoder still multiplies by its token table in full
+  precision at every step. Rounding that product to 8 bits would make a
+  run faster; it waits for a measurement of what it does to accuracy.

@@ -59,9 +59,10 @@ works when only its own part of `LIBRARY` is approved:
   store plugin without a public package name is left out. A fact the
   service would not take is left out rather than cut.
 - `src/contribute.ts` walks `env.LIBRARY.fingerprints` and offers the
-  fingerprints of every copy that came from a store and whose edition has an
-  ISBN, ASIN or Open Library id. It uploads those the catalog answers `send`
-  for.
+  fingerprints of every copy that came from a store, under the ISBN or
+  ASIN that store sells the edition as (`storeIdentifiers`), never under
+  one a lookup found or another store gave. It uploads those the catalog
+  answers `send` for.
 - `src/heard.ts` walks `env.LIBRARY.vectors` and sends one vector of what is
   said in each transcribed copy that came from a store, named by its
   fingerprints. It sends only those of the platform embedder's models

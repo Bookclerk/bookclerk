@@ -163,7 +163,7 @@ test("an unexpected error passes through unchanged", async () => {
 test("the schedule contributes unless it is off or lacks a part it needs", async (t) => {
   const log = t.mock.method(console, "info", () => {});
   const copy = {
-    identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+    storeIdentifiers: [{ scheme: "isbn", value: "9780593135204" }],
     store: "libro",
     files: [{ algorithm: "chromaprint-1", digest: "00".repeat(32), hashes: 3, durationMs: 371 }],
   };

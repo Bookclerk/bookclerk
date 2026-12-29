@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use bookclerk_model_pack::{
     encode_rows, Element, FeatureSpec, GraphSpec, LanguageTag, ModelDescription, ModelKind,
     PackFile, PackFileName, PackManifest, Pooling, RowPackSpec, SpeechArchitecture, SpeechManifest,
-    TableSpec, TdtDecoderSpec, TdtEncoderSpec, TokenizerSpec, PACK_FORMAT, SPEECH_FORMAT,
+    TableSpec, TdtDecoderSpec, TdtEncoderSpec, TokenTable, TokenizerSpec, WhisperSpec, PACK_FORMAT,
+    SPEECH_FORMAT,
 };
 
 #[path = "../../../fuzz/oracles/model_pack.rs"]
@@ -112,13 +113,13 @@ fn speech_description() -> SpeechManifest {
             .collect(),
         max_audio_ms: 60_000,
         word_times: true,
-        features: FeatureSpec {
+        features: Some(FeatureSpec {
             mel_bins: 128,
             fft_samples: 512,
             window_samples: 400,
             hop_samples: 160,
             preemphasis_milli: 970,
-        },
+        }),
         architecture: SpeechArchitecture::Tdt {
             encoder: TdtEncoderSpec {
                 model: file("encoder.onnx"),
@@ -147,6 +148,54 @@ fn speech_description() -> SpeechManifest {
             .map(str::to_owned)
             .collect(),
     }
+}
+
+/// A speech model description shaped like Whisper's, with a short
+/// vocabulary: text tokens 0 to 9, control tokens 10 to 19, time marks
+/// from 20.
+fn whisper_description() -> SpeechManifest {
+    SpeechManifest {
+        format: SPEECH_FORMAT,
+        kind: ModelKind::Speech,
+        model_id: "whisper-large-v3-turbo".into(),
+        languages: ["de", "en"]
+            .into_iter()
+            .map(|tag| LanguageTag::try_from(tag.to_owned()).expect("tag"))
+            .collect(),
+        max_audio_ms: 30_000,
+        word_times: true,
+        features: None,
+        architecture: SpeechArchitecture::Whisper(WhisperSpec {
+            encoder: file("encoder.onnx"),
+            decoder: file("decoder.onnx"),
+            decoder_with_past: file("decoder-with-past.onnx"),
+            tokens: file("tokens.bin"),
+            mel_bins: 128,
+            width: 1280,
+            layers: 4,
+            vocabulary: 30,
+            max_tokens: 448,
+            alignment_heads: 6,
+            end_of_text: 10,
+            start_of_transcript: 11,
+            transcribe: 14,
+            start_of_previous: 15,
+            no_timestamps: 19,
+            first_timestamp: 20,
+            language_tokens: vec![12, 13],
+            suppress: vec![1, 2, 16],
+            begin_suppress: vec![3, 10],
+        }),
+        vocabulary: Vec::new(),
+    }
+}
+
+/// A seed read as a token table listing `count` tokens.
+fn as_tokens(count: u16, table: &[u8]) -> Vec<u8> {
+    let mut seed = vec![oracle::TOKENS_SELECTOR];
+    seed.extend_from_slice(&count.to_le_bytes());
+    seed.extend_from_slice(table);
+    seed
 }
 
 /// A seed read as a description: the selector byte, then the JSON.
@@ -183,6 +232,15 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     }
     let speech = String::from_utf8(speech_description().to_json().expect("json")).expect("utf-8");
     let speech_seed = |text: String| as_description(text.as_bytes());
+    let whisper = String::from_utf8(whisper_description().to_json().expect("json")).expect("utf-8");
+    let pieces: [&[u8]; 4] = [b"the", b" Stra", &[0xC3], &[0x9F, b'e']];
+    let table = TokenTable::encode(&pieces).expect("table");
+    let mut long_token = table.clone();
+    long_token[12] = 129;
+    let mut other_magic = table.clone();
+    other_magic[6] = b'2';
+    let mut trailing = table.clone();
+    trailing.push(0);
     let row = [7u8; 200];
     let several: Vec<(u32, &[u8])> = (0..45).map(|id| (id * 3, &row[..])).collect();
     let blocks = encode_rows(200, &several).expect("pack");
@@ -268,6 +326,62 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             "speech_cut.json",
             as_description(&speech.as_bytes()[..speech.len() / 2]),
         ),
+        ("whisper.json", speech_seed(whisper.clone())),
+        (
+            "whisper_with_features.json",
+            speech_seed(whisper.replacen(
+                "\"architecture\"",
+                "\"features\": {\"mel_bins\": 128, \"fft_samples\": 512, \"window_samples\": 400, \"hop_samples\": 160, \"preemphasis_milli\": 970}, \"architecture\"",
+                1,
+            )),
+        ),
+        (
+            "whisper_long_audio.json",
+            speech_seed(whisper.replace("\"max_audio_ms\": 30000", "\"max_audio_ms\": 30001")),
+        ),
+        (
+            "whisper_language_token_twice.json",
+            speech_seed(whisper.replace("12,\n      13", "12,\n      12")),
+        ),
+        (
+            "whisper_language_is_control.json",
+            speech_seed(whisper.replace("12,\n      13", "12,\n      14")),
+        ),
+        (
+            "whisper_control_in_text.json",
+            speech_seed(whisper.replace("\"start_of_previous\": 15", "\"start_of_previous\": 5")),
+        ),
+        (
+            "whisper_time_marks_past_vocabulary.json",
+            speech_seed(whisper.replace("\"vocabulary\": 30", "\"vocabulary\": 19")),
+        ),
+        (
+            "whisper_suppress_unordered.json",
+            speech_seed(whisper.replace("1,\n      2,\n      16", "2,\n      1,\n      16")),
+        ),
+        (
+            "whisper_no_heads.json",
+            speech_seed(whisper.replace("\"alignment_heads\": 6", "\"alignment_heads\": 0")),
+        ),
+        (
+            "whisper_file_twice.json",
+            speech_seed(whisper.replace("tokens.bin", "encoder.onnx")),
+        ),
+        (
+            "whisper_unknown_field.json",
+            speech_seed(whisper.replace("\"mel_bins\"", "\"mel\"")),
+        ),
+        ("tokens.bin", as_tokens(4, &table)),
+        (
+            "tokens_empty.bin",
+            as_tokens(0, &TokenTable::encode(&[]).expect("table")),
+        ),
+        ("tokens_other_count.bin", as_tokens(5, &table)),
+        ("tokens_long_token.bin", as_tokens(4, &long_token)),
+        ("tokens_bad_magic.bin", as_tokens(4, &other_magic)),
+        ("tokens_trailing.bin", as_tokens(4, &trailing)),
+        ("tokens_cut.bin", as_tokens(4, &table[..table.len() - 1])),
+        ("tokens_header_only.bin", as_tokens(4, &table[..12])),
         ("rows.bin", as_rows(3, &pack)),
         (
             "rows_empty.bin",
@@ -303,7 +417,7 @@ fn generated_seeds_are_current() {
 
 #[test]
 fn fuzz_corpus_model_pack_holds_invariants() {
-    let (mut descriptions, mut speech, mut packs) = (0, 0, 0);
+    let (mut descriptions, mut speech, mut packs, mut tables) = (0, 0, 0, 0);
     for path in corpus_files() {
         let data = std::fs::read(&path).expect("read");
         oracle::check(&data);
@@ -316,16 +430,18 @@ fn fuzz_corpus_model_pack_holds_invariants() {
                 Ok(ModelDescription::Speech(_)) => speech += 1,
                 Err(_) => {}
             }
+        } else if *kind == oracle::TOKENS_SELECTOR {
+            tables += usize::from(oracle::tokens(rest).is_ok());
         } else {
             packs += usize::from(oracle::index(rest, usize::from(*kind)).is_ok());
         }
     }
     // The whole files in the corpus exercise the success invariants.
     assert!(
-        descriptions >= 1 && speech >= 1 && packs >= 2,
-        "{descriptions} descriptions, {speech} speech descriptions, {packs} packs read"
+        descriptions >= 1 && speech >= 2 && packs >= 2 && tables >= 2,
+        "{descriptions} descriptions, {speech} speech descriptions, {packs} packs, {tables} token tables read"
     );
-    // Each broken speech seed is refused, so the corpus holds exactly the
-    // whole descriptions.
-    assert_eq!((descriptions, speech), (1, 1));
+    // Each broken seed is refused, so the corpus holds exactly the whole
+    // descriptions (a transducer's and a Whisper model's) and token tables.
+    assert_eq!((descriptions, speech, tables), (1, 2, 2));
 }

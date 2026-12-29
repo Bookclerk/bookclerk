@@ -10856,7 +10856,7 @@
       "name": "FingerprintedCopy",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 5,
+      "pointerCount": 6,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -10912,6 +10912,19 @@
             }
           },
           "offset": 4
+        },
+        {
+          "name": "storeIdentifiers",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 5
         }
       ]
     },
