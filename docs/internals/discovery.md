@@ -866,7 +866,9 @@ not rank on the stand-in at all: it queues the `discover_embed` job and
 leaves the stored shelves as they are (a page with none keeps its
 placeholders). The embedding job ranks every stored feed again when it
 ends, and also every person whose stores were asked but who has no shelves
-yet, since their first ranking is one that waited. Ranking on the stand-in there gave
+yet, since their first ranking is one that waited. They go first; when
+the job queue is full, those left out are ranked when their page is next
+read. Ranking on the stand-in there gave
 poor shelves for a minute that then reshuffled; the hosted demo's first
 shelves did both, since a session's first fetch adds store works the
 baked vectors do not cover.

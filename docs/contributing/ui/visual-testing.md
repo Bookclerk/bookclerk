@@ -453,6 +453,12 @@ a cancelled run as a failed commit. The workflow's result is not a
 required check, so a recheck that finds differences never blocks a pull
 request by itself.
 
+> [!NOTE]
+> A run looks only at what its own push changed. When a push that changes
+> no screens overtakes one that does, neither rechecks, and the merge
+> group is what still catches a clash. Start `visual-recheck.yml` by hand
+> to recheck every queued pull request sooner.
+
 ### Who can approve
 
 - Anyone with the admin or maintain role on this repository.

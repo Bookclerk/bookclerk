@@ -86,11 +86,45 @@ concurrency:
 cache-mode: none
 
 jobs:
-  deploy:
-    # A docs-publish run that failed published nothing to show.
+  # A docs-publish run that failed, or that ended early because main had
+  # moved on, published nothing to show.
+  published:
+    name: check there is something to deploy
     if: >-
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      deploy: ${{ steps.docs.outputs.deploy }}
+    steps:
+      - name: Read whether the docs were published
+        id: docs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # When the run's jobs can't be read, deploy.
+          publish=unknown
+          if [[ "$EVENT" == "workflow_run" ]]; then
+            publish=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "publish to the docs repository") | .conclusion') || publish=unknown
+          fi
+          if [[ "$publish" == "skipped" ]]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "The docs run published nothing; its successor's deploy follows." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: published
+    if: needs.published.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:

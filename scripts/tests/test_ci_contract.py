@@ -1777,6 +1777,15 @@ class SupersededPushRunsTest(unittest.TestCase):
         self.assertEqual(jobs["publish"]["needs"], "build")
         self.assertNotIn("secrets.", str(jobs["current"]))
 
+    def test_the_site_is_not_deployed_for_docs_that_were_not_published(self) -> None:
+        jobs = self._load("site-deploy.yml")["jobs"]
+        self.assertEqual(jobs["deploy"]["needs"], "published")
+        self.assertEqual(jobs["deploy"]["if"], "needs.published.outputs.deploy == 'true'")
+        self.assertNotIn("secrets.", str(jobs["published"]))
+        # The check finds the docs run's publish job by its name.
+        publish = self._load("docs-publish.yml")["jobs"]["publish"]
+        self.assertIn(f'.name == "{publish["name"]}"', jobs["published"]["steps"][0]["run"])
+
 
 class VisualRecheckWorkflowTests(unittest.TestCase):
     """`visual-recheck.yml` runs CI's visual check and keeps pull request code unprivileged."""
@@ -1818,7 +1827,8 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
                 self.assertIs(checkout["with"]["persist-credentials"], False)
         # Targets come from main's code, uploaded before any pull request code runs.
         targets = jobs["targets"]
-        self.assertNotIn("ref", targets["steps"][0].get("with", {}))
+        checkout = next(s for s in targets["steps"] if "actions/checkout" in s.get("uses", ""))
+        self.assertNotIn("ref", checkout["with"])
         self.assertEqual(jobs["plan"]["needs"], "targets")
         self.assertEqual(jobs["visual"]["needs"], ["targets", "plan"])
         upload = next(s for s in targets["steps"] if "upload-artifact" in s.get("uses", ""))

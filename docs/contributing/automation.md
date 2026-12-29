@@ -782,8 +782,8 @@ The website renders its docs from this repository on request and keeps the
 rendered pages in a cache that is never cleared (see
 [Caching](../../tools/site/README.md#caching) in the site's README).
 
-1. `site-deploy.yml` runs after every successful `docs-publish` run, as
-   well as on its own triggers. Deploys take turns; none is cancelled.
+1. `site-deploy.yml` runs after every `docs-publish` run that published,
+   as well as on its own triggers. Deploys take turns; none is cancelled.
 2. It asks the docs repository which commit `main` and each release tag
    stand at and bakes those commits into the Worker.
 3. The Worker reads and caches each docs version by its baked commit, so
