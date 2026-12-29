@@ -1447,3 +1447,10 @@ path = "fuzz_targets/transcript_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "transcript_words"
+path = "fuzz_targets/transcript_words.rs"
+test = false
+doc = false
+bench = false

@@ -7,7 +7,8 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "discover_input_revisions")]
 pub struct Model {
     /// What the counter covers: a Discover subject key for that person's
-    /// taste choices, or `*scope`, `*evidence` or `*catalog`.
+    /// taste choices, or a library-wide key that starts with `*`
+    /// (`TasteInputKey` in `bookclerk-library` names them).
     #[sea_orm(primary_key, auto_increment = false)]
     pub fence_key: String,
     /// How many covered writes committed; only ever grows.
