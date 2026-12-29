@@ -14,13 +14,18 @@
 //!   `whole`, `cover`, `catalogRecord`, `annotations` and `companionPdf` file,
 //!   and the reply has `part`s or `archive`s (which the host expands into
 //!   parts) or a `whole` file but not both;
+//! - [`validate_store_records`], the check of a records-only reply, accepts
+//!   it exactly when every file is the one `catalogRecord` or the one
+//!   `annotations` file with a well-formed key and validator; so no reply
+//!   passes both checks;
 //! - an accepted reply re-encodes, decodes back to the same fields, and is
 //!   accepted again. (A standalone message carries no capability table, so
 //!   file bodies are not part of the comparison.)
 
 use bookclerk_plugin_abi::{
-    decode_plain_fetch_bytes, encode_plain_fetch_bytes, validate_plain_fetch, ChapterKind,
-    ChapterMarker, FetchedFileRole, MediaKind, MediaSupport, PlainFetch, WorkKind,
+    decode_plain_fetch_bytes, encode_plain_fetch_bytes, validate_plain_fetch,
+    validate_store_records, ChapterKind, ChapterMarker, FetchedFileRole, MediaKind, MediaSupport,
+    PlainFetch, WorkKind,
 };
 
 /// Largest input worth decoding; real replies are far smaller.
@@ -76,6 +81,31 @@ fn keeps_every_rule(fetch: &PlainFetch) -> bool {
         && count(FetchedFileRole::Annotations) <= 1
         && count(FetchedFileRole::CompanionPdf) <= 1
         && ((parts > 0) != (wholes > 0))
+}
+
+/// The rules of a records-only reply restated directly: true when the reply
+/// keeps them all.
+fn holds_only_records(fetch: &PlainFetch) -> bool {
+    let well_formed = |f: &bookclerk_plugin_abi::FetchedStream| {
+        key_is_well_formed(&f.key) && f.validator.as_ref().is_none_or(|v| v.len() <= 256)
+    };
+    let one_of_each = |a: FetchedFileRole, b: FetchedFileRole| {
+        matches!(
+            (a, b),
+            (FetchedFileRole::CatalogRecord, FetchedFileRole::Annotations)
+                | (FetchedFileRole::Annotations, FetchedFileRole::CatalogRecord)
+        )
+    };
+    match fetch.files.as_slice() {
+        [] => true,
+        [one] => {
+            well_formed(one)
+                && (one.role == FetchedFileRole::CatalogRecord
+                    || one.role == FetchedFileRole::Annotations)
+        }
+        [a, b] => well_formed(a) && well_formed(b) && a.key != b.key && one_of_each(a.role, b.role),
+        _ => false,
+    }
 }
 
 /// One file's fields, without its body.
@@ -143,6 +173,16 @@ pub fn check(data: &[u8]) {
         verdict.is_ok(),
         keeps_every_rule(&fetch),
         "validation disagrees with the oracle: {verdict:?}"
+    );
+    let records = validate_store_records(&fetch);
+    assert_eq!(
+        records.is_ok(),
+        holds_only_records(&fetch),
+        "the records-only check disagrees with the oracle: {records:?}"
+    );
+    assert!(
+        verdict.is_err() || records.is_err(),
+        "a reply is an edition or records, never both"
     );
     if verdict.is_ok() {
         let before = fields(&fetch);

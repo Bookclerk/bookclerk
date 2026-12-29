@@ -204,6 +204,7 @@ pub async fn save_catalog_record(
         .query("image_sizes", "500,1215")
         .send()
         .await
+        .and_then(|response| Ok(response.error_for_status()?))
         .map_err(AudibleError::from)?;
     let payload: serde_json::Value = response
         .json()

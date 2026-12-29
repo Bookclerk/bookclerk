@@ -91,6 +91,21 @@ impl ContentSource for FakeSource {
         true
     }
 
+    fn answers_store_records(&self) -> bool {
+        true
+    }
+
+    async fn fetch_store_records(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::StoreRecords> {
+        self.answered();
+        Ok(Default::default())
+    }
+
     async fn login(
         &self,
         _scope: &SourceScope,
@@ -391,6 +406,11 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
         .fetch_title(&scope, "acct", "title-1", &opts)
         .await
         .expect("fetch");
+    assert!(proxy.answers_store_records());
+    proxy
+        .fetch_store_records(&scope, "acct", "title-1", &opts)
+        .await
+        .expect("records");
     assert_eq!(
         proxy
             .inspect_title(&scope, "acct", "title-1", &opts)
@@ -444,7 +464,7 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
     assert_eq!(proxy.wakes(), 1);
     let guests = started.lock().expect("started").clone();
     assert_eq!(guests.len(), 1);
-    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 16);
+    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 17);
     assert_eq!(ContentSource::guest_pid(proxy.as_ref()), Some(5150));
     assert_eq!(proxy.idle_timeout(), Duration::from_millis(30));
 }

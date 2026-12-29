@@ -4548,6 +4548,11 @@ class CatalogCapabilities(TypedDict):
             `portalAuthMode = none`; the store then counts as one that sells, so its
             titles are listed, priced (`priceCents = 0`) and shown on its feeds' shelves
             like any store's.
+        storeRecords: True when `fetchTitle` answers `FetchOptions.recordsOnly`: the
+            store's own records of a title (`catalogRecord`, `annotations`) without its
+            audio. The host then takes the audio from a copy it can reach and asks the
+            store only for the records. A store that leaves it false is never sent
+            `recordsOnly`.
     """
 
     detailByIsbn: bool
@@ -4565,6 +4570,7 @@ class CatalogCapabilities(TypedDict):
     ratingScale: RatingScale
     wantedTitles: bool
     openTitles: bool
+    storeRecords: bool
 
 
 class RatingScale(TypedDict):
@@ -5522,6 +5528,14 @@ class FetchOptions(TypedDict):
         downloadSpeedLimitKbps: Fetch speed cap in KB/s (`0` = unlimited).
         saveMetadataJson: When true, hand back the store's catalog record of the title
             as a `catalogRecord` file.
+        recordsOnly: When true, hand back only the records `saveMetadataJson` and
+            `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
+            `PlainFetch.files` then holds at most one `catalogRecord` and one
+            `annotations` file, or none when the store has neither, and `mediaKind`, the
+            chapters and the cuts are ignored. A reply with any other file is refused.
+            Answer with an error when the store did not answer, so the host can tell
+            that from a title without records. Sent only to a storefront that declares
+            `CatalogCapabilities.storeRecords`.
     """
 
     widevine: bool
@@ -5537,6 +5551,7 @@ class FetchOptions(TypedDict):
     retainAaxFile: bool
     downloadSpeedLimitKbps: int
     saveMetadataJson: bool
+    recordsOnly: bool
 
 
 class FetchTitleParams(TypedDict):

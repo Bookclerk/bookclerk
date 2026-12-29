@@ -364,8 +364,8 @@ pub use listening_history::{
 };
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
-    same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch, FetchError,
-    MediaError,
+    same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch,
+    validate_store_records, FetchError, MediaError,
 };
 pub use metadata_editions::{
     decode_metadata_editions_bytes, encode_metadata_editions_bytes, validate_metadata_editions,
