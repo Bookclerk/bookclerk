@@ -6,7 +6,8 @@
   of service instead of CC0, and vector files; 2026-12-13: published
   files in Backblaze B2 instead of R2; 2026-12-27: contributed taste
   trains a taste layer instead of publishing neighbour lists, and rating
-  counts come from Open Library)
+  counts come from Open Library; 2026-12-29: which podcasts are listed and
+  how their files change)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -67,7 +68,7 @@ bucket's files. Other sources derive ids the same way from their own
 keys: a Wikidata series from `wd:Q…`, a LibriVox recording from
 `librivox:47`, and a person only LibriVox names from
 `librivox-author:431` or `librivox-reader:14`, since LibriVox numbers
-authors and readers apart.
+authors and readers apart. A podcast's comes from `podcastindex:920666`.
 
 ### Storage: published files in B2, fast-changing data in D1
 
@@ -89,7 +90,8 @@ as immutable generations plus hourly delta files:
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
 below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/`,
-`librivox/`, `fingerprints/` with its `postings/`, and `contributed/`), these
+`librivox/`, `podcasts/`, `fingerprints/` with its `postings/`, and
+`contributed/`), these
 names are reserved for sets that are designed and not built: `sketches/` and
 `sketch-postings/` (hashed transcript sketches and their index),
 `content-vectors/` and `window-vectors/` (vectors made from a
@@ -420,7 +422,9 @@ edition are Wikidata's, and so are the links between a translated work and
 its original (37 and 38); a work's or edition's plot and a person's bio are
 Wikipedia's; a recording, its chapters, a work's links to its recordings
 and a person only LibriVox names (31 to 35) are
-[LibriVox's](#librivox-import). What libraries' stores say about an edition,
+[LibriVox's](#librivox-import), and a podcast and its description (39 and
+40) are [Podcast Index's](#podcast-index-import), with 41 to 43 kept for
+episodes. What libraries' stores say about an edition,
 and a work's link to such an edition (23 and 22), are
 [contributed](#edition-claims), and 24 is kept for vested claims about a
 person. Four more codes (26 to 29) are kept for what audio fingerprints show
@@ -1152,22 +1156,98 @@ book's page keeps, so the parser puts it back; it reads `(version 2)` and
 
 ### Podcast Index import
 
-Podcast Index publishes its feeds as a weekly SQLite database (about
-1.8 GB as a tarball). A Worker cannot open a database that size, so a
-Container runs this import:
+Podcast Index publishes every feed it knows once a week, as one SQLite
+file (4.8 million rows and 5.2 GB unpacked in December 2026). The import
+decides from it which shows the catalog lists, and writes only the files
+that changed. `scripts/import-podcasts.ts` runs it on a downloaded export;
+no schedule runs it yet.
 
-- It starts only when the dump's `Last-Modified` header changes, and
-  runs monthly; new podcasts reach the catalog from nodes in between.
-- It unpacks the tarball straight to disk without keeping the archive,
-  filters in SQLite itself (dead feeds, feeds with no episodes, duplicate
-  podcast GUIDs), and writes only feeds whose last update is newer than
-  the previous run, as delta files.
-- DuckDB writes the Parquet files, about twelve times faster than
-  hyparquet-writer.
+**Which shows are listed.** A show needs a feed that answered, a
+description, at least three episodes and one of these. About 221,000 shows
+pass.
 
-A run fits a `standard-1` instance (4 GiB memory, 8 GB disk) and a few
-CPU-minutes, inside the Containers allowance that the Workers Paid plan
-includes (375 vCPU-minutes and 25 GiB-hours a month).
+- Podcast Index's popularity score is 9 (a setting), its highest.
+- The score is 7 or 8, there are at least ten episodes, and the newest came
+  out in the last 90 days. That adds about 16,600 shows, such as those of
+  public radio stations. Once listed, such a show may go a year without an
+  episode, so that one with a season a year does not come and go.
+
+These rules apply to the list as a whole:
+
+- Of several feeds with the same title and author, one is listed: one
+  that passes the checks, then the one listed before, then the one with
+  the higher score, more episodes and the newer episode. Feeds that name no
+  author are never taken for copies, since many are called "News" or
+  "Sermons".
+- A feed the export calls a duplicate is left out when the show it names is
+  listed. Most name a show the export no longer has, and are then the only
+  copy: 1,040 shows in December 2026.
+- A feed address that looks like one person's is never listed: one that
+  holds a name or password, a parameter named like a key, a `private`
+  folder, or the host of a service that sells member feeds. Such an
+  address opens what its owner paid for.
+- A listed show that stops passing keeps its place for 90 days, because
+  feeds fail for a while and scores move. One that is dead, a duplicate of
+  a listed show or no longer in the export leaves at once.
+- A run that would change the number of listed shows by more than a tenth
+  stops before it writes the manifest, so an export cut short or a score
+  that changes meaning cannot empty the list. A person looks and may
+  accept it.
+
+**What a show is in the catalog.** A show is a work, with an id derived
+from `podcastindex:<number>`. Its record holds the title, the categories
+as subjects, and under `podcast` its feed, author, GUID, Apple number,
+website, cover address, language, whether it is explicit or meant to be
+heard in order, and whether it is `silent` (over a year without a new
+episode) or `abandoned` (over two). The author is a name, not a person of
+the catalog. The description is an entry of its own. Episode counts, the
+newest episode and the score change every week, so records leave them out.
+
+Shows are looked up as works, by four labels:
+
+| Label | Value |
+| --- | --- |
+| `podcast-index` | its Podcast Index number |
+| `podcast-guid` | its podcast GUID in lower case |
+| `apple-podcasts` | its Apple Podcasts number |
+| `podcast-feed` | its feed's address without the scheme, the fragment and slashes at the end of the path; `sha256:` and the hash in hex when that is over 128 bytes |
+
+The address a feed had before leads to the show too. A feed can claim any
+GUID, so a GUID is a way to find shows and no proof of which one is meant;
+one that more than four listed shows claim leads to none of them (a host
+gave one GUID to 455 shows). A title never joins a show to another
+source's record.
+
+Podcast titles have autocomplete files of their own. `POST
+/catalog/v1/names` returns them only for kind `podcast`, so a search for a
+book is not filled with shows. The book search other Workers call leaves
+podcasts out.
+
+**Files.** Everything is under `podcasts/`: 4,096 files of records and
+256 of index rows, cut by key, about 85 files of titles for each of
+spelling and sound, and one text file with what the next run must know of
+each show. A file is named by the hash of its content, so a run that makes
+the same file again finds it published and skips it. Titles are cut where
+an entry's id says so rather than every so many rows, so a new title
+changes one file and not all that follow. `podcasts/manifest.json` is
+replaced last. Files it no longer names stay for an hour, since a Worker
+may hold the old manifest, and are then listed for deletion.
+
+**Embedding.** The state file keeps a hash of the text each show is
+embedded from. A run writes the texts that are new or changed, and the ids
+of shows taken off, so nothing current is embedded again.
+
+The December 2026 export lists 220,933 shows in 208 MB of files. It
+decided two things:
+
+- With 256 record files, a week in which only `silent` and `abandoned`
+  labels move rewrites nearly all of them (120 MB). With 4,096 it
+  rewrites 782 of 4,522 files (25 MB, measured on a list of 203,256).
+- The import reads the export with Node's own SQLite and takes about two
+  minutes, so it needs no DuckDB and no separate delta files.
+
+Feeds are not read by this import. Checking them for new episodes, on
+schedules of their own, is designed and not built.
 
 ### Contributions, trust and access
 
@@ -1834,7 +1914,9 @@ Discover's ranking, and averages show quality.
   fingerprints may be shared later.
 - Covers and samples are links to public media that the node fetches,
   never hotlinked.
-- Podcast Index's weekly feeds dump is imported. Episodes come from nodes.
+- Podcast Index's weekly export decides which podcasts are listed (see
+  [Podcast Index import](#podcast-index-import)). Its API is not copied or
+  offered again. Episodes are not in the catalog yet.
 - v1 looks up identifiers only. Search by meaning over embeddings may come
   later; there is no text search on titles.
 - Catalog packs (bulk downloads) are not part of v1: nodes look books
@@ -1898,7 +1980,7 @@ abridged, from LibriVox or from what stores say.
   contribution bodies and headers, and later the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
-  `librivox-feed.ts`, `identifiers.ts` and `names.ts` against independent
+  `librivox-feed.ts`, `podcast-export.ts`, `identifiers.ts` and `names.ts` against independent
   checks of their output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.

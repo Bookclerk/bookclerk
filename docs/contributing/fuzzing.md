@@ -3515,6 +3515,27 @@ The tests and corpora live in `tools/catalog/` (see the
     `ppp-fff.parquet` under the generation's folder with non-falling
     first keys and positive sizes) accepts exactly the same documents and
     yields the same files.
+- **Podcast Index export rows** (`parseExportRow` in `podcast-export.ts`).
+  It reads each row of the weekly export, whose every text was typed by
+  whoever publishes the feed, for `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-export.fuzz.test.ts`,
+    `corpus/podcast_export/`.
+  - Oracle: a separate check of the row lists exactly the same shows; the
+    numbers and addresses kept are the row's own; no address with a name or
+    password, a parameter named like a key, a `private` folder or a
+    member-feed host is kept; texts hold no control character or half a
+    surrogate pair, and every record made from the show fits the record
+    limit.
+- **Podcast manifests and state files** (`parsePodcastManifest` and
+  `parseState` in `podcast-files.ts`). They read
+  `podcasts/manifest.json` and the state file it names, which an operator
+  publishes from `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-manifest.fuzz.test.ts`,
+    `corpus/podcast_manifest/`, `corpus/podcast_state/`.
+  - Oracle: independent validators, which take the keys and lines apart by
+    hand, accept exactly the same documents (rising shards, first keys in
+    their shard, no file both live and waiting to be deleted); what is
+    accepted writes back to the same manifest and the same state text.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
