@@ -528,8 +528,13 @@ pub struct AnswerReport {
     pub expired: u64,
 }
 
-/// The catalog listing an answered edition is stored as.
-fn edition_listing(node_id: &str, edition: &LookupEdition) -> CatalogListing {
+/// The catalog listing an answered edition is stored as, as `reported_by`'s
+/// word.
+fn edition_listing(
+    node_id: &str,
+    edition: &LookupEdition,
+    reported_by: resolve::Reporter,
+) -> CatalogListing {
     let meta = &edition.metadata;
     let marketplace = (!edition.marketplace.is_empty()).then(|| edition.marketplace.clone());
     let mut identifiers = Vec::new();
@@ -575,6 +580,7 @@ fn edition_listing(node_id: &str, edition: &LookupEdition) -> CatalogListing {
     let media_kind = resolve::MediaKind::Audio;
     CatalogListing {
         draft: resolve::ListingDraft {
+            reported_by,
             plugin_key: branch_listing_key(node_id),
             marketplace,
             product_id: format!("{}:{}", edition.store, edition.product_id),
@@ -662,6 +668,7 @@ pub async fn record_answers(
     .into_iter()
     .map(|row| row.work_id)
     .collect();
+    let reporter = crate::trust::node_reporter(store, node_id).await?;
     let mut report = AnswerReport::default();
     let mut listings = Vec::new();
     let mut listing_work = Vec::new();
@@ -673,7 +680,7 @@ pub async fn record_answers(
             continue;
         }
         for edition in answer.editions.iter().take(MAX_LOOKUP_EDITIONS) {
-            let listing = edition_listing(node_id, edition);
+            let listing = edition_listing(node_id, edition, reporter);
             let placed = match resolve::Listing::from_draft(&listing.draft) {
                 Ok(parsed) => store.existing_edition_work(&parsed).await?,
                 Err(_) => None,

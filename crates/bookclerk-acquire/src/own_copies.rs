@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use bookclerk_control_plane::{stored_copy_files, StoredCopyFile};
 use bookclerk_library::{
-    numbered_before, order_is_recorded, CopyTimelineCut, FileProbe, FileRole, LibraryStore,
+    numbered_before, order_is_recorded, CopySupplier, CopyTimelineCut, FileOrigin, FileProbe,
+    FileRole, LibraryStore,
 };
 use bookclerk_storage::StorageBackend;
 
@@ -203,15 +204,16 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
-            // The filled destinations' copy leaves out what this one does.
+            // The filled destinations' copy leaves out what this one does,
+            // and the same branch sent it.
             let primary = files.first().map_or("", |file| file.key.as_str());
-            let timeline_cut = match self.library.file_cut(&holder.id, primary).await {
-                Ok(cut) => cut,
+            let origin = match self.library.file_origin(&holder.id, primary).await {
+                Ok(origin) => origin,
                 Err(err) => {
                     tracing::warn!(
                         destination = %holder.id,
                         error = %err,
-                        "could not read what the stored copy cut from the store's timeline"
+                        "could not read where the stored copy came from"
                     );
                     continue;
                 }
@@ -230,7 +232,7 @@ impl LibraryCopies for OwnCopies {
                 // store; where its audio really came from stays on its
                 // probe ([`LibraryCopy::probe`]).
                 store: listing.store.to_owned(),
-                timeline_cut,
+                origin,
                 recorded_store: files.first().and_then(|file| file.source_store.clone()),
                 listed,
                 files,
@@ -290,8 +292,8 @@ struct OwnCopy {
     store: String,
     /// The store its audio was downloaded from, when recorded.
     recorded_store: Option<String>,
-    /// How much of the store's timeline it leaves out, when recorded.
-    timeline_cut: Option<CopyTimelineCut>,
+    /// Where it came from, as far as its row records.
+    origin: FileOrigin,
     /// The files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
     /// The same files with their keys and probe.
@@ -336,7 +338,11 @@ impl LibraryCopy for OwnCopy {
     }
 
     fn timeline_cut(&self) -> Option<CopyTimelineCut> {
-        self.timeline_cut
+        self.origin.cut
+    }
+
+    fn supplier(&self) -> Option<CopySupplier> {
+        self.origin.supplier.clone()
     }
 
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {

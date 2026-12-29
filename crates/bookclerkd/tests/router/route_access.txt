@@ -238,6 +238,7 @@ GET /api/library/works OperatorOrPortal admit_clerk_token > require_operator_or_
 GET /api/library/works/facets/{facet} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/meaning OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id}/copies OperatorOrUser require_operator_or_user_auth
 GET /api/library/works/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/library/works/{id}/split OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/state OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

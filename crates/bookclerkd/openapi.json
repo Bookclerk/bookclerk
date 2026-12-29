@@ -26970,6 +26970,164 @@
         "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
       }
     },
+    "/api/library/works/{id}/copies": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the copies the library stores of a work, and who supplied each.",
+        "description": "Only the operator, an Owner or an Administrator may call it.",
+        "operationId": "get_work_copies",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A work id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The work's stored copies.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkCopiesJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can see where stored copies came from"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "work 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The copies could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the stored copies could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      }
+    },
     "/api/library/collections": {
       "get": {
         "tags": [
@@ -80517,6 +80675,45 @@
         ],
         "pattern": "^(original|((16|24|32|48|64|96|128|160|192|256|320)k|v[0-9])(-mono)?)$"
       },
+      "CopySupplierJson": {
+        "type": "object",
+        "description": "The branch a stored copy came from.",
+        "required": [
+          "node_id"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The branch.",
+            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+          },
+          "branch_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch's name; `null` when it has none, or is gone.",
+            "example": "Den PC"
+          },
+          "user_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The person who owned the branch when it sent the copy.",
+            "example": 4
+          },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That person's name; `null` when they have none or no account now.",
+            "example": "Riley"
+          }
+        }
+      },
       "CreatePluginInstance": {
         "type": "object",
         "description": "`POST /api/config/plugin-instances` body.",
@@ -103189,6 +103386,95 @@
           }
         }
       },
+      "StoredCopyJson": {
+        "type": "object",
+        "description": "One copy of an edition at one destination.",
+        "required": [
+          "edition_id",
+          "destination"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "description": "The edition it is a copy of.",
+            "example": "2f6d1c9b-8a7e-4d3c-9b1a-5e4f3d2c1b0a"
+          },
+          "destination": {
+            "type": "string",
+            "description": "The destination that holds it.",
+            "example": "local"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its format as `output.copies` names it; `null` for audio that is no\noutput copy the library knows.",
+            "example": "m4b"
+          },
+          "quality": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its quality; `null` exactly when `format` is.",
+            "example": "original"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language of a copy made once per language.",
+            "example": "en"
+          },
+          "storage_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where its main audio file is on the destination.",
+            "example": "Frank Herbert/Dune/Dune.m4b"
+          },
+          "source_store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store the audio was downloaded from, when known.",
+            "example": "audible"
+          },
+          "bitrate_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Average audio bitrate in kilobits per second, once measured.",
+            "example": 125,
+            "minimum": 0
+          },
+          "written_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the main audio file was last written (RFC 3339).",
+            "example": "2026-12-26T18:00:00Z"
+          },
+          "supplied_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CopySupplierJson",
+                "description": "The branch it came from, or the copy it was made from did; `null`\nfor one this library downloaded itself."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "StoredReportView": {
         "type": "object",
         "description": "The stored report as the collector keeps it.",
@@ -106642,6 +106928,28 @@
             "type": "string",
             "description": "Storefront product id (ASIN, ISBN, UUID, …).",
             "example": "9780441478125"
+          }
+        }
+      },
+      "WorkCopiesJson": {
+        "type": "object",
+        "description": "The copies the destinations hold of a work.",
+        "required": [
+          "work_id",
+          "copies"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work.",
+            "example": "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredCopyJson"
+            },
+            "description": "Every stored copy, by edition, destination and format."
           }
         }
       },
