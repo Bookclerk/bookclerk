@@ -62,7 +62,8 @@ Discover stored prices, and only the newest one. So:
 
 6. **History is one row per unchanged stretch.** `listing_price_history`
    holds when a price was first and last seen. An unchanged price moves the
-   last-seen time, at most once an hour; a change starts a row. So does a
+   last-seen time, at most once an hour, and that of a member price named
+   in the same quote with it; a change starts a row. So does a
    member price that comes back after a quote without one, such as a public
    sale, also when it is the same as before. A quote older than the current
    price adds nothing. A year of

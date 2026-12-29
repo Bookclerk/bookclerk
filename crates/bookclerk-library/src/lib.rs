@@ -272,7 +272,9 @@ pub use store::library_index::{
     FacetValuesOf, FacetValuesPage, HeldFormat, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
     WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
 };
-pub use store::price_history::{PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS};
+pub use store::price_history::{
+    PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS, SAME_QUOTE_LAG,
+};
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
     genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,

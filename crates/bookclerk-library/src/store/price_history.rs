@@ -25,6 +25,11 @@ use crate::store_support::batch;
 /// How often the last-seen time of an unchanged price is written.
 const HISTORY_STEP: chrono::Duration = chrono::Duration::hours(1);
 
+/// How far apart the times of two prices of one quote may be. A store states
+/// both at once; the minute is for a wish, whose two prices come from two
+/// lookups made together.
+pub const SAME_QUOTE_LAG: chrono::Duration = chrono::Duration::minutes(1);
+
 /// Days a price is kept in the history after it was last seen.
 pub const PRICE_HISTORY_DAYS: i64 = 730;
 
@@ -140,6 +145,9 @@ pub(super) fn offer_upsert(listing_id: &str, offer: &ListingOffer) -> Vec<TypedD
     let mut statements = Vec::new();
     if offer.price_cents.is_some() || terms.credit_price.is_some() {
         statements.extend(history_upsert(listing_id, offer));
+        if offer.audience == OfferAudience::NonMember {
+            statements.push(member_seen_too(listing_id, offer.observed_at));
+        }
     }
     statements.extend([
         batch::exec(
@@ -262,6 +270,41 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
             start,
         ),
     ]
+}
+
+/// The statement that moves the member price's last-seen time to `at` when
+/// everyone's stretch was just written at `at` and the store named the
+/// member price in the same quote.
+///
+/// Both times are otherwise up to [`HISTORY_STEP`] behind on their own, and
+/// a member price left out of a quote could not be told from one whose time
+/// was not due yet.
+fn member_seen_too(listing_id: &str, at: DateTime<Utc>) -> TypedDbStatement {
+    let quoted_from = (at - SAME_QUOTE_LAG).to_rfc3339();
+    let at = at.to_rfc3339();
+    batch::exec(
+        &format!(
+            "UPDATE listing_price_history SET last_seen_at = ? \
+             WHERE listing_id = ? AND audience = 'member' AND last_seen_at < ? AND {} \
+             AND EXISTS (SELECT 1 FROM listing_offers m WHERE m.listing_id = ? \
+             AND m.audience = 'member' AND m.observed_at >= ? \
+             AND (m.price_cents IS NOT NULL OR m.credit_price IS NOT NULL)) \
+             AND EXISTS (SELECT 1 FROM listing_price_history e WHERE e.listing_id = ? \
+             AND e.audience = 'non_member' AND e.last_seen_at = ?)",
+            NEWEST_STRETCH.replace("h.", ""),
+        ),
+        vec![
+            batch::text(&at),
+            batch::text(listing_id),
+            batch::text(&at),
+            batch::text(listing_id),
+            batch::text(OfferAudience::Member.as_str()),
+            batch::text(listing_id),
+            batch::text(&quoted_from),
+            batch::text(listing_id),
+            batch::text(&at),
+        ],
+    )
 }
 
 /// The offer a stored row reads as; `None` for an audience a newer release

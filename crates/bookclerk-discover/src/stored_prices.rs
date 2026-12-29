@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::{DateTime, Duration, Utc};
 
 use bookclerk_library::{
-    LibraryStore, ListedProduct, ListingOffer, OfferAudience, PricedListingRow,
+    LibraryStore, ListedProduct, ListingOffer, OfferAudience, PricedListingRow, SAME_QUOTE_LAG,
 };
 use bookclerk_source::{CreditSale, OfferTerms, SourcePurchaseHint};
 
@@ -28,14 +28,9 @@ const FRESH_ON_A_PAGE: Duration = Duration::hours(6);
 /// [`FRESH_ON_A_PAGE`] when one title is looked at by itself.
 const FRESH_ALONE: Duration = Duration::hours(1);
 
-/// How much older than a listing's other price a price may be. A store
-/// states both at once, so an older one is a price it stopped giving. The
-/// minute is for a wish, whose two prices come from two lookups made
-/// together.
-pub(crate) const SAME_QUOTE_LAG: Duration = Duration::minutes(1);
-
 /// The price in a listing's `offers` for `audience`, unless the store left
-/// it out of a newer quote.
+/// it out of a newer quote: a store states both prices at once, so an older
+/// one ([`SAME_QUOTE_LAG`]) is a price it stopped giving.
 pub(crate) fn named_offer(
     offers: &[ListingOffer],
     audience: OfferAudience,

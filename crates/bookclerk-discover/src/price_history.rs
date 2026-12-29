@@ -1,15 +1,17 @@
 //! What a book cost at each store over time (`docs/adr/store-prices.md`).
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
-use bookclerk_library::{LibraryStore, OfferAudience, PriceStretch, PricedListingRow};
+use bookclerk_library::{
+    LibraryStore, OfferAudience, PriceStretch, PricedListingRow, SAME_QUOTE_LAG,
+};
 use bookclerk_source::{money_label, SourceRegistry};
 
 use crate::error::Result;
 use crate::purchase::{
     preferred_source_set, query_region, source_is_preferred, stored_card, PurchaseHintsQuery,
 };
-use crate::stored_prices::{price_paid, StoredPrices, SAME_QUOTE_LAG};
+use crate::stored_prices::{price_paid, StoredPrices};
 
 /// What a title cost at the stores since the library first saw a price.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -65,18 +67,14 @@ pub struct PricePeriod {
     pub regular_price_label: Option<String>,
 }
 
-/// How far behind the last-seen time of a price the store still states may
-/// be: that of an unchanged price is written about once an hour. A
-/// first-seen time is exact.
-const LAST_SEEN_LAG: Duration = Duration::hours(1);
-
 /// What an account holder paid over time: the member price, and everyone's
 /// at the times the store stated no member price, such as during a sale open
 /// to everyone. Oldest first.
 ///
 /// Everyone's price counts only at the times it was surely quoted, the first
 /// and the last of its stretch: between two member prices nobody may have
-/// looked.
+/// looked. Whether the store stated a member price then is exact: the
+/// library moves that price's last-seen time along with everyone's.
 fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
     let priced = |audience| {
         stretches
@@ -84,8 +82,9 @@ fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
             .filter(move |s| s.audience == audience && s.price_cents.is_some())
     };
     let with_member = |at: DateTime<Utc>| {
-        priced(OfferAudience::Member)
-            .any(|m| m.first_seen_at - SAME_QUOTE_LAG <= at && at <= m.last_seen_at + LAST_SEEN_LAG)
+        priced(OfferAudience::Member).any(|m| {
+            m.first_seen_at - SAME_QUOTE_LAG <= at && at <= m.last_seen_at + SAME_QUOTE_LAG
+        })
     };
     let mut out: Vec<PriceStretch> = priced(OfferAudience::Member).cloned().collect();
     for everyone in priced(OfferAudience::NonMember) {
@@ -331,5 +330,17 @@ mod tests {
         sale_first[0].first_seen_at -= chrono::Duration::minutes(30);
         sale_first[0].last_seen_at -= chrono::Duration::minutes(30);
         assert_eq!(read(&sale_first), vec![(2, 2, 500), (3, 5, 1_000)]);
+        // Nor is one within the hour after a member price.
+        let mut sale_after = [
+            usd(Member, (3, 3), 1_000),
+            usd(NonMember, (3, 3), 500),
+            usd(Member, (4, 4), 1_000),
+        ];
+        sale_after[1].first_seen_at += chrono::Duration::minutes(30);
+        sale_after[1].last_seen_at += chrono::Duration::minutes(30);
+        assert_eq!(
+            read(&sale_after),
+            vec![(3, 3, 1_000), (3, 3, 500), (4, 4, 1_000)]
+        );
     }
 }
