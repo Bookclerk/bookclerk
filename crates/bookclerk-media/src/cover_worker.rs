@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bookclerk_cover::wire::{self, Reply, Request};
-use bookclerk_cover::CoverSet;
+use bookclerk_cover::{CoverSet, CoverSizes};
 use bookclerk_sandbox::{CpuRate, Enforcement, NetPolicy, Spec, SPEC_ENV};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Semaphore};
@@ -114,7 +114,8 @@ impl CoverWorker {
         }
     }
 
-    /// Sniffs, decodes, resizes and re-encodes one untrusted cover.
+    /// Sniffs, decodes, resizes and re-encodes one untrusted cover, in the
+    /// sizes asked for.
     ///
     /// # Errors
     ///
@@ -122,7 +123,7 @@ impl CoverWorker {
     /// 30 s to decode, [`MediaError::NotIsolated`] when isolation is
     /// required but unavailable, and [`MediaError::Worker`] when the worker
     /// cannot be started, dies or answers nonsense.
-    pub(crate) async fn process(&self, cover: Vec<u8>) -> Result<CoverSet> {
+    pub(crate) async fn process(&self, cover: Vec<u8>, sizes: CoverSizes) -> Result<CoverSet> {
         let permit = Arc::clone(&self.permits)
             .acquire_owned()
             .await
@@ -137,7 +138,7 @@ impl CoverWorker {
                 // so a stalled one keeps its slot even after it is refused.
                 let decode = bookclerk_config::task::spawn_blocking(move || {
                     let _permit = permit;
-                    bookclerk_cover::process(&cover)
+                    bookclerk_cover::process(&cover, sizes)
                         .map_err(|err| MediaError::Cover(err.to_string()))
                 });
                 match tokio::time::timeout(COVER_TIMEOUT, decode).await {
@@ -161,7 +162,7 @@ impl CoverWorker {
                 // covers up in the worker past the in-flight limit.
                 bookclerk_config::task::spawn(async move {
                     let _permit = permit;
-                    ask(&running, id, cover).await
+                    ask(&running, Request { id, sizes, cover }).await
                 })
                 .await
                 .map_err(|err| worker_error(format!("cover request failed: {err}")))?
@@ -187,10 +188,10 @@ impl CoverWorker {
     }
 }
 
-/// Sends one cover, numbered `id`, and waits for its reply.
-async fn ask(running: &Arc<Running>, id: u64, cover: Vec<u8>) -> Result<CoverSet> {
-    let frame = wire::encode_request(&Request { id, cover })
-        .map_err(|err| MediaError::Cover(err.to_string()))?;
+/// Sends one cover and waits for its reply.
+async fn ask(running: &Arc<Running>, request: Request) -> Result<CoverSet> {
+    let id = request.id;
+    let frame = wire::encode_request(&request).map_err(|err| MediaError::Cover(err.to_string()))?;
     let (tx, rx) = oneshot::channel();
     lock(&running.pending).insert(id, tx);
     // The frame is written by its own task, so a caller that is dropped
@@ -453,10 +454,13 @@ mod tests {
     #[tokio::test]
     async fn in_process_runner_processes_and_refuses() {
         let worker = CoverWorker::new(CoverRunner::InProcess, 1);
-        let set = worker.process(png()).await.expect("processed");
+        let set = worker
+            .process(png(), CoverSizes::all())
+            .await
+            .expect("processed");
         assert_eq!((set.width, set.height), (1, 1));
         let err = worker
-            .process(b"<html>".to_vec())
+            .process(b"<html>".to_vec(), CoverSizes::all())
             .await
             .expect_err("refused");
         assert!(matches!(err, MediaError::Cover(_)), "{err:?}");
@@ -465,7 +469,10 @@ mod tests {
     #[tokio::test]
     async fn refusing_runner_refuses() {
         let worker = CoverWorker::new(CoverRunner::Refuse("no jail".into()), 1);
-        let err = worker.process(png()).await.expect_err("refused");
+        let err = worker
+            .process(png(), CoverSizes::all())
+            .await
+            .expect_err("refused");
         assert!(matches!(err, MediaError::NotIsolated { .. }), "{err:?}");
     }
 
@@ -479,7 +486,7 @@ mod tests {
         lock(&pending).insert(1, tx_ok);
         lock(&pending).insert(2, tx_err);
         lock(&pending).insert(3, tx_left);
-        let set = bookclerk_cover::process(&png()).expect("processed");
+        let set = bookclerk_cover::process(&png(), CoverSizes::all()).expect("processed");
         let stream = [
             encode_reply(&Reply::Err {
                 id: 2,

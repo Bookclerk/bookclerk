@@ -51,8 +51,9 @@ fn a_page_of_covers_fits_the_one_core_budget() {
 
     let started = Instant::now();
     for bytes in &page {
-        let set = bookclerk_cover::process(bytes).expect("cover processes");
-        assert!(!set.get(bookclerk_cover::CoverSize::Full).is_empty());
+        let set = bookclerk_cover::process(bytes, bookclerk_cover::CoverSizes::all())
+            .expect("cover processes");
+        assert!(set.get(bookclerk_cover::CoverSize::Full).is_some());
     }
     let took = started.elapsed();
 

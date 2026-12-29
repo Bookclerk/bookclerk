@@ -3,7 +3,8 @@
 //! A cover reaches the host as bytes a plugin downloaded from some public
 //! website. Nothing about them is trusted: not the `Content-Type`, not the
 //! extension, not the dimensions the header claims. [`process`] turns such
-//! bytes into a fixed set of JPEGs the host can store and serve:
+//! bytes into JPEGs the host can store and serve, in the [`CoverSizes`] it
+//! asks for:
 //!
 //! 1. [`sniff`] reads the file signature and accepts only JPEG, PNG and WebP.
 //! 2. The `image` crate decodes it with that format forced (never guessed)
@@ -17,6 +18,9 @@
 //! 5. `jpeg-encoder` writes each size as a 4:4:4 JPEG (no chroma
 //!    subsampling), at quality [`THUMB_QUALITY`] for the small sizes and
 //!    [`FULL_QUALITY`] for the full one.
+//!
+//! A host makes the full image once, when it downloads a cover, and any other
+//! size from that full image the first time somebody asks for it.
 //!
 //! Every codec here is pure Rust, and the function works on a byte slice with
 //! no I/O, so the fuzzer and the tests drive exactly what the media worker
@@ -103,7 +107,7 @@ pub fn sniff(bytes: &[u8]) -> Option<CoverFormat> {
     None
 }
 
-/// One of the sizes [`process`] produces.
+/// One of the sizes [`process`] can produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CoverSize {
     /// Fits in 128 × 128.
@@ -179,6 +183,81 @@ impl CoverSize {
     }
 }
 
+impl CoverSize {
+    /// The bit that stands for this size in [`CoverSizes::bits`].
+    fn bit(self) -> u8 {
+        match self {
+            Self::Thumb => 1,
+            Self::Small => 1 << 1,
+            Self::Card => 1 << 2,
+            Self::Medium => 1 << 3,
+            Self::Large => 1 << 4,
+            Self::Huge => 1 << 5,
+            Self::Full => 1 << 6,
+        }
+    }
+}
+
+/// The sizes to make of one cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverSizes(u8);
+
+impl CoverSizes {
+    /// No image at all, for a caller that wants only the fingerprint.
+    pub const NONE: Self = Self(0);
+
+    /// Just `size`.
+    #[must_use]
+    pub fn only(size: CoverSize) -> Self {
+        Self(size.bit())
+    }
+
+    /// Every size.
+    #[must_use]
+    pub fn all() -> Self {
+        CoverSize::ALL.into_iter().fold(Self::NONE, Self::with)
+    }
+
+    /// These sizes and `size`.
+    #[must_use]
+    pub fn with(self, size: CoverSize) -> Self {
+        Self(self.0 | size.bit())
+    }
+
+    /// Whether `size` is one of them.
+    #[must_use]
+    pub fn contains(self, size: CoverSize) -> bool {
+        self.0 & size.bit() != 0
+    }
+
+    /// One bit for each size, the smallest size lowest.
+    #[must_use]
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Reads [`Self::bits`].
+    ///
+    /// # Returns
+    ///
+    /// `None` when a bit stands for no size.
+    #[must_use]
+    pub fn from_bits(bits: u8) -> Option<Self> {
+        (bits & !Self::all().0 == 0).then_some(Self(bits))
+    }
+}
+
+/// What [`process`] has for one [`CoverSize`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rendition {
+    /// The size was not asked for, and the full image is larger than it.
+    NotMade,
+    /// The image already fits the size, so the full one stands for it.
+    AsFull,
+    /// The JPEG made for the size.
+    Jpeg(Vec<u8>),
+}
+
 /// The JPEGs [`process`] produced for one cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverSet {
@@ -193,30 +272,38 @@ pub struct CoverSet {
     pub source_width: u32,
     /// Height of the decoded image before any resizing, in pixels.
     pub source_height: u32,
-    /// The JPEG of each [`CoverSize`], in the order of [`CoverSize::ALL`].
-    /// An empty one means the image already fits that size, so the full
-    /// one, which is never empty, stands for it.
-    pub images: [Vec<u8>; CoverSize::ALL.len()],
+    /// What there is of each [`CoverSize`], in the order of
+    /// [`CoverSize::ALL`]; never [`Rendition::AsFull`] for the full one.
+    pub images: [Rendition; CoverSize::ALL.len()],
 }
 
 impl CoverSet {
-    /// The JPEG to show for `size`.
+    /// The JPEG to show for `size`: its own, or the full one that stands for
+    /// it.
+    ///
+    /// # Returns
+    ///
+    /// `None` when that JPEG was not asked for.
     #[must_use]
-    pub fn get(&self, size: CoverSize) -> &[u8] {
+    pub fn get(&self, size: CoverSize) -> Option<&[u8]> {
         match self.own(size) {
-            [] => self.own(CoverSize::Full),
-            own => own,
+            Rendition::Jpeg(jpeg) => Some(jpeg),
+            Rendition::NotMade => None,
+            Rendition::AsFull => match self.own(CoverSize::Full) {
+                Rendition::Jpeg(jpeg) => Some(jpeg),
+                Rendition::NotMade | Rendition::AsFull => None,
+            },
         }
     }
 
-    /// The JPEG made for `size`, empty when the full one stands for it.
+    /// What there is of `size` itself.
     #[must_use]
-    pub fn own(&self, size: CoverSize) -> &[u8] {
+    pub fn own(&self, size: CoverSize) -> &Rendition {
         CoverSize::ALL
             .iter()
             .zip(&self.images)
-            .find_map(|(&at, image)| (at == size).then_some(image.as_slice()))
-            .unwrap_or_default()
+            .find_map(|(&at, image)| (at == size).then_some(image))
+            .unwrap_or(&Rendition::NotMade)
     }
 }
 
@@ -247,17 +334,20 @@ pub enum CoverError {
 ///
 /// # Arguments
 ///
-/// * `bytes` - The downloaded file, untrusted.
+/// * `bytes` - The downloaded file, untrusted, or a full image an earlier
+///   call made of it.
+/// * `sizes` - The sizes to make. The full image is needed only once.
 ///
 /// # Returns
 ///
-/// Every [`CoverSize`] as a JPEG.
+/// The asked [`CoverSizes`] as JPEGs, and which of all sizes the image
+/// already fits.
 ///
 /// # Errors
 ///
 /// A [`CoverError`] for an empty, oversized or unrecognized input, an image
 /// over the decode limits, or a codec failure.
-pub fn process(bytes: &[u8]) -> Result<CoverSet, CoverError> {
+pub fn process(bytes: &[u8], sizes: CoverSizes) -> Result<CoverSet, CoverError> {
     if bytes.is_empty() {
         return Err(CoverError::Empty);
     }
@@ -266,39 +356,44 @@ pub fn process(bytes: &[u8]) -> Result<CoverSet, CoverError> {
     }
     let format = sniff(bytes).ok_or(CoverError::UnknownFormat)?;
     let source = decode(bytes, format)?;
-    let fingerprint = fingerprint::fingerprint_rgb(source.width, source.height, &source.pixels);
-    let full = fit(&source, CoverSize::Full.max_edge())?;
-    let mut images = [const { Vec::new() }; CoverSize::ALL.len()];
+    let (source_width, source_height) = (source.width, source.height);
+    let fingerprint = fingerprint::fingerprint_rgb(source_width, source_height, &source.pixels);
+    let full = if source.longest() > FULL_MAX_EDGE {
+        resize(&source, fitted(source.width, source.height, FULL_MAX_EDGE))?
+    } else {
+        source
+    };
+    let mut images = [const { Rendition::NotMade }; CoverSize::ALL.len()];
     // Largest first, each made from the smallest image at least twice its
     // size: less work than starting from the full one every time, without
     // the blur of many small steps.
-    let mut made = vec![full];
+    let mut made: Vec<Rgb> = Vec::new();
     for (size, image) in CoverSize::ALL.into_iter().zip(&mut images).rev() {
         let edge = size.max_edge();
-        let [full, ..] = made.as_slice() else {
-            continue;
-        };
         if size == CoverSize::Full {
-            *image = encode(full, FULL_QUALITY, true)?;
-        } else if full.longest() > edge {
+            if sizes.contains(size) {
+                *image = Rendition::Jpeg(encode(&full, FULL_QUALITY, true)?);
+            }
+        } else if full.longest() <= edge {
+            *image = Rendition::AsFull;
+        } else if sizes.contains(size) {
             let from = made
                 .iter()
                 .rfind(|image| image.longest() >= edge * 2)
-                .unwrap_or(full);
-            let fitted = fit(from, edge)?;
-            *image = encode(&fitted, THUMB_QUALITY, false)?;
-            made.push(fitted);
+                .unwrap_or(&full);
+            // The full image decides the shape, so a size has the same one
+            // whichever others are made with it.
+            let resized = resize(from, fitted(full.width, full.height, edge))?;
+            *image = Rendition::Jpeg(encode(&resized, THUMB_QUALITY, false)?);
+            made.push(resized);
         }
     }
-    let [full, ..] = made.as_slice() else {
-        return Err(CoverError::Empty);
-    };
     Ok(CoverSet {
         width: full.width,
         height: full.height,
         fingerprint,
-        source_width: source.width,
-        source_height: source.height,
+        source_width,
+        source_height,
         images,
     })
 }
@@ -383,9 +478,9 @@ fn fitted(width: u32, height: u32, edge: u32) -> (u32, u32) {
     (scale(width), scale(height))
 }
 
-/// Resizes `image` to fit `edge`, or clones it when it already fits.
-fn fit(image: &Rgb, edge: u32) -> Result<Rgb, CoverError> {
-    let (width, height) = fitted(image.width, image.height, edge);
+/// Resizes `image` to `width` by `height` pixels, or clones it when it
+/// already has that size.
+fn resize(image: &Rgb, (width, height): (u32, u32)) -> Result<Rgb, CoverError> {
     if (width, height) == (image.width, image.height) {
         return Ok(image.clone());
     }
@@ -500,16 +595,16 @@ mod tests {
 
     #[test]
     fn process_writes_every_size_as_jpeg() {
-        let set = process(&png(3000, 1500, false)).expect("processed");
+        let set = process(&png(3000, 1500, false), CoverSizes::all()).expect("processed");
         assert_eq!((set.width, set.height), (2400, 1200));
         assert_eq!((set.source_width, set.source_height), (3000, 1500));
-        assert_eq!(jpeg_info(set.get(CoverSize::Full)).0, 2400);
-        let (w, h, _) = jpeg_info(set.get(CoverSize::Card));
+        assert_eq!(jpeg_info(set.get(CoverSize::Full).expect("made")).0, 2400);
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Card).expect("made"));
         assert_eq!((w, h), (360, 180));
-        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb));
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb).expect("made"));
         assert_eq!((w, h), (128, 64));
         for size in CoverSize::ALL {
-            let (w, h, _) = jpeg_info(set.own(size));
+            let (w, h, _) = jpeg_info(set.get(size).expect("made"));
             assert_eq!((w, h), (size.max_edge(), size.max_edge() / 2), "{size:?}");
         }
     }
@@ -518,58 +613,115 @@ mod tests {
     /// image is served for them.
     #[test]
     fn sizes_an_image_fits_are_served_the_full_one() {
-        let set = process(&png(500, 500, false)).expect("processed");
+        let set = process(&png(500, 500, false), CoverSizes::all()).expect("processed");
         for size in CoverSize::ALL {
             let smaller = size.max_edge() < 500;
             assert_eq!(
-                !set.own(size).is_empty(),
-                smaller || size == CoverSize::Full,
+                set.own(size) == &Rendition::AsFull,
+                !smaller && size != CoverSize::Full,
                 "{size:?}"
             );
             let shown = if smaller { size.max_edge() } else { 500 };
-            assert_eq!(jpeg_info(set.get(size)).0, shown, "{size:?}");
+            assert_eq!(jpeg_info(set.get(size).expect("made")).0, shown, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_sizes_asked_for_are_made() {
+        let source = png(500, 500, false);
+        let first = process(
+            &source,
+            CoverSizes::only(CoverSize::Full).with(CoverSize::Card),
+        )
+        .expect("processed");
+        assert_eq!(first.own(CoverSize::Thumb), &Rendition::NotMade);
+        assert_eq!(first.get(CoverSize::Thumb), None);
+        assert_eq!(first.own(CoverSize::Large), &Rendition::AsFull);
+        assert_eq!(jpeg_info(first.get(CoverSize::Card).expect("made")).0, 360);
+        // Another size, made later from the full image.
+        let full = first.get(CoverSize::Full).expect("made");
+        let later = process(full, CoverSizes::only(CoverSize::Thumb)).expect("processed");
+        assert_eq!(jpeg_info(later.get(CoverSize::Thumb).expect("made")).0, 128);
+        assert_eq!(later.get(CoverSize::Large), None, "no full image was made");
+        // None at all still has the fingerprint.
+        let none = process(&source, CoverSizes::NONE).expect("processed");
+        assert_eq!(none.fingerprint, first.fingerprint);
+        assert!(CoverSize::ALL.iter().all(|&size| none.get(size).is_none()));
+    }
+
+    /// Rounding 361 × 182 to 360 px and that to 128 px would lose a row.
+    #[test]
+    fn a_size_has_one_shape_whichever_others_are_made() {
+        let source = png(361, 182, false);
+        for sizes in [CoverSizes::all(), CoverSizes::only(CoverSize::Thumb)] {
+            let set = process(&source, sizes).expect("processed");
+            let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb).expect("made"));
+            assert_eq!((w, h), (128, 65), "{sizes:?}");
+        }
+    }
+
+    #[test]
+    fn sizes_round_trip_as_bits() {
+        for bits in 0..=u8::MAX {
+            let sizes = CoverSizes::from_bits(bits);
+            assert_eq!(sizes.map(CoverSizes::bits), (bits < 128).then_some(bits));
+        }
+        for size in CoverSize::ALL {
+            let only = CoverSizes::only(size);
+            assert!(CoverSize::ALL
+                .into_iter()
+                .all(|other| only.contains(other) == (other == size)));
         }
     }
 
     #[test]
     fn process_keeps_small_images_at_their_size() {
-        let set = process(&png(100, 80, false)).expect("processed");
+        let set = process(&png(100, 80, false), CoverSizes::all()).expect("processed");
         assert_eq!((set.width, set.height), (100, 80));
-        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb));
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb).expect("made"));
         assert_eq!((w, h), (100, 80));
     }
 
     #[test]
     fn transparency_becomes_white() {
-        let set = process(&png(16, 16, true)).expect("processed");
-        let (_, _, first) = jpeg_info(set.get(CoverSize::Thumb));
+        let set = process(&png(16, 16, true), CoverSizes::all()).expect("processed");
+        let (_, _, first) = jpeg_info(set.get(CoverSize::Thumb).expect("made"));
         assert!(first.iter().all(|&c| c > 245), "{first:?}");
     }
 
     #[test]
     fn process_refuses_what_is_not_a_cover() {
-        assert_eq!(process(&[]), Err(CoverError::Empty));
+        assert_eq!(process(&[], CoverSizes::all()), Err(CoverError::Empty));
         assert_eq!(
-            process(&vec![0xFF; MAX_INPUT_BYTES + 1]),
+            process(&vec![0xFF; MAX_INPUT_BYTES + 1], CoverSizes::NONE),
             Err(CoverError::TooLarge)
         );
-        assert_eq!(process(b"GIF89a....."), Err(CoverError::UnknownFormat));
         assert_eq!(
-            process(b"<html>not an image</html>"),
+            process(b"GIF89a.....", CoverSizes::all()),
+            Err(CoverError::UnknownFormat)
+        );
+        assert_eq!(
+            process(b"<html>not an image</html>", CoverSizes::all()),
             Err(CoverError::UnknownFormat)
         );
         assert!(matches!(
-            process(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+            process(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0], CoverSizes::all()),
             Err(CoverError::Decode(_))
         ));
         let mut truncated = png(64, 64, false);
         truncated.truncate(40);
-        assert!(matches!(process(&truncated), Err(CoverError::Decode(_))));
+        assert!(matches!(
+            process(&truncated, CoverSizes::NONE),
+            Err(CoverError::Decode(_))
+        ));
     }
 
     #[test]
     fn process_refuses_oversized_dimensions() {
         let wide = png(MAX_DIMENSION + 1, 1, false);
-        assert!(matches!(process(&wide), Err(CoverError::Decode(_))));
+        assert!(matches!(
+            process(&wide, CoverSizes::NONE),
+            Err(CoverError::Decode(_))
+        ));
     }
 }
