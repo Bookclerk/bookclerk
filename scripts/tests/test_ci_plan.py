@@ -321,6 +321,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertFalse(p.full_suite, p.reasons)
         self.assertEqual(sorted(p.checks), [])
 
+    def test_embedding_training_scripts_select_only_lint_for_their_page(self) -> None:
+        p = plan("tools/embedding-training/train_gpu.py", "tools/embedding-training/requirements.lock")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), [])
+        p = plan("tools/embedding-training/README.md")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["lint"])
+
     def test_docker_image_files_select_no_check(self) -> None:
         p = plan("packaging/docker/Dockerfile", "packaging/docker/smoke.sh", ".dockerignore")
         self.assertFalse(p.full_suite, p.reasons)

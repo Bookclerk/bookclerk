@@ -16,6 +16,9 @@ confined. It assumes you can read Rust.
   scoring is measured on real vectors, and what the measurements say.
 - [Embedding model packs](model-packs.md): how a model is stored on
   disk, how the `embedder` plugin runs it, and how it was checked.
+- [Training the embedding model](embedding-training.md): how the
+  embedder's own model was trained and judged, and how a maintainer
+  trains its successor.
 - [Speech model packs](speech-model-packs.md): how a speech-to-text
   model is stored on disk, how the optional `transcriber` plugin runs
   it, and how it was checked.

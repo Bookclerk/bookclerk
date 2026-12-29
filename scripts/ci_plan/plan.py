@@ -178,6 +178,9 @@ DOCKER_IMAGE_PREFIX = "packaging/docker/"
 # builds it; the path-filtered `demo-deploy.yml` workflow does.
 DEMO_IMAGE_PREFIX = "packaging/demo/"
 DOCKER_IMAGE_FILES = frozenset({".dockerignore"})
+# The scripts a maintainer trains the embedding model with. No build, test
+# or workflow reads them (docs/internals/embedding-training.md).
+EMBEDDING_TRAINING_PREFIX = "tools/embedding-training/"
 # Repository-wide formatting and Markdown lint (the ``lint`` check): its
 # tooling package, its configuration, and the file types it reads.
 LINT_PREFIX = "tools/lint/"
@@ -1393,6 +1396,8 @@ def build_plan(
             # Also plan-job test files, classified below.
             surf.collector.append(path)
         if path.startswith(DEMO_IMAGE_PREFIX):
+            classified = True
+        if path.startswith(EMBEDDING_TRAINING_PREFIX):
             classified = True
         if path.startswith(DOCKER_IMAGE_PREFIX) or path in DOCKER_IMAGE_FILES:
             classified = True

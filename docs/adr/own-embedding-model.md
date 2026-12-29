@@ -118,8 +118,9 @@ Scored through the plugin's own code from the published 8-bit pack, on
   the two forms of a work's vector have a mean cosine similarity of
   0.9991, and 96% of the ten nearest works are the same.
 - **Retraining is a maintainer's job, not a workflow.** One run takes about
-  five hours on one desktop graphics card. The training scripts and their
-  runbook are not in the repository yet.
+  five hours on one desktop graphics card, with the scripts in
+  `tools/embedding-training`
+  ([Training the embedding model](../internals/embedding-training.md)).
 - **The check against "the published model"** in the pack builder now
   compares the 8-bit pack with the project's own 32-bit graph. Bekko's
   pack is no longer built.

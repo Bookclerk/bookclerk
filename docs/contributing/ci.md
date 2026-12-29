@@ -797,6 +797,7 @@ paths):
 | `packaging/docker/**`, `.dockerignore` | Nothing here |
 | `.devcontainer/**`, `scripts/dev-env/**` | **Full suite** (unclassified) |
 | `packaging/demo/**` | Nothing here |
+| `tools/embedding-training/**` | Nothing here: a maintainer runs these scripts by hand. Its `README.md` still selects `lint` |
 
 Some rows need more detail:
 
