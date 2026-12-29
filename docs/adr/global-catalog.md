@@ -456,6 +456,7 @@ catalog id.
   list as it corrects an edition's own: its import files the format of
   each edition it describes under the work too (kind 36), an edition it
   calls print or ebook leaves `audio`, and one only it calls audio joins.
+  A format two libraries agree on decides over both.
   LibriVox's recordings of the work (kind 33) follow them, and the whole
   list is cut to 16.
 - A series is a record of its own (`{"name", "qid"}`), under an id

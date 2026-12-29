@@ -925,6 +925,8 @@ export function recordAnswers(
     /** Audio editions of the work that libraries' stores describe. */
     sold: AudioEditionAnswer[];
     corrected: Map<string, AudioEditionAnswer | undefined>;
+    /** Whether libraries call an edition audio, by its id. */
+    stated: Map<string, boolean>;
     works: string[];
     description?: DescriptionData;
     maybeSame: string[];
@@ -952,6 +954,7 @@ export function recordAnswers(
         recordings: [],
         sold: [],
         corrected: new Map(),
+        stated: new Map(),
         works: [],
         maybeSame: [],
       };
@@ -1099,6 +1102,8 @@ export function recordAnswers(
         const id = formatId({ kind: "edition", bytes: e.cid });
         d.editions.push(id);
         if (media === "audio") d.sold.push({ id, identifiers });
+        // Stated under two of its identifiers: audio wins, in any order.
+        if (media !== undefined) d.stated.set(id, media === "audio" || d.stated.get(id) === true);
         continue;
       }
       case RECORD_KINDS.personBio: {
@@ -1144,13 +1149,14 @@ export function recordAnswers(
     }
     if (d.wikidata === undefined && d.viaEdition !== undefined) d.wikidata = d.viaEdition;
     const resolved = resolveRecord(d);
-    // Wikidata's carrier leads here as it does on the edition's own record.
+    // What libraries call it leads here as it does on the edition's own
+    // record, then Wikidata's carrier.
     const recorded = ({ id }: AudioEditionAnswer): boolean =>
-      !d.corrected.has(id) || d.corrected.get(id) !== undefined;
+      d.stated.get(id) ?? (!d.corrected.has(id) || d.corrected.get(id) !== undefined);
     const listed = new Map<string, AudioEditionAnswer>();
     for (const edition of [
       ...d.audio.filter(recorded),
-      ...[...d.corrected.values()].filter((c) => c !== undefined),
+      ...[...d.corrected.values()].filter((c) => c !== undefined).filter(recorded),
       ...d.sold.filter(recorded),
       // Last, so a cut keeps the editions that shops sell.
       ...d.recordings,

@@ -511,7 +511,7 @@ describe("records", () => {
     assert.deepEqual(data.languages, ["nor"]);
   });
 
-  it("lists an edition stores call audio, unless Wikidata says it is not", () => {
+  it("lists the editions libraries call audio, whatever the imports say", () => {
     const [work, edition] = [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)];
     const says = (kind: NameEntry["kind"], data: object): NameEntry => ({
       key: recordKey(work),
@@ -524,7 +524,24 @@ describe("records", () => {
     const printed = says(RECORD_KINDS.workEditionMedia, { identifiers, media: "print" });
     const id = formatId({ kind: "edition", bytes: edition });
     assert.deepEqual(recordAnswers([sold])[0]?.audio, [{ id, identifiers }]);
-    assert.equal(recordAnswers([sold, printed])[0]?.audio, undefined);
+    for (const entries of [
+      [sold, printed],
+      [printed, sold],
+    ])
+      assert.deepEqual(recordAnswers(entries)[0]?.audio, [{ id, identifiers }]);
+    // And one they call print is not listed, though an import calls it audio.
+    const listed = says(RECORD_KINDS.audioEdition, { audio: identifiers });
+    const recorded = says(RECORD_KINDS.workEditionMedia, { audio: identifiers, media: "audio" });
+    const print = says(RECORD_KINDS.contributedEditionOf, { identifiers, media: "print" });
+    const silent = says(RECORD_KINDS.contributedEditionOf, { identifiers });
+    assert.equal(recordAnswers([listed, recorded, print])[0]?.audio, undefined);
+    assert.equal(recordAnswers([listed, recorded, silent])[0]?.audio?.length, 1);
+    assert.equal(recordAnswers([silent, printed])[0]?.audio, undefined);
+    for (const entries of [
+      [print, sold],
+      [sold, print],
+    ])
+      assert.equal(recordAnswers(entries)[0]?.audio?.length, 1);
   });
 
   it("lets Wikidata's carrier correct a work's audio editions, in any order", () => {
