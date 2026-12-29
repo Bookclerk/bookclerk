@@ -11929,6 +11929,9 @@ class LibraryEdition(TypedDict):
             (wire zero value).
         asin: Its Audible ASIN. Omitted when absent (wire zero value).
         isbn: Its ISBN. Omitted when absent (wire zero value).
+        coverUrl: The public `https` address of its cover, as the store or a metadata
+            source gave it. It names no one, but whoever loads it is seen by that site.
+            Omitted when absent (wire zero value).
     """
 
     editionId: str
@@ -11939,6 +11942,7 @@ class LibraryEdition(TypedDict):
     publishedAt: NotRequired[str]
     asin: NotRequired[str]
     isbn: NotRequired[str]
+    coverUrl: NotRequired[str]
 
 
 class LibraryName(TypedDict):

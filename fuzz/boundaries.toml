@@ -1390,6 +1390,13 @@ input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.public_url]
+crate = "bookclerk-library"
+boundary = "The address of a cover, as a store or a metadata source gave it, before a plugin is given it"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.transcript_words]
 crate = "bookclerk-transcript"
 boundary = "One stored segment of the words of a transcript and how often each is said, as the database plugin hands it back"

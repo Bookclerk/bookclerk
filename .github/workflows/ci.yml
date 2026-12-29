@@ -484,6 +484,7 @@ jobs:
             crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel/package-lock.json
             crates/bookclerk-plugins/optional/ingress-ngrok/package-lock.json
             crates/bookclerk-plugins/optional/integration-audiobookshelf/package-lock.json
+            crates/bookclerk-plugins/optional/integration-discord/package-lock.json
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
             crates/bookclerk-plugins/optional/metadata-catalog/package-lock.json
             crates/bookclerk-plugins/platform/metadata-files/package-lock.json

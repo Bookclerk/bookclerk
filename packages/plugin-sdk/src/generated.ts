@@ -8093,6 +8093,12 @@ export interface LibraryEdition {
    * Omitted when absent (wire zero value).
    */
   isbn?: string;
+  /**
+   * The public `https` address of its cover, as the store or a metadata source
+   * gave it. It names no one, but whoever loads it is seen by that site.
+   * Omitted when absent (wire zero value).
+   */
+  coverUrl?: string;
 }
 
 /** A series, author or narrator. */

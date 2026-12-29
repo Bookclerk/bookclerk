@@ -7611,6 +7611,9 @@ struct LibraryEdition {
   asin @6 :Text $optional;
   # Its ISBN.
   isbn @7 :Text $optional;
+  # The public `https` address of its cover, as the store or a metadata source
+  # gave it. It names no one, but whoever loads it is seen by that site.
+  coverUrl @8 :Text $optional;
 }
 
 # A series, author or narrator.
