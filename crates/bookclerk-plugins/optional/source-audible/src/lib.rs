@@ -28,11 +28,19 @@ mod retry;
 mod sync;
 mod throttle;
 mod widevine;
+mod wishlist;
 
 /// Plugin id of this storefront (`audible`), stamped on accounts it returns.
 pub const ID: &str = "audible";
 
 pub use artifacts::fetch_chapter_info;
+/// What the sign-in reads from the browser's form and from Amazon's pages,
+/// public so the `audible_sign_in` fuzz target and its replay test drive
+/// the code the sign-in runs.
+pub use audible_rs::auth::{
+    device::DeviceKind,
+    login::{CredentialForm, Credentials, LoginDefaults, SignedIn, SubmittedLogin},
+};
 /// The Widevine device check, public so the `widevine_device` fuzz target
 /// and its replay test drive the code a fetch runs.
 pub use cdm::{
@@ -58,3 +66,4 @@ pub use sync::{
     collect_account_books, fetch_library_page, item_to_scan_book, LibraryPageRequest,
     LibraryPageRows,
 };
+pub use wishlist::guest_list_wanted_titles;

@@ -377,6 +377,13 @@ const maxSignInRequestBodyBytes :UInt32 = 1048576;
 # Largest `SignInResponse.body` the host serves, in bytes (8 MiB); a longer
 # answer is refused with `502`.
 const maxSignInResponseBodyBytes :UInt32 = 8388608;
+# Most fields on one `SignInForm`.
+const maxSignInFormFields :UInt32 = 16;
+# Most options on one `SignInField`.
+const maxSignInFieldOptions :UInt32 = 64;
+# Longest text on one `SignInForm` (each label, message, name and value), in
+# bytes.
+const maxSignInFormTextBytes :UInt32 = 1024;
 # Most request headers a `[[webhooks]]` row keeps; a delivery also carries
 # `content-type`, so it holds at most one more.
 const maxWebhookHeaders :UInt32 = 16;
@@ -2837,7 +2844,10 @@ struct CatalogCapabilities {
   ratingScale @12 :RatingScale;
   # True when `listWantedTitles` answers: the store keeps a list of titles
   # the account holder wants to read. The host asks only stores that
-  # declare it.
+  # declare it. When the store is matched by product id and also reads and
+  # writes `readingStatus`, that status says only whether a title is on the
+  # list: the host asks for it by `ReadPersonalStateParams.titles` to send
+  # the patron's wishes, and not for the titles the account holds.
   wantedTitles @13 :Bool;
   # True when every title the store lists is free to download and needs no
   # sign-in (public-domain recordings, a publisher's giveaways): the host
@@ -2914,7 +2924,8 @@ enum ReadingStatus {
 }
 
 # One title the host asks a store about by its identifiers
-# (`PersonalMatch.identifiers`).
+# (`PersonalMatch.identifiers`, or a wish on a store with
+# `CatalogCapabilities.wantedTitles`).
 struct PersonalTitleRef {
   # The host's key for the title (its work id); entries answer with it as
   # `PersonalStateEntry.productId`.
@@ -3233,6 +3244,70 @@ struct SignInResponse {
   # the way back to it. A guest still sends its "you can close this tab"
   # page, for hosts that do not know this field.
   finished @3 :Bool;
+  # A form for the host to show in place of `headers` and `body`: empty, or
+  # one entry. Password managers refuse to fill a sandboxed page,
+  # so a guest that asks for a store's user name and password itself
+  # describes the form here and the library writes the page, outside the
+  # sandbox. A guest still sends the form as a page in `body`, for hosts
+  # that do not know this field. An answer whose form breaks a rule below is
+  # refused with `502`.
+  form @4 :List(SignInForm);
+}
+
+# A sign-in form the host writes for the guest (`SignInResponse.form`).
+# Every text is plain text of at most `maxSignInFormTextBytes`, never HTML.
+struct SignInForm {
+  # Where the form posts, as `application/x-www-form-urlencoded`: a path
+  # under `SignInOffer.path`.
+  action @0 :Text;
+  # What the form asks for, shown above the fields.
+  note @1 :Text $optional;
+  # What went wrong, shown first and announced to screen readers: the
+  # store's own error, for example.
+  error @2 :Text $optional;
+  # The fields in order, 1 to `maxSignInFormFields`, each with its own name.
+  fields @3 :List(SignInField);
+  # Label of the button that sends the form.
+  submitLabel @4 :Text;
+  # Label of a second button that sends the form without checking that its
+  # fields are filled in, to sign in another way. It adds `other=1`.
+  otherLabel @5 :Text $optional;
+}
+
+# One field of a `SignInForm`.
+struct SignInField {
+  # Form field name: ASCII letters, digits and `_`, and not `other`.
+  name @0 :Text;
+  # Visible label.
+  label @1 :Text;
+  # What the field holds.
+  kind @2 :SignInFieldKind;
+  # What the field starts with, or the chosen option's `value`. Must be
+  # empty for `password`.
+  value @3 :Text $optional;
+  # The choices of a `choice` field, 1 to `maxSignInFieldOptions`; empty for
+  # every other kind.
+  options @4 :List(SignInFieldOption);
+}
+
+# What a `SignInField` holds.
+enum SignInFieldKind {
+  # The account's user name or email address, which password managers fill.
+  username @0;
+  # The account's password, which password managers fill.
+  password @1;
+  # One of the field's `options`.
+  choice @2;
+  # A value the person does not see.
+  hidden @3;
+}
+
+# One choice of a `SignInField`.
+struct SignInFieldOption {
+  # The value the form sends.
+  value @0 :Text;
+  # What the person reads.
+  label @1 :Text;
 }
 
 # Result union of `ContentSource.loginRequest`.
@@ -7294,7 +7369,10 @@ struct ReadPersonalStateParams {
   fields @5 :PersonalFields;
   # For a store matched by identifiers (`PersonalMatch.identifiers`): the
   # titles in `productIds`, in the same order, with their identifiers.
-  # Empty for a store matched by product id.
+  # Empty for a store matched by product id, except when the host asks
+  # whether wished titles are on its want-to-read list
+  # (`CatalogCapabilities.wantedTitles`): the account holds none of them,
+  # so `productIds` then holds the host's keys and not the store's ids.
   titles @6 :List(PersonalTitleRef);
 }
 
@@ -7354,7 +7432,7 @@ struct PersonalStateEntry {
   # When either date last changed.
   readingDatesChangedAtUnixMs @18 :UInt64 $optional;
   # The store's own reference for the title (for example its book id), for
-  # a store matched by identifiers: the host sends it back in
+  # a title asked for by its identifiers: the host sends it back in
   # `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
   storeRef @19 :Text $optional;
 }

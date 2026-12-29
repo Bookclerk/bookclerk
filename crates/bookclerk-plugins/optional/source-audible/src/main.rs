@@ -8,13 +8,13 @@ use bookclerk_plugin_sdk::{
     serve, Bindings, Brand, CatalogCapabilities, CatalogDetailParams, CatalogHit,
     ContentSource as ContentSourceRole, EntityListing, Entrypoints, ExpandCandidatesParams,
     FetchTitleParams, HealthOk, Invocation, ListContributorParams, ListDealsParams,
-    ListSeriesParams, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
-    PluginDescribe, PluginError, PluginWorker, PortalAuthMode, PurchaseHint, PurchaseHintParams,
-    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
-    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScalarLimits, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, WritePersonalStateParams,
-    WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
+    ListSeriesParams, ListWantedTitlesParams, LoginCompleteParams, LoginParams, LoginResult,
+    LoginStartResult, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
+    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScalarLimits,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, WantedTitles,
+    WritePersonalStateParams, WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
 use bookclerk_plugin_source_audible::{DeviceService, DownloadOptions, OwnDevice, ServiceAddress};
@@ -68,12 +68,13 @@ impl PluginWorker for AudibleRoot {
                 store_records: true,
                 // No feeds yet; a store bestseller feed is a later change.
                 feeds: false,
-                // Personal state: all four fields read; the position is
-                // not written until the sidecar write is checked live.
+                // Personal state: the position, finished mark, ratings and
+                // review, and which titles are on the wishlist.
                 personal_reads: bookclerk_plugin_source_audible::personal_reads(),
                 personal_writes: bookclerk_plugin_source_audible::personal_writes(),
                 // Whole stars, with performance and story rated apart.
                 rating_scale: bookclerk_plugin_source_audible::rating_scale(),
+                wanted_titles: true,
                 ..CatalogCapabilities::default()
             },
             ..PluginDescribe::default()
@@ -211,6 +212,13 @@ impl ContentSourceRole for AudibleContentSource {
         params: WritePersonalStateParams,
     ) -> Result<WritePersonalStateResult, PluginError> {
         bookclerk_plugin_source_audible::guest_write_personal_state(&params).await
+    }
+
+    async fn list_wanted_titles(
+        &self,
+        params: ListWantedTitlesParams,
+    ) -> Result<WantedTitles, PluginError> {
+        bookclerk_plugin_source_audible::guest_list_wanted_titles(&params).await
     }
 
     async fn quality_offers(

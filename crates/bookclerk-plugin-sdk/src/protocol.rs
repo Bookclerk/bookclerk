@@ -34,9 +34,10 @@ pub use bookclerk_plugin_abi::{
     QualityOffersParams, QualityOffersResult, RatingScale, RatingScaleKind, ReadFeedParams,
     ReadPersonalStateParams, ReadPersonalStateResult, ReadingStatus, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanBook, ScanEntitlement, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInOffer, SignInRequest,
-    SignInResponse, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer,
-    WantedTitle, WantedTitles, WorkKind, WritePersonalStateParams, WritePersonalStateResult,
+    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInField, SignInFieldKind,
+    SignInFieldOption, SignInForm, SignInOffer, SignInRequest, SignInResponse, SourceAccount,
+    SourceAccounts, SyncListeningResult, TitleQualityOffer, WantedTitle, WantedTitles, WorkKind,
+    WritePersonalStateParams, WritePersonalStateResult,
 };
 
 /// Logical ABI identifier for diagnostics (not a `plugin.toml` field).

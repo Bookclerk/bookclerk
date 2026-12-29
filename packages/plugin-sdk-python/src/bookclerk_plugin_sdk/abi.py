@@ -90,6 +90,9 @@ PortalAuthMode = Literal["unspecified", "password", "oauth", "none"]
 CliArgKind = Literal["string", "bool", "int", "path"]
 """Value kind for a `CliArgSpec`."""
 
+SignInFieldKind = Literal["username", "password", "choice", "hidden"]
+"""What a `SignInField` holds."""
+
 WorkKind = Literal["unspecified", "book", "podcast"]
 """What family of creative work a record describes (FRBR work). Every record
 names one: `unspecified` is refused by the host, so a guest that forgets
@@ -4538,7 +4541,10 @@ class CatalogCapabilities(TypedDict):
             state.md`). The default is whole stars.
         wantedTitles: True when `listWantedTitles` answers: the store keeps a list of
             titles the account holder wants to read. The host asks only stores that
-            declare it.
+            declare it. When the store is matched by product id and also reads and
+            writes `readingStatus`, that status says only whether a title is on the
+            list: the host asks for it by `ReadPersonalStateParams.titles` to send the
+            patron's wishes, and not for the titles the account holds.
         openTitles: True when every title the store lists is free to download and needs
             no sign-in (public-domain recordings, a publisher's giveaways): the host
             calls `fetchTitle` for it with empty `credentials`. The host lets a patron
@@ -4595,7 +4601,8 @@ class RatingScale(TypedDict):
 
 class PersonalTitleRef(TypedDict):
     """One title the host asks a store about by its identifiers
-    (`PersonalMatch.identifiers`).
+    (`PersonalMatch.identifiers`, or a wish on a store with
+    `CatalogCapabilities.wantedTitles`).
 
     Attributes:
         productId: The host's key for the title (its work id); entries answer with it as
@@ -5041,12 +5048,77 @@ class SignInResponse(TypedDict):
             `headers` and `body`, so a person who came from a Bookclerk app finds the
             way back to it. A guest still sends its "you can close this tab" page, for
             hosts that do not know this field.
+        form: A form for the host to show in place of `headers` and `body`: empty, or
+            one entry. Password managers refuse to fill a sandboxed page, so a guest
+            that asks for a store's user name and password itself describes the form
+            here and the library writes the page, outside the sandbox. A guest still
+            sends the form as a page in `body`, for hosts that do not know this field.
+            An answer whose form breaks a rule below is refused with `502`.
     """
 
     status: int
     headers: list[OriginHeader]
     body: bytes
     finished: bool
+    form: list[SignInForm]
+
+
+class SignInForm(TypedDict):
+    """A sign-in form the host writes for the guest (`SignInResponse.form`).
+    Every text is plain text of at most `maxSignInFormTextBytes`, never HTML.
+
+    Attributes:
+        action: Where the form posts, as `application/x-www-form-urlencoded`: a path
+            under `SignInOffer.path`.
+        note: What the form asks for, shown above the fields. Omitted when absent (wire
+            zero value).
+        error: What went wrong, shown first and announced to screen readers: the store's
+            own error, for example. Omitted when absent (wire zero value).
+        fields: The fields in order, 1 to `maxSignInFormFields`, each with its own name.
+        submitLabel: Label of the button that sends the form.
+        otherLabel: Label of a second button that sends the form without checking that
+            its fields are filled in, to sign in another way. It adds `other=1`. Omitted
+            when absent (wire zero value).
+    """
+
+    action: str
+    note: NotRequired[str]
+    error: NotRequired[str]
+    fields: list[SignInField]
+    submitLabel: str
+    otherLabel: NotRequired[str]
+
+
+class SignInField(TypedDict):
+    """One field of a `SignInForm`.
+
+    Attributes:
+        name: Form field name: ASCII letters, digits and `_`, and not `other`.
+        label: Visible label.
+        kind: What the field holds.
+        value: What the field starts with, or the chosen option's `value`. Must be empty
+            for `password`. Omitted when absent (wire zero value).
+        options: The choices of a `choice` field, 1 to `maxSignInFieldOptions`; empty
+            for every other kind.
+    """
+
+    name: str
+    label: str
+    kind: SignInFieldKind
+    value: NotRequired[str]
+    options: list[SignInFieldOption]
+
+
+class SignInFieldOption(TypedDict):
+    """One choice of a `SignInField`.
+
+    Attributes:
+        value: The value the form sends.
+        label: What the person reads.
+    """
+
+    value: str
+    label: str
 
 
 class SignInResponseReplyOk(TypedDict):
@@ -11438,7 +11510,10 @@ class ReadPersonalStateParams(TypedDict):
         fields: The fields the host wants; the guest may leave the rest unknown.
         titles: For a store matched by identifiers (`PersonalMatch.identifiers`): the
             titles in `productIds`, in the same order, with their identifiers. Empty for
-            a store matched by product id.
+            a store matched by product id, except when the host asks whether wished
+            titles are on its want-to-read list (`CatalogCapabilities.wantedTitles`):
+            the account holds none of them, so `productIds` then holds the host's keys
+            and not the store's ids.
     """
 
     accountId: str
@@ -11501,7 +11576,7 @@ class PersonalStateEntry(TypedDict):
         readingDatesChangedAtUnixMs: When either date last changed. Omitted when absent
             (wire zero value).
         storeRef: The store's own reference for the title (for example its book id), for
-            a store matched by identifiers: the host sends it back in
+            a title asked for by its identifiers: the host sends it back in
             `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`. Omitted
             when absent (wire zero value).
     """
@@ -14785,6 +14860,7 @@ __all__ = [
     "ReadingStatus",
     "PortalAuthMode",
     "CliArgKind",
+    "SignInFieldKind",
     "WorkKind",
     "ExpressionKind",
     "MediaKind",
@@ -15045,6 +15121,9 @@ __all__ = [
     "SignInOffer",
     "SignInRequest",
     "SignInResponse",
+    "SignInForm",
+    "SignInField",
+    "SignInFieldOption",
     "SignInResponseReplyOk",
     "SignInResponseReplyErr",
     "SignInResponseReply",

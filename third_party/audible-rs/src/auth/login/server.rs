@@ -19,6 +19,7 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -41,8 +42,9 @@ use crate::auth::device::{Device, DeviceKind};
 use bookclerk_plugin_sdk::http::header::{self, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
-use super::internal::BROWSER_USER_AGENT;
-use super::{LoginError, Pkce, authorize_url, generate_frc, username_login_supported};
+use super::internal::{BROWSER_USER_AGENT, maplanding_redirect_policy, submit};
+use super::reading::{CredentialForm, Credentials, SignedIn, SubmittedLogin};
+use super::{LoginError, Pkce, authorize_url, generate_frc, metadata1, username_login_supported};
 
 /// Grace time after capture so the browser's success page flushes before the
 /// listener is dropped.
@@ -99,6 +101,17 @@ struct ActiveSession {
     marketplaces: Option<String>,
     default_marketplaces: Option<String>,
     plain: bool,
+    /// An Amazon page the submitted email and password led to, for the
+    /// browser to continue on (a one-time code, say). Served once.
+    pending: Option<PendingPage>,
+}
+
+/// A page Amazon already answered, waiting for the browser to open it.
+struct PendingPage {
+    /// Its path and query on Amazon, where its relative links resolve.
+    path_and_query: String,
+    /// Its HTML as Amazon sent it.
+    html: String,
 }
 
 /// Shared proxy state (cheap to clone; the reqwest client is internally Arc'd).
@@ -111,6 +124,13 @@ struct ProxyState {
     defaults: LoginDefaults,
     /// Set after the config form is submitted.
     session: Mutex<Option<ActiveSession>>,
+    /// Held while an email and password are with Amazon, so a double click
+    /// signs in once.
+    submitting: Mutex<()>,
+    /// Whether an email and password already yielded the authorization code.
+    /// Another submit then gets the finish page and leaves the session, whose
+    /// PKCE verifier belongs to that code, alone.
+    captured: AtomicBool,
 }
 
 /// A login proxy. Build with [`LoginServer::bind`] (guest TCP) or
@@ -144,6 +164,8 @@ impl LoginServer {
             code_tx,
             defaults,
             session: Mutex::new(None),
+            submitting: Mutex::new(()),
+            captured: AtomicBool::new(false),
         });
         Self {
             listener: None,
@@ -308,6 +330,7 @@ impl LoginHandler {
             });
         let (parts, body) = response.into_parts();
         let finished = parts.extensions.get::<Finished>().is_some();
+        let form = parts.extensions.get::<LoginForm>().cloned();
         // `Full` holds one chunk and never fails.
         let body = body
             .collect()
@@ -326,6 +349,7 @@ impl LoginHandler {
             headers,
             body,
             finished,
+            form,
         })
     }
 }
@@ -341,6 +365,29 @@ pub struct BufferedResponse {
     /// Whether the browser's part is over: this is the page shown once the
     /// authorization code was captured.
     pub finished: bool,
+    /// The form this answer asks for, for an embedding app that writes the
+    /// page itself; `body` then holds the config page.
+    pub form: Option<LoginForm>,
+}
+
+/// The embedded sign-in form ([`LoginDefaults::embedded`]): the marketplace
+/// with the Amazon email and password. It posts, URL-encoded, the fields
+/// `marketplace`, `email` and `password`, and `restart=1` when `restart` is
+/// set; `other=1` signs in on Amazon's own page instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginForm {
+    /// The path the form posts to.
+    pub action: String,
+    /// What went wrong, in Amazon's own words where it said so.
+    pub error: Option<String>,
+    /// The marketplaces to choose from: country code and label.
+    pub marketplaces: Vec<(String, String)>,
+    /// The country code to start with.
+    pub marketplace: String,
+    /// The email to start with; empty at first.
+    pub email: String,
+    /// Whether a sign-in is already running, which this form replaces.
+    pub restart: bool,
 }
 
 /// Marks (as a response extension) the page that ends the browser's part.
@@ -391,20 +438,30 @@ impl LoginWaiter {
 /// Builds the upstream client: the Amazon session jar seeded with the init
 /// cookies that suppress most captchas. Redirects are **not** followed — they
 /// are passed through to the browser (see [`proxy`]) so its address bar stays
-/// in sync and Amazon's multi-step pages keep resolving relative links.
-fn build_upstream_client(amazon_base: &str) -> Result<crate::HttpClient, LoginError> {
+/// in sync and Amazon's multi-step pages keep resolving relative links. The
+/// jar is returned too, for [`sign_in_with`] to share.
+fn build_upstream_client(
+    amazon_base: &str,
+) -> Result<
+    (
+        crate::HttpClient,
+        Arc<bookclerk_plugin_sdk::http::CookieJar>,
+    ),
+    LoginError,
+> {
     let jar = bookclerk_plugin_sdk::http::CookieJar::new();
     if let Ok(base) = Url::parse(&format!("{amazon_base}/")) {
         for cookie in init_cookies() {
             jar.add_cookie_str(&cookie, &base);
         }
     }
-    Ok(crate::HttpClient::builder()
+    let client = crate::HttpClient::builder()
         .connect_timeout(crate::api::client::CONNECT_TIMEOUT)
         .user_agent(BROWSER_USER_AGENT)
-        .cookie_provider(jar)
+        .cookie_provider(Arc::clone(&jar))
         .redirect(bookclerk_plugin_sdk::http::redirect::Policy::none())
-        .build()?)
+        .build()?;
+    Ok((client, jar))
 }
 
 /// `frc` / `map-md` / `amzn-app-id` — the device-context cookies the app sets
@@ -470,11 +527,16 @@ async fn route(
             .headers
             .get(hyper::header::ACCEPT_LANGUAGE)
             .and_then(|value| value.to_str().ok())
+            .filter(|_| state.defaults.country_code.is_none())
             .and_then(|value| state.defaults.preselect.and_then(|read| read(value)))
             .filter(|code| locale::find(code).is_some());
-        return Ok(html_owned(
+        return Ok(config_page(
+            state,
             StatusCode::OK,
-            landing_html(state, None, in_progress, preferred),
+            None,
+            in_progress,
+            preferred,
+            "",
         ));
     }
     if parts.method == Method::POST && rest == "/__start" {
@@ -492,6 +554,14 @@ async fn route(
         // Not configured yet — send the browser back to the config page.
         return Ok(redirect_response(&format!("{}/", state.proxy_prefix)));
     };
+    if parts.method == Method::GET
+        && let Some(html) = take_pending(state, rest, parts.uri.query()).await
+    {
+        return Ok(html_owned(
+            StatusCode::OK,
+            rewrite_html(&html, &amazon_base, &state.proxy_prefix),
+        ));
+    }
 
     proxy(parts, body, state, &upstream, &amazon_base).await
 }
@@ -502,33 +572,52 @@ async fn start_session(
     bytes: Bytes,
     state: &ProxyState,
 ) -> Result<Response<Full<Bytes>>, LoginError> {
-    let mut marketplace = state.defaults.country_code.clone().unwrap_or_default();
-    let mut device = state.defaults.device;
-    let mut name = state.defaults.name.clone();
-    let mut marketplaces = state.defaults.marketplaces.clone();
-    let mut default_marketplaces = state.defaults.default_marketplaces.clone();
-    // Checkboxes are absent when unchecked, so the submitted form is the source
-    // of truth (the CLI default only pre-checks the box).
-    // An embedded page never shows the checkboxes, so their defaults stand.
-    let mut username = state.defaults.embedded && state.defaults.username;
-    let mut plain = state.defaults.embedded && state.defaults.plain;
-    let mut restart = false;
-    let trimmed_opt = |value: std::borrow::Cow<'_, str>| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    let SubmittedLogin {
+        marketplace,
+        device,
+        username,
+        plain,
+        restart,
+        name,
+        marketplaces,
+        default_marketplaces,
+        credentials,
+    } = SubmittedLogin::read(&bytes, &state.defaults);
+    let typed_email = credentials
+        .as_ref()
+        .map_or("", |credentials| credentials.email.as_str());
+    let answer = |status, error: &str, in_progress| {
+        config_page(
+            state,
+            status,
+            Some(error),
+            in_progress,
+            Some(&marketplace),
+            typed_email,
+        )
     };
-    for (key, value) in url::form_urlencoded::parse(&bytes) {
-        match key.as_ref() {
-            "marketplace" => marketplace = value.into_owned(),
-            "device" => device = value.parse().unwrap_or(device),
-            "username" => username = true,
-            "plain" => plain = true,
-            "restart" => restart = true,
-            "name" => name = trimmed_opt(value),
-            "marketplaces" => marketplaces = trimmed_opt(value),
-            "default_marketplaces" => default_marketplaces = trimmed_opt(value),
-            _ => {}
-        }
+
+    let (_submitting, waited) = match state.submitting.try_lock() {
+        Ok(held) => (held, false),
+        Err(_) => (state.submitting.lock().await, true),
+    };
+    if state.captured.load(Ordering::Acquire) {
+        return Ok(finish_response(state.defaults.embedded));
+    }
+    // The second click of a double click: the browser shows this answer and
+    // drops the first one, so it goes where that one led.
+    if waited
+        && let Some(pending) = state
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|session| session.pending.as_ref())
+    {
+        return Ok(redirect_response(&format!(
+            "{}{}",
+            state.proxy_prefix, pending.path_and_query
+        )));
     }
 
     // A second submit while a sign-in runs used to replace the whole
@@ -541,41 +630,37 @@ async fn start_session(
     // re-submit (back button, second tab) is refused with the choice.
     let in_progress = state.session.lock().await.is_some();
     if in_progress && !restart {
-        return Ok(html_owned(
+        return Ok(answer(
             StatusCode::CONFLICT,
-            landing_html(
-                state,
-                Some(
-                    "A sign-in is already in progress (another tab or an earlier \
-                     submit). Finish it there, or submit this page to restart — \
-                     restarting abandons the sign-in in progress.",
-                ),
-                true,
-                None,
-            ),
+            "A sign-in is already in progress (another tab or an earlier \
+             submit). Finish it there, or submit this page to restart — \
+             restarting abandons the sign-in in progress.",
+            true,
         ));
     }
 
     let Some(locale) = locale::find(&marketplace) else {
-        return Ok(html_owned(
+        return Ok(answer(
             StatusCode::OK,
-            landing_html(
-                state,
-                Some("Please choose a marketplace."),
-                in_progress,
-                None,
-            ),
+            "Please choose a marketplace.",
+            in_progress,
         ));
     };
     if username && !username_login_supported(&locale) {
-        return Ok(html_owned(
+        return Ok(answer(
             StatusCode::OK,
-            landing_html(
-                state,
-                Some("Audible-username login is only available for DE, US and UK."),
-                in_progress,
-                None,
-            ),
+            "Audible-username login is only available for DE, US and UK.",
+            in_progress,
+        ));
+    }
+    if credentials
+        .as_ref()
+        .is_some_and(|typed| typed.email.is_empty() || typed.password.is_empty())
+    {
+        return Ok(answer(
+            StatusCode::OK,
+            "Enter your Amazon email or phone number and its password.",
+            in_progress,
         ));
     }
 
@@ -592,9 +677,43 @@ async fn start_session(
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
     };
-    let upstream = build_upstream_client(&amazon_base)?;
+    let (upstream, jar) = build_upstream_client(&amazon_base)?;
 
-    *state.session.lock().await = Some(ActiveSession {
+    let signed_in = match &credentials {
+        None => None,
+        Some(credentials) => match sign_in_with(jar, &authorize, credentials).await? {
+            SignedIn::Refused(message) => {
+                return Ok(answer(StatusCode::OK, &message, in_progress));
+            }
+            reached => Some(reached),
+        },
+    };
+    // Where the browser goes on: the page Amazon answered, or its first one.
+    let (code, pending) = match signed_in {
+        Some(SignedIn::Code(code)) => (Some(code), None),
+        Some(SignedIn::Page { url, html })
+            if url.as_str().starts_with(&format!("{amazon_base}/")) =>
+        {
+            let path_and_query = match url.query() {
+                Some(query) => format!("{}?{query}", url.path()),
+                None => url.path().to_owned(),
+            };
+            (
+                None,
+                Some(PendingPage {
+                    path_and_query,
+                    html,
+                }),
+            )
+        }
+        Some(SignedIn::Page { .. } | SignedIn::Refused(_)) | None => (None, None),
+    };
+    let path_and_query = pending
+        .as_ref()
+        .map_or(path_and_query, |page| page.path_and_query.clone());
+
+    let mut session = state.session.lock().await;
+    *session = Some(ActiveSession {
         upstream,
         amazon_base,
         locale,
@@ -605,12 +724,92 @@ async fn start_session(
         marketplaces,
         default_marketplaces,
         plain,
+        pending,
     });
+    if let Some(code) = code {
+        state.captured.store(true, Ordering::Release);
+        let _ = state.code_tx.try_send(code);
+        return Ok(finish_response(state.defaults.embedded));
+    }
+    drop(session);
 
     Ok(redirect_response(&format!(
         "{}{path_and_query}",
         state.proxy_prefix
     )))
+}
+
+/// Signs in with an email and password the way [`super::internal`] does, up
+/// to the first page that needs the person.
+///
+/// Amazon asks for the email and the password on one page or on two.
+/// Neither value is logged or kept.
+///
+/// # Arguments
+///
+/// * `jar` - The session's cookies, which the proxy goes on with.
+/// * `authorize` - The authorize URL of the session's device and PKCE pair.
+/// * `credentials` - The Amazon account's email or phone number and password.
+///
+/// # Errors
+///
+/// [`LoginError`] when Amazon could not be reached or its form has an
+/// address that is none.
+async fn sign_in_with(
+    jar: Arc<bookclerk_plugin_sdk::http::CookieJar>,
+    authorize: &str,
+    credentials: &Credentials,
+) -> Result<SignedIn, LoginError> {
+    let http = crate::HttpClient::builder()
+        .connect_timeout(crate::api::client::CONNECT_TIMEOUT)
+        .user_agent(BROWSER_USER_AGENT)
+        .cookie_provider(jar)
+        .redirect(maplanding_redirect_policy())
+        .build()?;
+    let metadata =
+        metadata1::encrypt_metadata(&metadata1::meta_audible_app(BROWSER_USER_AGENT, authorize));
+    let first = http.get(authorize).send().await?;
+    let mut url = first.url().clone();
+    let mut html = first.text().await?;
+    // The email page, then the password page; or one page for both.
+    for first in [true, false] {
+        let Some(form) = CredentialForm::fill(&html, first, credentials, &metadata) else {
+            break;
+        };
+        (url, html) = submit(&http, &url, &form.action, &form.inputs).await?;
+        if form.asks_password {
+            break;
+        }
+        // The email alone may be refused already.
+        match SignedIn::read(url, html) {
+            SignedIn::Page {
+                url: next,
+                html: page,
+            } => (url, html) = (next, page),
+            ended => return Ok(ended),
+        }
+    }
+    Ok(SignedIn::read(url, html))
+}
+
+/// Takes the pending page when the browser asks for its address.
+///
+/// # Arguments
+///
+/// * `state` - The proxy's state.
+/// * `path` - The requested path without the session prefix.
+/// * `query` - The requested query.
+async fn take_pending(state: &ProxyState, path: &str, query: Option<&str>) -> Option<String> {
+    let mut session = state.session.lock().await;
+    let pending = &mut session.as_mut()?.pending;
+    let (at, asked) = match pending.as_ref()?.path_and_query.split_once('?') {
+        Some((at, asked)) => (at, Some(asked)),
+        None => (pending.as_ref()?.path_and_query.as_str(), None),
+    };
+    if at != path || asked != query {
+        return None;
+    }
+    pending.take().map(|page| page.html)
 }
 
 /// Proxies one browser request to Amazon, capturing the code or rewriting HTML.
@@ -852,6 +1051,57 @@ fn checked_attr(on: bool) -> &'static str {
     if on { " checked" } else { "" }
 }
 
+/// The config page, with the [`LoginForm`] an embedding app may write
+/// instead.
+///
+/// # Arguments
+///
+/// * `state` - The proxy's state.
+/// * `status` - The HTTP status.
+/// * `error` - What went wrong, if anything.
+/// * `in_progress` - Whether a sign-in runs that this page would replace.
+/// * `preferred` - The marketplace to start with, by country code.
+/// * `email` - The email to start with.
+fn config_page(
+    state: &ProxyState,
+    status: StatusCode,
+    error: Option<&str>,
+    in_progress: bool,
+    preferred: Option<&str>,
+    email: &str,
+) -> Response<Full<Bytes>> {
+    let mut response = html_owned(status, landing_html(state, error, in_progress, preferred));
+    if state.defaults.embedded {
+        let marketplace = preferred
+            .filter(|code| locale::find(code).is_some())
+            .or(state.defaults.country_code.as_deref())
+            .unwrap_or("us");
+        response.extensions_mut().insert(LoginForm {
+            action: format!("{}/__start", state.proxy_prefix),
+            error: error
+                .or(in_progress.then_some(
+                    "A sign-in is already in progress in another tab. Finish it there, \
+                     or sign in here to replace it.",
+                ))
+                .map(str::to_owned),
+            marketplaces: locale::LOCALES
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.country_code.to_owned(),
+                        format!("audible.{}", entry.domain),
+                    )
+                })
+                .collect(),
+            marketplace: marketplace.to_ascii_lowercase(),
+            email: email.to_owned(),
+            restart: in_progress,
+        });
+    }
+    response
+}
+
+/// The HTML of [`config_page`].
 fn landing_html(
     state: &ProxyState,
     error: Option<&str>,
@@ -1058,6 +1308,8 @@ mod tests {
             code_tx,
             defaults,
             session: Mutex::new(None),
+            submitting: Mutex::new(()),
+            captured: AtomicBool::new(false),
         }
     }
 
@@ -1226,6 +1478,226 @@ mod tests {
         // Scheme-relative and path-relative targets are left for the browser.
         assert_eq!(rewrite_location("//cdn/x", base, "/tok"), "//cdn/x");
         assert_eq!(rewrite_location("verify?y=2", base, "/tok"), "verify?y=2");
+    }
+
+    /// Defaults for the embedded sign-in.
+    fn embedded() -> LoginDefaults {
+        LoginDefaults {
+            country_code: None,
+            device: DeviceKind::Android,
+            username: false,
+            name: None,
+            marketplaces: None,
+            default_marketplaces: None,
+            plain: true,
+            embedded: true,
+            preselect: None,
+        }
+    }
+
+    /// Amazon's email page, password page and what the password leads to.
+    async fn amazon(after_password: wiremock::ResponseTemplate) -> wiremock::MockServer {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let html =
+            |body: &str| ResponseTemplate::new(200).set_body_raw(body.to_owned(), "text/html");
+        let server = wiremock::MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ap/signin"))
+            .respond_with(html(
+                r#"<form name="signIn" action="/ap/email"><input type="hidden" name="appAction" value="SIGNIN_PWD_COLLECT"><input type="hidden" name="subPageType" value="SignInClaimCollect"><input name="email"><input name="password" type="password"></form>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/ap/email"))
+            .and(body_string_contains("email=nobody"))
+            .respond_with(html(
+                r#"<div id="auth-error-message-box"><ul><li><span>We cannot find an account with that email address</span></li></ul></div><form name="signIn" action="/ap/email"><input name="email"></form>"#,
+            ))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/ap/email"))
+            .respond_with(html(
+                r#"<form name="signIn" action="/ap/password"><input type="hidden" name="email" value="x"><input name="password" type="password"></form>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/ap/password"))
+            .and(body_string_contains(format!("password={}", password())))
+            .respond_with(after_password)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The password these tests sign in with, made for each run.
+    fn password() -> &'static str {
+        static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        PASSWORD.get_or_init(|| format!("pw{}", rand::random::<u64>()))
+    }
+
+    async fn sign_in(server: &wiremock::MockServer, email: &str) -> SignedIn {
+        let jar = bookclerk_plugin_sdk::http::CookieJar::new();
+        sign_in_with(
+            jar,
+            &format!("{}/ap/signin", server.uri()),
+            &Credentials {
+                email: email.to_owned(),
+                password: password().to_owned(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The email and password go to Amazon's two pages, and its own message
+    /// comes back when it refuses either; the email alone is sent first.
+    #[tokio::test]
+    async fn a_refused_sign_in_carries_amazons_message() {
+        let server = amazon(wiremock::ResponseTemplate::new(200).set_body_raw(
+            r#"<div id="auth-error-message-box"><ul><li><span>Your password is incorrect</span></li></ul></div><form name="signIn"></form>"#,
+            "text/html",
+        ))
+        .await;
+        let SignedIn::Refused(message) = sign_in(&server, "a@example.com").await else {
+            panic!("not refused");
+        };
+        assert_eq!(message, "Your password is incorrect");
+        let SignedIn::Refused(message) = sign_in(&server, "nobody").await else {
+            panic!("not refused");
+        };
+        assert!(message.contains("cannot find an account"), "{message}");
+        let requests = server.received_requests().await.unwrap();
+        for request in requests.iter().filter(|r| r.url.path() == "/ap/email") {
+            let body = String::from_utf8_lossy(&request.body);
+            assert!(!body.contains("password="), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_sign_in_yields_the_code() {
+        let server = amazon(wiremock::ResponseTemplate::new(302).insert_header(
+            "location",
+            "/ap/maplanding?openid.oa2.authorization_code=CODE",
+        ))
+        .await;
+        let SignedIn::Code(code) = sign_in(&server, "a@example.com").await else {
+            panic!("no code");
+        };
+        assert_eq!(code, "CODE");
+    }
+
+    #[tokio::test]
+    async fn a_challenge_goes_on_in_the_browser() {
+        let server = amazon(wiremock::ResponseTemplate::new(200).set_body_raw(
+            r#"<form id="auth-mfa-form" action="/ap/mfa"><input name="otpCode"></form>"#,
+            "text/html",
+        ))
+        .await;
+        let SignedIn::Page { url, html } = sign_in(&server, "a@example.com").await else {
+            panic!("no page");
+        };
+        assert_eq!(url.path(), "/ap/password");
+        assert!(html.contains("otpCode"));
+
+        // The page waits for the browser and is served once, on the proxy.
+        let state = test_state(embedded());
+        *state.session.lock().await = Some(ActiveSession {
+            upstream: build_upstream_client(&server.uri()).unwrap().0,
+            amazon_base: server.uri(),
+            locale: locale::find("us").unwrap(),
+            device: Device::generate(DeviceKind::Android),
+            pkce: Pkce::generate(),
+            with_username: false,
+            name: None,
+            marketplaces: None,
+            default_marketplaces: None,
+            plain: true,
+            pending: Some(PendingPage {
+                path_and_query: "/ap/password?a=1".to_owned(),
+                html,
+            }),
+        });
+        // A second click that waited for the first goes on to the page too.
+        let body = "marketplace=us&email=a%40example.com&password=pw";
+        let held = state.submitting.lock().await;
+        let release = async {
+            tokio::task::yield_now().await;
+            drop(held);
+        };
+        let (second, ()) = tokio::join!(start_session(Bytes::from(body), &state), release);
+        let second = second.unwrap();
+        assert_eq!(
+            second.headers()[hyper::header::LOCATION],
+            "/tok/ap/password?a=1"
+        );
+        assert!(take_pending(&state, "/ap/password", None).await.is_none());
+        let request = || {
+            let (parts, ()) = Request::builder()
+                .uri("/tok/ap/password?a=1")
+                .body(())
+                .unwrap()
+                .into_parts();
+            parts
+        };
+        let page = route(request(), Bytes::new(), &state).await.unwrap();
+        let page = page.into_body().collect().await.unwrap().to_bytes();
+        let page = String::from_utf8_lossy(&page);
+        assert!(page.contains(r#"action="/tok/ap/mfa""#), "{page}");
+        assert!(
+            take_pending(&state, "/ap/password", Some("a=1"))
+                .await
+                .is_none()
+        );
+    }
+
+    /// The form an embedding app writes carries the choices, keeps what was
+    /// typed except the password, and says when it would replace a sign-in.
+    #[tokio::test]
+    async fn the_embedded_form_keeps_the_email_and_asks_again() {
+        let state = test_state(embedded());
+        let submit = async |body: &str| {
+            let answer = start_session(Bytes::from(body.to_owned()), &state)
+                .await
+                .unwrap();
+            answer.extensions().get::<LoginForm>().cloned().unwrap()
+        };
+        let form = submit("marketplace=uk&email=a%40example.com&password=").await;
+        assert_eq!(form.action, "/tok/__start");
+        assert_eq!(form.marketplace, "uk");
+        assert_eq!(form.email, "a@example.com");
+        assert!(form.error.unwrap().contains("password"));
+        assert!(!form.restart);
+        assert!(form.marketplaces.iter().any(|(code, _)| code == "de"));
+        let form = submit("marketplace=xx&email=a&password=b").await;
+        assert_eq!(form.marketplace, "us");
+        assert!(state.session.lock().await.is_none());
+
+        // The second button skips the credentials and goes to Amazon.
+        let answer = start_session(
+            Bytes::from_static(b"marketplace=us&email=&password=&other=1"),
+            &state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        assert!(state.session.lock().await.is_some());
+        let form = submit("marketplace=us&email=a&password=b").await;
+        assert!(form.restart, "a running sign-in is not replaced silently");
+
+        // Once a code is captured, another submit is told so.
+        state.captured.store(true, Ordering::Release);
+        let answer = start_session(
+            Bytes::from_static(b"marketplace=us&email=a&password=b"),
+            &state,
+        )
+        .await
+        .unwrap();
+        assert!(answer.extensions().get::<Finished>().is_some());
     }
 
     #[test]

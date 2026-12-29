@@ -113,10 +113,10 @@ pub use protocol::{
     QualityOffersParams, QualityOffersResult, RatingScale, RatingScaleKind, ReadFeedParams,
     ReadPersonalStateParams, ReadPersonalStateResult, ReadingStatus, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanBook, ScanEntitlement, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInOffer, SignInRequest,
-    SignInResponse, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer,
-    WantedTitle, WantedTitles, WorkKind, WritePersonalStateParams, WritePersonalStateResult,
-    MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
+    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInField, SignInFieldKind,
+    SignInFieldOption, SignInForm, SignInOffer, SignInRequest, SignInResponse, SourceAccount,
+    SourceAccounts, SyncListeningResult, TitleQualityOffer, WantedTitle, WantedTitles, WorkKind,
+    WritePersonalStateParams, WritePersonalStateResult, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{
@@ -200,7 +200,8 @@ pub use bookclerk_plugin_abi::{
     MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_PLUGIN_MIGRATION_OPS,
     MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES, MAX_PLUGIN_MIGRATION_TOTAL_OPS,
     MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES, MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS,
-    MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION, SQL_CONTRACT_VERSION, STORAGE_OPERATION_FEATURES,
+    MAX_SIGN_IN_FORM_TEXT_BYTES, MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION,
+    SQL_CONTRACT_VERSION, STORAGE_OPERATION_FEATURES,
 };
 pub use bookclerk_plugin_abi::{
     library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
