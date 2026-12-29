@@ -4188,6 +4188,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+- **The application's record** (`parseApplication` in `scripts/setup.ts`).
+  The deploy reads it to check that the bot's secrets belong together.
+  - Corpus: `corpus/application/`.
+  - Oracle: an independent reading of the JSON. It is accepted exactly when
+    it holds an id of 17 to 20 digits and a public key of 64 hex digits.
 
 ### Search-words Worker
 

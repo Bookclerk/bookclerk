@@ -32,5 +32,5 @@
     "useUnknownInCatchVariables": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "test-support/*.ts"]
+  "include": ["*.ts", "scripts/*.ts", "test-support/*.ts"]
 }
