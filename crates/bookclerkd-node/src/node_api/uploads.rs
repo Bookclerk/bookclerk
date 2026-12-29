@@ -52,9 +52,14 @@
 //! the owner needs (0 when no write is open here). A part that does not
 //! start there gets 503 `unavailable`, reason `resume`, with that offset,
 //! and the write is kept. A write left without a part for `PART_IDLE` is
-//! discarded, as is everything when this node restarts; the host then
-//! sends the file again from byte 0. A file sent whole (no range) is not
-//! resumed: it starts again, discarding what an earlier attempt left open.
+//! closed, and a restart of this node closes them all, but the bytes that
+//! arrived stay in the offer's staging folder: the next request continues
+//! from the length of that file (`kept_bytes`), and what is already there
+//! is read again for the digest (`DigestFollower`). Bytes that turn out
+//! damaged are dropped and the host is asked for the file from byte 0. A
+//! file sent whole (no range) is not resumed: it starts again, discarding
+//! what an earlier attempt left. The staging folder goes with its offer,
+//! so an upload that ends or is swept leaves nothing.
 //!
 //! The token is accepted for an hour past its latest extension: each
 //! accepted file and each renewal of the job's lease extend it, and only
@@ -105,9 +110,12 @@ const FILE_LOCK_WAIT: Duration = Duration::from_secs(30);
 
 /// Longest the owner keeps a file whose parts are arriving open while it
 /// waits for the next part, or for a broken one to resume ([`PartStream`]);
-/// past it the file's writes are discarded and the host sends the file
-/// again from byte 0.
+/// past it the file is closed, and a later part opens it again where it
+/// stands ([`kept_bytes`]).
 const PART_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// Bytes read at once for the digest of a file continued from disk.
+const DIGEST_CHUNK: usize = 256 * 1024;
 
 /// Largest commit body.
 const MAX_COMMIT_BODY: usize = 16 * 1024;
@@ -353,17 +361,20 @@ async fn authorized(
     allow_settled: bool,
 ) -> Result<UploadSession, Response> {
     check_transport(state, parts, "upload").await?;
-    if upload_id.is_empty() || upload_id.len() > 64 {
+    // Upload ids are UUIDs this library made, and name the offer's staging
+    // folder: nothing else gets past here.
+    let Ok(upload_id) = uuid::Uuid::try_parse(upload_id) else {
         return Err(unauthorized());
-    }
+    };
+    let upload_id = upload_id.hyphenated().to_string();
     let Some(token) = bearer(&parts.headers) else {
         return Err(unauthorized());
     };
-    let session = match authorize_upload(library, upload_id, token, allow_settled).await {
+    let session = match authorize_upload(library, &upload_id, token, allow_settled).await {
         Ok(Some(session)) => session,
         Ok(None) => return Err(unauthorized()),
         Err(err) => {
-            tracing::warn!(upload_id, error = %err, "upload lookup failed");
+            tracing::warn!(%upload_id, error = %err, "upload lookup failed");
             return Err(unavailable());
         }
     };
@@ -384,6 +395,11 @@ enum StreamFailure {
     Mismatch,
     /// The connection broke, or the staging folder could not be written.
     Broken,
+    /// A file continued from what an earlier write left on disk does not
+    /// match the offer. What was on disk may be what is wrong (a crash can
+    /// lose the end of it), so the file is asked for once more from byte 0
+    /// rather than refused.
+    Damaged,
 }
 
 /// Re-checks every [`FENCE_CHECK_EVERY`] that the upload's fence is live
@@ -488,6 +504,13 @@ fn file_lock_name(upload_id: &str, index: usize) -> String {
     format!("file\n{upload_id}\n{index}")
 }
 
+/// The lock name of the write of declared file `index` of `upload_id`: held
+/// by the write's task while it runs, so a file has one write at a time
+/// even when the request that fed it is gone.
+fn write_lock_name(upload_id: &str, index: usize) -> String {
+    format!("write\n{upload_id}\n{index}")
+}
+
 /// Waits until no other PUT of file `index` of `upload_id` runs on this
 /// node, then holds that file's lock until the answer is built. Two
 /// attempts of one file (a host retrying a stalled PUT) would otherwise
@@ -524,7 +547,7 @@ async fn lock_file(upload_id: &str, index: usize) -> NamedLock {
             ("size_mismatch" = (summary = "The body is not the granted size.", value = json!({"status": "refused", "reason": "size_mismatch"}))),
             ("content_mismatch" = (summary = "The body's digest is not the granted one.", value = json!({"status": "refused", "reason": "content_mismatch"}))),
         )),
-        (status = 503, description = "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).", body = bookclerk_node_proto::UploadAnswer, examples(
+        (status = 503, description = "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the file stands, broke part way, or ended a file whose earlier bytes were damaged on disk: send the file from `offset` (0 when nothing of it is kept here).", body = bookclerk_node_proto::UploadAnswer, examples(
             ("unavailable" = (summary = "Retry the request.", value = json!({"status": "unavailable"}))),
             ("resume" = (summary = "Send the file from this offset.", value = json!({"status": "unavailable", "reason": "resume", "offset": 67_108_864}))),
         )),
@@ -572,11 +595,9 @@ async fn put_admitted_file(
     parts: axum::http::request::Parts,
     body: axum::body::Body,
 ) -> Response {
-    let Some(index) = index
-        .parse::<usize>()
-        .ok()
-        .filter(|index| *index < session.files.len())
-    else {
+    // Matched to one of the offer's own files rather than parsed: the index
+    // names the file on disk, and nothing of the request reaches a path.
+    let Some(index) = (0..session.files.len()).find(|known| known.to_string() == index) else {
         return refused("unknown_file");
     };
     // A retry waits for an attempt still streaming, but not forever: one
@@ -624,13 +645,20 @@ async fn put_admitted_file(
             if declared != Some(0) {
                 return refused("size_mismatch");
             }
-            // Where the open file stands (0 when none is open here).
-            let next = take_part_stream(&key).map_or(0, |stream| {
+            // Where the open file stands, or what is kept of a closed one.
+            if let Some(stream) = take_part_stream(&key) {
                 let next = stream.next;
                 put_part_stream(stream);
-                next
-            });
-            return partial(StatusCode::OK, None, next);
+                return partial(StatusCode::OK, None, next);
+            }
+            let turn = match closed_file(&state, &library, &session, index).await {
+                Ok(turn) => turn,
+                Err(answer) => return answer,
+            };
+            if turn.kept == size {
+                return settle_kept(&state, &library, &session, index, key, turn).await;
+            }
+            return partial(StatusCode::OK, None, turn.kept);
         }
         Some(UploadRange::Part(part)) => Some(part),
         // A file that fits in one request is sent whole, without a range.
@@ -653,22 +681,31 @@ async fn put_admitted_file(
             put_part_stream(stream);
             return partial(StatusCode::SERVICE_UNAVAILABLE, Some("resume"), next);
         }
-        earlier if part.offset == 0 => {
+        earlier => {
             // A whole file starts again: whatever an earlier attempt left
-            // open is discarded first.
+            // open is closed first, and what it left on disk overwritten.
             if let Some(stale) = earlier {
                 stale.abandon().await;
             }
-            match start_file(&state, &library, &session, index, key).await {
+            let mut turn = match closed_file(&state, &library, &session, index).await {
+                Ok(turn) => turn,
+                Err(answer) => return answer,
+            };
+            if !ranged {
+                turn.kept = 0;
+            } else if turn.kept == size {
+                return settle_kept(&state, &library, &session, index, key, turn).await;
+            } else if turn.kept != part.offset {
+                // Nothing is open here for this file (an earlier write
+                // broke or timed out, or this node restarted): say where
+                // what is kept of it ends.
+                tracing::info!(upload_id = %session.upload_id, index, offset = part.offset, kept = turn.kept, "an upload part does not continue what is kept of its file; asked to resume");
+                return partial(StatusCode::SERVICE_UNAVAILABLE, Some("resume"), turn.kept);
+            }
+            match start_file(&state, &library, &session, index, key, turn, ranged).await {
                 Ok(stream) => stream,
                 Err(refusal) => return refusal,
             }
-        }
-        _ => {
-            // No write is open here for this file (an earlier one failed,
-            // timed out, or this node restarted): it starts at byte 0.
-            tracing::warn!(upload_id = %session.upload_id, index, offset = part.offset, "an upload part does not continue an open file; asked to resume from its start");
-            return partial(StatusCode::SERVICE_UNAVAILABLE, Some("resume"), 0);
         }
     };
     // Held in a guard while the body is read: a request cancelled part way
@@ -728,6 +765,114 @@ fn partial(code: StatusCode, reason: Option<&str>, next: u64) -> Response {
         }),
     )
         .into_response()
+}
+
+/// A file no write is open for, held so that none opens until this is
+/// dropped or handed to [`start_file`].
+struct ClosedFile {
+    /// The file's write lock ([`write_lock_name`]).
+    lock: NamedLock,
+    /// Bytes of the file an earlier write left on disk, at most its size.
+    kept: u64,
+}
+
+/// Waits until no write of file `index` runs here, then answers what an
+/// earlier one left of it. The caller holds the file's lock
+/// ([`lock_file`]) and found no open [`PartStream`]; a write whose request
+/// was cancelled at its last byte can still be ending.
+///
+/// # Errors
+///
+/// The answer to send instead: `received` when that write finished the
+/// file meanwhile, `unauthorized` when the upload ended, or `unavailable`.
+async fn closed_file(
+    state: &AppState,
+    library: &LibraryStore,
+    session: &UploadSession,
+    index: usize,
+) -> Result<ClosedFile, Response> {
+    let name = write_lock_name(&session.upload_id, index);
+    let Ok(lock) = tokio::time::timeout(FILE_LOCK_WAIT, lock_named(name)).await else {
+        tracing::warn!(upload_id = %session.upload_id, index, "an uploaded file's earlier write is still ending; asked to retry");
+        return Err(unavailable());
+    };
+    match load_upload(library, &session.upload_id).await {
+        Ok(Some(current)) if current.state == "open" => {
+            if current.received.contains(&index) {
+                return Err(answer(StatusCode::OK, "received", None));
+            }
+        }
+        Ok(_) => return Err(unauthorized()),
+        Err(err) => {
+            tracing::warn!(upload_id = %session.upload_id, error = %err, "upload lookup failed");
+            return Err(unavailable());
+        }
+    }
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
+    let size = session.files[index].size;
+    // A write that ended just before its receipt left the file under its
+    // final name; that one is whole, so it comes first.
+    let kept = match kept_bytes(&path, size).await {
+        Ok(whole) if whole == size => Ok(whole),
+        Ok(_) => kept_bytes(&partial_path(&path), size).await,
+        Err(err) => Err(err),
+    };
+    match kept {
+        Ok(kept) => Ok(ClosedFile { lock, kept }),
+        Err(err) => {
+            tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not read what is kept of an uploaded file");
+            Err(unavailable())
+        }
+    }
+}
+
+/// Where the bytes of the staged file `path` go until it is whole.
+fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("part")
+}
+
+/// How many bytes of a file of `size` bytes `path` holds: its length, or 0
+/// when it does not exist or is no part of such a file.
+///
+/// # Errors
+///
+/// Returns the I/O error when the file cannot be looked at.
+async fn kept_bytes(path: &std::path::Path, size: u64) -> io::Result<u64> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() && meta.len() <= size => Ok(meta.len()),
+        Ok(_) => Ok(0),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(err),
+    }
+}
+
+/// Ends a file whose every byte is on disk but which was never recorded (a
+/// restart came between its last byte and its receipt), and answers as its
+/// last part would. It is checked against the offer again, also when it
+/// already had its final name.
+async fn settle_kept(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    session: &UploadSession,
+    index: usize,
+    key: String,
+    turn: ClosedFile,
+) -> Response {
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
+    match tokio::fs::rename(&path, partial_path(&path)).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not take up a kept uploaded file again");
+            return unavailable();
+        }
+    }
+    match start_file(state, library, session, index, key, turn, true).await {
+        Ok(stream) => stream.finish().await,
+        Err(refusal) => refusal,
+    }
 }
 
 /// How one part's body went into its file's write.
@@ -809,14 +954,13 @@ impl Drop for Feeding {
     }
 }
 
-/// A file whose parts are arriving, between requests: the write that
-/// streams every part into the file's destinations ([`tee`]) runs in a task
-/// of its own, so the parts of one file are one write per destination and
-/// the file is still never staged. Each part's request holds the file's
-/// lock ([`lock_file`]) while it feeds the write, so parts never
-/// interleave. Dropping it short of the file's end ends the write's stream
-/// early, which fails the write and deletes its copies; a request cancelled
-/// mid-part puts it back instead ([`Feeding`]).
+/// A file whose parts are arriving, between requests: the write that puts
+/// every part into the offer's staging folder ([`stage`]) runs in a task of
+/// its own, so the parts of one file are one write. Each part's request
+/// holds the file's lock ([`lock_file`]) while it feeds the write, so parts
+/// never interleave. Dropping it short of the file's end ends the write's
+/// stream early: a file sent in parts keeps its bytes on disk, a whole one
+/// is deleted. A request cancelled mid-part puts it back ([`Feeding`]).
 struct PartStream {
     /// Offset the file's next part must start at.
     next: u64,
@@ -841,7 +985,7 @@ impl PartStream {
         self.write.await.unwrap_or_else(|_| unavailable())
     }
 
-    /// Fails the write (its copies are deleted) and waits for it to end.
+    /// Fails the write and waits for it to end.
     async fn abandon(self) {
         let _ = self
             .feed
@@ -918,6 +1062,18 @@ fn part_body(rx: mpsc::Receiver<io::Result<Bytes>>) -> Body {
 /// fence is live) and starts its write into the offer's staging folder
 /// ([`stage`]) in a task of its own, fed through the returned stream.
 ///
+/// # Arguments
+///
+/// * `state` - The daemon's shared state.
+/// * `library` - The library the upload belongs to.
+/// * `session` - The upload.
+/// * `index` - The file's index in the upload.
+/// * `key` - The file's [`file_lock_name`].
+/// * `turn` - The file's write lock, and the bytes on disk to continue
+///   from (0 starts the file again).
+/// * `in_parts` - Whether the file is sent in parts, and so keeps its bytes
+///   when its write breaks.
+///
 /// # Errors
 ///
 /// The answer to send instead: `lost` or `unavailable`.
@@ -927,6 +1083,8 @@ async fn start_file(
     session: &UploadSession,
     index: usize,
     key: String,
+    turn: ClosedFile,
+    in_parts: bool,
 ) -> Result<PartStream, Response> {
     match upload_fence_live(library, session).await {
         Ok(true) => {}
@@ -939,6 +1097,10 @@ async fn start_file(
             return Err(unavailable());
         }
     }
+    if turn.kept > 0 {
+        tracing::info!(upload_id = %session.upload_id, job_id = %session.job_id, index, kept = turn.kept, "continuing an uploaded file from what is kept of it");
+    }
+    let next = turn.kept;
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let path = super::offers::staged_file(&files_dir, &session.upload_id, index);
     let (feed, rx) = mpsc::channel(CHANNEL_CHUNKS);
@@ -949,14 +1111,17 @@ async fn start_file(
         let session = session.clone();
         let key = key.clone();
         bookclerk_config::task::spawn(async move {
-            let outcome = stage(&library, &session, index, part_body(rx), &path).await;
+            let ClosedFile { lock, kept } = turn;
+            let from = StageFrom { kept, in_parts };
+            let outcome = stage(&library, &session, index, part_body(rx), &path, from).await;
             let response = settle_staged(&state, &library, &session, index, &path, outcome).await;
             forget_part_stream(&key, generation);
+            drop(lock);
             response
         })
     };
     Ok(PartStream {
-        next: 0,
+        next,
         feed,
         write,
         generation,
@@ -965,26 +1130,148 @@ async fn start_file(
     })
 }
 
+/// Where a file's write starts, and what becomes of it when it breaks.
+#[derive(Debug, Clone, Copy)]
+struct StageFrom {
+    /// Bytes of the file already on disk, which the body continues.
+    kept: u64,
+    /// The file is sent in parts: a write that breaks leaves its bytes for
+    /// the next part instead of deleting them.
+    in_parts: bool,
+}
+
+/// The SHA-256 of a file that another task is still appending to.
+///
+/// A file continued from disk needs the digest of bytes this process never
+/// saw. Reading them before taking new ones would leave the sending host
+/// waiting past its timeout on a large file and a slow disk, so the file is
+/// read from its start beside the write, never past what was written.
+struct DigestFollower {
+    /// How many bytes of the file are written; dropped after the last.
+    written: watch::Sender<u64>,
+    /// The reading task; answers the digest once `written` is dropped.
+    task: tokio::task::JoinHandle<io::Result<Vec<u8>>>,
+}
+
+impl DigestFollower {
+    /// Starts reading `path`, of which `kept` bytes are written.
+    fn start(path: std::path::PathBuf, kept: u64) -> Self {
+        let (written, mut limit) = watch::channel(kept);
+        let task = bookclerk_config::task::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut file = tokio::fs::File::open(&path).await?;
+            let mut hasher = sha2::Sha256::new();
+            let mut buf = vec![0u8; DIGEST_CHUNK];
+            let mut read = 0u64;
+            loop {
+                let end = *limit.borrow_and_update();
+                while read < end {
+                    let want = usize::try_from(end - read)
+                        .unwrap_or(DIGEST_CHUNK)
+                        .min(DIGEST_CHUNK);
+                    let n = file.read(&mut buf[..want]).await?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    hasher.update(&buf[..n]);
+                    read = read.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+                }
+                // An error is the sender dropped with nothing newer sent.
+                if limit.changed().await.is_err() {
+                    return Ok(hasher.finalize().to_vec());
+                }
+            }
+        });
+        Self { written, task }
+    }
+
+    /// The digest of the whole file, once it is read to its end.
+    async fn finish(self) -> io::Result<Vec<u8>> {
+        drop(self.written);
+        self.task.await.map_err(io::Error::other)?
+    }
+}
+
+/// How a file's digest is taken while it is written.
+enum RunningDigest {
+    /// From its first byte, chunk by chunk.
+    Inline(sha2::Sha256),
+    /// By reading it back, for a file continued from disk.
+    Follower(DigestFollower),
+}
+
+impl RunningDigest {
+    /// Counts `chunk`, just written, after which the file is `written`
+    /// bytes long.
+    fn update(&mut self, chunk: &[u8], written: u64) {
+        match self {
+            Self::Inline(hasher) => hasher.update(chunk),
+            Self::Follower(follower) => {
+                let _ = follower.written.send(written);
+            }
+        }
+    }
+
+    /// The digest of everything written.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error when the file could not be read back.
+    async fn finish(self) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Inline(hasher) => Ok(hasher.finalize().to_vec()),
+            Self::Follower(follower) => follower.finish().await,
+        }
+    }
+
+    /// Drops the digest of a write that failed.
+    fn discard(self) {
+        if let Self::Follower(follower) = self {
+            follower.task.abort();
+        }
+    }
+}
+
+/// Opens `partial` to write a file from byte `kept` on: made anew for 0,
+/// else what is there is continued.
+///
+/// # Errors
+///
+/// Returns the I/O error when the folder or the file cannot be opened.
+async fn open_partial(partial: &std::path::Path, kept: u64) -> io::Result<tokio::fs::File> {
+    use tokio::io::AsyncSeekExt as _;
+    if let Some(parent) = partial.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    if kept == 0 {
+        return tokio::fs::File::create(partial).await;
+    }
+    let mut out = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(partial)
+        .await?;
+    out.seek(io::SeekFrom::Start(kept)).await?;
+    Ok(out)
+}
+
 /// Writes `body` to `path` (through a `.part` file beside it, renamed once
-/// whole), checking its size and digest against the offer and the job's
-/// fence as [`tee`] does; a failed write leaves nothing at either path.
+/// whole), after the bytes `from` says are already there, checking the
+/// whole file's size and digest against the offer and the job's fence. A
+/// failed write leaves nothing at either path, except that a file sent in
+/// parts whose stream only stopped keeps its `.part` file, for a later part
+/// to continue ([`kept_bytes`]).
 async fn stage(
     library: &LibraryStore,
     session: &UploadSession,
     index: usize,
     body: Body,
     path: &std::path::Path,
+    from: StageFrom,
 ) -> Result<(), StreamFailure> {
     use tokio::io::AsyncWriteExt as _;
     let file = &session.files[index];
-    let partial = path.with_extension("part");
-    if let Some(parent) = partial.parent() {
-        if let Err(err) = tokio::fs::create_dir_all(parent).await {
-            tracing::warn!(upload_id = %session.upload_id, error = %err, "could not make an offer's staging folder");
-            return Err(StreamFailure::Broken);
-        }
-    }
-    let mut out = match tokio::fs::File::create(&partial).await {
+    let partial = partial_path(path);
+    let mut out = match open_partial(&partial, from.kept).await {
         Ok(out) => out,
         Err(err) => {
             tracing::warn!(upload_id = %session.upload_id, error = %err, "could not open an offered file's staging");
@@ -995,9 +1282,15 @@ async fn stage(
     let watcher =
         bookclerk_config::task::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
     let mut stream = body.into_data_stream();
-    let mut hasher = sha2::Sha256::new();
-    let mut seen = 0u64;
+    let mut digest = if from.kept == 0 {
+        RunningDigest::Inline(sha2::Sha256::new())
+    } else {
+        RunningDigest::Follower(DigestFollower::start(partial.clone(), from.kept))
+    };
+    let mut seen = from.kept;
     let mut failure = None;
+    // The parts stopped coming, with nothing wrong in what arrived.
+    let mut stopped = false;
     loop {
         let next = tokio::select! {
             next = stream.next() => next,
@@ -1010,9 +1303,15 @@ async fn stage(
             }
         };
         match next {
+            None if from.in_parts && seen < file.size => {
+                failure = Some(StreamFailure::Broken);
+                stopped = true;
+                break;
+            }
             None => break,
             Some(Err(_)) => {
                 failure = Some(StreamFailure::Broken);
+                stopped = from.in_parts;
                 break;
             }
             Some(Ok(chunk)) => {
@@ -1021,32 +1320,44 @@ async fn stage(
                     failure = Some(StreamFailure::Mismatch);
                     break;
                 }
-                hasher.update(&chunk);
-                if out.write_all(&chunk).await.is_err() {
+                // Flushed, so the bytes are the file's before they count:
+                // a file closed from here on is continued from its length.
+                if out.write_all(&chunk).await.is_err() || out.flush().await.is_err() {
                     failure = Some(StreamFailure::Broken);
                     break;
                 }
+                digest.update(&chunk, seen);
             }
         }
     }
     watcher.abort();
-    if failure.is_none() && out.sync_all().await.is_err() {
+    if (failure.is_none() || stopped) && out.sync_all().await.is_err() {
         failure = Some(StreamFailure::Broken);
+        stopped = false;
     }
     drop(out);
     if failure.is_none() {
-        let digest = hex_lower(&hasher.finalize());
-        if seen != file.size || digest != file.sha256 {
-            failure = Some(StreamFailure::Mismatch);
-        } else if *lost_rx.borrow() {
-            failure = Some(StreamFailure::Lost);
-        } else {
-            failure = match upload_fence_live(library, session).await {
+        failure = match digest.finish().await {
+            Err(err) => {
+                tracing::warn!(upload_id = %session.upload_id, index, error = %err, "could not read an offered file back for its digest");
+                Some(StreamFailure::Broken)
+            }
+            Ok(found) if seen != file.size || hex_lower(&found) != file.sha256 => {
+                Some(if from.kept == 0 {
+                    StreamFailure::Mismatch
+                } else {
+                    StreamFailure::Damaged
+                })
+            }
+            Ok(_) if *lost_rx.borrow() => Some(StreamFailure::Lost),
+            Ok(_) => match upload_fence_live(library, session).await {
                 Ok(true) => None,
                 Ok(false) => Some(StreamFailure::Lost),
                 Err(_) => Some(StreamFailure::Broken),
-            };
-        }
+            },
+        };
+    } else {
+        digest.discard();
     }
     if failure.is_none() && tokio::fs::rename(&partial, path).await.is_err() {
         failure = Some(StreamFailure::Broken);
@@ -1054,7 +1365,9 @@ async fn stage(
     match failure {
         None => Ok(()),
         Some(failure) => {
-            let _ = tokio::fs::remove_file(&partial).await;
+            if !stopped {
+                let _ = tokio::fs::remove_file(&partial).await;
+            }
             Err(failure)
         }
     }
@@ -1107,7 +1420,28 @@ async fn settle_staged(
             tracing::warn!(upload_id = %session.upload_id, index, "an offered file does not match the offer; dropped");
             refused("content_mismatch")
         }
+        Err(StreamFailure::Damaged) => {
+            tracing::warn!(upload_id = %session.upload_id, index, "an offered file continued from disk does not match the offer; dropped, and asked for again from its start");
+            partial(StatusCode::SERVICE_UNAVAILABLE, Some("resume"), 0)
+        }
         Err(StreamFailure::Broken) => unavailable(),
+    }
+}
+
+/// Closes every file whose parts are arriving, as a restart of this node
+/// does: the writes stop where they are and only what is on disk is left.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn close_open_parts_as_a_restart_does() {
+    let open: Vec<PartStream> = PART_STREAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .map(|(_, stream)| stream)
+        .collect();
+    for stream in open {
+        stream.write.abort();
+        let _ = stream.write.await;
     }
 }
 

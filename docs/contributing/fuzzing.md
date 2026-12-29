@@ -868,7 +868,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord`, `annotations` and `companionPdf`
   file, and the
-  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
+  reply lists `part`s or `archive`s or a `whole` file but not both. The
+  check of a records-only reply (`validate_store_records`) agrees with a
+  second recount: at most one `catalogRecord` and one `annotations` file and
+  nothing else, so no reply passes both checks. An accepted reply
   round-trips through the codec, its timeline cuts included, and is
   accepted again. The storefront keeps a cut only up to ten minutes at
   each end (`TimelineCut::bounded`, unit-tested in `bookclerk-storefront`). The shared oracle is

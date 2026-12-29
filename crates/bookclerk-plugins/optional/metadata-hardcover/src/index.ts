@@ -369,6 +369,7 @@ export default class HardcoverPlugin extends BookclerkEntrypoint<Env> {
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
         wantedTitles: true,
         openTitles: false,
+        storeRecords: false,
       },
     };
   }

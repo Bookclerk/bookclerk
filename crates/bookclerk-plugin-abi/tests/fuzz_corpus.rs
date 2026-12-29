@@ -2112,6 +2112,28 @@ fn plain_fetch_seeds_are_current() {
                 file("part-1", FetchedFileRole::Part),
             ]),
         ),
+        // The reply to a fetch that asked for the store's records only.
+        (
+            "records_only.bin",
+            PlainFetch {
+                files: vec![
+                    file("catalog-record", FetchedFileRole::CatalogRecord),
+                    file("annotations", FetchedFileRole::Annotations),
+                ],
+                ..PlainFetch::default()
+            },
+        ),
+        ("no_records.bin", PlainFetch::default()),
+        (
+            "records_and_audio.bin",
+            PlainFetch {
+                files: vec![
+                    file("annotations", FetchedFileRole::Annotations),
+                    file("book-m4b", FetchedFileRole::Whole),
+                ],
+                ..PlainFetch::default()
+            },
+        ),
         // A copy with the store's brand intro and outro cut.
         (
             "trimmed_brand.bin",
