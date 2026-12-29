@@ -1818,6 +1818,8 @@ async fn a_relaunched_host_leaves_the_storefront_asleep(
         asleep.answers_related_listing(),
         running.answers_related_listing()
     );
+    assert!(running.answers_store_records());
+    assert!(asleep.answers_store_records());
     assert_eq!(
         asleep.answers_price_by_asin(),
         running.answers_price_by_asin()

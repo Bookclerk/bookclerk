@@ -171,6 +171,9 @@ pub async fn run_ingest_batch(
     if let Err(err) = staging::remove_batch(&files_dir, &id).await {
         warn!(batch = %id, error = %err, "could not remove a finished batch's staged files");
     }
+    // Whatever the run stored is matched, also when it failed or was
+    // cancelled partway.
+    crate::edition_match::queue_batch_match(state, &library, &id).await;
     let summary = result?;
     Ok(serde_json::to_string(&summary)?)
 }

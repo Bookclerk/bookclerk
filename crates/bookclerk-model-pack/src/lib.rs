@@ -25,6 +25,7 @@
 mod manifest;
 mod rows;
 mod speech;
+mod whisper;
 
 pub use manifest::{
     file_matches, reader_matches, Element, GraphSpec, LanguageTag, PackFile, PackFileName,
@@ -40,6 +41,11 @@ pub use speech::{
     MAX_DURATIONS, MAX_DURATION_FRAMES, MAX_ENCODER_STRIDE, MAX_FFT_SAMPLES, MAX_MEL_BINS,
     MAX_PIECE_BYTES, MAX_SPEECH_AUDIO_MS, MAX_SPEECH_LANGUAGES, MAX_STATE_LAYERS,
     MAX_SYMBOLS_PER_FRAME, MAX_VOCABULARY_PIECES, MAX_WIDTH, SPEECH_FORMAT,
+};
+pub use whisper::{
+    TokenTable, WhisperSpec, MAX_ALIGNMENT_HEADS, MAX_SUPPRESSED_TOKENS, MAX_TOKENS,
+    MAX_TOKEN_BYTES, MAX_WHISPER_CONTEXT, MAX_WHISPER_LAYERS, TOKENS_HEADER_BYTES, TOKENS_MAGIC,
+    WHISPER_WINDOW_MS,
 };
 
 /// A `model.json` of either kind: what the host needs to know to download
@@ -158,6 +164,10 @@ pub enum PackError {
     /// A row pack's token ids are not strictly ascending.
     #[error("row pack token ids are not in ascending order")]
     RowsOrder,
+    /// A token table is not the layout [`TokenTable`] reads; the text
+    /// says which rule it breaks.
+    #[error("token table is not valid: {0}")]
+    Tokens(&'static str),
 }
 
 /// The revision of a loaded model: a digest of its description, which

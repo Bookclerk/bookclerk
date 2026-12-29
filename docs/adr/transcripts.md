@@ -2,13 +2,13 @@
 
 - **Status:** Accepted; the `speechToText` task, the words of a
   transcript in the Library's search ([Words](#words)), the `transcriber`
-  plugin with its Parakeet pack
+  plugin with its Parakeet and Whisper packs
   ([Speech model packs](../internals/speech-model-packs.md)) and the
   `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
   also makes the transcript's vectors, and captions and ebooks
   ([Captions and an ebook](../server/playback.md#captions-and-an-ebook))
-  are built; the Whisper pack, the GPU path, the read-along ebook and
-  sending vectors to the catalog are not yet
+  are built; the GPU path, the read-along ebook and sending vectors to
+  the catalog are not yet
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), which this adds a
   task to, [The embedder in Rust](rust-embedder.md),

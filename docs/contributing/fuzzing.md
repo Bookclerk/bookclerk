@@ -50,7 +50,7 @@ boundary extends it.
 | `tags_read`                  | Embedded tags of media files on storage: MP4 `ilst` items, chapter tracks and the audio track's sample description, ID3v2 and ID3v1, FLAC metadata blocks, Ogg Opus and Vorbis headers and comments, Matroska and WebM elements, read by range in the tag worker                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-tags::TagReader`                                                                                                                                                                                                                                                                                                                                                                                 |
 | `tags_matroska`              | Matroska and WebM files on storage: the EBML header, the seek index, audio tracks, chapter editions, tags and the attached cover, read by range in the tag worker                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-tags::TagReader`                                                                                                                                                                                                                                                                                                                                                                                 |
 | `tags_wire`                  | Tag worker frames: requests the worker reads, replies the host reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-tags::wire`                                                                                                                                                                                                                                                                                                                                                                                      |
-| `model_pack`                 | Model files in a model plugin's data directory: an embedding or speech model description (`model.json`) and the token-row packs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-model-pack::ModelDescription::parse`, `PackManifest::parse`, `SpeechManifest::parse`, `RowIndex::parse`                                                                                                                                                                                                                                                                                                                                               |
+| `model_pack`                 | Model files in a model plugin's data directory: an embedding or speech model description (`model.json`), the token-row packs and a Whisper model's token table (`tokens.bin`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-model-pack::ModelDescription::parse`, `PackManifest::parse`, `SpeechManifest::parse`, `RowIndex::parse`, `TokenTable::parse`                                                                                                                                                                                                                                                                                                                                               |
 | `sentencepiece_model`        | The embedder plugin's tokenizer: a tokenizer file (`tokenizer.spm.fb`), and the book descriptions and search queries it is given                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-sentencepiece::Tokenizer::from_bytes`, `Tokenizer::encode`                                                                                                                                                                                                                                                                                                                                        |
 | `artifact_url` | The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead | `bookclerk-plugin-catalog::check_remote_url`, `ArtifactSource::of_coordinate` |
 | `model_fetch`                | What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (`models.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse`                                                                                                                                                                                                                                                                                                                                         |
@@ -654,12 +654,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   shared oracle is `fuzz/oracles/tags_wire.rs`, replayed from
   `bookclerk-tags`.
 - **`model_pack`**: the first byte picks the reader: `0` reads the rest as
-  a model description, any other value reads it as a row pack whose rows
-  have that many bytes. A description is read as the kind it names, an
+  a model description, `255` as a token table after two bytes with the
+  token count its description lists, and any other value as a row pack
+  whose rows have that many bytes. A description is read as the kind it names, an
   embedding model or a speech model, and the reader that does not know
   the kind agrees with the reader that does. A speech description's
   verdict equals a restatement of its rules written apart from the
-  crate's. An accepted description names only files that stay
+  crate's, for a transducer and for a Whisper model. An accepted description names only files that stay
   inside the model directory by a rule written apart from the crate's,
   each once and none named `model.json`, keeps its limits, and writes back
   to JSON that reads as the same description. A row pack's verdict equals
@@ -668,7 +669,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   states, gives nothing for a token it does not list, and re-encodes to
   exactly its own bytes. A block is accepted only when it has the digest in
   the head. The reader never asks for more bytes before the rows than the
-  file has.
+  file has. A token table's verdict equals a layout check written apart
+  from the crate's; an accepted table gives each token exactly the bytes
+  the layout states, nothing past the last, and re-encodes to exactly its
+  own bytes.
   The shared oracle is `fuzz/oracles/model_pack.rs`, replayed from
   `bookclerk-model-pack`.
 - **`sentencepiece_model`**: the first byte picks what the rest is. After
@@ -876,7 +880,10 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord`, `annotations` and `companionPdf`
   file, and the
-  reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
+  reply lists `part`s or `archive`s or a `whole` file but not both. The
+  check of a records-only reply (`validate_store_records`) agrees with a
+  second recount: at most one `catalogRecord` and one `annotations` file and
+  nothing else, so no reply passes both checks. An accepted reply
   round-trips through the codec, its timeline cuts included, and is
   accepted again. The storefront keeps a cut only up to ten minutes at
   each end (`TimelineCut::bounded`, unit-tested in `bookclerk-storefront`). The shared oracle is
@@ -3521,6 +3528,27 @@ The tests and corpora live in `tools/catalog/` (see the
     `ppp-fff.parquet` under the generation's folder with non-falling
     first keys and positive sizes) accepts exactly the same documents and
     yields the same files.
+- **Podcast Index export rows** (`parseExportRow` in `podcast-export.ts`).
+  It reads each row of the weekly export, whose every text was typed by
+  whoever publishes the feed, for `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-export.fuzz.test.ts`,
+    `corpus/podcast_export/`.
+  - Oracle: a separate check of the row lists exactly the same shows; the
+    numbers and addresses kept are the row's own; no address with a name or
+    password, a parameter named like a key, a `private` folder or a
+    member-feed host is kept; texts hold no control character or half a
+    surrogate pair, and every record made from the show fits the record
+    limit.
+- **Podcast manifests and state files** (`parsePodcastManifest` and
+  `parseState` in `podcast-files.ts`). They read
+  `podcasts/manifest.json` and the state file it names, which an operator
+  publishes from `scripts/import-podcasts.ts`.
+  - Test and corpus: `podcast-manifest.fuzz.test.ts`,
+    `corpus/podcast_manifest/`, `corpus/podcast_state/`.
+  - Oracle: independent validators, which take the keys and lines apart by
+    hand, accept exactly the same documents (rising shards, first keys in
+    their shard, no file both live and waiting to be deleted); what is
+    accepted writes back to the same manifest and the same state text.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
