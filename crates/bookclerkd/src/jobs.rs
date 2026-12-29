@@ -309,13 +309,25 @@ pub async fn run_scan(
     }
     if cfg.library.enrich_from_audible {
         let providers = state.integrations.read().await.clone();
-        if let Err(err) = bookclerk_enrich::enrich_editions_from_audible(
+        // Matched here rather than by the job below, so a download queued
+        // after the scan already knows the ASIN whose chapters it takes.
+        let opts = bookclerk_discover::EditionMatchOptions {
+            audible_min_confidence: Some(cfg.library.enrich_min_confidence),
+            fill_gaps: false,
+            max_editions: None,
+            min_interval: std::time::Duration::ZERO,
+        };
+        let turn = bookclerk_discover::match_editions(
             &library,
             &providers,
-            cfg.library.enrich_min_confidence,
+            &opts,
+            bookclerk_discover::EditionMatchScope::Library,
+            None,
+            &|| ctx.is_some_and(JobExecCtx::is_cancelled),
         )
-        .await
-        {
+        .await;
+        crate::edition_match::align_matched(state, &turn.matched).await;
+        if let Some(err) = turn.failure {
             warn!(error = %err, "Audible enrichment failed");
         }
     }
@@ -327,6 +339,7 @@ pub async fn run_scan(
             warn!(error = %err, "people and books held twice could not be joined");
         }
     }
+    crate::edition_match::queue_library_match(state).await;
     let mut message = format!(
         "{} account(s), {} book upsert(s), {} page(s), {} skipped (scan disabled)",
         summary.accounts, summary.books_upserted, summary.pages, summary.skipped_disabled
@@ -2417,17 +2430,18 @@ mod tests {
                     .people_of_works(&works, bookclerk_library::PersonRole::Narrator)
                     .await
                     .expect("narrators");
-                if narrators.len() == 1 {
-                    return narrators[0].work_ids.len();
+                // The credits are read before the people, so a row merged
+                // away in between is missing with its books for one read.
+                if narrators.len() == 1 && narrators[0].work_ids.len() == works.len() {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
         let joined = joining_as_it_goes(&library, Duration::from_millis(20), scan);
-        let books = tokio::time::timeout(Duration::from_secs(60), joined)
+        tokio::time::timeout(Duration::from_secs(60), joined)
             .await
-            .expect("joined while the scan runs");
-        assert_eq!(books, 3, "one narrator of all three books");
+            .expect("one narrator of all three books while the scan runs");
     }
 
     /// Only room that other work holds is worth waiting for: a copy that

@@ -174,7 +174,7 @@ impl LocalWatch {
             };
         }
         // Canonical, so event paths (which the OS reports resolved) strip.
-        let base = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let base = bookclerk_paths::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let handler = EventSink {
             journal: Arc::clone(&journal),
             base: base.clone(),

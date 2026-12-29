@@ -2219,6 +2219,17 @@
         "responses": {
           "200": {
             "description": "Who the caller is (operator, portal user, or impersonation).",
+            "headers": {
+              "bookclerk-live-marks": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Where each topic of the caller's live socket stands, as `topic=mark` pairs between commas. The socket's first frame carries the same marks, so a page can tell what changed since this answer."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9090,6 +9101,344 @@
                       "status": 403
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
+    "/api/plugins/link-codes": {
+      "get": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Lists the plugins that take a code from the library itself, to connect\nwhat they serve to everyone, such as a chat server.",
+        "operationId": "get_library_link_codes",
+        "responses": {
+          "200": {
+            "description": "The plugins that take the library's code now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryLinkCodes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      },
+      "post": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Makes the library's code for a plugin. Whoever types it where the plugin\nserves them connects that place to the library. It works once, for ten\nminutes, and ends the library's last one for the same plugin.",
+        "operationId": "post_library_link_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkCodeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkCodeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The plugin takes no library's code now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "this plugin takes no codes now"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `plugin_key` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "The last code was made moments ago; `Retry-After` says how many seconds to wait.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a code was made a moment ago; try again in a few seconds"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
                 }
               }
             }
@@ -24753,7 +25102,7 @@
         "tags": [
           "Users"
         ],
-        "summary": "Lists the outside accounts linked to the caller, and what plugins lately\nchanged for them.",
+        "summary": "Lists the outside accounts linked to the caller, the plugins they can\nlink one for by a code, and what plugins lately changed for them.",
         "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
         "operationId": "get_connected_services",
         "responses": {
@@ -25395,6 +25744,217 @@
           },
           "500": {
             "description": "The library could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/connected-services/code": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Makes a code that links an outside account to the caller: they type it\nwhere the plugin serves them. It works once, for ten minutes, and ends\nthe caller's last one for the same plugin.",
+        "description": "Access: any signed-in library user, for themselves; not an operator\nacting as one.",
+        "operationId": "post_link_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkCodeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkCodeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session is not a library user's own: an operator, or an operator acting as one. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "connected services belong to a patron: sign in with your account"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The plugin takes no patron's code now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "this plugin takes no codes now"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `plugin_key` at line 1 column 2"
+              }
+            }
+          },
+          "429": {
+            "description": "The last code was made moments ago; `Retry-After` says how many seconds to wait.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a code was made a moment ago; try again in a few seconds"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read or written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26957,6 +27517,164 @@
           }
         ],
         "x-bookclerk-access": "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on."
+      }
+    },
+    "/api/library/works/{id}/copies": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the copies the library stores of a work, and who supplied each.",
+        "description": "Only the operator, an Owner or an Administrator may call it.",
+        "operationId": "get_work_copies",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A work id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The work's stored copies.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkCopiesJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can see where stored copies came from"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "work 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The copies could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the stored copies could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
       }
     },
     "/api/library/collections": {
@@ -40077,7 +40795,7 @@
           "Discover"
         ],
         "summary": "Serves one size of a cover the API linked to.",
-        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/360` or `/full`. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
+        "description": "The path comes from a `cover_path` field in a Discover or catalog\nresponse; append `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or\n`/full`, the smallest that covers the pixels it is drawn on. The first request fetches the\nimage through the `media_download` plugin and re-encodes it in the confined media\nworker; later ones are served from the node's cover cache. Responses are\nimmutable, since a path always names the same image, and carry an `ETag`\nso a client revalidating anyway gets `304 Not Modified`.",
         "operationId": "get_cover",
         "parameters": [
           {
@@ -40092,7 +40810,7 @@
           {
             "name": "size",
             "in": "path",
-            "description": "`128` (thumbnail), `360` (card) or `full`.",
+            "description": "Longest side in pixels: `128`, `240`, `360`, `540`, `720`, `1080` or `full`. A cover is never enlarged.",
             "required": true,
             "schema": {
               "type": "string"
@@ -54287,14 +55005,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -54309,12 +55022,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -54581,14 +55289,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
+            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -54603,12 +55306,7 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
-              "audio/ogg": {
-                "schema": {
-                  "$ref": "#/components/schemas/BinaryBody"
-                }
-              },
-              "audio/aac": {
+              "audio/mp4": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -71697,7 +72395,7 @@
             }
           },
           "503": {
-            "description": "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).",
+            "description": "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the file stands, broke part way, or ended a file whose earlier bytes were damaged on disk: send the file from `offset` (0 when nothing of it is kept here).",
             "content": {
               "application/json": {
                 "schema": {
@@ -79864,10 +80562,18 @@
         "type": "object",
         "description": "`GET /api/me/connected-services` answer.",
         "required": [
+          "offers",
           "accounts",
           "changes"
         ],
         "properties": {
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkCodeOffer"
+            },
+            "description": "Plugins the caller can link an outside account for by a code, by\ntheir keys."
+          },
           "accounts": {
             "type": "array",
             "items": {
@@ -80525,6 +81231,45 @@
           "64k-mono"
         ],
         "pattern": "^(original|((16|24|32|48|64|96|128|160|192|256|320)k|v[0-9])(-mono)?)$"
+      },
+      "CopySupplierJson": {
+        "type": "object",
+        "description": "The branch a stored copy came from.",
+        "required": [
+          "node_id"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "description": "The branch.",
+            "example": "7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c"
+          },
+          "branch_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch's name; `null` when it has none, or is gone.",
+            "example": "Den PC"
+          },
+          "user_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The person who owned the branch when it sent the copy.",
+            "example": 4
+          },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That person's name; `null` when they have none or no account now.",
+            "example": "Riley"
+          }
+        }
       },
       "CreatePluginInstance": {
         "type": "object",
@@ -85446,6 +86191,7 @@
           "passage_lookup",
           "person_lookup",
           "personal_sync",
+          "edition_match",
           "invalid"
         ]
       },
@@ -86591,6 +87337,22 @@
           "list"
         ]
       },
+      "LibraryLinkCodes": {
+        "type": "object",
+        "description": "`GET /api/plugins/link-codes` answer.",
+        "required": [
+          "offers"
+        ],
+        "properties": {
+          "offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkCodeOffer"
+            },
+            "description": "Plugins that take the library's code now, by their keys."
+          }
+        }
+      },
       "LibraryLinkView": {
         "type": "object",
         "description": "A library this install is a branch of: ids, origin and state, never key material.",
@@ -87082,6 +87844,73 @@
           }
         },
         "additionalProperties": false
+      },
+      "LinkCodeBody": {
+        "type": "object",
+        "description": "Which plugin a code is for.",
+        "required": [
+          "plugin_key"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "The plugin's key, as listed.",
+            "example": "platform:bookclerk/discord-bot"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkCodeOffer": {
+        "type": "object",
+        "description": "A plugin that takes link codes now.",
+        "required": [
+          "plugin_key",
+          "plugin_name",
+          "name",
+          "hint"
+        ],
+        "properties": {
+          "plugin_key": {
+            "type": "string",
+            "description": "Provenance-qualified key of the plugin, sent back to make a code.",
+            "example": "platform:bookclerk/discord-bot"
+          },
+          "plugin_name": {
+            "type": "string",
+            "description": "The plugin's name.",
+            "example": "Discord bot"
+          },
+          "name": {
+            "type": "string",
+            "description": "What a code connects, in the plugin's words.",
+            "example": "Discord"
+          },
+          "hint": {
+            "type": "string",
+            "description": "Where to type the code, in the plugin's words.",
+            "example": "In Discord, type /link and the code."
+          }
+        }
+      },
+      "LinkCodeView": {
+        "type": "object",
+        "description": "A link code just made.",
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code. Whoever types it first uses it, so it is shown to the\nperson who asked and nowhere else.",
+            "example": "7K3M-9QXT"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "When it stops working (RFC 3339): ten minutes after it was made, or\nonce it is used or replaced.",
+            "example": "2026-12-23T18:14:05+00:00"
+          }
+        }
       },
       "LinkStartBody": {
         "type": "object",
@@ -100379,8 +101208,8 @@
           },
           "content_type": {
             "type": "string",
-            "description": "The `Content-Type` it is served with, to test with `canPlayType`.",
-            "example": "audio/ogg; codecs=opus"
+            "description": "The `Content-Type` it is served with, to test with `canPlayType`. A\nsample whose source states no duration is served as `audio/mpeg`\ninstead, whichever format was asked for.",
+            "example": "audio/mp4; codecs=opus"
           }
         }
       },
@@ -103195,6 +104024,95 @@
             "type": "boolean",
             "description": "True while a catalog fill queued for this page has not finished:\nread the page again when the caller's jobs change.",
             "example": false
+          }
+        }
+      },
+      "StoredCopyJson": {
+        "type": "object",
+        "description": "One copy of an edition at one destination.",
+        "required": [
+          "edition_id",
+          "destination"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "description": "The edition it is a copy of.",
+            "example": "2f6d1c9b-8a7e-4d3c-9b1a-5e4f3d2c1b0a"
+          },
+          "destination": {
+            "type": "string",
+            "description": "The destination that holds it.",
+            "example": "local"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its format as `output.copies` names it; `null` for audio that is no\noutput copy the library knows.",
+            "example": "m4b"
+          },
+          "quality": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its quality; `null` exactly when `format` is.",
+            "example": "original"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language of a copy made once per language.",
+            "example": "en"
+          },
+          "storage_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where its main audio file is on the destination.",
+            "example": "Frank Herbert/Dune/Dune.m4b"
+          },
+          "source_store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store the audio was downloaded from, when known.",
+            "example": "audible"
+          },
+          "bitrate_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Average audio bitrate in kilobits per second, once measured.",
+            "example": 125,
+            "minimum": 0
+          },
+          "written_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the main audio file was last written (RFC 3339).",
+            "example": "2026-12-26T18:00:00Z"
+          },
+          "supplied_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CopySupplierJson",
+                "description": "The branch it came from, or the copy it was made from did; `null`\nfor one this library downloaded itself."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -106651,6 +107569,28 @@
             "type": "string",
             "description": "Storefront product id (ASIN, ISBN, UUID, …).",
             "example": "9780441478125"
+          }
+        }
+      },
+      "WorkCopiesJson": {
+        "type": "object",
+        "description": "The copies the destinations hold of a work.",
+        "required": [
+          "work_id",
+          "copies"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work.",
+            "example": "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredCopyJson"
+            },
+            "description": "Every stored copy, by edition, destination and format."
           }
         }
       },

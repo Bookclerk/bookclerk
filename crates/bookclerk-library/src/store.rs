@@ -4389,20 +4389,48 @@ impl LibraryStore {
     /// a holding a scan or a revoke removed: the listing is linked as a
     /// catalog listing when it is not stored yet.
     ///
+    /// Such metadata was found by what the title already said, so it is no
+    /// better than that: outside word when that led to it (`led_by`) or when
+    /// the stored listing is outside word, and it then confirms nothing.
+    ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Invalid`] when `book` has no plugin key or
     /// fails listing validation, or the database error.
-    pub async fn update_book_metadata(&self, book: &NewBook) -> Result<()> {
+    pub async fn update_book_metadata(
+        &self,
+        book: &NewBook,
+        led_by: bookclerk_resolve::Reporter,
+    ) -> Result<()> {
         let book = decoded_book(book);
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
+        let doubtful = crate::entities::store_listings::Entity::find()
+            .filter(crate::entities::store_listings::Column::PluginKey.eq(&listing.key.plugin_key))
+            .filter(
+                crate::entities::store_listings::Column::Marketplace.eq(&listing.key.marketplace),
+            )
+            .filter(crate::entities::store_listings::Column::ProductId.eq(&listing.key.product_id))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some_and(|row| row.vouched == 0);
+        let listing = listing.said_by(if doubtful {
+            bookclerk_resolve::Reporter::Outside
+        } else {
+            led_by
+        });
         let plan = self.record_catalog_listing(&listing).await?;
-        self.record_listing_detail(&plan.listing.id, &crate::ListingDetail::of_new_book(&book))
-            .await?;
+        self.record_listing_detail(
+            &plan.listing.id,
+            &crate::ListingDetail::of_new_book(&book),
+            listing.reported_by,
+        )
+        .await?;
         self.fill_work_from_book(
             &plan.listing.edition_id,
             &WorkEnrichment::of_new_book(&book),
+            listing.reported_by,
         )
         .await?;
         // A taste reads the listing's text and its work's, and no library
@@ -4428,6 +4456,22 @@ impl LibraryStore {
     ///
     /// As [`Self::upsert_book`].
     pub async fn upsert_scanned_title(&self, title: &ScannedTitle) -> Result<AcquireTitle> {
+        self.upsert_reported_title(title, bookclerk_resolve::Reporter::Library)
+            .await
+    }
+
+    /// [`Self::upsert_scanned_title`] as `reported_by`'s word: a title a
+    /// patron's own branch scanned is outside word, which files the listing
+    /// and the holding but changes nothing the library vouches for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::upsert_book`].
+    pub async fn upsert_reported_title(
+        &self,
+        title: &ScannedTitle,
+        reported_by: bookclerk_resolve::Reporter,
+    ) -> Result<AcquireTitle> {
         let book = decoded_book(&title.book);
         require_plugin_key(&book)?;
         let listing = match &title.listing {
@@ -4437,7 +4481,8 @@ impl LibraryStore {
                 listing
             }
             None => listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?,
-        };
+        }
+        .said_by(reported_by);
         self.record_held_title(&listing, &book, title, &scanned_holding(&book, title))
             .await
     }
@@ -4516,10 +4561,14 @@ impl LibraryStore {
         let plan = self.record_listing(listing, holding).await?;
         let detail = scanned_listing_detail(book, title);
         let covered = self.gains_cover(&plan.listing.id, &detail).await?;
-        self.record_listing_detail(&plan.listing.id, &detail)
+        self.record_listing_detail(&plan.listing.id, &detail, listing.reported_by)
             .await?;
-        self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
-            .await?;
+        self.fill_work_from_book(
+            &plan.listing.edition_id,
+            &scanned_work_fields(book, title),
+            listing.reported_by,
+        )
+        .await?;
         // A taste reads the listing's text and its work's, and no library
         // event announces a change to either alone.
         self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
@@ -7973,6 +8022,7 @@ test_visible_mod! {
     mod follows;
     mod cdm_consent;
     mod library_stats;
+    mod link_codes;
     mod listening;
     mod listening_history;
     mod listening_stats;
@@ -8070,16 +8120,16 @@ pub use discover::{
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
-    copy_retry_delay, CopyLabel, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY,
+    copy_retry_delay, CopyLabel, CopyState, EditionCopy, StoredCopy, COPY_RETRY_BASE_DELAY,
     COPY_RETRY_MAX_DELAY, MAX_COPY_ATTEMPTS,
 };
 pub use edition_enrichment::{
     EditionAsin, EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage,
 };
 pub use edition_files::{
-    other_language_files, sort_audio_files, AcquireWriter, AudioStream, CopyHolder,
-    EditionAcquisition, EditionFile, FileOwner, FileProbe, FileRole, ProbedAudioFile, RecordedFile,
-    TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
+    other_language_files, sort_audio_files, AcquireWriter, AudioStream, CopyHolder, CopySupplier,
+    EditionAcquisition, EditionFile, FileOrigin, FileOwner, FileProbe, FileRole, ProbedAudioFile,
+    RecordedFile, TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
 };
 pub use entity_reconcile::EntitiesJoined;
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
@@ -8094,7 +8144,7 @@ pub use follow_request::{
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
-pub use holdings::{HoldingSelection, NodeHoldingSelection, ScanReporter};
+pub use holdings::{HoldingSelection, NodeHoldingSelection};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,

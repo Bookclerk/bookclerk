@@ -1068,8 +1068,9 @@ own address, so the browser never contacts Gravatar or the provider (see
 - **Player apps**: player passwords for phone and car apps, each shown
   once (see [Player apps](player-apps.md)).
 - **Connected services** (when there are any): accounts elsewhere, such as a
-  chat account, that a plugin knows as you, each with **Remove**, and what
-  plugins changed for you in the last 90 days (see
+  chat account, that a plugin knows as you, each with **Remove**; a code to
+  link one, for each plugin that takes codes; and what plugins changed for
+  you in the last 90 days (see
   [Plugins that act for patrons](plugins.md#plugins-that-act-for-patrons)).
 - **Notifications on this device**: system alerts from this browser.
 
@@ -1240,9 +1241,10 @@ The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
 `users`, `discover`, `playback`, `notifications` and `accounts`. Status,
 Library, Discover, Accounts, the patron and branch pages in Settings and the
-notification bell re-read their data when told.
+notification bell re-read their data when told. When a page opens, only
+what changed since it asked who is signed in is read a second time.
 
-- The socket carries topic names only.
+- The socket carries topic names and how far each has come, never data.
 - It needs an exact `Origin` match and a signed-in session, and is
   scoped to the caller's role.
 - While it is down, screens poll on their old timers, and the client

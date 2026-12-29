@@ -448,6 +448,8 @@ pub struct ExternalSource {
     /// Declared `CatalogCapabilities.openTitles` from `describe()`, when
     /// the rest of the declaration allows it ([`open_titles`]).
     open_titles: bool,
+    /// Declared `CatalogCapabilities.storeRecords` from `describe()`.
+    store_records: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -1053,6 +1055,136 @@ impl GuestRefresh {
     }
 }
 
+/// What a storefront's manifest and `describe` answer say about it: the
+/// values the host reads without calling the guest.
+pub(crate) struct SourceFacts {
+    /// Operator-facing name.
+    pub(crate) display_name: String,
+    /// UI brand, or a neutral one.
+    pub(crate) brand: SourceBrand,
+    /// How an account connects.
+    pub(crate) auth_mode: PortalAuthMode,
+    /// Extra storefront ids, the manifest id included.
+    pub(crate) aliases: &'static [&'static str],
+    /// Registry sort order.
+    pub(crate) sort_key: u32,
+    /// Whether catalog detail answers ISBN lookups.
+    pub(crate) detail_by_isbn: bool,
+    /// Whether catalog detail answers the store's own product ids.
+    pub(crate) detail_by_product_id: bool,
+    /// Whether purchase hints price by exact ISBN.
+    pub(crate) price_by_isbn: bool,
+    /// Whether purchase hints price by exact ASIN.
+    pub(crate) price_by_asin: bool,
+    /// Whether the store answers quality offers.
+    pub(crate) quality_offers: bool,
+    /// Whether the store lists series by its own series ids.
+    pub(crate) series_listing: bool,
+    /// Whether the store lists contributors by its own ids for them.
+    pub(crate) contributor_listing: bool,
+    /// Whether the store answers a product's related list.
+    pub(crate) related_listing: bool,
+    /// Whether the store's titles are free to download with no sign-in.
+    pub(crate) open_titles: bool,
+    /// Whether the store answers a request for a title's records alone.
+    pub(crate) store_records: bool,
+    /// Whether the store publishes ranked feeds.
+    pub(crate) feeds: bool,
+    /// Which parts of an account holder's own state the store reads and
+    /// writes.
+    pub(crate) personal_state: bookclerk_source::PersonalStateSupport,
+    /// The declared `[acquire]` pace.
+    pub(crate) acquire_pace: bookclerk_library::pacing::AcquirePace,
+}
+
+impl SourceFacts {
+    /// Reads the facts of one storefront.
+    ///
+    /// # Arguments
+    ///
+    /// * `manifest` - the installed manifest.
+    /// * `describe` - what the guest answered, now or before the host last
+    ///   stopped.
+    pub(crate) fn derive(
+        manifest: &bookclerk_plugin_manifest::PluginManifest,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+    ) -> Self {
+        let display_name = describe
+            .display_name
+            .clone()
+            .or_else(|| manifest.name.clone())
+            .unwrap_or_else(|| manifest.id.clone());
+        let brand = brand_from_abi(describe.brand.as_ref(), &manifest.id, &display_name);
+        let auth_mode = match describe.portal_auth_mode {
+            bookclerk_plugin_sdk::PortalAuthMode::Oauth => PortalAuthMode::Oauth,
+            bookclerk_plugin_sdk::PortalAuthMode::Password
+            | bookclerk_plugin_sdk::PortalAuthMode::Unspecified => PortalAuthMode::Password,
+            bookclerk_plugin_sdk::PortalAuthMode::None => PortalAuthMode::None,
+        };
+        let mut alias_list = describe.aliases.clone();
+        if !alias_list
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&manifest.id))
+        {
+            alias_list.push(manifest.id.clone());
+        }
+        let aliases = leak_str_slice(&alias_list, &[]);
+        let sort_key = if describe.sort_key == 0 {
+            DEFAULT_EXTERNAL_SORT_KEY
+        } else {
+            describe.sort_key
+        };
+        let detail_by_isbn = describe.catalog.detail_by_isbn;
+        let detail_by_product_id = describe.catalog.detail_by_product_id;
+        let price_by_isbn = describe.catalog.price_by_isbn;
+        let price_by_asin = describe.catalog.price_by_asin;
+        let quality_offers = describe.catalog.quality_offers;
+        let series_listing = describe.catalog.series_listing;
+        let contributor_listing = describe.catalog.contributor_listing;
+        let related_listing = describe.catalog.related_listing;
+        let open_titles = open_titles(&manifest.id, auth_mode, &describe.catalog);
+        let store_records = describe.catalog.store_records;
+        let feeds = describe.catalog.feeds;
+        let personal_state = bookclerk_source::PersonalStateSupport {
+            reads: describe.catalog.personal_reads.clone(),
+            writes: describe.catalog.personal_writes.clone(),
+            matching: describe.catalog.personal_match,
+            wanted_titles: describe.catalog.wanted_titles,
+            rating_scale: describe.catalog.rating_scale.clone(),
+        };
+        let acquire_pace = manifest.acquire.as_ref().map_or_else(
+            bookclerk_library::pacing::AcquirePace::default,
+            |declared| {
+                bookclerk_library::pacing::AcquirePace::from_declared(
+                    declared.downloads_per_day,
+                    declared.min_gap_seconds,
+                    declared.cooldown_seconds,
+                )
+            },
+        );
+        Self {
+            display_name,
+            brand,
+            auth_mode,
+            aliases,
+            sort_key,
+            detail_by_isbn,
+            detail_by_product_id,
+            price_by_isbn,
+            price_by_asin,
+            quality_offers,
+            series_listing,
+            contributor_listing,
+            related_listing,
+            open_titles,
+            store_records,
+            feeds,
+            personal_state,
+            acquire_pace,
+        }
+    }
+}
+
 impl ExternalSource {
     /// Spawn with bindings already resolved for one plugin instance.
     ///
@@ -1088,59 +1220,26 @@ impl ExternalSource {
             .await?,
         );
         let source_config = prepared.granted_config;
-        let describe = session.describe_snapshot();
-        let display_name = describe
-            .display_name
-            .clone()
-            .or_else(|| plugin.manifest.name.clone())
-            .unwrap_or_else(|| plugin.manifest.id.clone());
-        let brand = brand_from_abi(describe.brand.as_ref(), &plugin.manifest.id, &display_name);
-        let auth_mode = match describe.portal_auth_mode {
-            bookclerk_plugin_sdk::PortalAuthMode::Oauth => PortalAuthMode::Oauth,
-            bookclerk_plugin_sdk::PortalAuthMode::Password
-            | bookclerk_plugin_sdk::PortalAuthMode::Unspecified => PortalAuthMode::Password,
-            bookclerk_plugin_sdk::PortalAuthMode::None => PortalAuthMode::None,
-        };
-        let mut alias_list = describe.aliases.clone();
-        if !alias_list
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(&plugin.manifest.id))
-        {
-            alias_list.push(plugin.manifest.id.clone());
-        }
-        let aliases = leak_str_slice(&alias_list, &[]);
-        let sort_key = if describe.sort_key == 0 {
-            DEFAULT_EXTERNAL_SORT_KEY
-        } else {
-            describe.sort_key
-        };
-        let detail_by_isbn = describe.catalog.detail_by_isbn;
-        let detail_by_product_id = describe.catalog.detail_by_product_id;
-        let price_by_isbn = describe.catalog.price_by_isbn;
-        let price_by_asin = describe.catalog.price_by_asin;
-        let quality_offers = describe.catalog.quality_offers;
-        let series_listing = describe.catalog.series_listing;
-        let contributor_listing = describe.catalog.contributor_listing;
-        let related_listing = describe.catalog.related_listing;
-        let open_titles = open_titles(&plugin.manifest.id, auth_mode, &describe.catalog);
-        let feeds = describe.catalog.feeds;
-        let personal_state = bookclerk_source::PersonalStateSupport {
-            reads: describe.catalog.personal_reads.clone(),
-            writes: describe.catalog.personal_writes.clone(),
-            matching: describe.catalog.personal_match,
-            wanted_titles: describe.catalog.wanted_titles,
-            rating_scale: describe.catalog.rating_scale.clone(),
-        };
-        let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
-            bookclerk_library::pacing::AcquirePace::default,
-            |declared| {
-                bookclerk_library::pacing::AcquirePace::from_declared(
-                    declared.downloads_per_day,
-                    declared.min_gap_seconds,
-                    declared.cooldown_seconds,
-                )
-            },
-        );
+        let SourceFacts {
+            display_name,
+            brand,
+            auth_mode,
+            aliases,
+            sort_key,
+            detail_by_isbn,
+            detail_by_product_id,
+            price_by_isbn,
+            price_by_asin,
+            quality_offers,
+            series_listing,
+            contributor_listing,
+            related_listing,
+            open_titles,
+            store_records,
+            feeds,
+            personal_state,
+            acquire_pace,
+        } = SourceFacts::derive(&plugin.manifest, session.describe_snapshot());
         let plugin_data_dir = plugin_data_dir(config, plugin)?;
         session.open(prepared.bindings).await?;
         Ok(Self {
@@ -1161,6 +1260,7 @@ impl ExternalSource {
             contributor_listing,
             related_listing,
             open_titles,
+            store_records,
             feeds,
             personal_state,
             acquire_pace,
@@ -1734,6 +1834,214 @@ impl crate::activation::Guest for ExternalSource {
         request: bookclerk_plugin_abi::WebhookRequest,
     ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
         self.session.respond_webhook(request).await
+    }
+}
+
+impl ExternalSource {
+    /// Sends one `fetchTitle` for `asked` and drains what it answers into
+    /// the host's scratch.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Where the account's sign-in is read and kept.
+    /// * `account_id` - The account that holds the title.
+    /// * `title_id` - The store's id of the title.
+    /// * `opts` - The acquire's fetch options.
+    /// * `asked` - The whole title, or the store's records alone.
+    ///
+    /// # Returns
+    ///
+    /// The host fetch over the drained files; for [`Asked::Records`], one
+    /// whose `store_records` alone say something.
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's error, or why its reply or a file was refused.
+    async fn fetch_from_store(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        title_id: &str,
+        opts: &FetchOptions,
+        asked: Asked,
+    ) -> bookclerk_source::Result<SourceFetch> {
+        // One fetch at a time. The turn is taken before the sign-in is read:
+        // the fetch ahead may take longer than its access token lasts.
+        let one_fetch = Arc::clone(&self.fetching).lock_owned().await;
+        let credentials = self
+            .call_sign_in(scope, account_id)
+            .await?
+            .map(|ready| ready.credentials);
+        let sent = credentials.clone().unwrap_or_default();
+        let stop = FetchStop::new(
+            opts,
+            self.session.scratch_dir().to_path_buf(),
+            self.serves_storage,
+        );
+        let drain = FetchDrain::new(opts);
+        let media = self.session.describe_snapshot().media.clone();
+        let cdm_setting = opts.download.widevine_cdm_provider.as_deref();
+        let mut fetch = bookclerk_plugin_abi::FetchOptions::from(&opts.download);
+        fetch.records_only = asked == Asked::Records;
+        fetch.widevine_cdm_provider = match asked {
+            Asked::Title => {
+                allowed_cdm_service(
+                    self.handed.as_ref().map(|_| &self.handed_cdm_services),
+                    scope,
+                    account_id,
+                    cdm_setting,
+                )
+                .await?
+            }
+            // No audio, so nothing to decrypt.
+            Asked::Records => None,
+        };
+        let mut params = FetchTitleParams {
+            plugin_data_dir: self.plugin_data_dir.display().to_string(),
+            account_id: account_id.to_string(),
+            title_id: title_id.to_string(),
+            credentials,
+            source_config: ExtensibleConfig::json(&self.source_config),
+            fetch,
+            refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            resume: Vec::new(),
+        };
+        // The store's "slow down" reaches the acquire as `RateLimited`, so
+        // the host pauses automatic downloads on the account instead of
+        // retrying into the throttle (`bookclerk_library::pacing`).
+        // The call and the drain both run on the vat thread, one fetch at a
+        // time: the next attempt at this title cannot read the resume folder
+        // while an earlier drain still writes it, and a stop drops the
+        // guest's request and the body being pulled together. The fetch
+        // holds the session's queue, except when the same guest is a storage
+        // destination: reads and writes there must not wait for a download.
+        // The call, the drain and keeping the refreshed credentials run in
+        // a task of their own: an acquire that stops waiting (its quota
+        // watchdog drops this future) does not drop the task, so a token
+        // the store rotated during the fetch is still kept once the call
+        // and the drain end (the acquire's cancel flag ends them soon).
+        let session = Arc::clone(&self.session);
+        let target = self.refresh_target(Some(scope));
+        let plugin = self.id().to_string();
+        let store = self.plugin_key().to_string();
+        let keep_account = account_id.to_string();
+        let beside_queue = self.serves_storage;
+        let task = bookclerk_config::task::spawn(async move {
+            let _one_fetch = one_fetch;
+            let fetch = move |src: Box<dyn bookclerk_plugin_sdk::ContentSource>| async move {
+                params.resume = drain.prepare().map_err(|err| {
+                    bookclerk_plugin_sdk::PluginError::internal(format!(
+                        "fetch folder cannot be prepared: {err}"
+                    ))
+                })?;
+                let resume = params.resume.clone();
+                // The guest's call is raced alone, against the cancel and
+                // the budget on its own scratch. The drain is raced
+                // separately, after the refreshed credentials are out of the
+                // reply, so a cancel during the drain cannot lose a token
+                // the store rotated during the fetch.
+                // The download is timed from here, once the call is this
+                // fetch's to make, to the last file's last byte.
+                // Records are no download, and are not timed as one.
+                let call = stop.clone().race(src.fetch_title(params));
+                let (mut plain, download) = match asked {
+                    Asked::Title => {
+                        let (plain, download) = StoreDownload::begin(&store).ask(call).await?;
+                        (plain, Some(download))
+                    }
+                    Asked::Records => (call.await?, None),
+                };
+                let refreshed = plain.refreshed_credentials.take();
+                let outcome = match stop
+                    .race_cancel(async {
+                        Ok::<_, bookclerk_plugin_sdk::PluginError>(match download {
+                            Some(download) => {
+                                drain_reply(&drain, plain, &resume, &media, download).await
+                            }
+                            None => drain_records(&drain, plain).await,
+                        })
+                    })
+                    .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(cancelled) => Err(DrainError::Source(bookclerk_source::SourceError::api(
+                        cancelled.to_string(),
+                    ))),
+                };
+                Ok(Fetched { refreshed, outcome })
+            };
+            let fetched = if beside_queue {
+                session.storefront_detached(fetch).await
+            } else {
+                session.storefront(fetch).await
+            };
+            if let Ok(Fetched {
+                refreshed: Some(refreshed),
+                ..
+            }) = &fetched
+            {
+                // The fetch's own outcome decides the result: credentials
+                // that cannot be kept are logged, not the fetch's failure.
+                if !sent.is_empty() {
+                    let kept = keep_refreshed_credentials(
+                        &plugin,
+                        target.borrowed(),
+                        &keep_account,
+                        &sent,
+                        refreshed.clone(),
+                    )
+                    .await;
+                    if let Err(err) = kept {
+                        tracing::warn!(
+                            plugin,
+                            account_id = keep_account,
+                            error = %err,
+                            "could not keep the guest's refreshed credentials"
+                        );
+                    }
+                }
+            }
+            fetched
+        });
+        let fetched = match task.await {
+            Ok(fetched) => fetched,
+            Err(err) => {
+                return Err(bookclerk_source::SourceError::api(format!(
+                    "fetch task failed: {err}"
+                )))
+            }
+        };
+        let fetched = match fetched {
+            Ok(fetched) => fetched,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => {
+                let message = err.to_string();
+                if crate::rpc_session::host_err_to_abi(err).is_cdm_service_not_allowed() {
+                    match (&self.handed, self.refresh_sink.as_deref()) {
+                        (None, _) => {
+                            ask_cdm_consent(self.id(), scope, account_id, cdm_setting).await;
+                        }
+                        // The owner is asked by the library the job came from.
+                        (Some(_), Some(sink)) => sink.cdm_service_refused(account_id),
+                        (Some(_), None) => {}
+                    }
+                    return Err(cdm_service_error(account_id));
+                }
+                return Err(bookclerk_source::SourceError::api(message));
+            }
+        };
+        match fetched.outcome {
+            Ok(fetch) => Ok(fetch),
+            Err(DrainError::Source(err)) => Err(err),
+            Err(DrainError::RefreshKeptElsewhere) => {
+                Err(self.ask_keeper_to_refresh(scope, account_id).await)
+            }
+        }
     }
 }
 
@@ -2429,166 +2737,32 @@ impl ContentSource for ExternalSource {
         title_id: &str,
         opts: &FetchOptions,
     ) -> bookclerk_source::Result<SourceFetch> {
-        // One fetch at a time. The turn is taken before the sign-in is read:
-        // the fetch ahead may take longer than its access token lasts.
-        let one_fetch = Arc::clone(&self.fetching).lock_owned().await;
-        let credentials = self
-            .call_sign_in(scope, account_id)
-            .await?
-            .map(|ready| ready.credentials);
-        let sent = credentials.clone().unwrap_or_default();
-        let stop = FetchStop::new(
-            opts,
-            self.session.scratch_dir().to_path_buf(),
-            self.serves_storage,
-        );
-        let drain = FetchDrain::new(opts);
-        let media = self.session.describe_snapshot().media.clone();
-        let cdm_setting = opts.download.widevine_cdm_provider.as_deref();
-        let mut fetch = bookclerk_plugin_abi::FetchOptions::from(&opts.download);
-        fetch.widevine_cdm_provider = allowed_cdm_service(
-            self.handed.as_ref().map(|_| &self.handed_cdm_services),
-            scope,
-            account_id,
-            cdm_setting,
-        )
-        .await?;
-        let mut params = FetchTitleParams {
-            plugin_data_dir: self.plugin_data_dir.display().to_string(),
-            account_id: account_id.to_string(),
-            title_id: title_id.to_string(),
-            credentials,
-            source_config: ExtensibleConfig::json(&self.source_config),
-            fetch,
-            refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
-            resume: Vec::new(),
-        };
-        // The store's "slow down" reaches the acquire as `RateLimited`, so
-        // the host pauses automatic downloads on the account instead of
-        // retrying into the throttle (`bookclerk_library::pacing`).
-        // The call and the drain both run on the vat thread, one fetch at a
-        // time: the next attempt at this title cannot read the resume folder
-        // while an earlier drain still writes it, and a stop drops the
-        // guest's request and the body being pulled together. The fetch
-        // holds the session's queue, except when the same guest is a storage
-        // destination: reads and writes there must not wait for a download.
-        // The call, the drain and keeping the refreshed credentials run in
-        // a task of their own: an acquire that stops waiting (its quota
-        // watchdog drops this future) does not drop the task, so a token
-        // the store rotated during the fetch is still kept once the call
-        // and the drain end (the acquire's cancel flag ends them soon).
-        let session = Arc::clone(&self.session);
-        let target = self.refresh_target(Some(scope));
-        let plugin = self.id().to_string();
-        let store = self.plugin_key().to_string();
-        let keep_account = account_id.to_string();
-        let beside_queue = self.serves_storage;
-        let task = bookclerk_config::task::spawn(async move {
-            let _one_fetch = one_fetch;
-            let fetch = move |src: Box<dyn bookclerk_plugin_sdk::ContentSource>| async move {
-                params.resume = drain.prepare().map_err(|err| {
-                    bookclerk_plugin_sdk::PluginError::internal(format!(
-                        "fetch folder cannot be prepared: {err}"
-                    ))
-                })?;
-                let resume = params.resume.clone();
-                // The guest's call is raced alone, against the cancel and
-                // the budget on its own scratch. The drain is raced
-                // separately, after the refreshed credentials are out of the
-                // reply, so a cancel during the drain cannot lose a token
-                // the store rotated during the fetch.
-                // The download is timed from here, once the call is this
-                // fetch's to make, to the last file's last byte.
-                let asked = stop.clone().race(src.fetch_title(params));
-                let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
-                let refreshed = plain.refreshed_credentials.take();
-                let outcome = match stop
-                    .race_cancel(async {
-                        Ok::<_, bookclerk_plugin_sdk::PluginError>(
-                            drain_reply(&drain, plain, &resume, &media, download).await,
-                        )
-                    })
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(cancelled) => Err(DrainError::Source(bookclerk_source::SourceError::api(
-                        cancelled.to_string(),
-                    ))),
-                };
-                Ok(Fetched { refreshed, outcome })
-            };
-            let fetched = if beside_queue {
-                session.storefront_detached(fetch).await
-            } else {
-                session.storefront(fetch).await
-            };
-            if let Ok(Fetched {
-                refreshed: Some(refreshed),
-                ..
-            }) = &fetched
-            {
-                // The fetch's own outcome decides the result: credentials
-                // that cannot be kept are logged, not the fetch's failure.
-                if !sent.is_empty() {
-                    let kept = keep_refreshed_credentials(
-                        &plugin,
-                        target.borrowed(),
-                        &keep_account,
-                        &sent,
-                        refreshed.clone(),
-                    )
-                    .await;
-                    if let Err(err) = kept {
-                        tracing::warn!(
-                            plugin,
-                            account_id = keep_account,
-                            error = %err,
-                            "could not keep the guest's refreshed credentials"
-                        );
-                    }
-                }
-            }
-            fetched
-        });
-        let fetched = match task.await {
-            Ok(fetched) => fetched,
-            Err(err) => {
-                return Err(bookclerk_source::SourceError::api(format!(
-                    "fetch task failed: {err}"
-                )))
-            }
-        };
-        let fetched = match fetched {
-            Ok(fetched) => fetched,
-            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
-                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
-            }
-            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
-                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
-            }
-            Err(err) => {
-                let message = err.to_string();
-                if crate::rpc_session::host_err_to_abi(err).is_cdm_service_not_allowed() {
-                    match (&self.handed, self.refresh_sink.as_deref()) {
-                        (None, _) => {
-                            ask_cdm_consent(self.id(), scope, account_id, cdm_setting).await;
-                        }
-                        // The owner is asked by the library the job came from.
-                        (Some(_), Some(sink)) => sink.cdm_service_refused(account_id),
-                        (Some(_), None) => {}
-                    }
-                    return Err(cdm_service_error(account_id));
-                }
-                return Err(bookclerk_source::SourceError::api(message));
-            }
-        };
-        match fetched.outcome {
-            Ok(fetch) => Ok(fetch),
-            Err(DrainError::Source(err)) => Err(err),
-            Err(DrainError::RefreshKeptElsewhere) => {
-                Err(self.ask_keeper_to_refresh(scope, account_id).await)
-            }
+        self.fetch_from_store(scope, account_id, title_id, opts, Asked::Title)
+            .await
+    }
+
+    fn answers_store_records(&self) -> bool {
+        self.store_records
+    }
+
+    async fn fetch_store_records(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        title_id: &str,
+        opts: &FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::StoreRecords> {
+        if !self.store_records {
+            // Never asked: a guest that does not know the option would
+            // download the whole title.
+            return Err(bookclerk_source::SourceError::api(format!(
+                "source `{}` does not hand back store records without the audio",
+                self.id()
+            )));
         }
+        self.fetch_from_store(scope, account_id, title_id, opts, Asked::Records)
+            .await
+            .map(|fetch| fetch.store_records)
     }
 
     /// Asks the guest to sign the account out at the store, then deletes the
@@ -3051,7 +3225,7 @@ impl PassLedger<'_> {
                 &self.account_id,
                 &self.pass_id,
                 &listed,
-                bookclerk_library::ScanReporter::Library,
+                bookclerk_library::Reporter::Library,
             )
             .await
             .map_err(pass_error)?;
@@ -3594,6 +3768,16 @@ struct Fetched {
     outcome: std::result::Result<SourceFetch, DrainError>,
 }
 
+/// What a `fetchTitle` call asks the store for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The whole title.
+    Title,
+    /// The store's own records of it, without the audio
+    /// (`FetchOptions.recordsOnly`).
+    Records,
+}
+
 /// Why a drained `fetchTitle` reply did not become a host fetch.
 enum DrainError {
     /// The fetch failed with this error.
@@ -3653,17 +3837,7 @@ async fn drain_reply(
             Err(err)
         }
     }
-    .map_err(|err| {
-        if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
-            DrainError::Source(bookclerk_source::SourceError::RateLimited(
-                err.retry_after(),
-            ))
-        } else if err.is_refresh_kept_elsewhere() {
-            DrainError::RefreshKeptElsewhere
-        } else {
-            DrainError::Source(bookclerk_source::SourceError::api(err.to_string()))
-        }
-    })?;
+    .map_err(drain_error)?;
     // Every file was drained, so each key has a path; the fallback is the
     // name the file would have without a known format.
     let path_of = |key: &str| {
@@ -3731,6 +3905,61 @@ async fn drain_reply(
         }
     }
     Ok(fetch)
+}
+
+/// What a file body that failed with `err` fails the fetch with: the
+/// store's "slow down" stays one, and a refresh another node keeps asks
+/// that keeper.
+fn drain_error(err: bookclerk_plugin_abi::PluginError) -> DrainError {
+    if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
+        DrainError::Source(bookclerk_source::SourceError::RateLimited(
+            err.retry_after(),
+        ))
+    } else if err.is_refresh_kept_elsewhere() {
+        DrainError::RefreshKeptElsewhere
+    } else {
+        DrainError::Source(bookclerk_source::SourceError::api(err.to_string()))
+    }
+}
+
+/// Checks a guest's reply to a records-only fetch and drains its files into
+/// `drain`'s folder.
+///
+/// # Returns
+///
+/// A host fetch with no audio, whose `store_records` name the files the
+/// host wrote.
+///
+/// # Errors
+///
+/// Why the reply (one with audio, say) or a file was refused.
+async fn drain_records(
+    drain: &FetchDrain,
+    mut plain: bookclerk_plugin_abi::PlainFetch,
+) -> std::result::Result<SourceFetch, DrainError> {
+    bookclerk_plugin_abi::validate_store_records(&plain)
+        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
+    let drained = drain
+        .drain(&mut plain.files, &[])
+        .await
+        .map_err(drain_error)?;
+    let path_of = |role| {
+        let file = plain.files.iter().find(|file| file.role == role)?;
+        drained.paths.get(&file.key).cloned()
+    };
+    Ok(SourceFetch {
+        parts: Vec::new(),
+        m4b_path: None,
+        cover_path: None,
+        chapters: Vec::new(),
+        chapter_kind: bookclerk_source::ChapterKind::Unknown,
+        companion_pdf: None,
+        store_records: bookclerk_source::StoreRecords {
+            catalog_record: path_of(bookclerk_plugin_abi::FetchedFileRole::CatalogRecord),
+            annotations: path_of(bookclerk_plugin_abi::FetchedFileRole::Annotations),
+        },
+        timeline_cut: None,
+    })
 }
 
 /// What a fetch whose archive could not be expanded fails with: `reason`,
@@ -3969,6 +4198,65 @@ mod tests {
         assert!(matches!(
             drained_part("../part", body()).await,
             Err(DrainError::Source(_))
+        ));
+    }
+
+    /// A records-only reply gives the files the host wrote, and one with
+    /// audio is refused before any file is drained.
+    #[tokio::test]
+    async fn a_records_only_reply_is_checked_then_drained() {
+        use bookclerk_plugin_abi::{FetchBody, FetchedFileRole, FetchedStream, PlainFetch};
+
+        let cache = tempfile::tempdir().unwrap();
+        let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
+            download: bookclerk_source::DownloadOptions::default(),
+            cache_dir: cache.path().to_path_buf(),
+            files_dir: cache.path().to_path_buf(),
+            budget: None,
+            cancel: None,
+            resume_dir: None,
+        });
+        drain.prepare().unwrap();
+        let file = |key: &str, role, bytes: &[u8]| FetchedStream {
+            key: key.into(),
+            role,
+            body: FetchBody::bytes(bytes.to_vec()),
+            ..Default::default()
+        };
+        let reply = |files| PlainFetch {
+            files,
+            ..Default::default()
+        };
+        let clips = || file("notes", FetchedFileRole::Annotations, b"{\"records\":[]}");
+        let Ok(fetch) = drain_records(&drain, reply(vec![clips()])).await else {
+            panic!("a records-only reply");
+        };
+        assert_eq!(fetch.store_records.catalog_record, None);
+        let notes = fetch.store_records.annotations.unwrap();
+        assert!(notes.starts_with(cache.path()), "{notes:?}");
+        assert_eq!(std::fs::read(notes).unwrap(), b"{\"records\":[]}");
+
+        let Ok(none) = drain_records(&drain, reply(Vec::new())).await else {
+            panic!("a title without records");
+        };
+        assert_eq!(none.store_records, Default::default());
+
+        let audio = file("whole", FetchedFileRole::Whole, b"ID3 audio");
+        assert!(matches!(
+            drain_records(&drain, reply(vec![clips(), audio])).await,
+            Err(DrainError::Source(_))
+        ));
+        let slow = FetchedStream {
+            body: FetchBody::reader(Box::pin(GuestFailure(Some(
+                bookclerk_plugin_abi::PluginError::rate_limited("slow down", None),
+            )))),
+            ..clips()
+        };
+        assert!(matches!(
+            drain_records(&drain, reply(vec![slow])).await,
+            Err(DrainError::Source(
+                bookclerk_source::SourceError::RateLimited(None)
+            ))
         ));
     }
 

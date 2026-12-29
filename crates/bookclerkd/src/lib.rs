@@ -102,8 +102,8 @@ pub(crate) use bookclerkd_core::{
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_fingerprints, file_probes, intake, playback, player, samples, transcribe,
-    uploads,
+    chapter_align, edition_match, file_fingerprints, file_probes, intake, playback, player,
+    samples, transcribe, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
@@ -123,7 +123,7 @@ pub(crate) use bookclerkd_node::{ingress, node_api};
 // files name them by. Their router-driven tests are the `router` test
 // target (`tests/router`), which names each module the same way.
 pub(crate) use bookclerkd_auth::notify_jobs;
-pub(crate) use bookclerkd_auth::{auth, oidc, profile, totp};
+pub(crate) use bookclerkd_auth::{auth, connected_services, oidc, profile, totp};
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -201,6 +201,13 @@ const SHARED_BRANCH_JOIN_OPEN_RETRIES: u32 = 3;
 /// overflowed there before it bound a listener.
 pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Fewest threads that run the daemon's tasks. Tokio starts one per core the
+/// process may use, which is one on a single-core server or in a container
+/// with less than two cores: a task that computes for a while (ranking a
+/// shelf, reading a large reply) then stops every request, the health check
+/// included. With a second thread the system shares the core between them.
+const LEAST_WORKERS: usize = 2;
+
 /// Runs [`run`] on its own Tokio runtime, on a thread with
 /// [`DAEMON_STACK_BYTES`] of stack, and waits for it.
 ///
@@ -210,6 +217,8 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// through the source pipeline into a database read) needs more than
 /// Tokio's default 2 MiB of poll frames, and a debug daemon aborted with a
 /// stack overflow when it stored a download.
+///
+/// The runtime is set up by [`host_runtime`].
 ///
 /// # Arguments
 ///
@@ -224,13 +233,23 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 ///
 /// Resumes a panic raised on the daemon thread.
 pub fn run_on_daemon_thread(args: Args) -> anyhow::Result<()> {
-    on_daemon_thread(move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_stack_size(DAEMON_STACK_BYTES)
-            .build()?
-            .block_on(run(args))
-    })
+    on_daemon_thread(move || host_runtime().build()?.block_on(run(args)))
+}
+
+/// How the Tokio runtime a host runs on is set up, for the daemon and for the
+/// desktop window's in-process host: every driver, workers with
+/// [`DAEMON_STACK_BYTES`] of stack, and at least two of them, also on a
+/// single core. `TOKIO_WORKER_THREADS` overrides their number.
+#[must_use]
+pub fn host_runtime() -> tokio::runtime::Builder {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.enable_all().thread_stack_size(DAEMON_STACK_BYTES);
+    // An operator who set Tokio's own variable has decided.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if cores < LEAST_WORKERS && std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        runtime.worker_threads(LEAST_WORKERS);
+    }
+    runtime
 }
 
 /// Runs `work` on a thread named `bookclerkd` with [`DAEMON_STACK_BYTES`] of
@@ -823,6 +842,10 @@ async fn assemble_host(
     if let Err(err) = crate::oidc::sync_plugin_oidc_clients(&state).await {
         tracing::warn!(error = %err, "failed to sync plugin OIDC clients");
     }
+    // Built before the background work below starts: on a small server the
+    // first passes of those loops would otherwise take the CPU from it, and
+    // the listeners bind only once it exists.
+    let app = router(state.clone(), resolve_ui_dist());
     start_job_runtime(state.clone()).await;
     start_event_runtime(state.clone());
     // Other nodes' commits wake this node's workers when the library
@@ -851,8 +874,6 @@ async fn assemble_host(
     spawn_scheduler(state.clone());
     spawn_config_reload_signals(state.clone());
 
-    let ui_dist = resolve_ui_dist();
-    let app = router(state.clone(), ui_dist);
     Ok(HostParts {
         state,
         app,
@@ -1058,6 +1079,15 @@ mod daemon_thread_tests {
         // `--print-openapi` returns before any host starts.
         let args = super::Args::parse_from(["bookclerkd", "--print-openapi"]);
         super::run_on_daemon_thread(args).unwrap();
+    }
+
+    /// A long computation must leave a thread for requests on every host.
+    #[test]
+    fn the_host_runtime_has_two_workers_at_least() {
+        let runtime = super::host_runtime().build().unwrap();
+        if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+            assert!(runtime.metrics().num_workers() >= super::LEAST_WORKERS);
+        }
     }
 
     #[test]

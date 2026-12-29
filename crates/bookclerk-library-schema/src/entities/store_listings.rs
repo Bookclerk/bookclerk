@@ -58,6 +58,9 @@ pub struct Model {
     /// `1` when the store marks it explicit (adult) content, `0` clean,
     /// null unknown.
     pub is_explicit: Option<i64>,
+    /// `1` when the library's own word (or an Administrator's pin) links it
+    /// to its edition, `0` while only outside word does.
+    pub vouched: i64,
     /// RFC 3339 time of the latest scan or catalog answer that reported it.
     pub observed_at: String,
     /// RFC 3339 timestamp when the row was inserted.

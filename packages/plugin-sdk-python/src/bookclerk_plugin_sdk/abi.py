@@ -292,6 +292,9 @@ ActivityFollowKind = Literal["series", "author", "narrator"]
 ActivityOutcome = Literal["saved", "unchanged", "outdated"]
 """What came of a change."""
 
+LinkCodeKind = Literal["patron", "library"]
+"""Whom a link code is for."""
+
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
 
@@ -4256,6 +4259,21 @@ class Patrons(Protocol):
         """
         ...
 
+    async def redeem_code(self, params: RedeemCodeParams) -> RedeemCodeReply:
+        """Use up a link code someone made in the web app and typed elsewhere. A
+        patron's code links the outside account to that patron; a library's code
+        says that an Administrator wants the plugin connected there. A code that
+        was used, has expired or was made for another plugin is `not_found`.
+        Needs `patrons:write`.
+
+        Args:
+            params: The code, and who typed it.
+
+        Returns:
+            ``RedeemCodeReply``
+        """
+        ...
+
 
 class Library(Protocol):
     """`LIBRARY` binding: looks up the books the library knows, how far their
@@ -4530,6 +4548,11 @@ class CatalogCapabilities(TypedDict):
             `portalAuthMode = none`; the store then counts as one that sells, so its
             titles are listed, priced (`priceCents = 0`) and shown on its feeds' shelves
             like any store's.
+        storeRecords: True when `fetchTitle` answers `FetchOptions.recordsOnly`: the
+            store's own records of a title (`catalogRecord`, `annotations`) without its
+            audio. The host then takes the audio from a copy it can reach and asks the
+            store only for the records. A store that leaves it false is never sent
+            `recordsOnly`.
     """
 
     detailByIsbn: bool
@@ -4547,6 +4570,7 @@ class CatalogCapabilities(TypedDict):
     ratingScale: RatingScale
     wantedTitles: bool
     openTitles: bool
+    storeRecords: bool
 
 
 class RatingScale(TypedDict):
@@ -5504,6 +5528,14 @@ class FetchOptions(TypedDict):
         downloadSpeedLimitKbps: Fetch speed cap in KB/s (`0` = unlimited).
         saveMetadataJson: When true, hand back the store's catalog record of the title
             as a `catalogRecord` file.
+        recordsOnly: When true, hand back only the records `saveMetadataJson` and
+            `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
+            `PlainFetch.files` then holds at most one `catalogRecord` and one
+            `annotations` file, or none when the store has neither, and `mediaKind`, the
+            chapters and the cuts are ignored. A reply with any other file is refused.
+            Answer with an error when the store did not answer, so the host can tell
+            that from a title without records. Sent only to a storefront that declares
+            `CatalogCapabilities.storeRecords`.
     """
 
     widevine: bool
@@ -5519,6 +5551,7 @@ class FetchOptions(TypedDict):
     retainAaxFile: bool
     downloadSpeedLimitKbps: int
     saveMetadataJson: bool
+    recordsOnly: bool
 
 
 class FetchTitleParams(TypedDict):
@@ -9786,6 +9819,94 @@ PatronLinkedReply = Union[
     PatronLinkedReplyErr,
 ]
 """Result union of `Patrons.linked`."""
+
+
+class LinkCodeMade(TypedDict):
+    """JSON body of the message the host puts on the queue `[link_codes]` names
+    when someone makes a code. It never carries the code itself: a plugin whose
+    service must recognize the code compares hashes.
+
+    Attributes:
+        kind: Whom the code is for.
+        codeHash: SHA-256 of the code's `linkCodeChars` capital characters, as unpadded
+            base64url.
+        expiresAtUnixMs: When the code stops working.
+    """
+
+    kind: LinkCodeKind
+    codeHash: str
+    expiresAtUnixMs: int
+
+
+class RedeemCodeParams(TypedDict):
+    """Params of `Patrons.redeemCode`. Exactly one of `code` and `codeHash` is set.
+
+    Attributes:
+        kind: Whom the code must be for; one for the other is `not_found`.
+        code: The code as the person typed it: spaces, hyphens and small letters do not
+            matter, and `O`, `I` and `L` read as digits. Omitted when absent (wire zero
+            value).
+        codeHash: The code's hash instead, as `LinkCodeMade.codeHash`. Omitted when
+            absent (wire zero value).
+        externalId: For a patron's code, the own id of the account it was typed from
+            (`PatronLinkParams.externalId`); absent for a library's. Omitted when absent
+            (wire zero value).
+        label: For a patron's code, how the patron knows that account
+            (`PatronLinkParams.label`); absent for a library's. Omitted when absent
+            (wire zero value).
+    """
+
+    kind: LinkCodeKind
+    code: NotRequired[str]
+    codeHash: NotRequired[str]
+    externalId: NotRequired[str]
+    label: NotRequired[str]
+
+
+class CodeRedeemed(TypedDict):
+    """Success payload of `Patrons.redeemCode`.
+
+    Attributes:
+        patronId: The patron the account is now linked to; absent for a library's code.
+            Omitted when absent (wire zero value).
+    """
+
+    patronId: NotRequired[str]
+
+
+class RedeemCodeReplyOk(TypedDict):
+    """``RedeemCodeReply`` member ``ok``.
+
+    The code was used up.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The code was used up.
+    """
+
+    kind: Literal["ok"]
+    value: CodeRedeemed
+
+
+class RedeemCodeReplyErr(TypedDict):
+    """``RedeemCodeReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+RedeemCodeReply = Union[
+    RedeemCodeReplyOk,
+    RedeemCodeReplyErr,
+]
+"""Result union of `Patrons.redeemCode`."""
 
 
 class SocketFrameText(TypedDict):
@@ -14685,6 +14806,7 @@ __all__ = [
     "ActivityKind",
     "ActivityFollowKind",
     "ActivityOutcome",
+    "LinkCodeKind",
     "ProvisionGrantKind",
     "ObservabilitySignal",
     "ObservabilityEncoding",
@@ -15216,6 +15338,12 @@ __all__ = [
     "PatronLinkedReplyOk",
     "PatronLinkedReplyErr",
     "PatronLinkedReply",
+    "LinkCodeMade",
+    "RedeemCodeParams",
+    "CodeRedeemed",
+    "RedeemCodeReplyOk",
+    "RedeemCodeReplyErr",
+    "RedeemCodeReply",
     "SocketFrameText",
     "SocketFrameBinary",
     "SocketFrame",

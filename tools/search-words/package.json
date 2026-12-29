@@ -1,0 +1,27 @@
+{
+  "name": "bookclerk-search-words",
+  "private": true,
+  "description": "Bookclerk Worker that turns search words into a vector",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.2",
+    "oxlint": "^1.95.0",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

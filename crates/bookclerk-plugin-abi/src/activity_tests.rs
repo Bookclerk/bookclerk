@@ -325,3 +325,93 @@ fn patron_calls_are_checked() {
         );
     }
 }
+
+#[test]
+fn a_typed_code_reads_the_way_people_type_it() {
+    for typed in ["ABCD-2345", "abcd 2345", " aBcD23-45 ", "A B C D-2 3 4 5"] {
+        assert_eq!(normalize_link_code(typed).as_deref(), Some("ABCD2345"));
+    }
+    assert_eq!(
+        normalize_link_code("oil0-0000").as_deref(),
+        Some("01100000")
+    );
+    for bad in [
+        "",
+        "ABCD-234",
+        "ABCD-23456",
+        "ABCU-2345",
+        "ABCD_2345",
+        "ÀBCD2345",
+    ] {
+        assert_eq!(normalize_link_code(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        normalize_link_code(&format!("ABCD2345{}", " ".repeat(64))),
+        None
+    );
+}
+
+#[test]
+fn a_redeem_names_one_code_and_an_account_only_for_a_patron() {
+    let patron = RedeemCodeParams {
+        code: Some("abcd-2345".into()),
+        external_id: Some("42".into()),
+        label: Some("@riley".into()),
+        ..RedeemCodeParams::default()
+    };
+    let checked = check_redeem_code(&patron).unwrap();
+    assert_eq!(checked.code, LinkCodeRef::Code("ABCD2345".into()));
+    assert_eq!(checked.account.unwrap().external_id, "42");
+    let library = RedeemCodeParams {
+        kind: LinkCodeKind::Library,
+        code_hash: Some("h".repeat(43)),
+        ..RedeemCodeParams::default()
+    };
+    assert_eq!(check_redeem_code(&library).unwrap().account, None);
+    let mistyped = RedeemCodeParams {
+        code: Some("abcd".into()),
+        ..patron.clone()
+    };
+    assert_eq!(
+        code(check_redeem_code(&mistyped)),
+        PluginErrorCode::NotFound
+    );
+    for bad in [
+        RedeemCodeParams {
+            code: None,
+            ..patron.clone()
+        },
+        RedeemCodeParams {
+            code_hash: library.code_hash.clone(),
+            ..patron.clone()
+        },
+        RedeemCodeParams {
+            label: None,
+            ..patron.clone()
+        },
+        RedeemCodeParams {
+            external_id: Some(String::new()),
+            ..patron.clone()
+        },
+        RedeemCodeParams {
+            kind: LinkCodeKind::Library,
+            ..patron.clone()
+        },
+        RedeemCodeParams {
+            code_hash: Some("h".repeat(42)),
+            ..library.clone()
+        },
+        RedeemCodeParams {
+            code_hash: Some("+".repeat(43)),
+            ..library.clone()
+        },
+    ] {
+        assert_eq!(
+            code(check_redeem_code(&bad)),
+            PluginErrorCode::InvalidParams,
+            "{bad:?}"
+        );
+    }
+    // A code never reaches a log through its Debug form.
+    assert!(!format!("{:?}", check_redeem_code(&patron)).contains("2345"));
+}

@@ -149,14 +149,31 @@ A sign-in at a library this install joined before is refused with
 The web UI holds one WebSocket to `GET /api/live` (subprotocol
 `bookclerk-live.v1`) and re-reads a panel's ordinary routes when the daemon
 says its topic changed, instead of polling on timers. The socket carries
-topic names only (`library`, `jobs`, `deliveries`, `nodes`, `config`,
+topic names and how far each has come only (`library`, `jobs`, `deliveries`, `nodes`, `config`,
 `consents`, `libraries`, `users`, `discover`, `playback`, `notifications`,
 `accounts`), never rows, ids or secrets:
 
 ```json
-{"v":1,"type":"hello","topics":["jobs","nodes"]}
+{"v":1,"type":"hello","topics":["jobs","nodes"],"marks":{"jobs":"41.5f0c9e1a.0","nodes":"7.5f0c9e1a.2"}}
 {"v":1,"type":"changed","topics":["jobs"]}
 ```
+
+`marks` says where each topic stands, as an opaque text that is another
+one after every change. `GET /api/auth/me`, which the web UI waits for
+before it shows a page, carries the same marks in its
+`bookclerk-live-marks` header. All of the page's panels read after that
+answer, so when the socket opens they read again only for topics whose mark
+moved in between. Without marks (the header is left out when the library
+takes more than a second to say where the topics stand), and when a lost
+socket comes back, every panel reads again: a change in the gap is not
+announced otherwise. When one of the page's first reads fails, the topics
+the socket's opening left alone are read again once.
+
+A panel reads again after a change at the pace the server answers
+(`paced` in `ui/src/lib/live.ts`): one read at a time, then a rest of four
+times as long as the read took, up to 10 seconds, and then one read for
+everything that changed meanwhile. On a fast server the rest is too short to
+notice.
 
 - **Origin** must match exactly: the configured `integrations.public_origin`
   or, without one, `http://<Host>` for a loopback `Host` with no

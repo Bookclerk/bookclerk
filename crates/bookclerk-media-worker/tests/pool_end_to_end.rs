@@ -449,7 +449,8 @@ async fn pool_processes_covers_concurrently_on_one_worker() {
     assert!(pool.has_worker(), "{}", pool.summary());
 
     // The worker's own JPEG output is a valid JPEG input too.
-    let jpeg = pool.process_cover(PNG.to_vec()).await.expect("png").full;
+    let set = pool.process_cover(PNG.to_vec()).await.expect("png");
+    let jpeg = set.get(bookclerk_media::CoverSize::Full).to_vec();
     let mut tasks = Vec::new();
     for n in 0..8 {
         let pool = Arc::clone(&pool);
@@ -463,8 +464,8 @@ async fn pool_processes_covers_concurrently_on_one_worker() {
     for task in tasks {
         let set = task.await.expect("join").expect("cover");
         assert_eq!((set.width, set.height), (1, 1));
-        for image in [&set.thumb, &set.card, &set.full] {
-            assert!(image.starts_with(&[0xFF, 0xD8, 0xFF]));
+        for size in bookclerk_media::CoverSize::ALL {
+            assert!(set.get(size).starts_with(&[0xFF, 0xD8, 0xFF]));
         }
     }
 

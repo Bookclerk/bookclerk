@@ -132,6 +132,25 @@ It keeps downloading the patron's own books and syncing their listening.
 > reported are hidden until the library's next scan of that account finds
 > them in the store. That scan lists the whole account again.
 
+#### What a Member's branch can change
+
+A Member's branch scans its owner's stores and may share its books, but it
+can't change a title the library already knows. What it reports adds the
+product and shows who has it. The title, authors, series, description, cover
+and identifiers stay as the library, or an Administrator's or Owner's branch,
+found them. The same holds for books a Member uploads.
+
+A book only a Member's branch has reported shows that branch's details. They
+are replaced when the library finds the same book in a store itself. If the
+two disagree about which book a product is, the library files the product
+again by what it found.
+
+> [!NOTE]
+> The library's scan takes a book over only when it accounts for every
+> identifier the branch gave it. Until then a patron with a reading limit
+> doesn't see the book just because they own it. An Administrator can still
+> share it with them through their limit.
+
 Revoke a branch at any time from **Settings → Branches** or with
 `bookclerk nodes revoke <node_id>`. Its socket closes with 4403 and it
 stops dialing.
@@ -1146,6 +1165,25 @@ A branch's own books reach the library the same way (see
 sends goes through the library's own acquire, which names, records and
 stores the files itself.
 
+### Who sent a copy
+
+The library checks a copy's size, format and streams, but that the audio
+is this book is the branch's word. So it records the branch, and the
+person who owned it then, with every copy it takes. Another format or
+another destination's copy made from it keeps the same record. The
+library's own download replaces it.
+
+Owners and Administrators see it under **Look after this book** on the
+book's page: **Stored copies** lists what each destination holds and
+whether the library downloaded it or a branch sent it. A Member doesn't
+see it. The record stays when the branch leaves.
+
+An offered copy never replaces one the library already stores, whoever
+acquired it. When the branch sends it for a job, the take is refused with
+`edition_acquired`. When it offers one of its own books, the offer is
+recorded as delivered and the library keeps the copy it has, so the
+branch doesn't offer the same files again.
+
 ## The upload endpoint
 
 Every offered file, a job's or a branch's own book's, goes through the
@@ -1174,18 +1212,26 @@ commit runs the library's own acquire on them.
    the owner answers `200 partial` with the offset of the next byte it
    needs (or `received` when it has the whole file), and the host sends
    only the rest. A part that doesn't start there gets `503` with reason
-   `resume` and that offset. The owner keeps an open file for 10 minutes
-   without a part; after that, or once the owner restarts, it starts
-   again from byte 0. A file small enough to send whole starts again
-   too.
+   `resume` and that offset. The bytes that arrived stay in the offer's folder until the
+   offer ends, so a file resumes after the owner restarts too, or after a
+   long pause. The owner then reads them again while the rest arrives,
+   since the digest covers the whole file. If they turn out damaged (a
+   crash can lose the end of a file), it drops them and asks for the file
+   from byte 0. A file small enough to send whole starts again.
+
+   Once a request fails, the host waits up to 5 minutes for the owner to
+   answer again before it gives the file up, unless its job's lease runs out first. A
+   request already under way at that point may still run into its own 5-minute
+   answer timeout, so giving up can take up to about 10 minutes. An owner
+   that is away for longer than the lease (`jobs.lease_seconds`, 60
+   seconds by default) loses the offer, and the title is offered again from its start.
 2. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`,
    which starts the library's acquire of the offered copy and answers
    `202 taking` until it ends (see [Copy offers](#copy-offers)).
 
 A mismatch, a lost fence or a broken connection while a file is sent
 whole leaves nothing kept aside. A part whose connection breaks keeps the
-bytes that arrived: the file stays open at that offset until its last
-part, an abort, or 10 minutes without a part.
+bytes that arrived until the file's last part or the end of the offer.
 
 An aborted offer's files are deleted by the shared node that received
 them. Each shared node sweeps its offers every 5 minutes. It aborts an
@@ -1203,7 +1249,7 @@ retention drops the offer.
 | `409 lost` | The fence is gone |
 | `422 refused`, reason `content_mismatch` or `size_mismatch` | The file isn't the one offered |
 | `422 invalid_range` | A part's `Content-Range` isn't exactly a part of the offered file |
-| `503 unavailable`, reason `resume` | A part didn't start where the open file stands; send from `offset` |
+| `503 unavailable`, reason `resume` | A part didn't start where the file stands, or what was kept of it was damaged; send from `offset` |
 
 Limits: 512 files per title and 8 GiB per file.
 
@@ -1275,9 +1321,15 @@ library it joined, in turn, for the copy of that listing.
   audio, as one file or as parts, the cover, the companion PDF when the
   branch keeps PDFs, and the store's catalog record (`.metadata.json`)
   when the branch keeps those. A branch that keeps the record
-  (`save_metadata_json`) fetches from its store when the library's copy
-  has none, since a taken copy would leave the title without it. The account's clips and bookmarks are
-  never taken from a copy. The files then go through the branch's own
+  (`save_metadata_json`) asks its own store for it when the library's copy
+  has none. The account's clips and bookmarks are never taken from a
+  copy: a branch that keeps them (`download_clips_bookmarks`) asks its own
+  store for them once the copy is stored. Neither downloads the audio when
+  the store plugin can hand back the records alone, as Audible's can, and
+  the call counts as one download toward the account's daily pace. With a
+  plugin that can't, a missing record makes the branch download the title,
+  and that download brings the clips too; when only the clips are missing,
+  they are left out. The files then go through the branch's own
   acquire like a store download: converted to the branch's output
   format, named by its templates, tagged, probed and recorded. A single
   MP3 or Opus file bound for the same format keeps its audio even when a

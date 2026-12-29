@@ -18,9 +18,11 @@
 //! only some) is recorded as an attempt, and the edition is not asked again
 //! until [`MetadataEnrichOptions::retry_after`] passes. So titles that never
 //! match do not spend each run's requests ahead of titles that would, and a
-//! partly filled title is asked again later for the rest. An ask a provider
+//! partly filled title is asked again later for the rest. After
+//! an ask a provider failed the wait is shorter, and one every provider
 //! failed is not recorded, so the next run asks again.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use bookclerk_enrich::{
@@ -33,11 +35,12 @@ use bookclerk_plugin_sdk::{
 };
 use tokio::time::sleep;
 
+use crate::enrich_attempts::EnrichAttempts;
 use crate::error::Result;
 
 /// Default pause between provider asks (~2.5 per second, under Open Library's
 /// identified cap).
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(400);
+pub(crate) const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(400);
 /// Default cap on provider asks in one run.
 pub const DEFAULT_MAX_REQUESTS_PER_RUN: usize = 25;
 /// Most search hits asked for when a title has no ISBN.
@@ -46,7 +49,8 @@ const SEARCH_LIMIT: u32 = 5;
 /// provider's plugin key follows it.
 pub const METADATA_ENRICH_SOURCE_PREFIX: &str = "metadata:";
 /// The enricher name gap-fill attempts are recorded under
-/// (`edition_enrich_attempts.enricher`).
+/// (`edition_enrich_attempts.enricher`), before the
+/// providers asked are added.
 pub const METADATA_ENRICHER: &str = "metadata";
 /// Default wait before an edition whose last ask left gaps open is asked
 /// again (30 days).
@@ -166,10 +170,7 @@ pub async fn enrich_books_from_metadata(
     if providers.provider_keys().is_empty() {
         return Ok(0);
     }
-    let retry_after = chrono::Duration::from_std(opts.retry_after).unwrap_or(chrono::Duration::MAX);
-    let since = chrono::Utc::now()
-        .checked_sub_signed(retry_after)
-        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
+    let attempts = gap_attempts(providers, opts.retry_after);
 
     // The library is read a page at a time, and reading stops once the
     // run's request cap is spent.
@@ -186,23 +187,12 @@ pub async fn enrich_books_from_metadata(
         let with_gaps: Vec<String> = page
             .candidates
             .iter()
-            .filter(|book| Gaps::of(book).any())
+            .filter(|book| wants_fill(book))
             .map(|book| book.edition_id.clone())
             .collect();
-        let tried = library
-            .enrich_attempted_since(METADATA_ENRICHER, &with_gaps, since)
-            .await?;
+        let tried = attempts.waiting(library, &with_gaps).await?;
         for book in page.candidates {
-            let gaps = Gaps::of(&book);
-            if !gaps.any() || tried.contains(&book.edition_id) {
-                continue;
-            }
-            let isbn = book
-                .isbn
-                .as_deref()
-                .map(normalize_isbn)
-                .filter(|s| !s.is_empty());
-            if isbn.is_none() && book.title.trim().is_empty() {
+            if !wants_fill(&book) || tried.contains(&book.edition_id) {
                 continue;
             }
             if requests >= opts.max_requests {
@@ -215,76 +205,16 @@ pub async fn enrich_books_from_metadata(
             }
             sleep(opts.min_interval).await;
             requests += 1;
-            let (answer, matched) = match isbn.as_deref() {
-                Some(isbn) => {
-                    let answer = providers
-                        .lookup(&MetadataLookupParams {
-                            identifiers: vec![isbn_identifier(isbn)],
-                            marketplace: None,
-                            limit: Some(1),
-                            credential: Default::default(),
-                        })
-                        .await;
-                    let matched = answer
-                        .records
-                        .iter()
-                        .find(|provided| gaps.filled_by(&provided.record))
-                        .cloned();
-                    (answer, matched)
-                }
-                None => {
-                    let answer = providers
-                        .search(&MetadataSearchParams {
-                            title: book.title.trim().to_string(),
-                            author: book
-                                .authors
-                                .as_deref()
-                                .and_then(primary_author)
-                                .map(str::to_string),
-                            language: None,
-                            marketplace: None,
-                            limit: Some(SEARCH_LIMIT),
-                            credential: Default::default(),
-                        })
-                        .await;
-                    let matched = first_title_match(&answer, &book.title, gaps);
-                    (answer, matched)
-                }
-            };
-            for failure in &answer.failures {
-                tracing::debug!(
-                    edition_id = %book.edition_id,
-                    provider = %failure.provider,
-                    error = %failure.message,
-                    "metadata provider failed for this edition"
-                );
-            }
-            // A provider that failed might have had the record (or the
-            // rest of it): only an ask every provider answered is recorded.
-            let answered = answer.failures.is_empty();
-            let filled = match &matched {
-                Some(matched) => apply_record(library, &book, gaps, matched).await?,
-                None => None,
-            };
-            let outcome = match filled {
-                Some(filled) => {
+            match fill_edition(library, providers, &book, &attempts).await? {
+                GapFill::Filled { pause } => {
                     enriched += 1;
-                    tracing::info!(
-                        edition_id = %book.edition_id,
-                        title = %book.title,
-                        provider = matched.as_ref().map_or("", |m| m.provider.as_str()),
-                        "filled edition metadata from a metadata provider"
-                    );
-                    gaps.without(filled)
-                        .any()
-                        .then_some(EnrichAttemptOutcome::Partial)
+                    if pause.is_some() {
+                        break 'pages;
+                    }
                 }
-                None => Some(EnrichAttemptOutcome::Unmatched),
-            };
-            if let Some(outcome) = outcome.filter(|_| answered) {
-                library
-                    .record_enrich_attempt(&book.edition_id, METADATA_ENRICHER, outcome)
-                    .await?;
+                GapFill::Unfilled | GapFill::Unanswered | GapFill::Superseded => {}
+                // The next run goes on with this edition.
+                GapFill::Paused(_) => break 'pages,
             }
         }
         match page.next {
@@ -296,13 +226,197 @@ pub async fn enrich_books_from_metadata(
     Ok(enriched)
 }
 
-/// The first search hit with the same title as `title`, once both are
-/// normalized, that fills one of `gaps`.
+/// Default wait before an edition is asked about again when the last ask
+/// left gaps open and some provider failed (7 days).
+const UNSETTLED_RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The gap-fill attempts of `providers`, retried after `retry_after`.
+pub(crate) fn gap_attempts(
+    providers: &dyn MetadataProviders,
+    retry_after: Duration,
+) -> EnrichAttempts {
+    EnrichAttempts::new(
+        METADATA_ENRICHER,
+        providers,
+        retry_after,
+        UNSETTLED_RETRY_AFTER,
+    )
+}
+
+/// The normalized ISBN of `book`, when it has one.
+fn isbn_of(book: &EnrichCandidate) -> Option<String> {
+    book.isbn
+        .as_deref()
+        .map(normalize_isbn)
+        .filter(|isbn| !isbn.is_empty())
+}
+
+/// Whether `book` lacks a detail a provider may fill, and has an ISBN, or a
+/// title and an author, to ask by. A title alone would take the details of
+/// any book that shares it.
+pub(crate) fn wants_fill(book: &EnrichCandidate) -> bool {
+    let named =
+        !book.title.trim().is_empty() && book.authors.as_deref().and_then(primary_author).is_some();
+    Gaps::of(book).any() && (isbn_of(book).is_some() || named)
+}
+
+/// How asking the providers about one edition's gaps ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GapFill {
+    /// A record filled at least one gap.
+    Filled {
+        /// Set when gaps stay open and a provider that might fill them asked
+        /// to be left alone for this long.
+        pause: Option<Duration>,
+    },
+    /// A provider answered, and no record filled a gap.
+    Unfilled,
+    /// Every provider failed.
+    Unanswered,
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the next run asks again, by what the library says.
+    Superseded,
+    /// No record filled a gap, and a provider that might have had one asked
+    /// to be left alone for this long.
+    Paused(Duration),
+}
+
+/// Asks the deployed metadata providers about one edition and fills what
+/// it lacks.
+///
+/// An ask that leaves gaps open is recorded, so the edition waits for its
+/// retry: a shorter wait when some provider failed, which might have had the
+/// record, and none when every provider did. Nothing is recorded while a
+/// provider asks to be called less often.
+///
+/// # Arguments
+///
+/// * `library` - Library store written.
+/// * `providers` - Deployed metadata providers.
+/// * `book` - The edition, one [`wants_fill`] accepts.
+/// * `attempts` - Where an ask that leaves gaps open is recorded.
+///
+/// # Errors
+///
+/// Returns an error when a library write fails.
+pub(crate) async fn fill_edition(
+    library: &LibraryStore,
+    providers: &dyn MetadataProviders,
+    book: &EnrichCandidate,
+    attempts: &EnrichAttempts,
+) -> Result<GapFill> {
+    let gaps = Gaps::of(book);
+    let (answer, matched) = match isbn_of(book) {
+        Some(isbn) => {
+            let answer = providers
+                .lookup(&MetadataLookupParams {
+                    identifiers: vec![isbn_identifier(&isbn)],
+                    marketplace: None,
+                    limit: Some(1),
+                    credential: Default::default(),
+                })
+                .await;
+            let matched = answer
+                .records
+                .iter()
+                .find(|provided| gaps.filled_by(&provided.record))
+                .cloned();
+            (answer, matched)
+        }
+        None => {
+            let answer = providers
+                .search(&MetadataSearchParams {
+                    title: book.title.trim().to_string(),
+                    author: book
+                        .authors
+                        .as_deref()
+                        .and_then(primary_author)
+                        .map(str::to_string),
+                    language: None,
+                    marketplace: None,
+                    limit: Some(SEARCH_LIMIT),
+                    credential: Default::default(),
+                })
+                .await;
+            let matched = first_title_match(&answer, book, gaps);
+            (answer, matched)
+        }
+    };
+    for failure in &answer.failures {
+        tracing::debug!(
+            edition_id = %book.edition_id,
+            provider = %failure.provider,
+            error = %failure.message,
+            "metadata provider failed for this edition"
+        );
+    }
+    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
+    // A search outside word led says nothing of a work the library vouches
+    // for by now.
+    let applied = if library.superseded(book).await? {
+        Applied::Superseded
+    } else {
+        match &matched {
+            Some(matched) => apply_record(library, book, gaps, matched).await?,
+            None => Applied::Nothing,
+        }
+    };
+    let filled = match applied {
+        Applied::Superseded => {
+            return Ok(pause.map_or(GapFill::Superseded, GapFill::Paused));
+        }
+        Applied::Filled(filled) => Some(filled),
+        Applied::Nothing => None,
+    };
+    if filled.is_some() {
+        tracing::info!(
+            edition_id = %book.edition_id,
+            title = %book.title,
+            provider = matched.as_ref().map_or("", |m| m.provider.as_str()),
+            "filled edition metadata from a metadata provider"
+        );
+    }
+    let outcome = match filled {
+        Some(filled) => gaps
+            .without(filled)
+            .any()
+            .then_some(EnrichAttemptOutcome::Partial),
+        None => Some(EnrichAttemptOutcome::Unmatched),
+    };
+    let answered = answer.failures.len() < providers.provider_keys().len();
+    let open = outcome.is_some();
+    if let Some(outcome) = outcome.filter(|_| answered && pause.is_none()) {
+        let settled = answer.failures.is_empty();
+        attempts
+            .record(library, &book.edition_id, settled, outcome)
+            .await?;
+    }
+    Ok(if filled.is_some() {
+        GapFill::Filled {
+            pause: pause.filter(|_| open),
+        }
+    } else if let Some(pause) = pause {
+        GapFill::Paused(pause)
+    } else if answered {
+        GapFill::Unfilled
+    } else {
+        GapFill::Unanswered
+    })
+}
+
+/// The first search hit with the same title as `book`, once both are
+/// normalized, and one of its authors, that fills one of `gaps`.
 ///
 /// Titles must be equal, not merely overlap: `Foundation` must not take the
-/// blurb, cover and work id of `Foundation and Empire`.
-fn first_title_match(answer: &MetadataAnswer, title: &str, gaps: Gaps) -> Option<ProvidedRecord> {
-    let wanted = normalized_title(title);
+/// blurb, cover and work id of `Foundation and Empire`. Different books share
+/// a title, so an author must match too: a record that credits none proves
+/// nothing and is left alone.
+fn first_title_match(
+    answer: &MetadataAnswer,
+    book: &EnrichCandidate,
+    gaps: Gaps,
+) -> Option<ProvidedRecord> {
+    let wanted = normalized_title(&book.title);
     if wanted.is_empty() {
         return None;
     }
@@ -310,9 +424,83 @@ fn first_title_match(answer: &MetadataAnswer, title: &str, gaps: Gaps) -> Option
         .records
         .iter()
         .find(|provided| {
-            normalized_title(&provided.record.title) == wanted && gaps.filled_by(&provided.record)
+            normalized_title(&provided.record.title) == wanted
+                && shares_an_author(book, &provided.record)
+                && gaps.filled_by(&provided.record)
         })
         .cloned()
+}
+
+/// Whether `record` credits one of `book`'s authors.
+fn shares_an_author(book: &EnrichCandidate, record: &MetadataRecord) -> bool {
+    let ours: HashSet<_> = if book.credited_authors.is_empty() {
+        author_keys(book.authors.as_deref().unwrap_or_default())
+    } else {
+        // One by one: joined, `Dan Piepenbring, Prince` reads as one name.
+        let names = book.credited_authors.iter();
+        names.flat_map(|name| author_keys(name)).collect()
+    };
+    record
+        .credits
+        .iter()
+        .filter(|credit| credit.role == bookclerk_plugin_sdk::CreditRole::Author)
+        .any(|credit| !author_keys(&credit.name).is_disjoint(&ours))
+}
+
+/// Words that follow a name without being its last name.
+const NAME_SUFFIXES: [&str; 9] = ["jr", "sr", "ii", "iii", "iv", "phd", "md", "dds", "esq"];
+
+/// The keys of the authors `authors` names: the first initial and the last
+/// name of each, lower-cased and without accents, so `J.R.R. Tolkien`,
+/// `John Ronald Reuel Tolkien` and `Tolkien, J.R.R.` share one.
+///
+/// A name of one word has no initial, so the `King` of `King, Stephen` is not
+/// `Karen King`. A comma may separate two authors or a last name from a first
+/// one: two names with a single word besides initials on either side are read
+/// as one inverted name. In a longer list, and beside a name such as
+/// `B. Other`, both readings give a key. Suffixes such as
+/// `Jr.` are left out.
+fn author_keys(authors: &str) -> HashSet<(Option<char>, String)> {
+    let mut keys = HashSet::new();
+    let mut add = |words: &[String]| {
+        if let (Some(first), Some(last)) = (words.first(), words.last()) {
+            let initial = (words.len() > 1).then(|| first.chars().next()).flatten();
+            keys.insert((initial, last.clone()));
+        }
+    };
+    let lower = authors.to_lowercase();
+    for group in lower.split([';', '&']).flat_map(|part| part.split(" and ")) {
+        let names: Vec<Vec<String>> = group
+            .split(',')
+            .map(|name| {
+                normalized_title(&bookclerk_resolve::normalize::clean_author(name))
+                    .split(' ')
+                    .filter(|word| !word.is_empty() && !NAME_SUFFIXES.contains(word))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .filter(|words: &Vec<String>| !words.is_empty())
+            .collect();
+        // Initials aside: `Le Guin, Ursula K.` is one person.
+        let single = |name: &[String]| name.iter().filter(|w| w.chars().count() > 1).count() <= 1;
+        let inverted = |pair: &&[Vec<String>]| single(&pair[0]) || single(&pair[1]);
+        // `B. Other` is a whole name beside another author, unlike `J.R.R.`
+        // or `Ursula K.`.
+        let initial = |word: &String| word.chars().count() == 1;
+        let whole = |name: &Vec<String>| {
+            name.first().is_some_and(initial) && !name.last().is_some_and(initial)
+        };
+        let one_inverted = names.len() == 2
+            && !names.iter().any(whole)
+            && names.windows(2).any(|pair| inverted(&pair));
+        for name in names.iter().filter(|name| name.len() == 1 || !one_inverted) {
+            add(name);
+        }
+        for pair in names.windows(2).filter(inverted) {
+            add(&[pair[1].as_slice(), pair[0].as_slice()].concat());
+        }
+    }
+    keys
 }
 
 /// `title` lower-cased, with punctuation dropped and whitespace collapsed,
@@ -326,18 +514,32 @@ fn normalized_title(title: &str) -> String {
         .join(" ")
 }
 
+/// What came of a matched record ([`apply_record`]).
+enum Applied {
+    /// It filled these gaps.
+    Filled(Gaps),
+    /// It fills no gap the edition has.
+    Nothing,
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the edition stays unmarked.
+    Superseded,
+}
+
 /// Writes the fields `matched` fills onto the edition, its work and its
 /// expression, then marks the edition.
 ///
+/// What outside word led to writes nothing once the library vouches for the
+/// work.
+///
 /// # Returns
 ///
-/// The gaps the record filled; `None` when it fills none of them.
+/// What came of the record.
 async fn apply_record(
     library: &LibraryStore,
     book: &EnrichCandidate,
     gaps: Gaps,
     matched: &ProvidedRecord,
-) -> Result<Option<Gaps>> {
+) -> Result<Applied> {
     let record = &matched.record;
     let fill = |gap: bool, value: Option<&String>| -> Option<String> {
         value
@@ -356,7 +558,7 @@ async fn apply_record(
         language: language.is_some(),
     };
     if !filled.any() {
-        return Ok(None);
+        return Ok(Applied::Nothing);
     }
 
     // The work's ids and its authors' first: the edition is marked last, so a
@@ -380,7 +582,7 @@ async fn apply_record(
             .collect();
         if !people.is_empty() {
             library
-                .attach_catalog_contributor_ids(work_id, &matched.provider, &people)
+                .attach_catalog_contributor_ids(work_id, &matched.provider, &people, book.led_by())
                 .await?;
         }
     }
@@ -405,11 +607,11 @@ async fn apply_record(
                 | IdentifierScheme::SourceEdition => continue,
             };
             work_id = library
-                .add_work_identifier(&work_id, scheme, &id.value)
+                .add_work_identifier_led_by(&work_id, scheme, &id.value, book.led_by())
                 .await?;
         }
     }
-    library
+    let marked = library
         .enrich_edition(
             &book.edition_id,
             &EditionEnrichment {
@@ -419,11 +621,16 @@ async fn apply_record(
                 language,
                 source: format!("{METADATA_ENRICH_SOURCE_PREFIX}{}", matched.provider),
                 confidence: PROVIDER_CONFIDENCE,
+                work_vouched: Some(book.work_vouched),
                 ..EditionEnrichment::default()
             },
         )
         .await?;
-    Ok(Some(filled))
+    Ok(if marked {
+        Applied::Filled(filled)
+    } else {
+        Applied::Superseded
+    })
 }
 
 /// First non-empty author token from a comma/semicolon/ampersand-separated list.
@@ -515,6 +722,14 @@ mod tests {
             min_interval: Duration::ZERO,
             max_requests,
             retry_after: DEFAULT_RETRY_AFTER,
+        }
+    }
+
+    fn author(name: &str) -> bookclerk_plugin_sdk::Credit {
+        bookclerk_plugin_sdk::Credit {
+            name: name.into(),
+            role: bookclerk_plugin_sdk::CreditRole::Author,
+            ..Default::default()
         }
     }
 
@@ -697,6 +912,52 @@ mod tests {
         }
     }
 
+    /// The library confirms a title while the record outside word led to is
+    /// being written: neither its ids nor its texts reach the work, and the
+    /// edition is left for the next run.
+    #[tokio::test]
+    async fn a_record_that_followed_outside_word_fills_no_confirmed_work() {
+        use bookclerk_library::entities::{contributor_identifiers, work_identifiers};
+        use sea_orm::EntityTrait;
+        let (store, uuids) = store_with(&[("p1", "Dune", Some("9780441172719"))]).await;
+        let before = filled(&store, &uuids[0]).await;
+        assert!(before.work_vouched);
+        let stale = EnrichCandidate {
+            work_vouched: false,
+            ..before.clone()
+        };
+        let mut record = ol_record("Dune");
+        record.credits = vec![bookclerk_plugin_sdk::Credit {
+            name: "Ann Author".into(),
+            role: bookclerk_plugin_sdk::CreditRole::Author,
+            store_contributor_id: Some("OL7A".into()),
+            ..bookclerk_plugin_sdk::Credit::default()
+        }];
+        let matched = ProvidedRecord {
+            provider: "openlibrary".into(),
+            record,
+        };
+        let applied = apply_record(&store, &stale, Gaps::of(&stale), &matched)
+            .await
+            .unwrap();
+        assert!(matches!(applied, Applied::Superseded));
+        assert_eq!(filled(&store, &uuids[0]).await, before);
+        let people = contributor_identifiers::Entity::find().all(store.db());
+        assert!(people.await.unwrap().is_empty());
+        let works = work_identifiers::Entity::find().all(store.db());
+        assert!(works.await.unwrap().is_empty());
+
+        // The library's own search fills it.
+        let applied = apply_record(&store, &before, Gaps::of(&before), &matched)
+            .await
+            .unwrap();
+        assert!(matches!(applied, Applied::Filled(_)));
+        let people = contributor_identifiers::Entity::find().all(store.db());
+        assert_eq!(people.await.unwrap().len(), 1);
+        let works = work_identifiers::Entity::find().all(store.db());
+        assert_eq!(works.await.unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn isbn_titles_are_looked_up_and_marked() {
         let (store, uuids) = store_with(&[("p1", "Dune", Some("978-0-441-17271-9"))]).await;
@@ -726,17 +987,75 @@ mod tests {
         assert_eq!(providers.asks.lock().unwrap().len(), 1);
     }
 
+    #[test]
+    fn authors_match_however_their_names_are_written() {
+        let same = |ours: &str, theirs: &str| !author_keys(ours).is_disjoint(&author_keys(theirs));
+        for (ours, theirs) in [
+            ("King, Stephen", "Stephen King"),
+            ("Le Guin, Ursula K.", "Ursula K. Le Guin"),
+            ("Tolkien, J.R.R.", "John Ronald Reuel Tolkien"),
+            ("Ann Author, Bob Other", "Bob Other"),
+            ("Ann Author, Bob Other, Voltaire", "Bob Other"),
+            ("Ann Author, B. Other", "Ann Author"),
+            ("Ann Author, B. Other", "Bob Other"),
+            ("Plato, Homer", "Homer"),
+            ("Vonnegut Jr., Kurt", "Kurt Vonnegut"),
+        ] {
+            assert!(same(ours, theirs), "{ours} is {theirs}");
+        }
+        for (ours, theirs) in [
+            ("King, Stephen", "Karen King"),
+            ("King, Stephen", "Sam Stephen"),
+            ("Le Guin, Ursula K.", "Larry Guin"),
+            ("Ann Author, Bob Other", "Bob Author"),
+        ] {
+            assert!(!same(ours, theirs), "{ours} is not {theirs}");
+        }
+    }
+
+    #[test]
+    fn credited_authors_are_compared_one_by_one() {
+        let credited = |names: &[&str]| EnrichCandidate {
+            authors: Some(names.join(", ")),
+            credited_authors: names.iter().map(ToString::to_string).collect(),
+            ..EnrichCandidate::default()
+        };
+        let by = |name: &str| MetadataRecord {
+            credits: vec![author(name)],
+            ..MetadataRecord::default()
+        };
+        for names in [["Prince", "Dan Piepenbring"], ["Dan Piepenbring", "Prince"]] {
+            let book = credited(&names);
+            assert!(shares_an_author(&book, &by("Dan Piepenbring")), "{names:?}");
+            assert!(shares_an_author(&book, &by("Prince")), "{names:?}");
+            assert!(!shares_an_author(&book, &by("Dan Prince")), "{names:?}");
+        }
+        assert!(!shares_an_author(
+            &credited(&["Le Guin, Ursula K."]),
+            &by("Larry Guin")
+        ));
+    }
+
     #[tokio::test]
     async fn titles_without_isbn_are_searched_and_must_match_exactly() {
         let (store, uuids) =
             store_with(&[("p1", "Foundation", None), ("p2", "Unrelated Book", None)]).await;
         let mut sequel = ol_record("Foundation and Empire");
         sequel.description = Some("The sequel's blurb".into());
+        let mut namesake = ol_record("Foundation");
+        namesake.description = Some("Another book's blurb".into());
+        namesake.credits = vec![author("Bea Author"), author("A. Other")];
+        let mut uncredited = ol_record("Foundation");
+        uncredited.description = Some("Who knows whose blurb".into());
+        let mut wanted = ol_record(" FOUNDATION. ");
+        wanted.credits = vec![author("A. Author")];
         let providers = Fixed {
             search: vec![
                 ol_record("Something Else"),
                 sequel,
-                ol_record(" FOUNDATION. "),
+                namesake,
+                uncredited,
+                wanted,
             ],
             ..Fixed::default()
         };
@@ -909,12 +1228,8 @@ mod tests {
             ["isbn:9780553293357"],
             "only the title with gaps, and only once"
         );
-        let tried = store
-            .enrich_attempted_since(
-                METADATA_ENRICHER,
-                &[full, legacy.clone()],
-                chrono::DateTime::<chrono::Utc>::MIN_UTC,
-            )
+        let tried = gap_attempts(&providers, DEFAULT_RETRY_AFTER)
+            .waiting(&store, &[full, legacy.clone()])
             .await
             .unwrap();
         assert_eq!(tried, std::collections::HashSet::from([legacy]));
@@ -1012,6 +1327,24 @@ mod tests {
     fn helpers() {
         assert_eq!(primary_author(" & Ann; Bob"), Some("Ann"));
         assert_eq!(primary_author(" , "), None);
+        for (ours, theirs, same) in [
+            ("J.R.R. Tolkien", "John Ronald Reuel Tolkien", true),
+            ("Tolkien, J.R.R.", "J. R. R. Tolkien", true),
+            ("Martin Luther King, Jr.", "Martin Luther King, Jr.", true),
+            ("Martin Luther King", "Martin Luther King Jr.", true),
+            ("Neil Gaiman and Terry Pratchett", "Terry Pratchett", true),
+            ("Ann Author, Ned Second", "Ned Second", true),
+            ("Gabriel García Márquez", "Gabriel Garcia Marquez", true),
+            ("Плато́н", "ПЛАТОН", true),
+            ("Le Guin, Ursula K.", "Ursula K. Le Guin", true),
+            ("Ann Author", "Bea Author", false),
+            ("Ann Author, Bob Other", "Bea Author", false),
+            ("Ann Author", "Ann Other", false),
+            ("Ann Author", "", false),
+        ] {
+            let shared = !author_keys(ours).is_disjoint(&author_keys(theirs));
+            assert_eq!(shared, same, "{ours} / {theirs}");
+        }
         let answer = MetadataAnswer {
             records: vec![ProvidedRecord {
                 provider: "p".into(),
@@ -1025,11 +1358,16 @@ mod tests {
             cover: true,
             language: true,
         };
+        let titled = |title: &str| EnrichCandidate {
+            title: title.into(),
+            authors: Some("Ann Author".into()),
+            ..EnrichCandidate::default()
+        };
         assert!(
-            first_title_match(&answer, "Dune", all).is_none(),
+            first_title_match(&answer, &titled("Dune"), all).is_none(),
             "blank hit titles never match"
         );
-        assert!(first_title_match(&answer, "  ", all).is_none());
+        assert!(first_title_match(&answer, &titled("  "), all).is_none());
         assert_eq!(normalized_title("  Dune:  Messiah! "), "dune messiah");
     }
 

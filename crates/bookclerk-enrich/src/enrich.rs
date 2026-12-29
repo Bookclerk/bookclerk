@@ -5,14 +5,18 @@
 //! then confidence scoring (duration / title / author), with ISBN / narrator
 //! / subtitle signals when available. No Audible account is required.
 
-use bookclerk_library::{AcquireTitle, EditionAsin, EditionEnrichment, LibraryStore, NewBook};
+use std::time::Duration;
+
+use bookclerk_library::{
+    AcquireTitle, EditionAsin, EditionEnrichment, EnrichCandidate, LibraryStore, NewBook, Reporter,
+};
 use bookclerk_plugin_sdk::http::Client;
 use bookclerk_plugin_sdk::{
     CreditRole, IdentifierScheme, MediaKind, MetadataLookupParams, MetadataRecord,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{EnrichError, Result};
 use crate::match_score::{
     calculate_match_confidence, is_asin_title, is_valid_asin, normalize_isbn, MatchQuery,
     ScoreInput,
@@ -133,7 +137,8 @@ pub async fn lookup_by_metadata_checked(
     min_confidence: f64,
 ) -> Result<(Option<ScoredMatch>, ProviderCoverage)> {
     let http = public_http_client()?;
-    match_by_metadata(&http, providers, query, region, min_confidence).await
+    let found = match_by_metadata(&http, providers, query, region, min_confidence).await?;
+    Ok((found.best, found.coverage))
 }
 
 /// Catalog search + provider lookup against an already-built HTTP client.
@@ -164,8 +169,33 @@ pub async fn lookup_by_metadata_with_client(
     Ok(
         match_by_metadata(http, providers, query, region, min_confidence)
             .await?
-            .0,
+            .best,
     )
+}
+
+/// What a catalog search and the lookups of its candidates came to.
+struct CatalogMatch {
+    /// The best candidate at or above the confidence asked for.
+    best: Option<ScoredMatch>,
+    /// Whether every provider answered for every candidate.
+    coverage: ProviderCoverage,
+    /// Whether any provider answered for any candidate; true when there was
+    /// no candidate to ask about.
+    answered: bool,
+    /// Longest wait a failed provider asked for before its next call.
+    pause: Option<Duration>,
+}
+
+impl CatalogMatch {
+    /// No match, and nobody was asked.
+    fn nothing_to_ask() -> Self {
+        Self {
+            best: None,
+            coverage: ProviderCoverage::Complete,
+            answered: true,
+            pause: None,
+        }
+    }
 }
 
 /// Catalog search + provider lookup, with the providers' coverage.
@@ -192,16 +222,16 @@ async fn match_by_metadata(
     query: &MatchQuery<'_>,
     region: &str,
     min_confidence: f64,
-) -> Result<(Option<ScoredMatch>, ProviderCoverage)> {
+) -> Result<CatalogMatch> {
     let title = query.title.trim();
     let isbn_norm = query.isbn.map(normalize_isbn).filter(|s| !s.is_empty());
     if title.is_empty() && isbn_norm.is_none() {
-        return Ok((None, ProviderCoverage::Complete));
+        return Ok(CatalogMatch::nothing_to_ask());
     }
     // Candidates are scored on provider records only, so with no provider
     // deployed no candidate can match: skip the catalog searches.
     if providers.provider_keys().is_empty() {
-        return Ok((None, ProviderCoverage::Complete));
+        return Ok(CatalogMatch::nothing_to_ask());
     }
     let region = normalize_region(region);
     let author_query = query.author.map(primary_author).filter(|s| !s.is_empty());
@@ -229,23 +259,27 @@ async fn match_by_metadata(
         }
     }
 
-    let mut best: Option<ScoredMatch> = None;
-    let mut coverage = ProviderCoverage::Complete;
+    let mut found = CatalogMatch::nothing_to_ask();
+    // Only a call that was made can go unanswered.
+    found.answered = asins.is_empty();
     for asin in asins {
         // Every provider's audio record for this ASIN is scored, so a
         // sparse first record cannot hide a complete later one. Ebook and
         // print records never describe the Audible edition being matched.
-        let (records, answered) = records_for_asin(providers, &asin, &region).await;
-        coverage = coverage.and(answered);
-        let candidates = records
+        let answer = records_for_asin(providers, &asin, &region).await;
+        found.coverage = found.coverage.and(answer.coverage);
+        found.answered |= answer.answered;
+        found.pause = found.pause.max(answer.pause);
+        let candidates = answer
+            .records
             .into_iter()
             .filter(|record| record.media_kind == MediaKind::Audio)
             .filter_map(|record| enrichment_from_record(&record, &asin));
         for enrichment in candidates {
-            best = better_match(best, enrichment, query, min_confidence);
+            found.best = better_match(found.best, enrichment, query, min_confidence);
         }
     }
-    Ok((best, coverage))
+    Ok(found)
 }
 
 /// Scores `enrichment` against `query` and keeps it when it clears
@@ -321,6 +355,15 @@ fn better_match(
 /// * `edition_id` - The held edition matched (`editions.id`).
 /// * `marketplace` - The marketplace the ASIN was matched in (such as `us`).
 /// * `matched` - The catalog match and its confidence.
+/// * `led_by` - Whose word the search followed
+///   ([`bookclerk_library::EnrichCandidate::led_by`]). After outside word
+///   the match is outside word too: it confirms nothing, and changes
+///   nothing of a work the library vouches for by the time of a write.
+///
+/// # Returns
+///
+/// Whether the edition is marked filled; `false` when the library came to
+/// vouch for its work meanwhile, so the next run looks it up again.
 ///
 /// # Errors
 ///
@@ -331,12 +374,13 @@ pub async fn apply_enrichment_to_edition(
     edition_id: &str,
     marketplace: &str,
     matched: &ScoredMatch,
-) -> Result<()> {
+    led_by: Reporter,
+) -> Result<bool> {
     let enrichment = &matched.enrichment;
     for title in library.held_titles_of_edition(edition_id).await? {
-        merge_into_title(library, &title, enrichment).await?;
+        merge_into_title(library, &title, enrichment, led_by).await?;
     }
-    library
+    Ok(library
         .enrich_edition(
             edition_id,
             &EditionEnrichment {
@@ -351,10 +395,10 @@ pub async fn apply_enrichment_to_edition(
                 language: enrichment.language.clone(),
                 source: String::from(AUDIBLE_SOURCE),
                 confidence: matched.confidence,
+                work_vouched: Some(led_by == Reporter::Library),
             },
         )
-        .await?;
-    Ok(())
+        .await?)
 }
 
 /// Merges a catalog match onto one held title's listing.
@@ -368,6 +412,7 @@ pub async fn apply_enrichment_to_edition(
 /// * `library` - Open library store used for reads/writes.
 /// * `existing` - The held title merged into.
 /// * `enrichment` - Catalog fields to merge onto the title.
+/// * `led_by` - Whose word led to them.
 ///
 /// # Errors
 ///
@@ -376,6 +421,7 @@ async fn merge_into_title(
     library: &LibraryStore,
     existing: &AcquireTitle,
     enrichment: &Enrichment,
+    led_by: Reporter,
 ) -> Result<()> {
     let title = if enrichment.title.is_empty() {
         existing.title.clone()
@@ -429,114 +475,150 @@ async fn merge_into_title(
 
     // Metadata only: enrichment never asserts that the account holds the
     // title, so it cannot bring back a holding a scan removed.
-    library.update_book_metadata(&book).await?;
+    library.update_book_metadata(&book, led_by).await?;
     Ok(())
 }
 
 /// The enrichment source an Audible catalog match records on an edition.
 const AUDIBLE_SOURCE: &str = "audible";
 
-/// Held editions read per page while matching.
-const ENRICH_PAGE: u64 = 100;
+/// How the Audible match of one edition ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudibleMatch {
+    /// A confident match was recorded on the edition.
+    Matched {
+        /// Set when a provider asked to be left alone for this long.
+        pause: Option<Duration>,
+    },
+    /// No candidate was sure enough, and every provider answered.
+    Unmatched,
+    /// No candidate was sure enough, but some provider failed, which might
+    /// have known better.
+    Unsettled,
+    /// The catalog search failed, or every provider did.
+    Unanswered,
+    /// No candidate was sure enough, and a provider that might have known
+    /// better asked to be left alone for this long.
+    Paused(Duration),
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the edition is to be matched again by what the library
+    /// says.
+    Superseded,
+}
 
-/// Match held editions that have no ASIN to the Audible catalog through the
-/// deployed metadata providers, and record each confident match.
+/// Whether the Audible match considers `edition`.
 ///
-/// Source-agnostic: any held edition with a title and/or an ISBN and no
-/// ASIN is considered, which leaves out every edition an Audible listing
-/// sells (its scan records the ASIN). Uses title, subtitle, author,
+/// An edition with an ASIN needs no match, which leaves out every edition
+/// an Audible listing sells (its scan records the ASIN). One an earlier
+/// match marked is not matched again, even when the ASIN it found stayed
+/// with another edition. One with neither a title nor an ISBN has nothing
+/// to search by.
+#[must_use]
+pub fn wants_audible_match(edition: &EnrichCandidate) -> bool {
+    edition.asin.is_none()
+        && edition.enrich_source.as_deref() != Some(AUDIBLE_SOURCE)
+        && (!edition.title.trim().is_empty() || edition.isbn.is_some())
+}
+
+/// Matches one held edition to the Audible catalog through the deployed
+/// metadata providers, and records a confident match on it.
+///
+/// Source-agnostic: a store's edition and an uploaded one are matched
+/// alike, and no Audible account is needed. Uses title, subtitle, author,
 /// narrator, ISBN, and running time when present, and searches the
-/// marketplace of the edition's first listing. `min_confidence_percent` is
-/// 0–100 (default [`DEFAULT_ENRICH_MIN_CONFIDENCE`]). With no provider that
-/// answers ASIN lookups, nothing matches.
+/// marketplace of the edition's first listing.
 ///
 /// # Arguments
 ///
-/// * `library` - Open library store used for reads/writes.
+/// * `library` - Open library store used for writes.
+/// * `http` - Client for the public Audible catalog search.
 /// * `providers` - Deployed metadata providers asked for each candidate ASIN.
-/// * `min_confidence_percent` - Minimum match confidence, 0–100.
+/// * `edition` - The edition, one [`wants_audible_match`] accepts.
+/// * `min_confidence_percent` - Minimum match confidence, 0–100 (default
+///   [`DEFAULT_ENRICH_MIN_CONFIDENCE`]).
 ///
 /// # Returns
 ///
-/// How many editions were matched.
+/// How the match ended. A failed catalog search is
+/// [`AudibleMatch::Unanswered`], not an error.
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn enrich_editions_from_audible(
+/// Returns an error when a store operation fails.
+pub async fn match_edition_to_audible(
     library: &LibraryStore,
+    http: &Client,
     providers: &dyn MetadataProviders,
+    edition: &EnrichCandidate,
     min_confidence_percent: u8,
-) -> Result<usize> {
-    // No provider, no record to score a match with: nothing to walk.
-    if providers.provider_keys().is_empty() {
-        return Ok(0);
-    }
-    let min_confidence = f64::from(min_confidence_percent.min(100)) / 100.0;
-    let http = public_http_client()?;
-    let mut enriched = 0usize;
-    let mut after: Option<String> = None;
-
-    loop {
-        let page = library
-            .enrich_candidates_page(after.as_deref(), ENRICH_PAGE)
-            .await?;
-        for edition in &page.candidates {
-            // An edition with an ASIN needs no match, and one an earlier
-            // match marked is not matched again, even when the ASIN it
-            // found stayed with another edition.
-            if edition.asin.is_some() || edition.enrich_source.as_deref() == Some(AUDIBLE_SOURCE) {
-                continue;
-            }
-            if edition.title.trim().is_empty() && edition.isbn.is_none() {
-                continue;
-            }
-            // Whole minutes fit an f64 exactly far beyond any real runtime.
-            #[allow(clippy::cast_precision_loss)]
-            let duration_minutes = edition.duration_minutes.map(|n| n as f64);
-            let query = MatchQuery {
-                title: edition.title.as_str(),
-                subtitle: edition.subtitle.as_deref(),
-                author: edition.authors.as_deref(),
-                narrator: edition.narrators.as_deref(),
-                isbn: edition.isbn.as_deref(),
-                duration_minutes,
-            };
-            let region = edition.marketplace.as_str();
-            match lookup_by_metadata_with_client(&http, providers, &query, region, min_confidence)
-                .await?
-            {
-                Some(matched) => {
-                    apply_enrichment_to_edition(library, &edition.edition_id, region, &matched)
-                        .await?;
-                    enriched += 1;
-                    tracing::info!(
-                        edition_id = %edition.edition_id,
-                        title = %edition.title,
-                        isbn = ?edition.isbn,
-                        asin = %matched.enrichment.asin,
-                        confidence = matched.confidence,
-                        "enriched edition from Audible metadata"
-                    );
-                }
-                None => {
-                    tracing::debug!(
-                        edition_id = %edition.edition_id,
-                        title = %edition.title,
-                        isbn = ?edition.isbn,
-                        min_confidence,
-                        "no Audible metadata match above confidence threshold"
-                    );
-                }
-            }
+) -> Result<AudibleMatch> {
+    let min_confidence = confidence_percent_to_fraction(min_confidence_percent);
+    // Whole minutes fit an f64 exactly far beyond any real runtime.
+    #[allow(clippy::cast_precision_loss)]
+    let duration_minutes = edition.duration_minutes.map(|n| n as f64);
+    let query = MatchQuery {
+        title: edition.title.as_str(),
+        subtitle: edition.subtitle.as_deref(),
+        author: edition.authors.as_deref(),
+        narrator: edition.narrators.as_deref(),
+        isbn: edition.isbn.as_deref(),
+        duration_minutes,
+    };
+    let region = edition.marketplace.as_str();
+    let found = match match_by_metadata(http, providers, &query, region, min_confidence).await {
+        Ok(found) => found,
+        Err(err @ EnrichError::Library(_)) => return Err(err),
+        Err(err) => {
+            tracing::warn!(
+                edition_id = %edition.edition_id,
+                error = %err,
+                "Audible catalog search failed for this edition"
+            );
+            return Ok(AudibleMatch::Unanswered);
         }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
+    };
+    if let Some(matched) = found.best {
+        let filled = apply_enrichment_to_edition(
+            library,
+            &edition.edition_id,
+            region,
+            &matched,
+            edition.led_by(),
+        )
+        .await?;
+        if !filled {
+            return Ok(AudibleMatch::Superseded);
         }
+        tracing::info!(
+            edition_id = %edition.edition_id,
+            title = %edition.title,
+            isbn = ?edition.isbn,
+            asin = %matched.enrichment.asin,
+            confidence = matched.confidence,
+            "enriched edition from Audible metadata"
+        );
+        return Ok(AudibleMatch::Matched { pause: found.pause });
     }
-
-    Ok(enriched)
+    tracing::debug!(
+        edition_id = %edition.edition_id,
+        title = %edition.title,
+        isbn = ?edition.isbn,
+        min_confidence,
+        "no Audible metadata match above confidence threshold"
+    );
+    if let Some(pause) = found.pause {
+        return Ok(AudibleMatch::Paused(pause));
+    }
+    // What outside word asked for says nothing of a work the library vouches
+    // for by now.
+    if library.superseded(edition).await? {
+        return Ok(AudibleMatch::Superseded);
+    }
+    Ok(match (found.answered, found.coverage) {
+        (false, _) => AudibleMatch::Unanswered,
+        (true, ProviderCoverage::Complete) => AudibleMatch::Unmatched,
+        (true, ProviderCoverage::Partial) => AudibleMatch::Unsettled,
+    })
 }
 
 /// Convert a 0–100 percent threshold to a 0.0–1.0 fraction.
@@ -599,11 +681,24 @@ pub async fn enrichment_for_asin_checked(
     if !is_valid_asin(&asin) {
         return (None, ProviderCoverage::Complete);
     }
-    let (records, coverage) = records_for_asin(providers, &asin, region).await;
-    let found = records
+    let answer = records_for_asin(providers, &asin, region).await;
+    let found = answer
+        .records
         .iter()
         .find_map(|record| enrichment_from_record(record, &asin));
-    (found, coverage)
+    (found, answer.coverage)
+}
+
+/// What the providers said about one ASIN.
+struct AsinAnswer {
+    /// Their records, in provider order.
+    records: Vec<MetadataRecord>,
+    /// Whether every provider answered.
+    coverage: ProviderCoverage,
+    /// Whether any provider answered.
+    answered: bool,
+    /// Longest wait a failed provider asked for before its next call.
+    pause: Option<Duration>,
 }
 
 /// Every provider record for `asin`, in provider order, without those that
@@ -621,13 +716,13 @@ pub async fn enrichment_for_asin_checked(
 ///
 /// # Returns
 ///
-/// The matching records, and whether every provider answered. A provider
-/// failure is logged and contributes none.
+/// The matching records, and who answered. A provider failure is logged and
+/// contributes none.
 async fn records_for_asin(
     providers: &dyn MetadataProviders,
     asin: &str,
     region: &str,
-) -> (Vec<MetadataRecord>, ProviderCoverage) {
+) -> AsinAnswer {
     let region = normalize_region(region);
     let answer = providers
         .lookup(&MetadataLookupParams {
@@ -646,6 +741,8 @@ async fn records_for_asin(
         );
     }
     let coverage = answer.coverage();
+    let answered = answer.failures.len() < providers.provider_keys().len();
+    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
     let records = answer
         .records
         .into_iter()
@@ -655,7 +752,12 @@ async fn records_for_asin(
                 .is_none_or(|named| named.eq_ignore_ascii_case(asin))
         })
         .collect();
-    (records, coverage)
+    AsinAnswer {
+        records,
+        coverage,
+        answered,
+        pause,
+    }
 }
 
 /// Maps a provider record into enrichment fields.
@@ -793,7 +895,7 @@ mod tests {
             enrichment,
             confidence: 0.95,
         };
-        apply_enrichment_to_edition(&store, &edition, "us", &matched)
+        apply_enrichment_to_edition(&store, &edition, "us", &matched, Reporter::Library)
             .await
             .unwrap();
         let updated = store
@@ -870,7 +972,7 @@ mod tests {
             enrichment,
             confidence: 0.95,
         };
-        apply_enrichment_to_edition(&store, &edition, "us", &matched)
+        apply_enrichment_to_edition(&store, &edition, "us", &matched, Reporter::Library)
             .await
             .unwrap();
         let updated = store
@@ -880,6 +982,117 @@ mod tests {
             .unwrap();
         assert_eq!(updated.asin.as_deref(), Some("B00EXIST01"));
         assert_eq!(updated.title, "Audible Title");
+    }
+
+    /// A match is found by what the titles say. On a title only a patron's
+    /// branch reported it is that branch's word still, so the library comes
+    /// to vouch for nothing by it.
+    #[tokio::test]
+    async fn a_match_never_confirms_what_only_outside_word_says() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        store
+            .upsert_account("libro", "patron", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let mut told = NewBook::minimal("MADEUP", "patron", "us", "Made Up");
+        told.source = "libro".into();
+        told.plugin_key = "libro".into();
+        told.asin = None;
+        store
+            .upsert_reported_title(&told.clone().into(), Reporter::Outside)
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        let candidate = &page.candidates[0];
+        let work = candidate.work_id.as_deref().unwrap();
+        assert!(!store.work_vouched(work).await.unwrap());
+        apply_enrichment_to_edition(
+            &store,
+            &candidate.edition_id,
+            "us",
+            &real_match(),
+            candidate.led_by(),
+        )
+        .await
+        .unwrap();
+        assert!(!store.work_vouched(work).await.unwrap());
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(page.candidates[0].asin.as_deref(), Some("B00REAL001"));
+        assert_eq!(page.candidates[0].description.as_deref(), Some("Blurb"));
+    }
+
+    /// The library confirms a title while a match for what a patron's branch
+    /// called it is on its way: the match changes nothing then.
+    #[tokio::test]
+    async fn a_match_that_followed_outside_word_changes_no_confirmed_title() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        for account in ["patron", "library"] {
+            store
+                .upsert_account("libro", account, "us", None, true, "libro")
+                .await
+                .unwrap();
+        }
+        let mut told = NewBook::minimal("P1", "patron", "us", "The Title");
+        told.source = "libro".into();
+        told.plugin_key = "libro".into();
+        told.asin = None;
+        store
+            .upsert_reported_title(&told.clone().into(), Reporter::Outside)
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        let stale = page.candidates[0].clone();
+        told.account_id = "library".into();
+        store.upsert_book(&told).await.unwrap();
+        let confirmed = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert!(confirmed.candidates[0].work_vouched);
+        let filled = apply_enrichment_to_edition(
+            &store,
+            &stale.edition_id,
+            "us",
+            &real_match(),
+            stale.led_by(),
+        )
+        .await
+        .unwrap();
+        assert!(!filled);
+        let after = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(after.candidates, confirmed.candidates);
+        let title = store
+            .held_titles_of_edition(&stale.edition_id)
+            .await
+            .unwrap();
+        assert!(title.iter().all(|t| t.title == "The Title"));
+    }
+
+    /// A match for a book the library may hold.
+    fn real_match() -> ScoredMatch {
+        ScoredMatch {
+            enrichment: Enrichment {
+                asin: "B00REAL001".into(),
+                title: "A Real Book".into(),
+                authors: Some("Ann Author".into()),
+                narrators: None,
+                series: None,
+                series_index: None,
+                series_asin: None,
+                length_minutes: None,
+                publisher: None,
+                subtitle: None,
+                cover_url: Some("https://img.example/real.jpg".into()),
+                isbn: None,
+                published_at: None,
+                categories: None,
+                description: Some("Blurb".into()),
+                language: Some("en".into()),
+                confidence: Some(0.95),
+            },
+            confidence: 0.95,
+        }
     }
 
     /// Answers each ASIN lookup with the record registered for it.
@@ -1107,6 +1320,25 @@ mod tests {
         );
     }
 
+    /// Matches every held edition that wants it, and counts the matches.
+    async fn match_all(
+        store: &LibraryStore,
+        providers: &dyn MetadataProviders,
+        min_confidence: u8,
+    ) -> Result<usize> {
+        let http = public_http_client()?;
+        let mut matched = 0;
+        for edition in store.enrich_candidates_page(None, 100).await?.candidates {
+            if wants_audible_match(&edition) {
+                let found =
+                    match_edition_to_audible(store, &http, providers, &edition, min_confidence)
+                        .await?;
+                matched += usize::from(matches!(found, AudibleMatch::Matched { .. }));
+            }
+        }
+        Ok(matched)
+    }
+
     #[tokio::test]
     async fn held_editions_without_an_asin_are_matched() {
         let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
@@ -1133,9 +1365,7 @@ mod tests {
             uuids.push(store.upsert_book(&book).await.unwrap().holding_id);
         }
         let providers = ByAsin(vec![("B00TEST001".into(), full_record())]);
-        let matched = enrich_editions_from_audible(&store, &providers, 0)
-            .await
-            .unwrap();
+        let matched = match_all(&store, &providers, 0).await.unwrap();
         assert_eq!(matched, 2, "only the editions with a provider record");
         let marked = |holding: &str| {
             let store = &store;
@@ -1169,12 +1399,7 @@ mod tests {
             .filter(|c| c.asin.as_deref() == Some("B00TEST001"))
             .count();
         assert_eq!(with_asin, 1, "the ASIN stays with one edition");
-        assert_eq!(
-            enrich_editions_from_audible(&store, &providers, 0)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(match_all(&store, &providers, 0).await.unwrap(), 0);
     }
 
     /// A book a patron uploaded is held by the patron, not by a store
@@ -1191,6 +1416,7 @@ mod tests {
             .unwrap();
         // An ASIN-shaped title is scored without a catalog search.
         let draft = resolve::ListingDraft {
+            reported_by: resolve::Reporter::Library,
             plugin_key: "core.import".into(),
             marketplace: None,
             product_id: "0123456789abcdef0123456789abcdef".into(),
@@ -1226,9 +1452,7 @@ mod tests {
         assert_eq!(page.candidates.len(), 1);
         assert_eq!(page.candidates[0].duration_minutes, Some(320));
         let providers = ByAsin(vec![("B00TEST001".into(), full_record())]);
-        let matched = enrich_editions_from_audible(&store, &providers, 90)
-            .await
-            .unwrap();
+        let matched = match_all(&store, &providers, 90).await.unwrap();
         assert_eq!(matched, 1);
         let page = store.enrich_candidates_page(None, 10).await.unwrap();
         assert_eq!(page.candidates[0].edition_id, plan.listing.edition_id);

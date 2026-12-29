@@ -27,7 +27,6 @@ export function CoverFan({ paths, className }: { paths: readonly string[]; class
         <CoverThumb
           key={path}
           path={path}
-          size={360}
           className={cn(
             "absolute top-1/2 aspect-square -translate-x-1/2 -translate-y-1/2 rounded-xl bg-fold shadow-lg",
             PLACES[i],
@@ -67,7 +66,6 @@ export function CoverStack({
         <CoverThumb
           key={i}
           path={paths[i]}
-          size={360}
           className={cn("absolute bottom-0 aspect-square w-auto bg-fold shadow-md", place)}
         />
       ))}

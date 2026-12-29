@@ -98,6 +98,27 @@ pub enum ScanRequester {
     User(i64),
 }
 
+/// Whose word node `node_id`'s rows about titles are: what it scanned, the
+/// catalog it shares and its lookup answers. A node trusted with every
+/// patron's work speaks for this library. A branch trusted only with its
+/// owner's work reports that patron's word, which never changes a title the
+/// library vouches for and never opens a book a reading limit hides.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub(crate) async fn node_reporter(
+    store: &LibraryStore,
+    node_id: &str,
+) -> Result<bookclerk_library::Reporter> {
+    Ok(match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => bookclerk_library::Reporter::Library,
+        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
+            bookclerk_library::Reporter::Outside
+        }
+    })
+}
+
 /// A store account, keyed as in `accounts`: `(plugin_key, account_id)`.
 pub type AccountKey = (String, String);
 
@@ -303,8 +324,9 @@ async fn job_pin_plugin(store: &LibraryStore, job: &JobRecord) -> Result<Option<
 /// the routed claim: only its branch claims it, over `requests.claim`
 /// (`super::claim_branch_requests`). An ingest batch and a notification
 /// send run only on a node that holds the library database, as do a
-/// chapter alignment, which records claims in it, and a store sync, which
-/// reads and writes a patron's reading state there.
+/// chapter alignment, which records claims in it, a store sync, which reads
+/// and writes a patron's reading state there, and an edition match, which
+/// reads the held editions and fills them.
 #[must_use]
 pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::BranchRequest {
@@ -341,6 +363,11 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     // A store sync merges the patron's reading state in the library
     // database with the store's.
     if job.kind == JobKind::PersonalSync {
+        return claimant == Claimant::Local;
+    }
+    // An edition match reads the library's held editions and writes what
+    // the providers answered.
+    if job.kind == JobKind::EditionMatch {
         return claimant == Claimant::Local;
     }
     claimant == Claimant::Local

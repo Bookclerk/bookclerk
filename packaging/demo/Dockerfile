@@ -146,6 +146,9 @@ FROM demo-base
 COPY --from=seeded --chown=bookclerk:bookclerk /seed-models /opt/bookclerk/models
 COPY --from=seeded --chown=bookclerk:bookclerk /seed /opt/bookclerk/seeded
 COPY --chmod=0755 boot.sh /opt/bookclerk/demo-boot.sh
+# A session's container has a quarter of a CPU, and its Worker already watches
+# whether it answers.
+HEALTHCHECK NONE
 # Copy the baked library into the empty files dir (or seed live without
 # one), then hand the process over to bookclerkd.
 ENTRYPOINT ["/opt/bookclerk/demo-boot.sh"]

@@ -15,10 +15,11 @@ use bookclerk_model_pack::{
     MAX_MANIFEST_BYTES,
 };
 use bookclerk_plugin_sdk::{AiModel, AiTask};
+use bookclerk_text_model::engine::{EngineError, Graph};
+use bookclerk_text_model::text::{Role, TextEncoder, TextError};
+use bookclerk_text_model::unit;
 
-use crate::engine::{EngineError, Graph};
 use crate::rows::RowFile;
-use crate::text::{Role, TextEncoder, TextError};
 
 /// Why a model directory could not be listed, loaded or run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -325,30 +326,6 @@ impl LoadedModel {
         Ok(rows)
     }
 
-    /// The ids the graph runs on for a text, and whether a row was missing.
-    fn resolve(&self, text: &str, role: Role) -> (Vec<u32>, bool) {
-        let encoder = &self.encoder;
-        let body = encoder.body_ids(text, role);
-        let mut fallback = false;
-        let mut resolved = Vec::with_capacity(body.len());
-        for id in body {
-            if self.locate(id).is_some() {
-                resolved.push(id);
-                continue;
-            }
-            fallback = true;
-            for spelled in encoder.spell(id) {
-                resolved.push(if self.locate(spelled).is_some() {
-                    spelled
-                } else {
-                    encoder.unknown_id()
-                });
-            }
-        }
-        // Spelling makes a text longer; the frame cuts it at the limit again.
-        (encoder.frame(resolved), fallback)
-    }
-
     /// Embeds one text.
     ///
     /// # Arguments
@@ -361,26 +338,12 @@ impl LoadedModel {
     /// When the graph fails, a row cannot be read or was changed, or
     /// the output is not finite.
     pub fn embed(&self, text: &str, role: Role) -> Result<Embedding, ModelError> {
-        let (ids, fallback) = self.resolve(text, role);
+        let (ids, fallback) = self
+            .encoder
+            .resolve(text, role, |id| self.locate(id).is_some());
         let rows = self.read_rows(&ids)?;
         let rows: Vec<&[u8]> = rows.chunks_exact(self.row_bytes).collect();
-        let mut vector = self.graph.run(&rows)?;
-        if vector.iter().any(|number| !number.is_finite()) {
-            return Err(ModelError::NotFinite);
-        }
-        let norm = vector
-            .iter()
-            .map(|number| f64::from(*number).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        if norm > 0.0 {
-            for number in &mut vector {
-                // Narrowing back to the vector's own precision.
-                #[allow(clippy::cast_possible_truncation)]
-                let scaled = (f64::from(*number) / norm) as f32;
-                *number = scaled;
-            }
-        }
+        let vector = unit(self.graph.run(&rows)?).ok_or(ModelError::NotFinite)?;
         Ok(Embedding { vector, fallback })
     }
 }

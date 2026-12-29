@@ -272,7 +272,12 @@ let clock = NOW;
 function deps(): Deps {
   clock += 3600;
   const now = clock;
-  return { bucket, readBlock, now: () => now };
+  return {
+    bucket,
+    readBlock,
+    readRange: () => assert.fail("no route here reads a range"),
+    now: () => now,
+  };
 }
 
 /**

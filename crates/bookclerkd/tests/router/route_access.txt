@@ -238,6 +238,7 @@ GET /api/library/works OperatorOrPortal admit_clerk_token > require_operator_or_
 GET /api/library/works/facets/{facet} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/meaning OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/works/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id}/copies OperatorOrUser require_operator_or_user_auth
 GET /api/library/works/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/library/works/{id}/split OperatorOrUser require_operator_or_user_auth
 PUT /api/library/works/{id}/state OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -247,6 +248,7 @@ GET /api/live Public -
 POST /api/local/identity Public -
 POST /api/local/wake Public -
 GET /api/me/connected-services OperatorOrUser require_operator_or_user_auth
+POST /api/me/connected-services/code OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/pending OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/remove OperatorOrUser require_operator_or_user_auth
@@ -301,6 +303,8 @@ POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > requ
 POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/playback/sessions/{id}/tracks/{index} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/playback/sessions/{id}/tracks/{index}/captions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/plugins/link-codes OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/plugins/link-codes OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/names OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/plugins/{id}/consent Operator require_operator_auth
 POST /api/plugins/{id}/consent Operator require_operator_auth

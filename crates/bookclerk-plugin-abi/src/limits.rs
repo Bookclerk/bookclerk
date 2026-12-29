@@ -390,6 +390,13 @@ pub const MAX_PATRON_EXTERNAL_ID_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_EX
 /// bytes.
 pub const MAX_PATRON_LINK_LABEL_BYTES: u32 = crate::plugin_capnp::MAX_PATRON_LINK_LABEL_BYTES;
 
+/// Characters of a link code, in Crockford's base 32 and without the hyphen
+/// the web app shows in the middle.
+pub const LINK_CODE_CHARS: u32 = crate::plugin_capnp::LINK_CODE_CHARS;
+
+/// How long a link code works, in milliseconds.
+pub const LINK_CODE_LIFETIME_MS: u32 = crate::plugin_capnp::LINK_CODE_LIFETIME_MS;
+
 /// Parses a `MediaDownloader.downloadMedia` sink key into the URL index it names.
 ///
 /// The guest puts the body for `urls[i]` under the key `i`. Only the

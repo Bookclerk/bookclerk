@@ -6,7 +6,8 @@
   of service instead of CC0, and vector files; 2026-12-13: published
   files in Backblaze B2 instead of R2; 2026-12-27: contributed taste
   trains a taste layer instead of publishing neighbour lists, and rating
-  counts come from Open Library)
+  counts come from Open Library; 2026-12-29: which podcasts are listed and
+  how their files change)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -41,9 +42,11 @@ A shared catalog fixes that, but it has to:
 
 The catalog is a Cloudflare Worker in `tools/catalog`, named
 `bookclerk-catalog`, served under `api.bookclerk.app/catalog/`. The
-shared API host leaves room for later APIs split by path. The Worker is
-not deployed yet: no deploy workflow exists until the catalog's Cloudflare
-account is settled, and no import runs before then.
+shared API host leaves room for later APIs split by path.
+`catalog-deploy.yml` deploys it. Until its secrets are set it deploys
+nothing, and a deployed Worker starts no import by itself until one is
+turned on ([Turning scheduled imports on](#turning-scheduled-imports-on)),
+so the hand-built first generation can be tested as it is.
 
 ### Catalog ids
 
@@ -65,7 +68,7 @@ bucket's files. Other sources derive ids the same way from their own
 keys: a Wikidata series from `wd:Q…`, a LibriVox recording from
 `librivox:47`, and a person only LibriVox names from
 `librivox-author:431` or `librivox-reader:14`, since LibriVox numbers
-authors and readers apart.
+authors and readers apart. A podcast's comes from `podcastindex:920666`.
 
 ### Storage: published files in B2, fast-changing data in D1
 
@@ -87,7 +90,8 @@ as immutable generations plus hourly delta files:
 Each set of files has a top-level prefix and a manifest of its own, so
 one source's rebuild never rewrites another's. Beside the sets described
 below (`index/`, `names/`, `records/`, `vectors/`, `wikidata/`,
-`librivox/`, `fingerprints/` with its `postings/`, and `contributed/`), these
+`librivox/`, `podcasts/`, `fingerprints/` with its `postings/`, and
+`contributed/`), these
 names are reserved for sets that are designed and not built: `sketches/` and
 `sketch-postings/` (hashed transcript sketches and their index),
 `content-vectors/` and `window-vectors/` (vectors made from a
@@ -418,7 +422,9 @@ edition are Wikidata's, and so are the links between a translated work and
 its original (37 and 38); a work's or edition's plot and a person's bio are
 Wikipedia's; a recording, its chapters, a work's links to its recordings
 and a person only LibriVox names (31 to 35) are
-[LibriVox's](#librivox-import). What libraries' stores say about an edition,
+[LibriVox's](#librivox-import), and a podcast and its description (39 and
+40) are [Podcast Index's](#podcast-index-import), with 41 to 43 kept for
+episodes. What libraries' stores say about an edition,
 and a work's link to such an edition (23 and 22), are
 [contributed](#edition-claims), and 24 is kept for vested claims about a
 person. Four more codes (26 to 29) are kept for what audio fingerprints show
@@ -544,7 +550,7 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   same order, and `scripts/pack-vectors.ts` packs them into files of up
   to 60,000 rows and prints the model's manifest entry.
 - The vector set has its own manifest, `vectors/manifest.json` (each
-  model's dimensions and files), because work ids are stable: a
+  model's dimensions, `text_format`, `revision` and files), because work ids are stable: a
   re-import does not invalidate vectors, so they are packed on their own
   schedule rather than with each import generation.
 - A node reads vectors with `POST /catalog/v1/vectors`, naming one model
@@ -553,6 +559,13 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   so as with records the Worker learns a bucket of works, not which one.
   Each prefix reads at most two row groups of its own; `truncated` lists
   any prefix cut short.
+- The answer also gives the model's `text_format` and `revision`, each
+  null when the manifest does not state it. A library may use a vector
+  when the model's id and the text format are its own: an id names one
+  vector space for good, and `EMBED_TEXT_FORMAT` says how the text was put
+  together. The revision says which build of the model made the vectors. It
+  is not compared with the library's own, which also changes with the
+  languages the library has loaded.
 - A bge-m3 vector is 1,024 bytes, so about 30 million works take about
   31 GB, around $0.15 a month in B2 beyond its free 10 GB; the node models (bekko, Harrier)
   are smaller.
@@ -560,8 +573,8 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
 Records do not hold a row number into a vector file, as first planned:
 the prefix layout needs no join between the import and the embedding
 run, and a node fetches vectors for many works in one request. Search by
-meaning, when it comes, uses cluster files in the same bucket rather than
-a hosted vector database.
+meaning uses files of its own in the same bucket ([Search](#search)) rather
+than a hosted vector database.
 
 ### MCP
 
@@ -569,12 +582,13 @@ The same files answer agents through MCP at `POST /catalog/mcp`, on the
 stateless Streamable HTTP transport of MCP revision 2026-07-28: one
 JSON-RPC request per POST, a plain JSON reply, no session, no stream and
 no initialize handshake. It serves `server/discover`, `tools/list` and
-`tools/call` with four read-only tools:
+`tools/call` with five read-only tools:
 
 - `lookup_identifier`: the editions an ISBN, OCLC number, LCCN, Open
   Library id or ASIN belongs to, with their records.
 - `search_names`: titles, people and series whose name starts with some
   text, by spelling or by sound (the autocomplete files).
+- `search_books`: works that fit a theme in any words ([Search](#search)).
 - `get_records`: records for up to 20 catalog ids.
 - `identify_audio`: the audiobook files a clip of audio is from
   ([Matching](#matching)). The agent sends the clip's Chromaprint hashes
@@ -601,13 +615,15 @@ Another of the project's Workers does not go through the public routes.
 It binds the catalog Worker as a service and names the `CatalogBooks`
 entrypoint (`book-reads.ts`). No address leads there, so it takes no token.
 The [Discord bot](discord-bot.md) is the first caller. It answers books the
-way a person names them, in three methods:
+way a person names them, in four methods:
 
 - `suggest(text, limit)`: works whose title starts with the typed text, with
   their authors. Works that read the same are offered once. If the authors
   take more than 1.2 seconds to read, the titles are answered without them,
   since Discord drops an answer to typing after 3 seconds.
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
+- `search(text, limit)`: up to 50 works that fit a theme
+  ([Search](#search)), title and authors each, with a score.
 - `books(ids)`: up to 25 works by id.
 
 A book carries its title, authors, description, genres, series, first
@@ -626,6 +642,144 @@ sharing a single token's allowance among all its users. The caller limits
 its own users instead, and bounds what it costs the catalog in a day. As
 with MCP, the Worker sees the typed text; it is used for the one call and
 never logged or stored.
+
+### Search words to a vector
+
+Search by meaning compares the vector of the words someone typed with the
+works' vectors, so the words must go through the model that made those. A
+library does that in its `embedder` plugin. For callers without a library,
+such as the Discord bot in a book club's server, a Worker of its own does it:
+`bookclerk-search-words` (`tools/search-words`), reached only through a
+service binding to its `SearchWords` entrypoint.
+
+- It runs the plugin's own code. `bookclerk-text-model` (tokenizer, graph and
+  scaling) is compiled to Wasm by `bookclerk-search-words`, so both sides give
+  the same vector. An answer names the model and revision, and a caller
+  compares it only with vectors of that revision.
+- The model stays out of the Worker's bundle, in a private R2 bucket under
+  the digest of its `model.json`, which the Worker pins. A new model is an
+  upload and a changed setting. An isolate loads the tokenizer and the graph
+  (19 MB) on its first call and reads the 101 MB token table 4 KB at a time,
+  only where the words need it. Every file and block is checked against its
+  SHA-256.
+- Measured in the local Workers runtime with bookclerk-a8m-1: 10 to 25 ms for
+  a phrase, about 0.3 s for an isolate's first call and for the longest search
+  it takes (1,600 characters). Nothing has run on Cloudflare yet.
+- It is apart from the catalog Worker because of its memory: about 60 of the
+  128 MB an isolate gets.
+- The words are used for the one call and never logged or stored.
+
+We did not use a hosted embedding service: the vector must come from the
+same model and revision as the works' vectors, and the words would leave our
+own Workers.
+
+### Search
+
+A theme such as "a lighthouse keeper's grief" names no title, so neither the
+identifiers nor the names find it. The search compares it with the works that
+have a description, about 2 million of the 42 million: the rest say too
+little to tell whether they fit. Three callers reach the same code
+(`search.ts`): `POST /catalog/v1/search` with `{"text", "limit"}` and a
+token, the MCP tool `search_books`, and our own Workers through
+`CatalogBooks`. A library keeps searching its own books itself.
+
+**The score** is half words and half meaning:
+
+- Words: what the search's words count for in the work's title, authors,
+  series, genres and description together (BM25), as a share of the most any
+  text could reach. A word more than a tenth of the works hold is left out,
+  and only the 32 rarest words count.
+- Meaning: how many standard deviations the work's vector is closer to the
+  search's than an unrelated work's, where 8 is full marks and under 1
+  counts as nothing. The mean and the deviation come from a fixed random
+  sample of 1,024 vectors, since a search never sees all of them.
+- A title that holds every word earns nothing extra: among 2 million works
+  dozens are titled "Grief", and they would fill the list. `suggest` and
+  `search_names` find books by name.
+
+Copies of one book (same title and first author) are answered once. A row may
+cut a long title, so it also holds a hash of the whole one to compare.
+
+**The files** are a set of their own under `search/<generation>/`, with
+`search/manifest.json` naming the live one:
+
+| File | Holds |
+| --- | --- |
+| `works.bin` | A fixed-size row a work: id, int8 vector, title, authors, and a hash of the whole title and first author. Rows are grouped into clusters of about 512 works near in meaning |
+| `centers.bin` | Where each cluster starts, its center, and the sample. About 2 MB, kept in memory |
+| `terms.bin` | A hash table of 4 KB pages from a word's stem to its posting list |
+| `postings.bin` | For each stem, the works that hold it and how much each counts, one byte a weight |
+
+- A search reads the clusters nearest its vector until they hold 8,192
+  works, one page and one list for each word, and the rows of the 32 works
+  with the best words outside those clusters. At 2 million works that is
+  about 55 reads and 6 MB, each range cached at the edge as one answer.
+- A row carries the title and authors, so a list of results needs no record
+  reads.
+- `scripts/export-texts.ts --search` writes the works' fields next to their
+  embedding texts, and `scripts/build-search.ts` builds the set from those
+  and the embedding job's vectors, outside Cloudflare like the vectors.
+- A set names its model's revision. When the search's vector comes from
+  another revision, fails, or takes over 1.5 seconds, the words alone decide
+  and the answer says `"meaning": false`.
+- Words are cut to English stems whatever the language. Other languages are
+  still found by whole words and by meaning; text without spaces between
+  words, such as Chinese, only by meaning.
+
+**Measured** on 22,402 Open Library works with 40 themes and
+bookclerk-a8m-1, leaving the subjects out of the text and counting a result
+as right when its subjects name the theme. Of the first ten results 60% were
+right by words alone, 74% by meaning alone and 72% by both; the last two are
+too close for 40 themes to tell apart, and words also find what someone
+quotes exactly. With bekko-a8m, the model before it, it was 65% by meaning
+and 68% by both. Reading only the nearest 128 works by meaning (0.6% of them,
+more than the 0.4% that 8,192 are of 2 million) still gave 69%. With made-up files the size of 2 million works a search took about
+30 ms of computing, and 0.9 s when every read waited 80 ms and six ran at a
+time. Nothing has run on Cloudflare or on the whole catalog yet.
+
+We did not use a hosted search or vector database: it would hold a second
+copy of the catalog at a monthly price, where these files cost cents. How
+many people rated a book (Open Library publishes the counts) could break
+ties later.
+
+### Keeping the catalog current
+
+The catalog must stay current whether or not libraries contribute, for a
+few dollars a month. The first generation is built on a workstation; after
+that everything runs on Cloudflare on a schedule. Each source has two kinds
+of run:
+
+- **Small runs** look for what is new, skip every record that has not
+  changed, and publish the rest as a layer over the published files.
+- **Full runs**, every few months, read the whole dump, fold the layers
+  into new files and delete the old ones.
+
+| Source | Small runs | Full runs |
+| --- | --- | --- |
+| Open Library | When a monthly dump appears | Every four months |
+| Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
+| LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
+
+Only a work whose text changed is embedded again. That runs in a Worker,
+with the model compiled to Wasm. At an assumed 2 million changed texts a
+month and 25 to 50 ms each it is under $2 of Workers CPU time (estimated,
+not measured). Embedding all 42 million works, which a new model needs,
+stays a job for a GPU.
+
+> [!NOTE]
+> Built so far: Open Library's full run, started by hand, and Wikidata's.
+> The small runs, embedding on Cloudflare and LibriVox's runs are not.
+
+#### Turning scheduled imports on
+
+The Worker's variable `SCHEDULED_IMPORTS` names the sources whose schedule
+may start an import, separated by commas (`import-switch.ts`). It is empty
+in `wrangler.toml`, so a deploy starts none; a cron that fires for a source
+not named only logs that it did not start. A name that is no source is an
+error in the Worker's log rather than an import left off unnoticed. The
+deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
+turning a source on or off is a changed variable and a run of
+`catalog-deploy.yml`, not a commit. It does not stop a run already going.
 
 ### Open Library import
 
@@ -779,7 +933,7 @@ other languages:
 their catalog ids from Open Library keys, so an entity that names an Open
 Library id joins the catalog without a lookup: `recordEntries` files a
 book's facts under the catalog id of each Open Library work and edition
-it names (and, when the pack is given a catalog generation on disk, of
+it names (and, when the pack is given a catalog generation, of
 each edition the identifier index holds for one of its ISBNs), a person's under each author id, the book's plot as an entry of
 its own, and a record and work links for each series the second pass
 labelled (see [Records](#records)). These record files sit under
@@ -850,14 +1004,25 @@ pass runs as one job in a Container (standard-2: 1 vCPU, 6 GiB, 12 GB
 disk) instead. `scripts/filter-wikidata.ts` streams the dump twice and
 writes `books.jsonl` and `linked.jsonl`, then `scripts/pack-wikidata.ts`
 sorts the entries in spilled runs, merges them into facts files and
-writes the manifest last. The same scripts run on a workstation to
-measure the filter.
+writes the manifest last. The same scripts run on a workstation.
 
-The Worker's cron starts a run at 04:00 UTC on the 2nd of January, May
-and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
+The pack joins the facts to the live catalog generation: ISBNs through the
+identifier index, and works, titles and languages through the records.
+Those files are tens of gigabytes, more than the Container's disk, so the pack
+reads them one at a time and keeps none. It asks for them at
+`http://catalog.internal/`, a name that exists only inside the Container:
+the Worker answers it (`catalog-outbound.ts`) from the bucket, so the
+Container still holds no bucket credentials. The job processes untrusted
+bytes, so only whole reads of the manifest, index files and record files
+are answered. A file that fails is asked for again, up to six times. A pack
+that cannot read the catalog, or that finds none of the books' ISBNs in it,
+fails the run: facts packed without the join would replace better ones.
+
+Once `SCHEDULED_IMPORTS` names `wikidata`, the Worker's cron starts a run
+at 04:00 UTC on the 2nd of January, May and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
 starts the Container from `tools/catalog/Dockerfile` and posts the dump URL
-and generation to the job (`scripts/wikidata-job.ts`), which runs both
-scripts on the Container's own disk. The object polls the job every ten
+and generation to the job (`scripts/wikidata-job.ts`), which runs the
+filter, the plot and bio fetches and the pack on the Container's own disk. The object polls the job every ten
 minutes; once it is done, the object reads the manifest and each facts
 file from the job and writes them to the B2 bucket with the Worker's
 bucket key, sixteen files per step and the manifest last, so readers never
@@ -876,9 +1041,7 @@ To keep it cheap:
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of
   more than 110 million items survive.
-- The full pass runs every four months. Between passes, a scheduled job
-  polls Wikidata's recent changes and refetches only the tracked items
-  that changed.
+- The full pass runs every four months, and nothing runs between passes.
 
 A full pass is about 6 to 10 CPU-hours (estimated from the decoder's
 measured speed). That is more than one month's included Container
@@ -993,22 +1156,98 @@ book's page keeps, so the parser puts it back; it reads `(version 2)` and
 
 ### Podcast Index import
 
-Podcast Index publishes its feeds as a weekly SQLite database (about
-1.8 GB as a tarball). A Worker cannot open a database that size, so a
-Container runs this import:
+Podcast Index publishes every feed it knows once a week, as one SQLite
+file (4.8 million rows and 5.2 GB unpacked in December 2026). The import
+decides from it which shows the catalog lists, and writes only the files
+that changed. `scripts/import-podcasts.ts` runs it on a downloaded export;
+no schedule runs it yet.
 
-- It starts only when the dump's `Last-Modified` header changes, and
-  runs monthly; new podcasts reach the catalog from nodes in between.
-- It unpacks the tarball straight to disk without keeping the archive,
-  filters in SQLite itself (dead feeds, feeds with no episodes, duplicate
-  podcast GUIDs), and writes only feeds whose last update is newer than
-  the previous run, as delta files.
-- DuckDB writes the Parquet files, about twelve times faster than
-  hyparquet-writer.
+**Which shows are listed.** A show needs a feed that answered, a
+description, at least three episodes and one of these. About 221,000 shows
+pass.
 
-A run fits a `standard-1` instance (4 GiB memory, 8 GB disk) and a few
-CPU-minutes, inside the Containers allowance that the Workers Paid plan
-includes (375 vCPU-minutes and 25 GiB-hours a month).
+- Podcast Index's popularity score is 9 (a setting), its highest.
+- The score is 7 or 8, there are at least ten episodes, and the newest came
+  out in the last 90 days. That adds about 16,600 shows, such as those of
+  public radio stations. Once listed, such a show may go a year without an
+  episode, so that one with a season a year does not come and go.
+
+These rules apply to the list as a whole:
+
+- Of several feeds with the same title and author, one is listed: one
+  that passes the checks, then the one listed before, then the one with
+  the higher score, more episodes and the newer episode. Feeds that name no
+  author are never taken for copies, since many are called "News" or
+  "Sermons".
+- A feed the export calls a duplicate is left out when the show it names is
+  listed. Most name a show the export no longer has, and are then the only
+  copy: 1,040 shows in December 2026.
+- A feed address that looks like one person's is never listed: one that
+  holds a name or password, a parameter named like a key, a `private`
+  folder, or the host of a service that sells member feeds. Such an
+  address opens what its owner paid for.
+- A listed show that stops passing keeps its place for 90 days, because
+  feeds fail for a while and scores move. One that is dead, a duplicate of
+  a listed show or no longer in the export leaves at once.
+- A run that would change the number of listed shows by more than a tenth
+  stops before it writes the manifest, so an export cut short or a score
+  that changes meaning cannot empty the list. A person looks and may
+  accept it.
+
+**What a show is in the catalog.** A show is a work, with an id derived
+from `podcastindex:<number>`. Its record holds the title, the categories
+as subjects, and under `podcast` its feed, author, GUID, Apple number,
+website, cover address, language, whether it is explicit or meant to be
+heard in order, and whether it is `silent` (over a year without a new
+episode) or `abandoned` (over two). The author is a name, not a person of
+the catalog. The description is an entry of its own. Episode counts, the
+newest episode and the score change every week, so records leave them out.
+
+Shows are looked up as works, by four labels:
+
+| Label | Value |
+| --- | --- |
+| `podcast-index` | its Podcast Index number |
+| `podcast-guid` | its podcast GUID in lower case |
+| `apple-podcasts` | its Apple Podcasts number |
+| `podcast-feed` | its feed's address without the scheme, the fragment and slashes at the end of the path; `sha256:` and the hash in hex when that is over 128 bytes |
+
+The address a feed had before leads to the show too. A feed can claim any
+GUID, so a GUID is a way to find shows and no proof of which one is meant;
+one that more than four listed shows claim leads to none of them (a host
+gave one GUID to 455 shows). A title never joins a show to another
+source's record.
+
+Podcast titles have autocomplete files of their own. `POST
+/catalog/v1/names` returns them only for kind `podcast`, so a search for a
+book is not filled with shows. The book search other Workers call leaves
+podcasts out.
+
+**Files.** Everything is under `podcasts/`: 4,096 files of records and
+256 of index rows, cut by key, about 85 files of titles for each of
+spelling and sound, and one text file with what the next run must know of
+each show. A file is named by the hash of its content, so a run that makes
+the same file again finds it published and skips it. Titles are cut where
+an entry's id says so rather than every so many rows, so a new title
+changes one file and not all that follow. `podcasts/manifest.json` is
+replaced last. Files it no longer names stay for an hour, since a Worker
+may hold the old manifest, and are then listed for deletion.
+
+**Embedding.** The state file keeps a hash of the text each show is
+embedded from. A run writes the texts that are new or changed, and the ids
+of shows taken off, so nothing current is embedded again.
+
+The December 2026 export lists 220,933 shows in 208 MB of files. It
+decided two things:
+
+- With 256 record files, a week in which only `silent` and `abandoned`
+  labels move rewrites nearly all of them (120 MB). With 4,096 it
+  rewrites 782 of 4,522 files (25 MB, measured on a list of 203,256).
+- The import reads the export with Node's own SQLite and takes about two
+  minutes, so it needs no DuckDB and no separate delta files.
+
+Feeds are not read by this import. Checking them for new episodes, on
+schedules of their own, is designed and not built.
 
 ### Contributions, trust and access
 
@@ -1485,7 +1724,7 @@ bounded by what a run can hold and do:
   in tests with small layers. The bound is one constant.
 
 The fold publishes at most 3 million hashes an hour and the merge keeps
-pace with that. Nothing here is deployed.
+pace with that.
 
 Alternatives considered:
 
@@ -1675,7 +1914,9 @@ Discover's ranking, and averages show quality.
   fingerprints may be shared later.
 - Covers and samples are links to public media that the node fetches,
   never hotlinked.
-- Podcast Index's weekly feeds dump is imported. Episodes come from nodes.
+- Podcast Index's weekly export decides which podcasts are listed (see
+  [Podcast Index import](#podcast-index-import)). Its API is not copied or
+  offered again. Episodes are not in the catalog yet.
 - v1 looks up identifiers only. Search by meaning over embeddings may come
   later; there is no text search on titles.
 - Catalog packs (bulk downloads) are not part of v1: nodes look books
@@ -1739,7 +1980,7 @@ abridged, from LibriVox or from what stores say.
   contribution bodies and headers, and later the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
-  `librivox-feed.ts`, `identifiers.ts` and `names.ts` against independent
+  `librivox-feed.ts`, `podcast-export.ts`, `identifiers.ts` and `names.ts` against independent
   checks of their output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.

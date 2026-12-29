@@ -14,7 +14,7 @@
 // keys from samples without reading the runs. Sans-IO: bytes in, bytes out.
 
 import { compareBytes } from "./identifiers.ts";
-import { NAME_KINDS, type KindCode } from "./names.ts";
+import { isKindCode, type KindCode } from "./names.ts";
 import { isRecordKind, type RecordKindCode } from "./records.ts";
 
 /** Entries between two sparse index points. */
@@ -227,9 +227,7 @@ function concatAll(parts: readonly Uint8Array[]): Uint8Array {
  * @throws EntryError when the byte is no kind's code.
  */
 function kindCode(byte: number | undefined): EntryKind {
-  if (byte === NAME_KINDS.title || byte === NAME_KINDS.person || byte === NAME_KINDS.series)
-    return byte;
-  if (byte !== undefined && isRecordKind(byte)) return byte;
+  if (byte !== undefined && (isKindCode(byte) || isRecordKind(byte))) return byte;
   throw new EntryError("name entry kind is unknown");
 }
 

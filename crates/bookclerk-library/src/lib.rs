@@ -145,7 +145,7 @@ pub use bookclerk_library_schema::host_events;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind,
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, Reporter,
     WorkFormat, WorkKind,
 };
 pub use bookclerk_secrets::KeyError;
@@ -177,7 +177,7 @@ pub use host_schema::{
 };
 pub use in_process_atomic::{InProcessSqlite, InProcessSqliteAtomic};
 pub use master_key::{
-    configure_master_key, configure_master_key_with, discard_minted_master_key,
+    cache_master_key, configure_master_key, configure_master_key_with, discard_minted_master_key,
     encode_master_key_file, export_master_key, import_master_key, inspect_master_key,
     install_master_key, key_store_preference, master_key_envelope, master_key_fingerprint,
     master_key_is_wrapped, master_key_path, move_master_key, prepare_master_key_dir,
@@ -213,8 +213,8 @@ pub use models::{
     EventDeliveryRecord, EventFacts, EventStreamPage, EventStreamRead, EventStreamStart,
     EventSubscriber, EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant,
     GlobalQueueEntry, HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload,
-    JobRecord, JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout,
-    ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
+    JobRecord, JobResourceClass, JobState, JobTempPath, JobTrigger, LibraryLayout, LinkCodeCatalog,
+    LinkCodeText, ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
     PendingWakeProgress, PortalIdentity, PortalSessionKind, PortalSessionRecord,
     PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher, ReadingShelf, RequestStatus,
     SecurityAuditEvent, StoreSearchLayout, StoredPasskey, StorefrontAllowance, TasteChart,
@@ -223,9 +223,9 @@ pub use models::{
     UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
     WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
     EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
-    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
-    QUEUE_CONTENT_TYPE_TEXT,
+    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, LINK_CODE_SOURCE, MAX_QUEUE_NAME_LEN,
+    MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES,
+    QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -263,7 +263,7 @@ pub use sql_plan::{
     GuestReadRelay, RelayedFrame, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS,
 };
 pub use store::event_outbox::{
-    cleared_node_message, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
+    cleared_node_message, UndispatchedEvent, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
 };
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels,
@@ -331,6 +331,10 @@ pub use store::{
     },
     library_stats::{
         FurthestPlace, PatronRating, PlayingNow, ReviewedWork, ShelfWork, WorkFacetValue,
+    },
+    link_codes::{
+        parse_link_code_request, LinkCodePlugin, LinkCodeRequest, NewLinkCode, RedeemedLinkCode,
+        LINK_CODE_SPACING_MS,
     },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     listening_history::{HistoryPeople, HistoryRead},
@@ -490,5 +494,5 @@ pub use token_hash::{
 };
 pub use wishlist_merge::{apply_merged_sources, pick_better_description};
 
-// Who reports a scan's titles, which decides what the library believes.
-pub use store::ScanReporter;
+// The branch and person a stored copy came from.
+pub use store::{CopySupplier, FileOrigin, StoredCopy};

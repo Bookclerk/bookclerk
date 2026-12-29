@@ -92,6 +92,8 @@ struct Identity {
     answers_related_listing: bool,
     /// Whether the store's titles are free to download with no sign-in.
     offers_open_titles: bool,
+    /// Whether the store hands back its records of a title without the audio.
+    answers_store_records: bool,
     /// Whether the store publishes ranked feeds.
     answers_feeds: bool,
     /// Which parts of an account holder's own state the store reads and writes.
@@ -124,9 +126,45 @@ impl Identity {
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             answers_related_listing: guest.answers_related_listing(),
             offers_open_titles: guest.offers_open_titles(),
+            answers_store_records: guest.answers_store_records(),
             answers_feeds: guest.answers_feeds(),
             personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
+        }
+    }
+
+    /// Works out every sleep-time answer without a guest, from what the
+    /// guest described the last time it ran; the same values
+    /// [`crate::ExternalSource`] gives while it runs.
+    fn described(
+        plugin: &crate::DiscoveredPlugin,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+        plugin_instance_id: &str,
+    ) -> Self {
+        let facts = crate::host::source::SourceFacts::derive(&plugin.manifest, describe);
+        Self {
+            id: plugin.alias().to_string(),
+            plugin_key: plugin.plugin_key().canonical().to_string(),
+            plugin_instance_id: plugin_instance_id.to_string(),
+            display_name: facts.display_name,
+            aliases: facts.aliases,
+            portal_auth_mode: facts.auth_mode,
+            portal_brand: facts.brand,
+            sort_key: facts.sort_key,
+            config_options: &[],
+            answers_catalog_detail_by_isbn: facts.detail_by_isbn,
+            answers_catalog_detail_by_product_id: facts.detail_by_product_id,
+            answers_price_by_isbn: facts.price_by_isbn,
+            answers_price_by_asin: facts.price_by_asin,
+            answers_quality_offers: facts.quality_offers,
+            answers_series_listing: facts.series_listing,
+            answers_contributor_listing: facts.contributor_listing,
+            answers_related_listing: facts.related_listing,
+            offers_open_titles: facts.open_titles,
+            answers_store_records: facts.store_records,
+            answers_feeds: facts.feeds,
+            personal_state: facts.personal_state,
+            acquire_pace: facts.acquire_pace,
         }
     }
 }
@@ -163,6 +201,29 @@ impl OnDemandSource {
         Arc::new(Self {
             identity: Identity::of(guest.as_ref(), plugin_instance_id),
             activation: Activation::start(guest, plugin_instance_id, starter, idle_timeout),
+        })
+    }
+
+    /// A proxy that starts out asleep: `describe` answers for the guest
+    /// until the first call starts it.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin` - the installed storefront.
+    /// * `describe` - what its guest answered the last time it ran.
+    /// * `plugin_instance_id` - deployment instance the guest serves.
+    /// * `starter` - spawns the guest on each wake.
+    /// * `idle_timeout` - idle time before the guest is stopped.
+    pub(crate) fn asleep(
+        plugin: &crate::DiscoveredPlugin,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+        plugin_instance_id: &str,
+        starter: Box<dyn GuestStarter<dyn AwakeSource>>,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            identity: Identity::described(plugin, describe, plugin_instance_id),
+            activation: Activation::asleep(plugin_instance_id, starter, idle_timeout),
         })
     }
 
@@ -357,6 +418,23 @@ impl ContentSource for OnDemandSource {
     ) -> bookclerk_source::Result<SourceFetch> {
         let (guest, _busy) = self.awake().await?;
         guest.fetch_title(scope, account_id, title_id, opts).await
+    }
+
+    fn answers_store_records(&self) -> bool {
+        self.identity.answers_store_records
+    }
+
+    async fn fetch_store_records(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        title_id: &str,
+        opts: &FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::StoreRecords> {
+        let (guest, _busy) = self.awake().await?;
+        guest
+            .fetch_store_records(scope, account_id, title_id, opts)
+            .await
     }
 
     fn config_options(&self) -> &'static [SourceConfigOption] {

@@ -757,6 +757,13 @@ input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.folder_rules]
+crate = "bookclerk-config"
+boundary = "Which folders an operator may let a plugin read or write: the resolved path against the protected folders, their holes and the files directory"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.destination_id]
 crate = "bookclerk-config"
 boundary = "A destination id another node sends: an acquire plan's PlanDestination.id and upload records naming the owner's storage plugin instances"
@@ -1144,7 +1151,7 @@ artifacts = ["bookclerk"]
 
 [targets.connected_services_request]
 crate = "bookclerk-library"
-boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, and the link to end from /remove"
+boundary = "What a patron's browser sends the connected services routes: a link address's one-time token from POST /api/me/connected-services/pending and /confirm, the link to end from /remove, and the plugin to make a link code for from /code and POST /api/plugins/link-codes"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

@@ -9,8 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bookclerk_resolve as resolve;
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+    sea_query::Expr, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter,
 };
 use sea_orm::{QueryOrder, QuerySelect};
 
@@ -18,7 +19,7 @@ use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
+    contributors, credits, edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
     works,
 };
 use crate::error::{LibraryError, Result};
@@ -28,7 +29,7 @@ use crate::WorkEnrichment;
 
 /// One held edition, with what an enricher needs to look it up and the
 /// fields it may fill.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnrichCandidate {
     /// `editions.id`.
     pub edition_id: String,
@@ -38,11 +39,14 @@ pub struct EnrichCandidate {
     pub title: String,
     /// The edition's subtitle, else a listing's.
     pub subtitle: Option<String>,
-    /// The credited authors as the first listing of the edition prints
-    /// them, when it does.
+    /// The authors as the first listing of the edition that names any prints
+    /// them, else the credited ones (an upload's listing names none).
     pub authors: Option<String>,
-    /// The credited narrators as the first listing of the edition prints
-    /// them, when it does.
+    /// The credited authors one by one, when `authors` holds those. Empty
+    /// for authors a listing prints, whose commas may mean anything.
+    pub credited_authors: Vec<String>,
+    /// The narrators as the first listing of the edition that names any
+    /// prints them, else the credited ones.
     pub narrators: Option<String>,
     /// The edition's running time in whole minutes, else a listing's.
     pub duration_minutes: Option<i64>,
@@ -64,7 +68,33 @@ pub struct EnrichCandidate {
     pub language: Option<String>,
     /// Who already filled the edition (`editions.enrich_source`).
     pub enrich_source: Option<String>,
+    /// Whether an import listing sells it: a patron uploaded it or a drop
+    /// folder brought it in. That listing may be outside word.
+    pub imported: bool,
+    /// Whether the library vouched for the work when these values were read;
+    /// see [`EditionEnrichment::work_vouched`].
+    pub work_vouched: bool,
 }
+
+impl EnrichCandidate {
+    /// Whose word a search for this edition follows: outside word unless
+    /// the library vouched for the work, since only then do its values come
+    /// from the library's listings alone.
+    #[must_use]
+    pub fn led_by(&self) -> resolve::Reporter {
+        if self.work_vouched {
+            resolve::Reporter::Library
+        } else {
+            resolve::Reporter::Outside
+        }
+    }
+}
+
+/// The plugin key of the listings uploads and drop folders record.
+const IMPORT_PLUGIN_KEY: &str = "core.import";
+
+/// Credited names by target kind, target id and role.
+type CreditedNames = HashMap<(String, String, String), Vec<String>>;
 
 /// One page of [`LibraryStore::enrich_candidates_page`].
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +134,11 @@ pub struct EditionEnrichment {
     pub source: String,
     /// How sure the enricher was, from 0.0 to 1.0.
     pub confidence: f64,
+    /// Whether the library vouched for the work when the search began
+    /// ([`EnrichCandidate::work_vouched`]). A search led by outside word
+    /// fills nothing once the library vouches for the work. `None` for
+    /// values no candidate led to.
+    pub work_vouched: Option<bool>,
 }
 
 /// How a gap-fill attempt that left an edition's gaps open ended
@@ -112,7 +147,7 @@ pub struct EditionEnrichment {
 pub enum EnrichAttemptOutcome {
     /// A record filled some of the gaps, and others stay open.
     Partial,
-    /// Every enricher answered, and no record matched or filled a gap.
+    /// No record matched or filled a gap.
     Unmatched,
 }
 
@@ -179,11 +214,45 @@ impl LibraryStore {
         let page = query.all(self.db()).await.map_err(LibraryError::Orm)?;
         let full = u64::try_from(page.len()).unwrap_or(u64::MAX) >= want;
         let next = page.last().filter(|_| full).map(|e| e.id.clone());
+        let candidates = self.enrich_candidates_among(page).await?;
+        Ok(EnrichCandidatePage { candidates, next })
+    }
+
+    /// The held editions among `edition_ids`, as an enricher sees them, in
+    /// edition id order. An edition that is gone or that nobody holds is
+    /// left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_ids` - The editions to read (`editions.id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn enrich_candidates_of(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<Vec<EnrichCandidate>> {
+        let mut page = find_chunked::<editions::Entity, _>(self, edition_ids, |part| {
+            editions::Entity::find().filter(editions::Column::Id.is_in(part.to_vec()))
+        })
+        .await?;
+        page.sort_by(|a, b| a.id.cmp(&b.id));
+        self.enrich_candidates_among(page).await
+    }
+
+    /// The editions of `page` that a holding still holds, with what an
+    /// enricher needs, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn enrich_candidates_among(
+        &self,
+        page: Vec<editions::Model>,
+    ) -> Result<Vec<EnrichCandidate>> {
         if page.is_empty() {
-            return Ok(EnrichCandidatePage {
-                candidates: Vec::new(),
-                next,
-            });
+            return Ok(Vec::new());
         }
 
         let edition_ids: Vec<String> = page.iter().map(|e| e.id.clone()).collect();
@@ -283,26 +352,88 @@ impl LibraryStore {
                 .cloned()
         };
 
+        // An upload's listing prints no names; its credits hold them.
+        let mut credited = Vec::new();
+        for edition in &held_editions {
+            let listings = by_edition
+                .get(edition.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let printed = |field: fn(&store_listings::Model) -> Option<String>| {
+                listings.iter().any(|l| present(field(l)).is_some())
+            };
+            if printed(|l| l.authors.clone()) && printed(|l| l.narrators.clone()) {
+                continue;
+            }
+            credited.extend([edition.id.clone(), edition.expression_id.clone()]);
+            credited.extend(
+                expressions
+                    .get(&edition.expression_id)
+                    .map(|x| x.work_id.clone()),
+            );
+        }
+        let names = self.credited_names(credited).await?;
+
         let candidates = held_editions
             .into_iter()
-            .map(|edition| {
-                let listings = by_edition
+            .filter_map(|edition| {
+                let mut listings = by_edition
                     .get(edition.id.as_str())
-                    .map(Vec::as_slice)
+                    .cloned()
                     .unwrap_or_default();
+                let imported = listings.iter().any(|l| l.plugin_key == IMPORT_PLUGIN_KEY);
+                // What an enricher finds is written as the library's word,
+                // so outside word never leads the search for a work the
+                // library vouches for.
+                let settled = expressions
+                    .get(&edition.expression_id)
+                    .and_then(|x| works.get(&x.work_id))
+                    .is_some_and(|w| w.vouched != 0);
+                if settled {
+                    listings.retain(|l| l.vouched != 0);
+                    if listings.is_empty() {
+                        return None;
+                    }
+                }
                 let from_listing = |field: fn(&store_listings::Model) -> Option<String>| {
                     listings.iter().find_map(|l| present(field(l)))
                 };
                 let expression = expressions.get(&edition.expression_id);
                 let work = expression.and_then(|x| works.get(&x.work_id));
-                EnrichCandidate {
+                // The names credited in a role, from the first level that
+                // credits any.
+                let credited = |role: resolve::CreditRole| {
+                    [
+                        (resolve::Level::Work, work.map(|w| &w.id)),
+                        (resolve::Level::Expression, Some(&edition.expression_id)),
+                        (resolve::Level::Edition, Some(&edition.id)),
+                    ]
+                    .into_iter()
+                    .find_map(|(level, id)| {
+                        names
+                            .get(&(level.as_str().into(), id?.clone(), role.as_str().into()))
+                            .cloned()
+                    })
+                };
+                let printed_authors = from_listing(|l| l.authors.clone());
+                let credited_authors = match printed_authors {
+                    Some(_) => Vec::new(),
+                    None => credited(resolve::CreditRole::Author).unwrap_or_default(),
+                };
+                Some(EnrichCandidate {
                     edition_id: edition.id.clone(),
                     work_id: work.map(|w| w.id.clone()),
                     title: edition.title.clone(),
                     subtitle: present(edition.subtitle.clone())
                         .or_else(|| from_listing(|l| l.subtitle.clone())),
-                    authors: from_listing(|l| l.authors.clone()),
-                    narrators: from_listing(|l| l.narrators.clone()),
+                    authors: printed_authors.or_else(|| {
+                        (!credited_authors.is_empty()).then(|| credited_authors.join(", "))
+                    }),
+                    credited_authors,
+                    narrators: from_listing(|l| l.narrators.clone())
+                        .or_else(|| {
+                            credited(resolve::CreditRole::Narrator).map(|names| names.join(", "))
+                        }),
                     duration_minutes: edition
                         .duration_minutes
                         .or_else(|| listings.iter().find_map(|l| l.length_minutes)),
@@ -320,10 +451,70 @@ impl LibraryStore {
                     language: present(expression.and_then(|x| x.language.clone()))
                         .or_else(|| from_listing(|l| l.language.clone())),
                     enrich_source: edition.enrich_source.clone(),
-                }
+                    imported,
+                    work_vouched: settled,
+                })
             })
             .collect();
-        Ok(EnrichCandidatePage { candidates, next })
+        Ok(candidates)
+    }
+
+    /// The names of the authors and narrators credited on `targets` (works,
+    /// expressions and editions), in billing order.
+    ///
+    /// # Returns
+    ///
+    /// The names by target kind, target id and role, as `credits` spells
+    /// them; a target without a credit in a role has no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn credited_names(&self, mut targets: Vec<String>) -> Result<CreditedNames> {
+        targets.sort();
+        targets.dedup();
+        let roles = [
+            resolve::CreditRole::Author.as_str(),
+            resolve::CreditRole::Narrator.as_str(),
+        ];
+        let mut rows = find_chunked_paged::<credits::Entity, _>(
+            self,
+            &targets,
+            &[
+                credits::Column::TargetId,
+                credits::Column::TargetKind,
+                credits::Column::ContributorId,
+                credits::Column::Role,
+            ],
+            |part| {
+                credits::Entity::find()
+                    .filter(credits::Column::TargetId.is_in(part.to_vec()))
+                    .filter(credits::Column::Role.is_in(roles))
+            },
+        )
+        .await?;
+        rows.sort_by_key(|row| row.position);
+        let mut people: Vec<String> = rows.iter().map(|row| row.contributor_id.clone()).collect();
+        people.sort();
+        people.dedup();
+        let people: HashMap<String, String> =
+            find_chunked::<contributors::Entity, _>(self, &people, |part| {
+                contributors::Entity::find().filter(contributors::Column::Id.is_in(part.to_vec()))
+            })
+            .await?
+            .into_iter()
+            .map(|person| (person.id, person.name))
+            .collect();
+        let mut names = CreditedNames::new();
+        for row in rows {
+            if let Some(name) = people.get(&row.contributor_id) {
+                names
+                    .entry((row.target_kind, row.target_id, row.role))
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        Ok(names)
     }
 
     /// Fills what edition `edition_id` lacks from `fill` and records who
@@ -336,16 +527,25 @@ impl LibraryStore {
     /// that fails before it leaves the edition unmarked and the next run
     /// tries again.
     ///
+    /// Nothing is written, and the edition stays unmarked, when the library
+    /// came to vouch for the work since the search began
+    /// ([`EditionEnrichment::work_vouched`]).
+    ///
     /// # Arguments
     ///
     /// * `edition_id` - The edition filled.
     /// * `fill` - The values offered and who offers them.
     ///
+    /// # Returns
+    ///
+    /// Whether the edition is marked filled; `false` when the vouching
+    /// changed.
+    ///
     /// # Errors
     ///
     /// Returns [`LibraryError::NotFound`] when the edition is gone, or
     /// [`LibraryError::Orm`] when a read or write fails.
-    pub async fn enrich_edition(&self, edition_id: &str, fill: &EditionEnrichment) -> Result<()> {
+    pub async fn enrich_edition(&self, edition_id: &str, fill: &EditionEnrichment) -> Result<bool> {
         let Some(edition) = editions::Entity::find_by_id(edition_id.to_string())
             .one(self.db())
             .await
@@ -360,6 +560,13 @@ impl LibraryStore {
             .one(self.db())
             .await
             .map_err(LibraryError::Orm)?;
+        let vouched = match &expression {
+            Some(expression) => self.work_vouched(&expression.work_id).await?,
+            None => false,
+        };
+        if fill.work_vouched.is_some_and(|then| then != vouched) {
+            return Ok(false);
+        }
         if let Some(expression) = &expression {
             // Only a new description publishes an event, so the work's taste row is
             // refreshed after the writes below. The mark, written first,
@@ -372,6 +579,9 @@ impl LibraryStore {
             // What the work lacks is decided again on every write attempt,
             // so a value another writer stored meanwhile is kept.
             self.update_work_texts(&expression.work_id, |work| {
+                if (work.vouched != 0) != vouched {
+                    return None;
+                }
                 let work_fill = WorkEnrichment {
                     description: lacking(work.description.as_deref(), fill.description.as_ref()),
                     subjects: lacking(work.subjects.as_deref(), fill.subjects.as_ref()),
@@ -386,17 +596,34 @@ impl LibraryStore {
                 })
             })
             .await?;
+            if self.work_vouched(&expression.work_id).await? != vouched {
+                return Ok(false);
+            }
             if let Some(language) = lacking(expression.language.as_deref(), fill.language.as_ref())
             {
-                let mut am: expressions::ActiveModel = expression.clone().into();
-                am.language = Set(Some(language));
-                am.updated_at = Set(now_str());
-                am.update(self.db()).await.map_err(LibraryError::Orm)?;
+                // Every write below checks the vouching in its own statement:
+                // the library may confirm the work between any two of them.
+                let filled = expressions::Entity::update_many()
+                    .col_expr(expressions::Column::Language, Expr::value(language))
+                    .col_expr(expressions::Column::UpdatedAt, Expr::value(now_str()))
+                    .filter(expressions::Column::Id.eq(expression.id.as_str()))
+                    .filter(
+                        expressions::Column::WorkId
+                            .in_subquery(work_while_vouched(&expression.work_id, vouched)),
+                    )
+                    .exec(self.db())
+                    .await
+                    .map_err(LibraryError::Orm)?;
+                if filled.rows_affected == 0 {
+                    return self.unfilled(edition_id).await;
+                }
             }
         }
 
         if let Some(asin) = &fill.asin {
-            self.add_edition_asin(edition_id, asin).await?;
+            let work_id = expression.as_ref().map(|x| x.work_id.as_str());
+            self.add_edition_asin(edition_id, asin, work_id, vouched)
+                .await?;
         }
 
         let cover = lacking(edition.cover_url.as_deref(), fill.cover_url.as_ref());
@@ -407,18 +634,30 @@ impl LibraryStore {
         let now = now_str();
         am.enrich_updated_at = Set(Some(now.clone()));
         am.updated_at = Set(now.clone());
+        let still_vouched = expression.as_ref().map(|expression| {
+            editions::Column::ExpressionId.in_subquery(
+                QuerySelect::query(
+                    &mut expressions::Entity::find()
+                        .select_only()
+                        .column(expressions::Column::Id)
+                        .filter(
+                            expressions::Column::WorkId
+                                .in_subquery(work_while_vouched(&expression.work_id, vouched)),
+                        ),
+                )
+                .take(),
+            )
+        });
         let Some(cover) = cover else {
-            // A zero-row update means the edition was deleted after the
-            // read; report it as the cover branch below does.
-            match am.update(self.db()).await {
-                Ok(_) => {}
-                Err(sea_orm::DbErr::RecordNotUpdated) => {
-                    return Err(LibraryError::not_found(
-                        crate::EntityKind::Edition,
-                        edition_id,
-                    ))
-                }
-                Err(err) => return Err(LibraryError::Orm(err)),
+            let marked = editions::Entity::update_many()
+                .set(am)
+                .filter(editions::Column::Id.eq(edition_id))
+                .filter(Condition::all().add_option(still_vouched))
+                .exec(self.db())
+                .await
+                .map_err(LibraryError::Orm)?;
+            if marked.rows_affected == 0 {
+                return self.unfilled(edition_id).await;
             }
             self.bump_taste_inputs(TasteInputKey::Catalog).await?;
             // A fill of subjects, categories or language alone still
@@ -428,7 +667,7 @@ impl LibraryStore {
                 self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                     .await?;
             }
-            return Ok(());
+            return Ok(true);
         };
         // Keep a cover another writer supplied after the read. Publish this
         // write and its browse revision in one transaction on every adapter.
@@ -441,7 +680,8 @@ impl LibraryStore {
         let update = editions::Entity::update_many()
             .set(am)
             .col_expr(editions::Column::CoverUrl, retain_or_fill.into())
-            .filter(editions::Column::Id.eq(edition_id));
+            .filter(editions::Column::Id.eq(edition_id))
+            .filter(Condition::all().add_option(still_vouched));
         let probe = batch::query(
             "SELECT 1 FROM editions WHERE id = ? AND enrich_updated_at = ? AND cover_url = ?",
             vec![
@@ -472,10 +712,7 @@ impl LibraryStore {
             ))
             .await?;
         if batch::rows_affected(&reply, 0) == 0 {
-            return Err(LibraryError::not_found(
-                crate::EntityKind::Edition,
-                edition_id,
-            ));
+            return self.unfilled(edition_id).await;
         }
         // Only a new description publishes an event, so the work's stored taste
         // title is refreshed here; it moves the held counter only when
@@ -484,7 +721,51 @@ impl LibraryStore {
             self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
                 .await?;
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// What a fill whose write changed no row answers: nothing went wrong
+    /// when the edition is still there, since its work's vouching changed
+    /// meanwhile and the next run looks it up again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::NotFound`] when the edition is gone, or
+    /// [`LibraryError::Orm`] when the read fails.
+    async fn unfilled(&self, edition_id: &str) -> Result<bool> {
+        editions::Entity::find_by_id(edition_id.to_string())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|_| false)
+            .ok_or_else(|| LibraryError::not_found(crate::EntityKind::Edition, edition_id))
+    }
+
+    /// Whether the library's vouching for `candidate`'s work changed since
+    /// it was read, so that a search it led says nothing of the work now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn superseded(&self, candidate: &EnrichCandidate) -> Result<bool> {
+        Ok(match &candidate.work_id {
+            Some(work_id) => self.work_vouched(work_id).await? != candidate.work_vouched,
+            None => false,
+        })
+    }
+
+    /// Whether the library vouches for `work_id` now; `false` when it is
+    /// gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn work_vouched(&self, work_id: &str) -> Result<bool> {
+        Ok(works::Entity::find_by_id(work_id.to_string())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_some_and(|work| work.vouched != 0))
     }
 
     /// Marks `work_id` for a taste row refresh in a batch of its own, with
@@ -580,13 +861,20 @@ impl LibraryStore {
     }
 
     /// Records `asin` as an identifier of edition `edition_id`; an ASIN
-    /// another edition already holds in that marketplace stays there.
+    /// another edition already holds in that marketplace stays there. It is
+    /// vouched for when the edition's work is (`vouched`), and not recorded
+    /// when the library's vouching for `work_id` is no longer that.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the write fails.
-    async fn add_edition_asin(&self, edition_id: &str, asin: &EditionAsin) -> Result<()> {
-        use sea_orm::sea_query::OnConflict;
+    async fn add_edition_asin(
+        &self,
+        edition_id: &str,
+        asin: &EditionAsin,
+        work_id: Option<&str>,
+        vouched: bool,
+    ) -> Result<()> {
         let Some(key) = bookclerk_resolve::IdentifierKey::new(
             bookclerk_resolve::IdentifierScheme::Asin,
             &asin.value,
@@ -595,25 +883,55 @@ impl LibraryStore {
         ) else {
             return Ok(());
         };
-        let am = edition_identifiers::ActiveModel {
-            edition_id: Set(edition_id.to_string()),
-            scheme: Set(key.scheme.as_str().to_string()),
-            value: Set(key.value.clone()),
-            marketplace: Set(key.marketplace.clone()),
-            strength: Set(key.strength().as_str().to_string()),
-            strong_key: Set(key.strong_key()),
-            created_at: Set(now_str()),
+        let mut binds = vec![
+            batch::text(edition_id),
+            batch::text(key.scheme.as_str()),
+            batch::text(&key.value),
+            batch::text(&key.marketplace),
+            batch::text(key.strength().as_str()),
+            batch::text_opt(key.strong_key().as_deref()),
+            batch::int(i64::from(vouched)),
+            batch::text(&now_str()),
+        ];
+        let still_vouched = match work_id {
+            Some(work_id) => {
+                binds.extend([batch::text(work_id), batch::int(i64::from(vouched))]);
+                " WHERE EXISTS (SELECT 1 FROM works WHERE id = ? AND vouched = ?)"
+            }
+            None => "",
         };
         // The first edition to hold a strong identifier keeps it: either
         // conflict (the same row, or the strong key on another edition)
         // leaves the table as it is.
-        edition_identifiers::Entity::insert(am)
-            .on_conflict(OnConflict::new().do_nothing().to_owned())
-            .exec_without_returning(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
+        let insert = batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO edition_identifiers \
+                 (edition_id, scheme, value, marketplace, strength, strong_key, vouched, \
+                  created_at) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?{still_vouched}"
+            ),
+            binds,
+        );
+        self.execute_host_batch(batch::request(
+            &format!("enrich-asin-{}", uuid::Uuid::new_v4()),
+            vec![insert],
+        ))
+        .await?;
         Ok(())
     }
+}
+
+/// Selects the id of `work_id` while the library's vouching for it is still
+/// `vouched`, for the filter of a write that depends on it.
+fn work_while_vouched(work_id: &str, vouched: bool) -> sea_orm::sea_query::SelectStatement {
+    QuerySelect::query(
+        &mut works::Entity::find()
+            .select_only()
+            .column(works::Column::Id)
+            .filter(works::Column::Id.eq(work_id))
+            .filter(works::Column::Vouched.eq(i64::from(vouched))),
+    )
+    .take()
 }
 
 #[cfg(test)]
@@ -684,6 +1002,56 @@ mod tests {
                 store.taste_input_fence(&subject).await.unwrap().catalog,
                 before.catalog
             );
+        }
+    }
+
+    /// The library confirms the work between two writes of a fill: what
+    /// comes after stays unwritten and the edition is looked up again.
+    #[tokio::test]
+    async fn a_work_confirmed_during_a_fill_takes_no_more_of_it() {
+        use sea_orm::ConnectionTrait;
+
+        for profile in Profile::ALL {
+            for cover_url in [None, Some("https://img.example/other.jpg".to_string())] {
+                let kit = crate::test_support::sqlite::memory(profile).await;
+                let store = kit.store();
+                store
+                    .upsert_account("audible", "acct", "us", None, true, "audible")
+                    .await
+                    .unwrap();
+                store
+                    .upsert_book(&NewBook::minimal("HELD", "acct", "us", "Held"))
+                    .await
+                    .unwrap();
+                let edition = walk(store).await.remove(0).edition_id;
+                for setup in [
+                    "UPDATE works SET vouched = 0",
+                    "CREATE TRIGGER confirm_work AFTER UPDATE OF language ON expressions \
+                     BEGIN UPDATE works SET vouched = 1 WHERE id = NEW.work_id; END",
+                ] {
+                    kit.connection().execute_unprepared(setup).await.unwrap();
+                }
+                store
+                    .enrich_edition(
+                        &edition,
+                        &EditionEnrichment {
+                            language: Some("en".into()),
+                            cover_url,
+                            source: "test".into(),
+                            work_vouched: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let row = editions::Entity::find_by_id(edition)
+                    .one(store.db())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.enrich_source, None, "{profile:?}");
+                assert_eq!(row.cover_url, None, "{profile:?}");
+            }
         }
     }
 

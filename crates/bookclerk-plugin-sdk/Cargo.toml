@@ -50,6 +50,7 @@ http = [
 async-trait.workspace = true
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-manifest.workspace = true
+bookclerk-paths.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 # Character references for the store-page reader (`html`).
 html-escape.workspace = true

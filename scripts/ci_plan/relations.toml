@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
@@ -55,6 +55,7 @@ paths = [
     "assets/brand/png/mark/bookclerk-mark-256.png",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
+    "crates/bookclerk-desktop/tauri.packaging.macos.json",
     "packaging/desktop/**",
     "packaging/notices/**",
     "packaging/server/**",
@@ -624,6 +625,7 @@ paths = [
     "fuzz/corpus/cron_schedule/**",
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
+    "fuzz/oracles/link_codes.rs",
     "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
     "fuzz/corpus/media_address/**",
@@ -644,6 +646,8 @@ paths = [
     "fuzz/oracles/destination_filter.rs",
     "fuzz/corpus/intake_settings/**",
     "fuzz/oracles/intake_settings.rs",
+    "fuzz/corpus/folder_rules/**",
+    "fuzz/oracles/folder_rules.rs",
     "fuzz/corpus/destination_id/**",
     "fuzz/oracles/destination_id.rs",
     "fuzz/corpus/cookie_write/**",
@@ -726,6 +730,20 @@ paths = [
 package = "bookclerk-plugin-ai-embedder"
 # The tiny tokenizer the plugin's tests load.
 paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
+
+[[test_input]]
+package = "bookclerk-text-model"
+# The tiny tokenizer its tests load.
+paths = ["crates/bookclerk-sentencepiece/tests/fixtures/**"]
+
+[[test_input]]
+package = "bookclerk-search-words"
+# Its tests run the embedder's tiny model (shared through `#[path]`).
+paths = [
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-sentencepiece/tests/fixtures/**",
+]
 
 [[test_input]]
 package = "bookclerk-plugin-e2e"
@@ -1085,6 +1103,21 @@ paths = [
     "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
 ]
 checks = ["catalog_test"]
+
+[[check_input]]
+# The search-words Worker's Wasm module is built from these crates, its tests
+# run the embedder's tiny model, and one test holds the model it pins to the
+# embedder's list (tools/search-words/worker.test.ts).
+paths = [
+    "crates/bookclerk-search-words/**",
+    "crates/bookclerk-text-model/**",
+    "crates/bookclerk-model-pack/**",
+    "crates/bookclerk-sentencepiece/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/models.json",
+]
+checks = ["search_words_test"]
 
 [[check_input]]
 # The store-answer seeds (`fetch_answer`) are replayed by the TS SDK's

@@ -28,7 +28,7 @@ use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
     FileRole, JobPayload, JobTrigger, LibraryStore, PlayingPosition, RecordedFile,
 };
-use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing};
+use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing, Reporter};
 use bookclerk_storage::{ByteRange, ObjectMeta};
 use chrono::Utc;
 use serde::Serialize;
@@ -171,6 +171,9 @@ pub async fn run_ingest_batch(
     if let Err(err) = staging::remove_batch(&files_dir, &id).await {
         warn!(batch = %id, error = %err, "could not remove a finished batch's staged files");
     }
+    // Whatever the run stored is matched, also when it failed or was
+    // cancelled partway.
+    crate::edition_match::queue_batch_match(state, &library, &id).await;
     let summary = result?;
     Ok(serde_json::to_string(&summary)?)
 }
@@ -192,6 +195,18 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Whose word the files' names and tags are: this library's when an Owner
+    /// or Administrator uploaded them, otherwise only the patron's, which
+    /// never changes a title the library vouches for.
+    async fn reporter(&self) -> anyhow::Result<Reporter> {
+        let uploader = self.library.get_user(self.batch.user_id).await?;
+        Ok(if uploader.is_some_and(|user| user.role.is_privileged()) {
+            Reporter::Library
+        } else {
+            Reporter::Outside
+        })
+    }
+
     /// Fails when the job was cancelled.
     fn check_cancelled(&self) -> anyhow::Result<()> {
         if self.ctx.is_some_and(JobExecCtx::is_cancelled) {
@@ -635,7 +650,7 @@ impl Run<'_> {
         let evidence = identify::evidence(group, tags.as_ref(), runtime_ms);
         let digest = staging::sha256_file(&first_path).await?;
         let product_id = digest.get(..32).unwrap_or(&digest);
-        let draft = identify::listing_draft(&evidence, product_id);
+        let draft = identify::listing_draft(&evidence, product_id, self.reporter().await?);
         let Ok(listing) = Listing::from_draft(&draft) else {
             return Ok(all(MemberOutcome::Failed, Some("unlisted"), None));
         };

@@ -23,7 +23,9 @@ without an instance (`plugin_id` stores the canonical PluginKey, not the
 display alias) and does **not** delete other nodes’ rows. The catalog key is
 the node id from `node-identity.json`, the same id the node registers with
 the library and claims its `node.<node_id>` queue under. Dispatch uses
-the live union (any enabled node whose heartbeat is within 60s). Optional
+the live union (any enabled node whose heartbeat is within 60s). The events of
+one pass are dispatched together: one read finds them, and one atomic batch
+writes every event's deliveries. Optional
 payload-object filters and `resource_class` (currently `network` only) are
 matched host-side. Each dispatcher tick dispatches at most 32 undispatched
 events, then always runs a wake slice (so a backlog cannot starve sleepers or
@@ -63,7 +65,8 @@ about. Publish commits `domain_events.wake_pending = 1` and
 returns; the dispatcher claims bounded wake slices with a unique UUID fence
 token (`wake_lease_*` + delivery cursor, at most 32 events and one page
 each sized from negotiated `maxBinds`)
-so producer latency does not track sleeper count. Cursor release, finish,
+so producer latency does not track sleeper count. Events that no parked
+delivery waits for are finished together in one write. Cursor release, finish,
 and the sleeper UPDATE require that token in the same statement; a lost
 fence does not clobber another owner or a later wake registration.
 Accepting a wake clears the registration so a later matching event does not
@@ -255,6 +258,7 @@ stateDiagram-v2
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
 | `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts), and, when the node also serves the text embedding model, embeds each stored transcript into `transcript` and `section` vectors); the walk is queued at priority -10, a job someone asked for at 0 |
+| `edition_match` | `edition_match`, or `edition_match:batch={id}` for one ingest batch's editions | `network` | `run_edition_match` on a node that holds the library database and prefers to run a metadata provider: finds the Audible ASIN of held editions without one, then fills missing details from the providers, 25 editions a turn (see [Edition matches](#edition-matches)) |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -384,6 +388,53 @@ which is a job of its own beside a scheduled walk.
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
 
+### Edition matches
+
+`edition_match` asks the metadata providers about held editions, whoever
+holds them, so a library with no store account is matched too. Three things
+queue it, each only when a metadata provider is deployed on a node that holds
+the library database:
+
+- the end of an `ingest_batch` that stored a book, for that batch's
+  editions (`payload.ingest_batch`);
+- the end of a `scan`, for the whole library. The scan has already searched
+  for the ASINs by then when `library.enrich_from_audible` is on, so a download
+  queued behind it knows those it found;
+- a sweep on each node with a provider, for the whole library: about ten
+  minutes after starting, when the providers deployed there change, and once a
+  day.
+
+A turn asks about 25 editions, 400 ms apart. Then the job is suspended for a
+minute with its place as its checkpoint, so other jobs run and the providers
+see a low, steady rate. The checkpoint names the providers asked, and the
+match starts over when they change. A step (the Audible match, or the missing
+details) that gets no answer for three editions in a row is given up for the
+turn. With every step given up the job ends, and the daily sweep asks again.
+
+A provider that asks to be called less often ends the turn, even when another
+one answered. The job waits as long as it asked, then goes on with the same
+edition; the sixth such pause in a row that brought nothing ends the job. A
+batch's job leaves the wait to a match of the whole library, which it queues
+for when the wait is over, unless one is waiting already. It waits itself when
+that match is running right now, or when the queue has no room. A match that
+took several turns makes another pass at its end, for the books that came in
+behind it.
+
+A node that runs no provider passes the job on up to ten times.
+
+An ask that followed only what a Member's branch or upload says counts for
+nothing when the library comes to vouch for the title meanwhile: nothing is
+written or recorded, and the next match asks again (see
+[Whose word counts](../adr/library-data-model.md#whose-word-counts)).
+
+An edition whose ask left it unmatched is recorded in
+`edition_enrich_attempts` under the enricher and the providers asked (such
+as `audible@90:audnexus,catalog`), and waits 7 days for the Audible match and
+30 days for missing details. When some provider failed, the wait is 1 day and
+7 days; when all of them did, nothing is recorded. Deploying another provider
+or changing `library.enrich_min_confidence` (the `90`) changes the name, so
+the editions are asked about again.
+
 ## Search index
 
 Keyword search shares a reader for the committed Tantivy generation on this
@@ -413,7 +464,9 @@ ways:
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they
   touch once, so a podcast scan's event per episode does not read the
-  whole show once per episode.
+  whole show once per episode. The ready deliveries are leased in one
+  write and acknowledged in one write, so a scan's thousands of events
+  cost the database a few statements per 64 of them, not a dozen each.
 - **Rebuild job.** A finished rebuild leaves a marker for the current
   document layout in the index folder. When it is missing (a new node, a
   deleted folder, or an index of an older layout, which is discarded), the
@@ -484,7 +537,7 @@ library database, so the whole library shares one index:
   listing of it is held; a refresh that ran between them is followed by
   one that sees them. Like the search consumer, this one folds the
   deliveries that are ready (up to 64) into one refresh of the works they
-  touch; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
+  touch, leasing and acknowledging them together; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
   with a holding count of 0, which pages skip, and the row is deleted
   only when the work itself is. A failed refresh is retried up to ten
   times, then dead-lettered.
@@ -528,7 +581,7 @@ acquired one, then audio. A held work always names one, even before any
 cover is known, because store text and a title's enrichment are written
 after the link whose event refreshed the row. The route reads the cover
 when it serves the page: the edition's own (the first store cover a
-listing of it reported), else the first store cover among its listings, else its work's (or, for an episode, its show's), so
+listing of it reported), else the first store cover among its listings (on a title the library vouches for, only the listings it vouches for), else its work's (or, for an episode, its show's), so
 a cover stored later shows without another refresh. A store cover that
 may make another edition the better choice (store text, or a catalog
 answer such as a Discover expansion naming a held edition) refreshes the
@@ -990,11 +1043,14 @@ holds across plugin instances and every node of the cluster.
   after its fetch (converting or storing it), since the store download
   already happened, and a store download that a better copy from a
   joined library then replaced, and a missing companion PDF fetched for a
-  title whose audio was already stored (`AcquireResult::store_fetches`). A
+  title whose audio was already stored, and the store's records asked for
+  on their own after the audio came from a copy
+  (`AcquireResult::store_fetches`). A
   library copy from another store that replaced the download and then
   failed packaging adds no row: the acquire kept that download and stores
   it, since the pace is checked only before an acquire starts. A
-  copy matched in storage or taken straight from a joined library is not
+  copy matched in storage or taken straight from a joined library, with
+  nothing asked of the store, is not
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a
   hand-started acquire is recorded in the same batch that commits its
@@ -1067,6 +1123,7 @@ node that runs it needs. At admission the daemon records
   only, so it treats a preferred provider as a dropped requirement and
   removes it once the grace period ends, while claims accept the extra
   instances.
+- An edition match prefers the metadata providers in the same way.
 - Everything else (unpinned scans, listen sync, integration scans,
   `plugin_copy`) has no requirements and is claimable on any node.
 
@@ -1222,10 +1279,44 @@ historical `work_lock` still wraps `run_*` so the shared `StorageIndex` stays
 single-writer within one process. Codec work stays in the `[media].workers`
 pool.
 
+## Giving way to pages
+
+A job nobody waits for steps aside while a page loads, on hosts with one or
+two cores. A NAS or a small VPS has no core to spare: a job that embeds the
+library would otherwise compete with every request for the only one.
+
+- The daemon counts each HTTP request from its arrival until its response is
+  ready. A streamed body and an open socket are not counted.
+- The worker runs a job whose `JobKind::is_background()` is true as
+  background work. Scans, downloads, uploads and mail are not background
+  work: someone asked for them. The match an upload or a scan queues is,
+  because the books are already there. A `transcribe` job someone asked for
+  is not; only a scheduled walk gives way.
+- Background work waits before each unit until no request is being answered.
+  A unit is one database request (at most 100 ms of waiting), one batch of
+  texts for the embedding model (at most 1 second) or one stretch of speech
+  for the transcription model (at most 5 seconds).
+- Work that waited then runs for as long as it waited without waiting again,
+  also when the server became quiet first. So a server that is never quiet, or
+  only for moments, slows these jobs to about half speed and never stops them.
+- Tasks a job starts through `bookclerk_config::task` give way too, except
+  `spawn_detached` and `spawn_service`, which start work of their own. Work
+  whose result requests also wait for, such as rebuilding the index of work
+  vectors, is marked `foreground::shared` and does not.
+- The core count is what the process may use, so a container's CPU quota
+  counts. With more than two cores nothing waits.
+
+The code is
+[`crates/bookclerk-config/src/foreground.rs`](../../crates/bookclerk-config/src/foreground.rs),
+and the reasons are in the
+[Responsive on small servers](../adr/responsive-small-servers.md) decision.
+
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs),
+   and say in `JobKind::is_background()` whether it
+   [gives way to pages](#giving-way-to-pages).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the

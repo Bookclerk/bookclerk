@@ -27,6 +27,7 @@ others go deeper.
 ## Run a server
 
 - [Run a server](server/README.md): the shelf for whoever runs Bookclerk
+- [Install, update and remove](server/install.md): packages for each system, updating, going back and uninstalling
 - [Running Bookclerk](server/operations.md): the daemon, systemd, Docker and logs
 - [Configuration](server/configuration.md): `config.toml`, environment variables and plugin settings
 - [Security checklist](server/security.md): keys, TLS, sign-in and isolation before you expose a server
@@ -125,10 +126,12 @@ Build and agent conventions for this repository live in
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
 - [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
 - [Audio codecs in Rust](adr/rust-audio-decoders.md): every codec but the MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test references
+- [Responsive on small servers](adr/responsive-small-servers.md): background jobs give way to pages, reads are made once, and repeated work is paced by what it costs
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
 - [Plugin activity bindings](adr/plugin-activity-bindings.md): a plugin looks up and changes what patrons do with books through `env.ACTIVITY`, and a patron links their outside account to themselves through `env.PATRONS`
+- [Plugin link codes](adr/plugin-link-codes.md): a person makes a short code in the web app and types it where a plugin serves them, to link their account or connect a shared place to the library
 - [Plugin library bindings](adr/plugin-library-bindings.md): a plugin looks up books, downloads and holdings and asks for downloads through `env.LIBRARY`, and searches the stores and reads recommendations through `env.DISCOVER`
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
@@ -152,7 +155,7 @@ Build and agent conventions for this repository live in
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
 - [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
-- [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio
+- [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio, and a library introduces its branches and clerks to each other
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job

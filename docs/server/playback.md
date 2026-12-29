@@ -95,7 +95,10 @@ files when they are asked for; nothing more is stored.
   seven seconds at most; a new cue starts at a pause.
   A transcript stored while the book plays changes the copy's files, so
   the session ends (`409 session_ended`) and the one the player opens in
-  its place lists the captions.
+  its place lists the captions. The web player reads the file itself and
+  shows the lines in its full view when the listener
+  [turns captions on](../guide/listening.md#captions); it asks for no
+  captions until then.
 - **Ebook.** `GET /api/library/editions/{id}/ebook` answers an EPUB 3
   file (`application/epub+zip`) of the copy a session would play: one
   chapter for each chapter the audiobook plays, holding what is said in

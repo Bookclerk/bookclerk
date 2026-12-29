@@ -1477,7 +1477,7 @@ async fn a_failed_batch_leaves_no_rewritten_holding_confirmed() {
     let rows = vec![scanned("riley-acct", "p1"), scanned("riley-acct", "p2")];
     report(rows).await.unwrap();
     let listed = ["p1".to_string(), "p2".to_string()];
-    let library = crate::ScanReporter::Library;
+    let library = crate::Reporter::Library;
     w.store
         .mark_holdings_seen(PLUGIN, "riley-acct", "pass", &listed, library)
         .await
@@ -1489,6 +1489,66 @@ async fn a_failed_batch_leaves_no_rewritten_holding_confirmed() {
     let rows = vec![scanned("riley-acct", "p1"), broken];
     report(rows).await.unwrap_err();
     assert_eq!(confirmed().await, 1, "p2 was not in the batch");
+}
+
+/// A Member's branch may report a title the library already knows under any
+/// words: the title keeps the library's. An Owner's branch speaks for the
+/// library, so what it reports is the library's word.
+#[tokio::test]
+async fn a_members_host_changes_no_title_the_library_knows() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let known = |account: &str, product: &str| {
+        let mut book = scanned(account, product);
+        book.plugin_key = PLUGIN.into();
+        book.title = "Known Book".into();
+        book.authors = Some("Ann Known".into());
+        book.isbn = Some("9780441013593".into());
+        book
+    };
+    w.store.upsert_book(&known("sam-acct", "s1")).await.unwrap();
+    let works = || async {
+        crate::entities::works::Entity::find()
+            .all(w.store.db())
+            .await
+            .unwrap()
+    };
+    let before = works().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    let report = |rows: Vec<_>| accept_scan_results(&w.store, HOST, &job_id, fence, PLUGIN, rows);
+
+    let mut renamed = known("riley-acct", "s1");
+    renamed.title = "Other Name".into();
+    renamed.categories = Some("Children".into());
+    report(vec![renamed, scanned("riley-acct", "p1")])
+        .await
+        .unwrap();
+    let after = works().await;
+    assert_eq!(after.len(), 2);
+    assert!(after.contains(&before[0]), "{after:#?}");
+    let vouched = |title: &str| {
+        let row = after.iter().find(|work| work.title == title);
+        row.map(|work| work.vouched)
+    };
+    assert_eq!(vouched("Known Book"), Some(1));
+    assert_eq!(vouched("Title p1"), Some(0), "only the branch named it");
+    assert!(book_row(&w.store, "riley-acct", "s1").await.is_some());
+
+    // The same rows from a branch confirmed as an Owner's are the library's.
+    crate::entities::users::Entity::update_many()
+        .col_expr(
+            crate::entities::users::Column::Role,
+            sea_orm::sea_query::Expr::value("owner"),
+        )
+        .filter(crate::entities::users::Column::Id.eq(w.riley))
+        .exec(w.store.db())
+        .await
+        .unwrap();
+    report(vec![scanned("riley-acct", "p2")]).await.unwrap();
+    let named = works().await;
+    let p2 = named.iter().find(|work| work.title == "Title p2").unwrap();
+    assert_eq!(p2.vouched, 1);
 }
 
 /// A Host's pass reports go through the same checks as its rows: a

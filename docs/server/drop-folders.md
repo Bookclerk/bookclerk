@@ -4,7 +4,9 @@ A **drop folder** is a folder Bookclerk watches. Copy a book into it, and
 once the files stop changing, Bookclerk adds the book to the library and
 can move the files out of the way. It is the hands-off twin of uploading a
 book in the web app: both go through the same ingest job, so a dropped
-book is matched, tagged and stored exactly like an uploaded one.
+book is matched, tagged and stored exactly like an uploaded one, and its
+missing details are looked up afterwards the same way (see
+[Uploads](uploads.md)).
 
 Any storage plugin instance can be a drop folder: a local folder (`local`),
 a mounted share, or an S3 prefix (`s3`). A drop folder is never a

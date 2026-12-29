@@ -166,8 +166,8 @@ pub struct AcquireRequest {
     /// meantime.
     pub edition: Option<String>,
     /// Raised when the store asks to slow down in a way the acquire's result
-    /// does not say: it refused only the companion PDF. The default is a
-    /// signal nobody else reads.
+    /// does not say: it refused only the companion PDF or its records of the
+    /// title. The default is a signal nobody else reads.
     pub slow_down: StoreSlowDown,
 }
 
@@ -272,11 +272,12 @@ pub struct AcquireResult {
     /// joined already held, instead of fetched from the store.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_library: bool,
-    /// How many times this acquire downloaded the title (or its companion
-    /// PDF) from the store: 0 for a copy matched in storage or taken from a
-    /// joined library, 1 for a store download (even one a better copy from
-    /// a joined library replaced afterwards), 2 when that library copy then
-    /// failed packaging and the store was asked again. Download pacing
+    /// How many times this acquire asked the store for the title, its
+    /// companion PDF or its records alone (the clips a taken copy lacks):
+    /// 0 for a copy matched in storage or taken from a joined library, 1 for
+    /// a store download (even one a better copy from a joined library
+    /// replaced afterwards), 2 when that library copy then failed packaging
+    /// and the store was asked again. Download pacing
     /// counts each against the account (`bookclerk_library::pacing`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub store_fetches: u32,
@@ -909,6 +910,7 @@ async fn acquire_book_recorded(
             &req,
             index.as_deref(),
             stored,
+            source.answers_store_records(),
         ))
         .await?
         {
@@ -956,11 +958,12 @@ async fn acquire_book_recorded(
                     missing = missing.len(),
                     "syncing existing media to missing destinations (no store fetch)"
                 );
-                // The same bytes leave out the same of the store's timeline.
-                let cut = library
-                    .file_cut(held.destination.as_str(), &held.key)
+                // The same bytes leave out the same of the store's timeline,
+                // and came from the same branch.
+                let origin = library
+                    .file_origin(held.destination.as_str(), &held.key)
                     .await?;
-                req.library_copies.stored_from().set_cut(cut);
+                req.library_copies.stored_from().set_recorded(origin);
                 let synced = sync_missing_destinations(
                     destinations,
                     &copies,
@@ -969,13 +972,17 @@ async fn acquire_book_recorded(
                     &req.files_dir.join("stage-journal"),
                 )
                 .await?;
-                let written: Vec<String> = synced
+                let mut written: Vec<String> = synced
                     .iter()
                     .filter_map(|outcome| match &outcome.result {
                         CopyResult::Stored { key } => Some(key.clone()),
                         CopyResult::Failed { .. } => None,
                     })
                     .collect();
+                let owed = OwedRecords {
+                    copies: synced.clone(),
+                    catalog_record: true,
+                };
                 let mut outcomes = stored_outcomes(&present);
                 outcomes.extend(synced);
                 if let Some(idx) = index.as_mut() {
@@ -993,15 +1000,25 @@ async fn acquire_book_recorded(
                     false,
                 )
                 .await?;
+                let records = records_after_copies(library, &copies, &req, source, &owed).await;
+                let asked = records.is_some();
+                let records = records.unwrap_or_default();
+                let slowed = records.slowed;
+                for key in records.written {
+                    if let Some(idx) = index.as_mut() {
+                        idx.insert_key(key.clone());
+                    }
+                    written.push(key);
+                }
                 let fetched_pdf =
-                    resume_missing_companion_pdf(library, destinations, &req, source).await?;
+                    companion_pdf_after_copies(library, destinations, &req, source, slowed).await?;
                 return Ok(AcquireResult {
                     asin: req.asin,
                     storage_key: primary_key,
                     written_keys: written,
                     matched_existing: true,
                     from_library: false,
-                    store_fetches: u32::from(fetched_pdf),
+                    store_fetches: u32::from(fetched_pdf) + u32::from(asked),
                     copies: outcomes,
                 });
             }
@@ -1090,15 +1107,15 @@ async fn acquire_book_recorded(
     // the largest this function awaits.
     let result = match Box::pin(run_pipeline(library, copies, &req, source))
         .await
-        .and_then(|result| {
+        .and_then(|(result, owed)| {
             // A delivery with nothing of what is owed leaves the title at a
             // copy it has; with none, nothing holds it.
             if result.storage_key.is_empty() && already_stored.is_empty() {
                 return Err(AcquireError::NoDestinationAccepts);
             }
-            Ok(result)
+            Ok((result, owed))
         }) {
-        Ok(mut result) => {
+        Ok((mut result, owed)) => {
             // The title is recorded at the main output's copy: the one on
             // the primary destination, the one just written, or one stored
             // elsewhere. While no destination holds it, the title stays at
@@ -1143,6 +1160,19 @@ async fn acquire_book_recorded(
                 .await,
             )
             .await?;
+            // The title is recorded: what follows can no longer cost it.
+            let mut slowed = false;
+            if let Some(records) = records_after_copies(library, copies, &req, source, &owed).await
+            {
+                result.store_fetches = result.store_fetches.saturating_add(1);
+                slowed = records.slowed;
+                for key in records.written {
+                    if let Some(idx) = index.as_mut() {
+                        idx.insert_key(key.clone());
+                    }
+                    result.written_keys.push(key);
+                }
+            }
             // A stored copy without the companion PDF brings none: it is
             // fetched on its own, as for a title matched in storage.
             // The PDF goes to the filled destinations that keep one, each
@@ -1153,7 +1183,7 @@ async fn acquire_book_recorded(
                 .flatten();
             if let Some(pdf) = pdf_destinations.as_ref() {
                 let pdf_req = request_for_destination(&req, pdf.primary_destination());
-                if resume_missing_companion_pdf(library, pdf, &pdf_req, source).await? {
+                if companion_pdf_after_copies(library, pdf, &pdf_req, source, slowed).await? {
                     result.store_fetches = result.store_fetches.saturating_add(1);
                 }
             }
@@ -1875,9 +1905,10 @@ async fn fetch_title_enforcing_quota(
 }
 
 /// Records the store's cool-down for the request's account, when the store
-/// refused only the companion PDF for asking too often.
+/// refused only the companion PDF, or its records of the title, for asking
+/// too often.
 ///
-/// The audio that came with it is kept, so the acquire goes on and may end
+/// The audio is kept, so the acquire goes on and may end
 /// in success: the job then sees no `RateLimited` to act on, and the next
 /// download on the account must still wait. A cool-down that cannot be
 /// written is logged; it never costs the audio.
@@ -1898,7 +1929,7 @@ async fn pause_account(
             id = %status_key(req),
             account = %req.account_id,
             %until,
-            "the store asked to slow down at the companion PDF; downloads on this account pause"
+            "the store asked to slow down; downloads on this account pause"
         ),
         Err(err) => tracing::warn!(
             id = %status_key(req),
@@ -2589,7 +2620,7 @@ async fn run_pipeline(
     copies: &[CopyTarget],
     req: &AcquireRequest,
     source: &dyn ContentSource,
-) -> Result<AcquireResult> {
+) -> Result<(AcquireResult, OwedRecords)> {
     record_status(library, req, AcquireStatus::Downloading, None, None).await?;
 
     run_source_pipeline(library, copies, req, source).await
@@ -2597,12 +2628,17 @@ async fn run_pipeline(
 
 /// Fetches the title into the acquire cache once and stores each copy the
 /// library makes of it ([`store_copies`]).
+///
+/// # Returns
+///
+/// What was stored, and the copies made from a stored copy's files with
+/// the store not asked, for [`records_after_copies`].
 async fn run_source_pipeline(
     library: &LibraryStore,
     copies: &[CopyTarget],
     req: &AcquireRequest,
     source: &dyn ContentSource,
-) -> Result<AcquireResult> {
+) -> Result<(AcquireResult, OwedRecords)> {
     let work_dir = req.cache_dir.join("acquire").join(status_key(req));
     resume::take_over_ended_downloads(library, req).await?;
     prepare_work_dir(library, req, &work_dir).await?;
@@ -2610,8 +2646,13 @@ async fn run_source_pipeline(
     let offer = offered_copy(library, req).await;
     let taken = match &offer {
         // The record can only come with the copy or from the store, so a
-        // copy that lacks one an output keeps leaves the store asked.
-        Some(offer) if offer.same_store && lacks_wanted_record(copies, req, offer) => {
+        // copy that lacks one an output keeps leaves the store asked: for
+        // the record alone when the store answers that.
+        Some(offer)
+            if offer.same_store
+                && !source.answers_store_records()
+                && lacks_wanted_record(copies, req, offer) =>
+        {
             tracing::info!(
                 id = %status_key(req),
                 "the library's copy has no catalog record, which an output keeps; using the store's download"
@@ -2624,6 +2665,9 @@ async fn run_source_pipeline(
         Some(_) | None => None,
     };
     let mut store_fetches = u32::from(taken.is_none());
+    let copy_lacks_record = taken
+        .as_ref()
+        .is_some_and(|taken| taken.fetch.store_records.catalog_record.is_none());
     // This node's own stored copy is not a library's.
     let stored_here = offer.as_ref().is_some_and(|offer| offer.copy.stored_here());
     // `audio`: whether the audio is a copy's, a library's or this node's
@@ -2730,7 +2774,215 @@ async fn run_source_pipeline(
     // before a fallback to the store keep it.
     result.from_library = from_library && library_copies > 0;
     result.store_fetches = store_fetches;
-    Ok(result)
+    let owed = if store_fetches == 0 {
+        OwedRecords {
+            copies: result.copies.clone(),
+            catalog_record: copy_lacks_record,
+        }
+    } else {
+        OwedRecords::default()
+    };
+    Ok((result, owed))
+}
+
+/// Copies an acquire stored without asking the store, which may be owed the
+/// store's records.
+#[derive(Debug, Default)]
+struct OwedRecords {
+    /// The copies' outcomes; only the stored ones count.
+    copies: Vec<CopyOutcome>,
+    /// Whether they were stored without the store's catalog record. The
+    /// account's clips are always missing: no copy carries them.
+    catalog_record: bool,
+}
+
+/// How long the store may take to hand back a title's records.
+///
+/// The title is stored by then, and its job waits for this step, so a store
+/// that never answers must not hold it. The time covers another download
+/// this storefront is in the middle of, which the records wait behind.
+const RECORDS_DEADLINE: Duration = Duration::from_secs(10 * 60);
+
+/// Largest total size of a title's store records, in bytes. A record is a
+/// few hundred KiB and the longest list of notes a few MiB.
+const MAX_STORE_RECORDS_BYTES: u64 = 32 * 1024 * 1024;
+
+/// What came of asking the store for its records of a title.
+#[derive(Debug, Default)]
+struct RecordsAsked {
+    /// The storage keys written.
+    written: Vec<String>,
+    /// Whether the store asked to slow down, so this acquire asks it for
+    /// nothing more. [`AcquireRequest::slow_down`] does not say so: a run
+    /// shares it between titles, and it stays raised after the wait.
+    slowed: bool,
+}
+
+/// Asks the store for its records of a title whose copies were made without
+/// it (from a library's copy or this node's own), and stores them beside
+/// those copies wherever a destination keeps them.
+///
+/// The records are what no copy brings: the account's clips and bookmarks,
+/// and the catalog record when the copy had none
+/// (`docs/adr/copy-sources.md`, decision 3). Only a store that hands them
+/// back without the audio is asked
+/// ([`ContentSource::answers_store_records`]), and only on a run that may
+/// ask it. The audio is stored and recorded already, so nothing here fails
+/// the acquire: a failure is logged, and a store that asks to slow down
+/// pauses the account.
+///
+/// # Returns
+///
+/// What was written, or `None` when the store was not asked. A store that
+/// was asked counts against the account's pace, whatever it answered.
+async fn records_after_copies(
+    library: &LibraryStore,
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+    source: &dyn ContentSource,
+    owed: &OwedRecords,
+) -> Option<RecordsAsked> {
+    let kept = |option: fn(&DownloadOptions) -> bool| {
+        copies
+            .iter()
+            .filter(|target| target.destinations.store == StoreAccess::Open)
+            .any(|target| {
+                stored_keys_of(target, &owed.copies)
+                    .iter()
+                    .filter_map(|stored| target.destinations.destination(&stored.id))
+                    .any(|dest| option(&dest.options))
+            })
+    };
+    let record = owed.catalog_record && kept(|options| options.save_metadata_json);
+    let clips = kept(|options| options.download_clips_bookmarks);
+    if !(record || clips) || !source.answers_store_records() || is_cancelled(req) {
+        return None;
+    }
+    let work_dir = acquire_work_dir(&req.cache_dir, status_key(req));
+    let asked = ask_store_records(library, req, source, &work_dir, record, clips).await;
+    let mut slowed = false;
+    let written = match asked {
+        Ok(records) => store_records_beside(library, copies, req, &owed.copies, &records).await,
+        Err(err) => {
+            tracing::warn!(
+                id = %status_key(req),
+                error = %err,
+                "the store's records could not be fetched; the title is stored without them"
+            );
+            if let AcquireError::Source(bookclerk_source::SourceError::RateLimited(wait)) = err {
+                pause_account(library, req, source, wait).await;
+                slowed = true;
+            }
+            Vec::new()
+        }
+    };
+    cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
+    Some(RecordsAsked { written, slowed })
+}
+
+/// Fetches the store's records of the request's title into `work_dir`: the
+/// catalog record when `record`, the account's clips when `clips`.
+///
+/// # Errors
+///
+/// Returns the source's error, or why it was not waited for: the job was
+/// cancelled, the store took longer than [`RECORDS_DEADLINE`], or no
+/// scratch room is left.
+async fn ask_store_records(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    source: &dyn ContentSource,
+    work_dir: &Path,
+    record: bool,
+    clips: bool,
+) -> Result<bookclerk_source::StoreRecords> {
+    prepare_work_dir(library, req, work_dir).await?;
+    let room = remaining_for_new_file(library, req, work_dir)
+        .await?
+        .min(MAX_STORE_RECORDS_BYTES);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let opts = FetchOptions {
+        download: DownloadOptions {
+            save_metadata_json: record,
+            download_clips_bookmarks: clips,
+            download_cover: false,
+            download_pdf: false,
+            ..req.options.clone()
+        },
+        cache_dir: work_dir.to_path_buf(),
+        files_dir: req.files_dir.clone(),
+        budget: Some(Arc::new(bookclerk_source::FixedScratch(room))),
+        cancel: Some(cancel.clone()),
+        resume_dir: None,
+    };
+    tracing::info!(
+        id = %status_key(req),
+        record,
+        clips,
+        "asking the store for its records of a title stored from a copy"
+    );
+    let scope = bookclerk_source::source_scope(library, source);
+    let given_up = async {
+        let deadline = tokio::time::Instant::now() + RECORDS_DEADLINE;
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if is_cancelled(req) {
+                return "the acquire was cancelled";
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return "the store took too long";
+            }
+        }
+    };
+    tokio::select! {
+        records = source.fetch_store_records(&scope, &req.account_id, &req.asin, &opts) => {
+            Ok(records?)
+        }
+        why = given_up => {
+            // Stops the guest's call, which runs in a task of its own.
+            cancel.store(true, Ordering::SeqCst);
+            Err(AcquireError::Other(anyhow::anyhow!(why)))
+        }
+    }
+}
+
+/// Where `outcomes` say `target`'s copy was stored, one entry per
+/// destination and language.
+fn stored_keys_of(target: &CopyTarget, outcomes: &[CopyOutcome]) -> Vec<DestinationStoredKey> {
+    outcomes
+        .iter()
+        .filter(|outcome| outcome.copy.as_ref() == Some(&target.copy))
+        .filter_map(|outcome| match &outcome.result {
+            CopyResult::Stored { key } => Some(DestinationStoredKey {
+                id: outcome.destination.clone(),
+                key: key.clone(),
+            }),
+            CopyResult::Failed { .. } => None,
+        })
+        .collect()
+}
+
+/// Stores `records` beside each copy `outcomes` say is stored, where its
+/// destination keeps them ([`store_record_sidecars`]).
+///
+/// # Returns
+///
+/// The keys written.
+async fn store_records_beside(
+    library: &LibraryStore,
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+    outcomes: &[CopyOutcome],
+    records: &bookclerk_source::StoreRecords,
+) -> Vec<String> {
+    let mut written = Vec::new();
+    for target in copies {
+        let keys = stored_keys_of(target, outcomes);
+        written.extend(
+            store_record_sidecars(library, &target.destinations, req, &keys, records).await,
+        );
+    }
+    written
 }
 
 /// True when `offer`, a copy from the title's own store, lists no catalog
@@ -2803,6 +3055,17 @@ async fn store_rest_from_store(
         }
     };
     enforce_work_dir_quota(library, req, work_dir).await?;
+    // The copies stored before this got no clips from the library's copy,
+    // and this download has them.
+    if let Some(result) = progress.result.as_mut() {
+        let keys =
+            store_records_beside(library, copies, req, &result.copies, &own.store_records).await;
+        for key in keys {
+            if !result.written_keys.contains(&key) {
+                result.written_keys.push(key);
+            }
+        }
+    }
     req.library_copies
         .stored_from()
         .set_cut(own.timeline_cut.map(copy_cut));
@@ -3847,7 +4110,13 @@ async fn take_library_copy(
                 req.library_copies.stored_from().set(&theirs);
             }
         }
-        return record_taken(req, offer, &dir).await.then_some(taken);
+        if !record_taken(req, offer, &dir).await {
+            return None;
+        }
+        req.library_copies
+            .stored_from()
+            .set_supplier(offer.copy.supplier());
+        return Some(taken);
     }
     // A copy from another store is recorded by the caller, once this
     // install's own probe of the file agrees that it is the better copy.
@@ -4058,7 +4327,9 @@ async fn replace_with_better_copy(
     if !record_taken(req, offer, &dir).await {
         return Compared::Own(own);
     }
-    req.library_copies.stored_from().set(&offer.store);
+    let stored_from = req.library_copies.stored_from();
+    stored_from.set(&offer.store);
+    stored_from.set_supplier(offer.copy.supplier());
     // Only the audio is replaced: the store's cover stays, and the
     // library's (downloaded only then) stands in when the store sent none.
     let mut better = taken.fetch;
@@ -4706,7 +4977,7 @@ async fn store_plain_fetch(
         library,
         destinations,
         req,
-        &stored_keys,
+        &stored_keys.keys,
         &plain.store_records,
     )
     .await;
@@ -4800,14 +5071,14 @@ async fn store_record_sidecars(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
     req: &AcquireRequest,
-    stored_keys: &StoredKeys,
+    stored_keys: &[DestinationStoredKey],
     records: &bookclerk_source::StoreRecords,
 ) -> Vec<String> {
     let mut written = Vec::new();
     if records.catalog_record.is_none() && records.annotations.is_none() {
         return written;
     }
-    for stored in &stored_keys.keys {
+    for stored in stored_keys {
         let Some(dest) = destinations.destination(&stored.id) else {
             continue;
         };
@@ -5089,7 +5360,7 @@ async fn store_plain_parts(
         library,
         destinations,
         req,
-        &stored_keys,
+        &stored_keys.keys,
         &plain.store_records,
     )
     .await;
@@ -5480,6 +5751,43 @@ async fn resume_missing_companion_pdf(
             }
             Ok(true)
         }
+    }
+}
+
+/// [`resume_missing_companion_pdf`] once copies were made and recorded: a
+/// store that asks to slow down pauses the account, and what the acquire
+/// did, the store requests it made included, is still answered. A store
+/// that already did so at the title's records (`slowed`) is not asked; a
+/// later acquire fetches the PDF.
+///
+/// # Returns
+///
+/// As [`resume_missing_companion_pdf`]; `false` when the store refused or
+/// was not asked.
+///
+/// # Errors
+///
+/// As [`resume_missing_companion_pdf`], but for the refusal.
+async fn companion_pdf_after_copies(
+    library: &LibraryStore,
+    destinations: &AcquireDestinations,
+    req: &AcquireRequest,
+    source: &dyn ContentSource,
+    slowed: bool,
+) -> Result<bool> {
+    if slowed {
+        tracing::info!(
+            id = %status_key(req),
+            "not asking for the companion PDF: the store asked to slow down"
+        );
+        return Ok(false);
+    }
+    match resume_missing_companion_pdf(library, destinations, req, source).await {
+        Err(AcquireError::Source(bookclerk_source::SourceError::RateLimited(wait))) => {
+            pause_account(library, req, source, wait).await;
+            Ok(false)
+        }
+        fetched => fetched,
     }
 }
 
@@ -6790,6 +7098,7 @@ async fn download_and_store_companion_pdf(
 pub(crate) mod tests {
     mod interrupted_downloads;
     mod owed_copies;
+    mod store_records;
 
     use super::*;
     use bookclerk_config::MultiDestinationMode;
@@ -9338,7 +9647,7 @@ pub(crate) mod tests {
         // audio is not audio: it is taken, fails packaging, and the store
         // is asked instead.
         let uuid = edition_book(&store, "B00BAD", "user-1", "Twin", None).await;
-        let copy = MemoryCopy::new(
+        let mut copy = MemoryCopy::new(
             Some("audible"),
             vec![(
                 "Twin.m4b",
@@ -9346,6 +9655,7 @@ pub(crate) mod tests {
                 bookclerk_tags::fixtures::tagged_m4b(),
             )],
         );
+        copy.supplier = Some(den());
         let taken = copy.taken.clone();
         let mut req = copy_req(
             &store,
@@ -9376,6 +9686,11 @@ pub(crate) mod tests {
             .expect("the stored audio was probed");
         assert_eq!(probe.content_type, "audio/mpeg");
         assert_eq!(probe.source_store.as_deref(), Some("audible"));
+        let origin = store
+            .file_origin("local", &result.storage_key)
+            .await
+            .unwrap();
+        assert_eq!(origin.supplier, None, "the store's download is stored");
         let book = store
             .acquire_title_of_holding(&uuid)
             .await
@@ -10680,6 +10995,7 @@ pub(crate) mod tests {
             }
             let mut copy = MemoryCopy::new(Some("audible"), files);
             copy.alone = alone;
+            copy.supplier = Some(den());
             let asked = copy.fetched.clone();
             let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let source = RealAudioSource {
@@ -10701,6 +11017,13 @@ pub(crate) mod tests {
             assert_eq!(result.from_library, taken, "{id}");
             assert_eq!(fetches.load(Ordering::SeqCst), usize::from(!taken), "{id}");
             assert_eq!(asked.load(Ordering::SeqCst) > 0, taken, "{id}");
+            // The branch's copy is recorded as sent by it; the store's
+            // download is the library's own.
+            let origin = store
+                .file_origin("local", &result.storage_key)
+                .await
+                .unwrap();
+            assert_eq!(origin.supplier, taken.then(den), "{id}");
             let kept = tmp
                 .path()
                 .join("second")
@@ -12286,7 +12609,15 @@ pub(crate) mod tests {
             .unwrap();
         macro_rules! plan {
             ($copies:expr) => {
-                plan_existing_destinations(&store, &destinations, $copies, &req, None, &stored)
+                plan_existing_destinations(
+                    &store,
+                    &destinations,
+                    $copies,
+                    &req,
+                    None,
+                    &stored,
+                    false,
+                )
             };
         }
 
@@ -12343,7 +12674,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let skipped =
-            plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
+            plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored, false)
                 .await
                 .unwrap();
         assert!(matches!(skipped, ExistingPlan::Skip { .. }), "{skipped:?}");
@@ -12422,9 +12753,10 @@ pub(crate) mod tests {
             std::fs::create_dir_all(local.join(&key).parent().unwrap()).unwrap();
             std::fs::write(local.join(&key), b"audio").unwrap();
         }
-        let plan = plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
-            .await
-            .unwrap();
+        let plan =
+            plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored, false)
+                .await
+                .unwrap();
         // The other copy is made through the pipeline from the stored one,
         // not by a copy between destinations, and not from the store.
         let ExistingPlan::FillFromStored {
@@ -12538,9 +12870,17 @@ pub(crate) mod tests {
                     let stored = StoredCopies::read(&store, owner.id(), &destinations)
                         .await
                         .unwrap();
-                    plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
-                        .await
-                        .unwrap()
+                    plan_existing_destinations(
+                        &store,
+                        &destinations,
+                        &copies,
+                        &req,
+                        None,
+                        &stored,
+                        false,
+                    )
+                    .await
+                    .unwrap()
                 }
             };
         }
@@ -12689,9 +13029,10 @@ pub(crate) mod tests {
         let stored = StoredCopies::read(&store, owner.id(), &destinations)
             .await
             .unwrap();
-        let plan = plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored)
-            .await
-            .unwrap();
+        let plan =
+            plan_existing_destinations(&store, &destinations, &copies, &req, None, &stored, false)
+                .await
+                .unwrap();
         let ExistingPlan::FillFromStored {
             writes,
             primary_key,
@@ -12819,9 +13160,10 @@ pub(crate) mod tests {
                 tail_ms: 0,
             })
         };
-        let run_with = |lead_in_ms| {
+        let run_with = |lead_in_ms, supplier| {
             let stored_from = crate::library_copies::StoredFrom::default();
             stored_from.set_cut(cut(lead_in_ms));
+            stored_from.set_supplier(supplier);
             recording_destinations(
                 &store,
                 &destinations,
@@ -12832,7 +13174,7 @@ pub(crate) mod tests {
             )
         };
 
-        let first = run_with(4_000);
+        let first = run_with(4_000, Some(den()));
         let (mut bytes, body) = tokio::io::duplex(16);
         let write = first.primary_destination().backend.put_stream(
             key,
@@ -12840,7 +13182,7 @@ pub(crate) mod tests {
             ObjectMeta::default(),
         );
         let check = async {
-            while store.file_cut("local", key).await.unwrap().is_none() {
+            while store.file_origin("local", key).await.unwrap().cut.is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
             bytes.write_all(b"audio").await.unwrap();
@@ -12853,20 +13195,91 @@ pub(crate) mod tests {
         .await
         .expect("the cut is recorded while the body still waits");
         written.unwrap();
-        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+        let sent = bookclerk_library::FileOrigin {
+            cut: cut(4_000),
+            supplier: Some(den()),
+        };
+        assert_eq!(store.file_origin("local", key).await.unwrap(), sent);
 
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::write(&root, b"not a folder").unwrap();
         let src = tmp.path().join("audio.m4b");
         std::fs::write(&src, b"audio").unwrap();
-        let second = run_with(0);
+        let second = run_with(0, None);
         assert!(second
             .primary_destination()
             .backend
             .put_file(key, &src, ObjectMeta::default())
             .await
             .is_err());
-        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+        assert_eq!(store.file_origin("local", key).await.unwrap(), sent);
+
+        // Once the library's own download lands, no branch supplied it.
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        second
+            .primary_destination()
+            .backend
+            .put_file(key, &src, ObjectMeta::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.file_origin("local", key).await.unwrap(),
+            cut(0).into()
+        );
+    }
+
+    /// A write that fails after it replaced the bytes leaves the new ones
+    /// there, so the record names who sent those and not the earlier file's
+    /// sender.
+    #[tokio::test]
+    async fn a_write_that_fails_after_its_bytes_landed_keeps_their_sender() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00LANDED", "user-1", "Landed", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dest");
+        let destinations = counting_destinations(&root, Arc::default());
+        let key = "Landed/Landed.m4b";
+        let meta = ObjectMeta {
+            title: Some("Landed".into()),
+            ..ObjectMeta::default()
+        };
+        let put = async |supplier, bytes: &'static [u8]| {
+            let stored_from = crate::library_copies::StoredFrom::default();
+            stored_from.set_supplier(supplier);
+            recording_destinations(
+                &store,
+                &destinations,
+                Some(&owner),
+                "audible",
+                &stored_from,
+                &crate::record::AcquireRun::new(),
+            )
+            .primary_destination()
+            .backend
+            .put(key, bytes::Bytes::from_static(bytes), meta.clone())
+            .await
+        };
+        put(None, b"ours").await.unwrap();
+        // The metadata beside the audio can't be written: a folder is there.
+        let beside = root.join(bookclerk_storage::bookclerk_meta_sidecar_key(key));
+        std::fs::remove_file(&beside).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        assert!(put(Some(den()), b"the branch's").await.is_err());
+        assert_eq!(std::fs::read(root.join(key)).unwrap(), b"the branch's");
+        assert_eq!(
+            store.file_origin("local", key).await.unwrap().supplier,
+            Some(den())
+        );
+    }
+
+    /// The branch the supplier tests name.
+    fn den() -> bookclerk_library::CopySupplier {
+        bookclerk_library::CopySupplier {
+            node_id: "den".into(),
+            user_id: Some(4),
+        }
     }
 
     /// A file synced from one destination to another is streamed through a
@@ -12901,6 +13314,7 @@ pub(crate) mod tests {
         };
         let stored_from = crate::library_copies::StoredFrom::default();
         stored_from.set_cut(Some(cut));
+        stored_from.set_supplier(Some(den()));
         let copies = recorded_targets(
             &store,
             &destinations,
@@ -12943,6 +13357,10 @@ pub(crate) mod tests {
         assert_eq!(
             store.copy_cut(&edition, "second", None).await.unwrap(),
             Some(cut)
+        );
+        assert_eq!(
+            store.file_origin("second", key).await.unwrap().supplier,
+            Some(den())
         );
     }
 

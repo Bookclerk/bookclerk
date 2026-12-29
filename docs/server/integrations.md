@@ -253,19 +253,25 @@ about a book; they never change your library on their own.
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
-- matches held editions without an ASIN to an Audible ASIN during a scan
+- matches held editions without an ASIN to an Audible ASIN
   (`library.enrich_from_audible`), looking each Audible catalog
-  candidate up by ASIN;
+  candidate up by ASIN (see
+  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog));
 - fills in title details in Discover;
 - overlays an Audible chapter layout, cover and tags onto plain audio
   during acquire;
-- fills gaps (subjects, description, cover, language) on owned books with
-  `bookclerk discover enrich-metadata`, or during `discover recommend`;
+- fills gaps (subjects, description, cover, language) on owned books: the
+  books of an upload when it is done, and the whole library after a scan
+  and once a day, about 25 books a minute. `bookclerk discover
+  enrich-metadata` and `discover recommend` do up to 25 books at once;
   the record's ids for the work are kept too, and when another book in the
   library already has one of them, the two become one book with both
   recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
+
+None of this needs a store account. A library made only of uploads and drop
+folders uses its providers just the same.
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -485,7 +491,8 @@ book it is:
 - It signs in with a key it makes for the occasion and forgets, so one
   session's lookups are not tied to the next one's. A session lasts an
   hour at most and ends when the idle plugin goes to sleep. There is no
-  account and nothing to set up.
+  account and nothing to set up, and it works in a library without a store
+  account too.
 
 Most store identifiers of audiobooks are not in Open Library. The catalog
 learns them as [libraries contribute](#what-the-plugin-contributes), so at
@@ -619,8 +626,12 @@ cover request answers `503` and the page keeps its placeholder.
 Library titles, Discover, catalog search, title details, the wishlist and
 the request queue give each cover two fields: `cover_url`, the remote address the
 store or catalog named, and `cover_path`, a same-origin path such as
-`/api/covers/<token>`. Add `/128`, `/360` or `/full` to the path for a
-thumbnail, a card or the full image.
+`/api/covers/<token>`. Add the longest side you want in
+pixels to the path: `/128`, `/240`, `/360`, `/540`, `/720`, `/1080` or
+`/full`. A cover is never enlarged, so a size larger than the original
+answers with the original. The web app measures each cover on the page and
+asks for the smallest size that covers its pixels, high-density screens
+included.
 
 The first request for a cover:
 
@@ -630,7 +641,7 @@ The first request for a cover:
 2. downloads the image through the first deployed media downloader;
 3. re-encodes it in the confined media worker (see
    [Cover images](media.md#cover-images));
-4. stores the three JPEGs under `cache/covers/` in the files directory,
+4. stores a JPEG for each size under `cache/covers/` in the files directory,
    unless the image host sent `Cache-Control: no-store`. Then the cover is
    served but not kept, and the next request downloads it again.
 

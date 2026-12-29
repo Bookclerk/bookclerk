@@ -137,6 +137,10 @@ pub(crate) trait ExternalUserPoll: Send + Sync {
     ///
     /// Returns the guest's `oidcClients` failure.
     async fn fetch_oidc_clients(&self) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>>;
+
+    /// Whether the guest exports `oidc`; one that does not has no
+    /// relying-party templates to ask for.
+    fn exports_oidc(&self) -> bool;
 }
 
 #[async_trait]
@@ -154,6 +158,10 @@ impl ExternalUserPoll for crate::ExternalIntegration {
 
     async fn fetch_oidc_clients(&self) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>> {
         crate::ExternalIntegration::fetch_oidc_clients(self).await
+    }
+
+    fn exports_oidc(&self) -> bool {
+        self.session().has_entrypoint(crate::Entrypoint::Oidc)
     }
 }
 
@@ -240,6 +248,8 @@ struct Identity {
     plain_address_fields: Vec<String>,
     /// The granted `[observability]` table of a destination.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
+    /// Whether the guest exports `oidc`.
+    exports_oidc: bool,
     /// Whether the guest offers credential login.
     supports_credential_login: bool,
     /// Whether the guest scans a remote library.
@@ -267,10 +277,47 @@ impl Identity {
             supports_notifier: guest.supports_notifier(),
             plain_address_fields: guest.plain_address_fields(),
             observability: guest.observability_destination(),
+            exports_oidc: guest.exports_oidc(),
             supports_credential_login: guest.supports_credential_login(),
             supports_library_scan: guest.supports_library_scan(),
             supports_listening_sync: guest.supports_listening_sync(),
             portal_brand: guest.portal_brand(),
+        }
+    }
+
+    /// Works out every sleep-time answer without a guest, from what the
+    /// guest described the last time it ran; the same values
+    /// [`crate::ExternalIntegration`] gives while it runs.
+    fn described(
+        plugin: &crate::DiscoveredPlugin,
+        describe: &bookclerk_plugin_abi::PluginDescribe,
+        grant: &crate::PluginGrant,
+        allow_credential_login: bool,
+        plugin_instance_id: &str,
+    ) -> Self {
+        let facts =
+            crate::host::integration::IntegrationFacts::derive(&plugin.manifest, describe, grant);
+        let exports_oidc = describe.has_entrypoint(crate::Entrypoint::Oidc);
+        let remote_library = describe.has_entrypoint(crate::Entrypoint::RemoteLibrary);
+        Self {
+            id: plugin.alias().to_string(),
+            plugin_key: plugin.plugin_key().canonical().to_string(),
+            plugin_instance_id: plugin_instance_id.to_string(),
+            display_name: facts.display_name,
+            event_subscriptions: facts.event_subscriptions,
+            queue_subscriptions: facts.queue_subscriptions,
+            cron_schedules: facts.cron_schedules,
+            supports_metadata: describe.has_entrypoint(crate::Entrypoint::Metadata),
+            supports_media_download: describe.has_entrypoint(crate::Entrypoint::MediaDownload),
+            supports_ai: describe.has_entrypoint(crate::Entrypoint::Ai),
+            supports_notifier: describe.has_entrypoint(crate::Entrypoint::Notifier),
+            plain_address_fields: facts.plain_address_fields,
+            observability: facts.observability,
+            exports_oidc,
+            supports_credential_login: allow_credential_login && exports_oidc,
+            supports_library_scan: remote_library,
+            supports_listening_sync: remote_library,
+            portal_brand: facts.brand,
         }
     }
 }
@@ -330,6 +377,47 @@ impl OnDemandIntegration {
             me: me.clone(),
             user_poll: PollGeneration::default(),
             poll_interval,
+            oidc_clients: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    /// A proxy that starts out asleep: `describe` answers for the guest
+    /// until the first call or trigger starts it.
+    ///
+    /// # Arguments
+    ///
+    /// * `described` - the plugin, its last `describe` answer and its grant.
+    /// * `allow_credential_login` - whether the guest may run credential login.
+    /// * `plugin_instance_id` - deployment instance the guest serves.
+    /// * `starter` - spawns the guest on each wake, reading `context`.
+    /// * `context` - lifecycle context, shared with `starter`.
+    /// * `idle_timeout` - idle time before the guest is stopped.
+    pub(crate) fn asleep(
+        described: (
+            &crate::DiscoveredPlugin,
+            &bookclerk_plugin_abi::PluginDescribe,
+            &crate::PluginGrant,
+        ),
+        allow_credential_login: bool,
+        plugin_instance_id: &str,
+        starter: Box<dyn GuestStarter<dyn AwakeGuest>>,
+        context: SharedContext,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
+        let (plugin, describe, grant) = described;
+        Arc::new_cyclic(|me| Self {
+            identity: Identity::described(
+                plugin,
+                describe,
+                grant,
+                allow_credential_login,
+                plugin_instance_id,
+            ),
+            activation: Activation::asleep(plugin_instance_id, starter, idle_timeout),
+            context,
+            me: me.clone(),
+            user_poll: PollGeneration::default(),
+            poll_interval: crate::ON_DEMAND_USER_POLL_INTERVAL,
             oidc_clients: tokio::sync::OnceCell::new(),
         })
     }
@@ -822,14 +910,17 @@ impl Integration for OnDemandIntegration {
 
     /// The guest's relying-party templates, read from the guest once.
     ///
-    /// The daemon asks every integration on each config sync; only the
-    /// first successful ask wakes the guest (at deploy time it is still
-    /// running). A failed wake or RPC is not kept: like a resident
+    /// The daemon asks every integration at launch and on each config sync. A
+    /// guest that exports no `oidc` is never woken for it, and any other only
+    /// by the first successful ask. A failed wake or RPC is not kept: like a resident
     /// integration, the proxy answers it with no clients (the daemon then
     /// relies on `plugin.toml`), and the next sync asks the guest again.
     async fn provided_oidc_clients(
         &self,
     ) -> bookclerk_integrations::Result<Vec<ProvidedOidcClient>> {
+        if !self.identity.exports_oidc {
+            return Ok(Vec::new());
+        }
         let read = self
             .oidc_clients
             .get_or_try_init(|| async {

@@ -32,6 +32,7 @@ pub mod embedding;
 pub mod entity_pages;
 pub mod follows;
 pub mod free_titles;
+mod index_changes;
 pub mod library_index;
 pub mod library_meaning;
 pub mod library_overrides;
@@ -49,6 +50,7 @@ pub mod taste_match;
 pub mod taste_radar;
 pub mod wish_intake;
 pub mod wished_works;
+pub mod work_copies;
 pub mod work_tags;
 
 #[cfg(any(test, feature = "test-support"))]

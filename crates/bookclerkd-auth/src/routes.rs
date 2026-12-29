@@ -182,6 +182,7 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::connected_services::post_pending_link))
         .routes(routes!(crate::connected_services::post_confirm_link))
         .routes(routes!(crate::connected_services::post_remove_link))
+        .routes(routes!(crate::connected_services::post_link_code))
 }
 
 /// Routes for the operator or any signed-in patron, a library card included.

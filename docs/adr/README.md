@@ -48,6 +48,9 @@ a later change supersedes one, its **Status** says so.
 - [Audio codecs in Rust](rust-audio-decoders.md): every codec but the
   MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test
   references.
+- [Responsive on small servers](responsive-small-servers.md): background
+  jobs give way to pages, reads are made once, and repeated work is paced
+  by what it costs.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
@@ -111,7 +114,8 @@ a later change supersedes one, its **Status** says so.
   each library an address on a separate domain, a clerk answers while the
   library is away, and an account site holds the subscription.
 - [Direct connections](direct-connections.md) (accepted, not built): a signed-in page
-  talks to the install over WebRTC, with TURN as the fallback for audio.
+  talks to the install over WebRTC, with TURN as the fallback for audio, and
+  a library introduces its branches and clerks to each other.
 - [Notifications](notifications.md): the host routes events into send
   jobs by administrator rules and patron preferences, notifier plugins
   send them, and account mail carries reset and recovery.
@@ -148,6 +152,9 @@ a later change supersedes one, its **Status** says so.
 - [Plugin activity bindings](plugin-activity-bindings.md): a plugin looks
   up and changes what patrons do with books through `env.ACTIVITY`, and a
   patron links their outside account to themselves through `env.PATRONS`.
+- [Plugin link codes](plugin-link-codes.md): a person makes a short code in
+  the web app and types it where a plugin serves them, to link their account
+  or connect a shared place to the library.
 - [Plugin library bindings](plugin-library-bindings.md): a plugin looks up
   books, downloads and holdings and asks for downloads through
   `env.LIBRARY`, and searches the stores and reads recommendations through

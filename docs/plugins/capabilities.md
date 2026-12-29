@@ -412,7 +412,9 @@ reason = "Shared AWS credentials and profiles."
   link, so a folder swapped between the check and the read is not read.
   The same list guards the local destination's output root, which also
   may not hold a protected folder (so it can't be `/`, a drive's root,
-  the home folder or the files directory itself).
+  the home folder or the files directory itself). It may be a folder in the
+  files directory even where that is under a system folder, as the server
+  package's `/var/lib/bookclerk` is, but not one of the state folders above.
 - Both are **read-only**. There is no way for a manifest to ask for
   write access, and the host never writes these paths.
 - Each table needs a one-line reason of at most 300 characters. The
@@ -611,7 +613,7 @@ These let a plugin change something:
 | `activity.ratings:write` | Rate books for any patron |
 | `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
 | `library.downloads:write` | Ask for downloads of books that accounts here hold |
-| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it |
+| `patrons:write` | Link patrons to their accounts elsewhere, once they confirm it or type a [link code](abi.md#link-codes-link_codes) they made |
 
 > [!WARNING]
 > "For any patron" means that the plugin decides who a change is for. Approve

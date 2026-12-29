@@ -28,10 +28,11 @@ A narrow window keeps the tools that don't fit behind **More player
 tools** (**…**). A phone held upright shows play and the cross only;
 everything else is in the full player.
 
-Press the cover or the title to open the **full player**. The arrow at
-its top left, the Escape key and your browser's Back button close it
-again. It has an address of its own, so a reload opens it on the last book
-you have not finished, paused where you were.
+Press the cover, the title or any empty part of the small player to open
+the **full player**. The arrow at its top left, the Escape key and your
+browser's Back button close it again. It has an address of its own, so a
+reload opens it on the last book you have not finished, paused where you
+were.
 
 Only one book plays at a time. Starting another book stops the first and
 keeps its place.
@@ -86,6 +87,21 @@ minutes** puts it off. If you change the language and its chapters differ, the t
 goes on with the time it had left. If you fell asleep before it stopped the book, look
 in **History** for an earlier place.
 
+### Captions
+
+A book your library has [transcribed](../server/media.md#transcripts) in
+full can show what is being said. Open the full player's menu (**…**) and
+tick **Captions**; the lines appear under the title and follow the book as
+it plays, at any speed. Bookclerk remembers the choice in this browser, so
+every book that has captions shows them until you untick it.
+
+The menu has no **Captions** row for a book without a full transcript, or
+while you listen in another language than the one that was transcribed.
+
+> [!NOTE]
+> Captions are what a speech model heard. Names are sometimes spelled
+> wrong.
+
 ## Up next
 
 **Up next** is your own list of books to play. Press **Play next** on a
@@ -125,11 +141,13 @@ book offers: Audible, Libro.fm, Chirp and GraphicAudio publish one for
 most of their books, and LibriVox plays a book's first section. A book with no sample to play shows no **Sample**
 button.
 
-The sample plays in the small player, marked **Sample**, so it keeps
-playing while you close the book and move between screens. It has back and
-forward 30 seconds, play or pause, a timeline and a cross that stops the
-sample. Press its title for the full player, which also has the book's
-best price and **Add to wishlist** when your library lacks the book. Your system's media controls (the lock screen, the
+The sample plays in the small player, with the book's author, its
+narrator and a **Sample** badge, so it keeps playing while you close the
+book and move between screens. It has back and forward 30 seconds, play or
+pause, a timeline, **Book details**, which opens the book's page, and a
+cross that stops the sample. The full player has **Book details** too (on
+a phone, only there), with the book's best price and **Add to wishlist**
+when your library lacks the book. Your system's media controls (the lock screen, the
 desktop's media panel, the keyboard's media keys) show the book's cover,
 title and author while it plays.
 

@@ -16,7 +16,7 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, author: &str) -> 
             "acct",
             "scan",
             &[asin.to_owned()],
-            bookclerk_library::ScanReporter::Library,
+            bookclerk_library::Reporter::Library,
         )
         .await
         .expect("seen by the library's scan");
@@ -491,7 +491,7 @@ async fn a_member_writes_edits_and_removes_their_review() {
 
 /// Sends `GET uri` with `cookie` (or the operator token) through the
 /// router; returns the status and decoded body.
-async fn get_json(
+pub(crate) async fn get_json(
     app: &axum::Router,
     cookie: Option<&str>,
     uri: &str,

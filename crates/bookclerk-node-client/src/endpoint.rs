@@ -532,6 +532,65 @@ fn trace_header_for(parent: Option<bookclerk_config::trace_context::TraceParent>
 /// [`OwnerEndpoint::put_file`] gives up (a later attempt resumes again).
 pub const MAX_UPLOAD_RESUMES: u32 = 8;
 
+/// How long an upload waits for an owner that does not answer
+/// ([`OwnerEndpoint::put_file_waiting`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Patience<'a> {
+    /// How long to wait before each further try; the last failure stands
+    /// once they run out.
+    pub(crate) waits: &'a [Duration],
+    /// The longest one outage is waited out, questions the owner leaves
+    /// unanswered included. It starts anew once more of the file arrived.
+    pub(crate) limit: Duration,
+    /// Asked before each further try: false ends the waiting (the job's
+    /// fence is lost, say).
+    pub(crate) wanted: &'a (dyn Fn() -> bool + Send + Sync),
+}
+
+/// How far one file's upload got, across the tries of
+/// [`OwnerEndpoint::put_file_from`].
+#[derive(Clone, Copy, Default)]
+struct UploadProgress {
+    /// The next byte the owner needs, as it last said; `None` until it
+    /// answered.
+    offset: Option<u64>,
+    /// Whether the caller waits for an owner that does not answer. A broken
+    /// part then ends the try at once, so that only the caller's
+    /// [`Patience`] bounds the tries.
+    caller_waits: bool,
+}
+
+/// [`Patience::waits`] of an upload: about five minutes in all, which
+/// outlasts an owner that restarts or updates.
+pub(crate) static OUTAGE_WAITS: std::sync::LazyLock<Vec<Duration>> =
+    std::sync::LazyLock::new(|| {
+        [1, 2, 4, 8]
+            .into_iter()
+            .chain(std::iter::repeat_n(15, 19))
+            .map(Duration::from_secs)
+            .collect()
+    });
+
+/// [`Patience::limit`] of an upload: what [`OUTAGE_WAITS`] add up to.
+pub(crate) const OUTAGE_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// A failure to read the file being sent, as the source of an I/O error, so
+/// it is not taken for the owner's connection failing.
+#[derive(Debug, thiserror::Error)]
+#[error("the file to upload could not be read: {0}")]
+struct SourceUnreadable(std::io::Error);
+
+/// `err`, from reading the file being sent, marked as such.
+fn source_unreadable(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), SourceUnreadable(err))
+}
+
+/// Whether `err` says the file being sent could not be read.
+fn is_source_unreadable(err: &DialError) -> bool {
+    matches!(err, DialError::Io(err)
+        if err.get_ref().is_some_and(|inner| inner.is::<SourceUnreadable>()))
+}
+
 /// Where an uploaded file's bytes come from: readable from any offset, so
 /// an interrupted file resends only what the owner lacks.
 pub trait UploadSource: Sync {
@@ -572,7 +631,122 @@ fn resume_offset(status: u16, body: &[u8]) -> Option<u64> {
     }
 }
 
+/// Whether the owner itself did not answer an upload request: the
+/// connection failed, or something in front of it (a relay whose owner is
+/// away) answered a server error of its own. An owner that is up and
+/// cannot take the file says so in an [`UploadAnswer`], and a file that
+/// cannot be read here says nothing about the owner.
+fn owner_away(sent: &Result<(u16, Vec<u8>), DialError>) -> bool {
+    match sent {
+        Ok((status, answer)) => {
+            *status >= 500
+                && serde_json::from_slice::<UploadAnswer>(answer)
+                    .map_or(true, |answer| answer.status.is_empty())
+        }
+        // The owner answered, but not as one does, or has it start over.
+        Err(DialError::Http | DialError::Insecure(_) | DialError::Invalid(_)) => false,
+        Err(err) if is_source_unreadable(err) => false,
+        Err(
+            DialError::Io(_)
+            | DialError::Tls(_)
+            | DialError::Refused(_)
+            | DialError::Handshake(_)
+            | DialError::Timeout,
+        ) => true,
+    }
+}
+
 impl OwnerEndpoint {
+    /// [`Self::put_file`], tried again while the owner does not answer, so
+    /// an owner that restarts mid-file is waited for and sent only what it
+    /// lacks.
+    ///
+    /// # Arguments
+    ///
+    /// * `patience` - How long to wait, and for how long it is worth it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::put_file`]. A `source` that cannot be read is not waited
+    /// for. A request already under way when the limit passes still runs
+    /// into its own timeout.
+    pub(crate) async fn put_file_waiting<S: UploadSource + ?Sized>(
+        &self,
+        path: &str,
+        authorization: &str,
+        size: u64,
+        part_bytes: u64,
+        source: &S,
+        patience: Patience<'_>,
+    ) -> Result<(u16, Vec<u8>), DialError> {
+        let mut waits = patience.waits.iter();
+        let mut give_up_at = None;
+        let mut progress = UploadProgress {
+            offset: None,
+            caller_waits: true,
+        };
+        // How far the file had got at the last failure or answer.
+        let mut reached = None;
+        loop {
+            let sent = self
+                .put_file_from(path, authorization, size, part_bytes, source, &mut progress)
+                .await;
+            if !owner_away(&sent) {
+                return sent;
+            }
+            // An outage after more of the file arrived is a new one.
+            if progress.offset > reached {
+                reached = progress.offset;
+                give_up_at = None;
+                waits = patience.waits.iter();
+            }
+            let deadline =
+                *give_up_at.get_or_insert_with(|| tokio::time::Instant::now() + patience.limit);
+            // Ask where the file stands until the owner answers: a short
+            // question, so one that hangs is given up on in time.
+            loop {
+                let Some(&wait) = waits.next() else {
+                    return sent;
+                };
+                tracing::debug!(
+                    path,
+                    wait_ms = wait.as_millis(),
+                    "the owner did not answer an upload; waiting for it"
+                );
+                tokio::time::sleep(wait).await;
+                if !(patience.wanted)() || tokio::time::Instant::now() >= deadline {
+                    return sent;
+                }
+                let asked = self.upload_status(path, authorization, size);
+                match tokio::time::timeout_at(deadline, asked).await {
+                    Ok(Ok(Ok(offset))) => {
+                        progress.offset = Some(offset);
+                        break;
+                    }
+                    Ok(Ok(Err(settled))) => {
+                        let settled = Ok(settled);
+                        if !owner_away(&settled) {
+                            return settled;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let failed = Err(err);
+                        if !owner_away(&failed) {
+                            return failed;
+                        }
+                    }
+                    Err(_) => return sent,
+                }
+            }
+            // Part of the broken request arrived: that is progress too.
+            if progress.offset > reached {
+                reached = progress.offset;
+                give_up_at = None;
+                waits = patience.waits.iter();
+            }
+        }
+    }
+
     /// `PUT path` streaming exactly `length` bytes from `body`, with an
     /// `Authorization` header; answers the status and the (small) body.
     /// The header and the bytes are written straight to the stream and
@@ -627,21 +801,52 @@ impl OwnerEndpoint {
         part_bytes: u64,
         source: &S,
     ) -> Result<(u16, Vec<u8>), DialError> {
+        let mut progress = UploadProgress::default();
+        self.put_file_from(path, authorization, size, part_bytes, source, &mut progress)
+            .await
+    }
+
+    /// [`Self::put_file`], from the offset in `progress` when the owner
+    /// just said it, and keeping `progress` current. A file sent whole
+    /// starts at its first byte either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::put_file`].
+    async fn put_file_from<S: UploadSource + ?Sized>(
+        &self,
+        path: &str,
+        authorization: &str,
+        size: u64,
+        part_bytes: u64,
+        source: &S,
+        progress: &mut UploadProgress,
+    ) -> Result<(u16, Vec<u8>), DialError> {
+        let open_at = |offset| async move {
+            source
+                .open_at(offset)
+                .await
+                .map_err(|err| DialError::Io(source_unreadable(err)))
+        };
         let part_bytes = part_bytes.max(1);
         if size <= part_bytes {
-            let body = source.open_at(0).await.map_err(DialError::Io)?;
+            let body = open_at(0).await?;
             return self.put_stream(path, authorization, size, body).await;
         }
         let mut resumes = 0u32;
-        let mut offset = match self.upload_status(path, authorization, size).await? {
-            Ok(offset) => offset,
-            Err(settled) => return Ok(settled),
+        let mut offset = match progress.offset {
+            Some(offset) => offset,
+            None => match self.upload_status(path, authorization, size).await? {
+                Ok(offset) => offset,
+                Err(settled) => return Ok(settled),
+            },
         };
         'file: loop {
             if offset >= size {
                 return Err(DialError::Http);
             }
-            let mut body = source.open_at(offset).await.map_err(DialError::Io)?;
+            progress.offset = Some(offset);
+            let mut body = open_at(offset).await?;
             while offset < size {
                 let part = UploadPart {
                     offset,
@@ -655,14 +860,19 @@ impl OwnerEndpoint {
                     Ok((status, answer)) => match resume_offset(status, &answer) {
                         Some(next) if status == 200 && next == part.end() => {
                             offset = next;
+                            progress.offset = Some(next);
                             continue;
                         }
                         Some(next) => next,
                         None => return Ok((status, answer)),
                     },
                     Err(err) => {
-                        if resumes >= MAX_UPLOAD_RESUMES {
-                            return Err(err);
+                        let failed = Err(err);
+                        if resumes >= MAX_UPLOAD_RESUMES
+                            || matches!(&failed, Err(err) if is_source_unreadable(err))
+                            || (progress.caller_waits && owner_away(&failed))
+                        {
+                            return failed;
                         }
                         match self.upload_status(path, authorization, size).await? {
                             Ok(next) => next,
@@ -738,7 +948,9 @@ impl OwnerEndpoint {
             let mut chunk = vec![0u8; UPLOAD_COPY_CHUNK];
             let mut copied = 0u64;
             loop {
-                let n = idle_step(body.read(&mut chunk)).await?;
+                let n = idle_step(body.read(&mut chunk))
+                    .await
+                    .map_err(source_unreadable)?;
                 if n == 0 {
                     break;
                 }
@@ -746,10 +958,10 @@ impl OwnerEndpoint {
                 copied += n as u64;
             }
             if copied != length {
-                return Err(std::io::Error::new(
+                return Err(source_unreadable(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
                     "the upload body ended early",
-                ));
+                )));
             }
             idle_step(io.flush()).await
         }
@@ -1182,7 +1394,10 @@ async fn read_http_response(
         if let Some(at) = find(&buf, b"\r\n\r\n") {
             break at;
         }
-        if eof || buf.len() > max_bytes {
+        if eof {
+            return Err(cut_short());
+        }
+        if buf.len() > max_bytes {
             return Err(DialError::Http);
         }
         eof = read_some(io, &mut buf, &mut chunk).await?;
@@ -1231,13 +1446,22 @@ async fn read_http_response(
     }
     let body = &buf[body_start..];
     let body = if chunked {
-        decode_chunked(body, max_bytes)?.ok_or(DialError::Http)?
+        decode_chunked(body, max_bytes)?.ok_or_else(cut_short)?
     } else if let Some(length) = length {
-        body.get(..length).ok_or(DialError::Http)?.to_vec()
+        body.get(..length).ok_or_else(cut_short)?.to_vec()
     } else {
         body.to_vec()
     };
     Ok((status, body))
+}
+
+/// The error for an answer the owner's connection closed on before it was
+/// whole: an owner that went away, not one that answered badly.
+fn cut_short() -> DialError {
+    DialError::Io(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "the connection closed before the whole answer arrived",
+    ))
 }
 
 /// Reads more bytes into `buf`; true at end of stream. A TLS peer that
@@ -2006,6 +2230,255 @@ mod tests {
             .unwrap();
         assert_eq!((status, answer), (200, RECEIVED.as_bytes().to_vec()));
         assert_eq!(served.await.unwrap().len(), 1);
+    }
+
+    /// An owner that goes away mid-file (its connection drops, then a relay
+    /// answers for it) is waited for, and sent only what it lacks once it
+    /// is back. One that answers for itself is not asked again, and the
+    /// waiting ends once the upload is no longer wanted.
+    #[tokio::test]
+    async fn an_upload_waits_for_an_owner_that_restarts() {
+        let file: Vec<u8> = (0..25u8).collect();
+        let relay = || ("502 Bad Gateway", "<html>bad gateway</html>".to_string());
+        let (endpoint, served) = recording_owner(vec![
+            partial(0),
+            partial(10),
+            relay(),
+            partial(10),
+            partial(20),
+            received(),
+        ])
+        .await;
+        let send = |endpoint: OwnerEndpoint, waits: usize, wanted: bool| {
+            let file = file.clone();
+            async move {
+                endpoint
+                    .put_file_waiting(
+                        "/upload",
+                        "Bookclerk-Upload t",
+                        25,
+                        10,
+                        &Memory(file),
+                        Patience {
+                            waits: &vec![Duration::from_millis(1); waits],
+                            limit: Duration::from_secs(30),
+                            wanted: &|| wanted,
+                        },
+                    )
+                    .await
+            }
+        };
+        let (status, _) = send(endpoint, 3, true).await.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(
+            ranges(&served.await.unwrap()),
+            vec![
+                Some("bytes */25"),
+                Some("bytes 0-9/25"),
+                Some("bytes 10-19/25"),
+                Some("bytes */25"),
+                Some("bytes 10-19/25"),
+                Some("bytes 20-24/25"),
+            ]
+        );
+
+        // An owner that hangs up without answering, or part way through its
+        // answer, is waited for too.
+        for cut in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"status\"",
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let served = bookclerk_config::task::spawn(async move {
+                for answer in [
+                    cut,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"status\":\"received\"}",
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(socket.read_u8().await.unwrap());
+                    }
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+            let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+            assert_eq!(send(endpoint, 1, true).await.unwrap().0, 200, "{cut:?}");
+            served.await.unwrap();
+        }
+
+        // The owner's own refusal settles the file.
+        let own = (
+            "503 Service Unavailable",
+            r#"{"status":"unavailable"}"#.to_string(),
+        );
+        let (endpoint, served) = recording_owner(vec![own]).await;
+        assert_eq!(send(endpoint, 3, true).await.unwrap().0, 503);
+        assert_eq!(served.await.unwrap().len(), 1);
+
+        // Nor does a file cut short here say anything about the owner: the
+        // one connection taken is the only one tried.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        let patience = Patience {
+            waits: &[Duration::from_millis(1); 3],
+            limit: Duration::from_secs(30),
+            wanted: &|| true,
+        };
+        let short = Memory(vec![1; 5]);
+        let sent =
+            endpoint.put_file_waiting("/upload", "Bookclerk-Upload t", 9, 10, &short, patience);
+        let (sent, ()) = tokio::join!(sent, async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(&[1; 5]) {
+                request.push(socket.read_u8().await.unwrap());
+            }
+        });
+        assert!(is_source_unreadable(&sent.unwrap_err()));
+
+        // Nobody waits for an upload that is no longer wanted, or for ever.
+        for (waits, wanted) in [(3, false), (0, true)] {
+            let (endpoint, served) = recording_owner(vec![relay()]).await;
+            assert_eq!(send(endpoint, waits, wanted).await.unwrap().0, 502);
+            assert_eq!(served.await.unwrap().len(), 1);
+        }
+    }
+
+    /// An owner that takes requests and never answers them is given up on
+    /// once the outage limit passes, not once per wait.
+    #[tokio::test]
+    async fn an_owner_that_never_answers_is_given_up_on_in_time() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        // The first connection drops; every later one is held open.
+        let held = bookclerk_config::task::spawn(async move {
+            drop(listener.accept().await.unwrap());
+            let mut open = Vec::new();
+            loop {
+                open.push(listener.accept().await.unwrap());
+            }
+        });
+        let started = std::time::Instant::now();
+        let sent = endpoint
+            .put_file_waiting(
+                "/upload",
+                "Bookclerk-Upload t",
+                3,
+                10,
+                &Memory(vec![1; 3]),
+                Patience {
+                    waits: &[Duration::from_millis(1); 3],
+                    limit: Duration::from_millis(200),
+                    wanted: &|| true,
+                },
+            )
+            .await;
+        assert!(matches!(sent, Err(DialError::Io(_))), "{sent:?}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(OUTAGE_WAITS.iter().sum::<Duration>(), OUTAGE_LIMIT);
+        held.abort();
+    }
+
+    /// An owner that says where the file stands but breaks every part gets
+    /// one part per wait, not a round of resumes per wait.
+    #[tokio::test]
+    async fn an_owner_that_breaks_every_part_is_given_up_on() {
+        let answers = (0..40)
+            .map(|n| {
+                if n % 2 == 0 {
+                    partial(10)
+                } else {
+                    ("", String::new())
+                }
+            })
+            .collect();
+        let (parts, sent) = send_to_flaky_owner(answers, Duration::ZERO, 3).await;
+        assert!(sent.is_err(), "{sent:?}");
+        assert_eq!(parts, 4);
+    }
+
+    /// The limit counts from the outage at hand: an owner that came back
+    /// where it stood, then took parts for longer than the limit, is waited
+    /// for again.
+    #[tokio::test]
+    async fn a_later_outage_is_waited_for_anew() {
+        let gone = || ("", String::new());
+        let answers = vec![
+            partial(0),
+            gone(),
+            partial(0),
+            partial(10),
+            partial(20),
+            gone(),
+            partial(20),
+            received(),
+        ];
+        let (parts, sent) = send_to_flaky_owner(answers, Duration::from_millis(400), 1).await;
+        assert_eq!(sent.unwrap().0, 200);
+        assert_eq!(parts, 5);
+    }
+
+    /// Sends 25 bytes in parts of 10, waiting at most 600 ms per outage, to
+    /// an owner that gives each request one of `answers` (an empty one
+    /// drops the connection), a part's after `delay`. Returns how many
+    /// parts it was sent, and the outcome.
+    async fn send_to_flaky_owner(
+        answers: Vec<(&'static str, String)>,
+        delay: Duration,
+        waits: usize,
+    ) -> (usize, Result<(u16, Vec<u8>), DialError>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        let parts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&parts);
+        let served = bookclerk_config::task::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+                if length > 0 {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(delay).await;
+                }
+                if !status.is_empty() {
+                    let length = body.len();
+                    let answer =
+                        format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n{body}");
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let sent = endpoint
+            .put_file_waiting(
+                "/upload",
+                "Bookclerk-Upload t",
+                25,
+                10,
+                &Memory(vec![1; 25]),
+                Patience {
+                    waits: &vec![Duration::from_millis(1); waits],
+                    limit: Duration::from_millis(600),
+                    wanted: &|| true,
+                },
+            )
+            .await;
+        served.abort();
+        (parts.load(std::sync::atomic::Ordering::SeqCst), sent)
     }
 
     /// An upload resumes where the owner stands: from the status query's

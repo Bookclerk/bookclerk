@@ -628,7 +628,7 @@ async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
         .unwrap();
     let cut = Some(bookclerk_library::CopyTimelineCut::default());
     assert!(library
-        .set_written_file_cut("local", "A/a.m4b", &owner, &writer, cut)
+        .set_written_file_origin("local", "A/a.m4b", &owner, &writer, &cut.into())
         .await
         .unwrap());
     library

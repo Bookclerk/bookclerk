@@ -66,6 +66,10 @@ pub mod tail;
 pub mod testkit;
 pub mod workerd;
 
+/// Resolves links as [`std::fs::canonicalize`] does, and also works in the
+/// Windows jail, where the standard function fails for every path. A native
+/// plugin that checks a path stays in its folder uses this one.
+pub use bookclerk_paths::canonicalize;
 pub use bookclerk_plugin_abi::genre_labels;
 pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 #[cfg(feature = "db")]
@@ -133,9 +137,10 @@ pub use bookclerk_plugin_abi::{
     activity::{parse_patron_id, ActivityArea},
     Activity, ActivityChange, ActivityChanged, ActivityEdit, ActivityEntry, ActivityFollowKind,
     ActivityFollowRef, ActivityKind, ActivityOutcome, ActivityPage, ActivityQuery, ActivityRemove,
-    BookRef, FinishedSet, FollowEntry, PatronEntry, PatronLinkParams, PatronLinkUrl,
-    PatronListParams, PatronPage, Patrons, PositionSet, ProgressEntry, RatingEntry, RatingSet,
-    ReadingStatusEntry, ReadingStatusSet, ReviewEntry, ReviewSet, WishAdd, WishEntry,
+    BookRef, CodeRedeemed, FinishedSet, FollowEntry, LinkCodeKind, LinkCodeMade, PatronEntry,
+    PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, Patrons, PositionSet,
+    ProgressEntry, RatingEntry, RatingSet, ReadingStatusEntry, ReadingStatusSet, RedeemCodeParams,
+    ReviewEntry, ReviewSet, WishAdd, WishEntry, LINK_CODE_CHARS, LINK_CODE_LIFETIME_MS,
     MAX_ACTIVITY_PAGE, MAX_PATRON_EXTERNAL_ID_BYTES, MAX_PATRON_LINK_LABEL_BYTES,
 };
 pub use bookclerk_plugin_abi::{

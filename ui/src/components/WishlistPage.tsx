@@ -89,11 +89,7 @@ function ReadyCard({
         onClick={onOpen}
         aria-label={`Open details for ${title.title}`}
       >
-        <CoverThumb
-          path={title.cover_path}
-          size={360}
-          className="h-24 w-24 rounded-lg sm:h-32 sm:w-32"
-        />
+        <CoverThumb path={title.cover_path} className="h-24 w-24 rounded-lg sm:h-32 sm:w-32" />
       </button>
       <div className="min-w-0 flex-1 space-y-1">
         <h3 className="line-clamp-2 font-display text-lg font-semibold leading-snug sm:text-xl">
@@ -151,7 +147,6 @@ function WishTile({
       >
         <CoverThumb
           path={title.cover_path}
-          size={360}
           className="h-full w-full rounded-none bg-transparent shadow-none"
         />
       </button>

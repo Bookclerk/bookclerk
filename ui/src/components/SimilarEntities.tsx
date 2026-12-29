@@ -24,7 +24,8 @@ const WORDS: Record<EntityKind, { title: string; order: string }> = {
 /**
  * The series, authors or narrators most like the page's own, across the
  * whole page under a line: a row that scrolls sideways, or a grid on a very
- * wide window. Renders nothing when there are none.
+ * wide window. The cards of a row are as tall as the tallest of them. Renders
+ * nothing when there are none.
  *
  * @param props - The kind of page and the ones to list, closest first.
  */
@@ -48,19 +49,19 @@ export function SimilarEntities({
         </h2>
         <p className="text-ink/70">{order}</p>
       </div>
-      <ul className="-mx-3 flex gap-5 overflow-x-auto px-3 pb-3 sm:-mx-5 sm:gap-8 sm:px-5 min-[152rem]:grid min-[152rem]:grid-cols-5 min-[152rem]:gap-x-8 min-[152rem]:gap-y-7 min-[152rem]:overflow-visible">
+      <ul className="-mx-3 flex gap-3 overflow-x-auto px-3 pt-1 pb-3 sm:-mx-5 sm:gap-5 sm:px-5 min-[152rem]:grid min-[152rem]:grid-cols-5 min-[152rem]:overflow-visible">
         {similar.map((entity) => (
           <li
             key={entity.id}
             className={
               kind === "series"
-                ? "w-42 shrink-0 sm:w-52 min-[152rem]:w-auto"
-                : "w-33 shrink-0 sm:w-45 min-[152rem]:w-auto"
+                ? "w-48 shrink-0 sm:w-58 min-[152rem]:w-auto"
+                : "w-39 shrink-0 sm:w-51 min-[152rem]:w-auto"
             }
           >
             <EntityLinkButton
               route={{ kind, id: entity.id }}
-              className="group flex w-full flex-col gap-2 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal min-[152rem]:flex-row min-[152rem]:items-center min-[152rem]:gap-5"
+              className="group flex h-full w-full flex-col gap-3 rounded-xl bg-card p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal min-[152rem]:flex-row min-[152rem]:items-center min-[152rem]:gap-5"
             >
               {kind === "series" ? (
                 <CoverStack

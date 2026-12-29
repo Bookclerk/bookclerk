@@ -257,7 +257,8 @@ export function PatronPicture({
 /**
  * A book's cover as a button that opens the book.
  *
- * @param props - The book, what opens it, and the cover's size.
+ * @param props - The book, what opens it, and the classes that size the
+ *   cover, whose picture loads in the size it is drawn at.
  */
 export function CoverButton({
   work,
@@ -279,7 +280,7 @@ export function CoverButton({
         className,
       )}
     >
-      <WorkCover work={work} size={128} />
+      <WorkCover work={work} />
     </button>
   );
 }
@@ -292,7 +293,7 @@ export function CoverButton({
 export function PlainCover({ work }: { work: WorkSummary }) {
   return (
     <span className="block h-12 w-12 overflow-hidden rounded-md bg-fold shadow-sm">
-      <WorkCover work={work} size={128} />
+      <WorkCover work={work} />
     </span>
   );
 }

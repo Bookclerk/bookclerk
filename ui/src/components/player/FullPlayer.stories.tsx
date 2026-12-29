@@ -42,6 +42,7 @@ function Full({
           state={sample}
           skipSeconds={30}
           layout={layout}
+          onBook={() => {}}
           onClose={() => {}}
         />
       ) : (
@@ -121,6 +122,18 @@ export const Finished: Story = {
   },
 };
 
+/** Captions on, in a book that has them: the lines being said. */
+export const WithCaptions: Story = {
+  args: {
+    state: {
+      ...deep,
+      captioned: true,
+      captionsOn: true,
+      caption: ["It is a truth universally acknowledged,", "that a single man in possession"],
+    },
+  },
+};
+
 /** A sample of a book the library lacks: its best price and the wishlist. */
 export const Sample: Story = {
   args: {
@@ -130,9 +143,10 @@ export const Sample: Story = {
         key: "story",
         title: book.title,
         authors: book.authors,
+        narrators: "Tess Marlow",
+        book: { work: "story" },
         coverPath: null,
         offer: {
-          narrators: "Tess Marlow",
           price: { label: "$12.99", url: "https://store.example/book" },
           wished: false,
           wish: async () => {},

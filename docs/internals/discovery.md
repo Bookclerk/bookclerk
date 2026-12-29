@@ -653,10 +653,11 @@ event crosses a link.
 
 ## Metadata gap-fill (Open Library compliance)
 
-`discover enrich-metadata` (and `discover recommend`) fill **low-volume
+The `edition_match` job (see [Edition matches](jobs.md#edition-matches)),
+`discover enrich-metadata` and `discover recommend` fill **low-volume
 metadata gaps** on held editions (subjects / description / cover /
 language) from the deployed metadata-provider plugins, such as
-`openlibrary`. It walks editions that some account or branch holds, a page
+`openlibrary`. It walks editions that some account, patron or branch holds, a page
 at a time by edition id, and writes what it finds to the edition's work
 (description and subjects), its expression (language) and the edition
 itself (cover). It is never a bulk catalog backend.
@@ -666,12 +667,15 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 - The `openlibrary` plugin identifies itself with its `contact_email`
   setting ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
 - The host spaces editions about 400 ms apart and stops after 25 per run.
+  The job then waits a minute before its next 25.
   It reads the library a page at a time and stops reading once the run's
   requests are spent
 - An edition with an ISBN is looked up by ISBN; one without is searched by title
   and author, and only a result with the same title (ignoring case and
-  punctuation) is used. The first record that fills a gap wins, and the
-  work only takes the fields it lacks
+  punctuation) and one of the book's authors is used. A record that credits
+  no author is not. A book with neither an ISBN nor an author is not asked
+  about. The first record that fills a gap wins, and the work only takes the
+  fields it lacks
 - Only editions with a gap are asked. The work, expression and cover are
   written first, each taking only the fields it lacks, and the edition is
   marked last (`enrich_source` `metadata:<provider>`). A failure before
@@ -680,10 +684,11 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 - An ask that leaves gaps open is recorded in `edition_enrich_attempts`:
   `unmatched` when no record matched or filled a gap, `partial` when the
   record filled only some. Such an edition is not asked again for 30
-  days, so titles that never match do not spend every run's 25 requests
+  days, or until the deployed providers change, so titles that never match do not spend every run's 25 requests
   ahead of titles that would, and a partly filled title is asked again
-  later for the rest. An ask that a provider failed is not recorded, so
-  the next run asks again
+  later for the rest. After an ask that some provider failed the wait is 7
+  days. One that every provider failed is not recorded, so the next run
+  asks again
 - A record whose credits carry the provider's own author ids
   (`Credit.storeContributorId`; the `openlibrary` plugin reports Open
   Library author keys such as `OL26320A`) attaches each author's id to
@@ -882,7 +887,10 @@ A model's work vectors are made by a `discover_embed` job, pinned to the
 node whose plugin serves the model. It is queued when:
 
 - the daemon starts, or a model is installed on the node (the model
-  router reports a change);
+  router reports a change). When every work already has a vector of the
+  model, the job could only find works that changed while the daemon was
+  away, and it reads the whole library to do so. It is then queued ten
+  minutes later, so it does not slow the first pages after a start;
 - a ranking finds that the node's model does not serve yet;
 - a ranking runs and the node has not looked for changed works for an
   hour;
@@ -1770,7 +1778,11 @@ durable copy:
   the first read takes longer than a request may wait.
 - At most every 5 seconds a question compares the space's row count and
   newest write with what the matrix was built from, and rebuilds it when
-  they differ. The node that ran `discover_embed` looks at once.
+  they differ. The node that ran `discover_embed` looks at once. Where a
+  rebuild is slow, the looks are further apart: 20 times as long as the last
+  rebuild took, up to a minute. While a library is embedded its vectors
+  change all the time, and a small server would otherwise spend its time
+  reading them again.
 - A library of 10,000 works at 384 numbers takes about 15 MB.
 - Beside the matrix lie the vectors of the works' transcripts, 1.5 KB for
   each work that has one, which only a search reads. When one comes or
@@ -2117,7 +2129,11 @@ after one ("Like *title*") is shown as "From the library's shelves".
 
 Profiles are kept in memory with their works' titles, by viewer,
 weighing, profile revision and index (32 entries), until the viewer's
-taste is stored again or the index is rebuilt. The radar keeps the
+taste is stored again or the index is rebuilt. After a rebuild of the index
+only the works whose vectors changed are read again; after a new taste, all of
+them. When several lists of a page ask for the same profile at once, one of
+them reads it. The stored taste is kept as decoded by its generation, so a request reads only which generation
+is active. The radar keeps the
 profile as stored; a search keeps it weighed by the viewer's choices
 (`SemanticProfile::weighing_choices`), so its order follows what they
 asked of each axis as their shelves do. The radar writes nothing to the database.

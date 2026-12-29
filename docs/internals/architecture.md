@@ -28,7 +28,9 @@ flowchart TB
 
 1. **Scan** — each enabled source upserts owned titles into `library.db`.
 2. **Enrich** (optional) — held editions without an ASIN may gain one via
-   public catalog search (`library.enrich_from_audible`).
+   public catalog search (`library.enrich_from_audible`), after a scan or
+   an upload. An `edition_match` job then fills the details they lack from
+   the metadata providers.
 3. **Acquire** — fetch Plain → package/encode → name → write every enabled
    destination. Decode, encode, and packaging do not run in the host: they are
    dispatched to a bounded pool of `bookclerk-media-worker` processes, each
@@ -89,6 +91,7 @@ or PostgreSQL 16+
 | Reference decoders for tests | `bookclerk-libav` (pinned FFmpeg built decoders-only from source, behind a C shim; a Linux dev-dependency of `bookclerk-codecs`, in no package) |
 | MP4 container plumbing | `bookclerk-mp4` (shared with store plugins, plus the Audible brand-trim helpers; no cryptography) |
 | Process confinement | `bookclerk-sandbox` (Landlock+seccomp / Seatbelt / AppContainer) |
+| Path resolution in and out of a jail | `bookclerk-paths` (`canonicalize`, which `std`'s does not do in an AppContainer; shared by the sandbox, storage and the plugin SDK, so it is permissive like the SDK) |
 | Guest jail launcher | `bookclerk-jail` (applies a policy, then `exec`s the guest) |
 | Workerd isolate launcher | `bookclerk-workerd` (pinned Cloudflare workerd + bridge/egress) |
 | Acquire orchestration | `bookclerk-acquire` |
