@@ -787,6 +787,12 @@ async fn price_history_breaks_where_a_price_was_not_named() {
             // it was seen then too. The next quote leaves it out.
             (2_430, 1_500, Some(1_000)),
             (2_450, 500, None),
+            // The member price comes, goes and comes back beside one price.
+            (3_000, 500, Some(400)),
+            (3_010, 500, Some(400)),
+            (3_020, 500, None),
+            (3_600, 500, None),
+            (3_610, 500, Some(400)),
         ] {
             let (product, mut offer) = quote(start, 0, everyone, false);
             offer.observed_at = start + chrono::Duration::minutes(minutes);
@@ -819,7 +825,12 @@ async fn price_history_breaks_where_a_price_was_not_named() {
         };
         assert_eq!(
             of(OfferAudience::Member),
-            vec![(0, 600, 1_000), (1_800, 2_430, 1_000)],
+            vec![
+                (0, 600, 1_000),
+                (1_800, 2_430, 1_000),
+                (3_000, 3_000, 400),
+                (3_610, 3_610, 400),
+            ],
             "{profile:?}"
         );
         assert_eq!(
@@ -830,6 +841,9 @@ async fn price_history_breaks_where_a_price_was_not_named() {
                 (1_800, 2_400, 2_000),
                 (2_430, 2_430, 1_500),
                 (2_450, 2_450, 500),
+                (3_000, 3_000, 500),
+                (3_020, 3_600, 500),
+                (3_610, 3_610, 500),
             ],
             "{profile:?}"
         );

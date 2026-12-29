@@ -71,10 +71,10 @@ pub struct PricePeriod {
 /// at the times the store stated no member price, such as during a sale open
 /// to everyone. Oldest first.
 ///
-/// Everyone's price counts only at the times it was surely quoted, the first
-/// and the last of its stretch: between two member prices nobody may have
-/// looked. Whether the store stated a member price then is exact: the
-/// library moves that price's last-seen time along with everyone's.
+/// The library starts a new stretch of everyone's price whenever the store
+/// begins or stops naming a member price, and moves both last-seen times
+/// together. So each of everyone's stretches either has a member price beside
+/// it from its first to its last quote, or none at all.
 fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
     let priced = |audience| {
         stretches
@@ -87,23 +87,11 @@ fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
         })
     };
     let mut out: Vec<PriceStretch> = priced(OfferAudience::Member).cloned().collect();
-    for everyone in priced(OfferAudience::NonMember) {
-        let (from, until) = (everyone.first_seen_at, everyone.last_seen_at);
-        let member_between = priced(OfferAudience::Member)
-            .any(|m| m.first_seen_at >= from && m.last_seen_at <= until);
-        let at = |first_seen_at, last_seen_at| PriceStretch {
-            first_seen_at,
-            last_seen_at,
-            ..everyone.clone()
-        };
-        match (with_member(from), with_member(until)) {
-            (true, true) => {}
-            (false, false) if !member_between => out.push(at(from, until)),
-            (false, false) => out.extend([at(from, from), at(until, until)]),
-            (false, true) => out.push(at(from, from)),
-            (true, false) => out.push(at(until, until)),
-        }
-    }
+    out.extend(
+        priced(OfferAudience::NonMember)
+            .filter(|s| !(with_member(s.first_seen_at) && with_member(s.last_seen_at)))
+            .cloned(),
+    );
     out.sort_by_key(|s| s.first_seen_at);
     out
 }
@@ -308,8 +296,12 @@ mod tests {
             ]
         );
         // A member price that ends while everyone's stays the same.
-        let ended = [usd(NonMember, (0, 9), 999), usd(Member, (0, 3), 799)];
-        assert_eq!(read(&ended), vec![(0, 3, 799), (9, 9, 999)]);
+        let ended = [
+            usd(NonMember, (0, 3), 999),
+            usd(Member, (0, 3), 799),
+            usd(NonMember, (4, 9), 999),
+        ];
+        assert_eq!(read(&ended), vec![(0, 3, 799), (4, 9, 999)]);
         // A sale between two equal member prices.
         let sale = [
             usd(NonMember, (0, 1), 2_999),
@@ -319,12 +311,18 @@ mod tests {
             usd(Member, (3, 4), 1_000),
         ];
         assert_eq!(read(&sale), vec![(0, 1, 1_000), (2, 2, 500), (3, 4, 1_000)]);
-        // One that begins while everyone's stays the same.
-        let begun = [usd(NonMember, (0, 9), 999), usd(Member, (6, 9), 799)];
-        assert_eq!(read(&begun), vec![(0, 0, 999), (6, 9, 799)]);
-        // One that comes and goes within it.
-        let brief = [usd(NonMember, (0, 9), 999), usd(Member, (3, 5), 799)];
-        assert_eq!(read(&brief), vec![(0, 0, 999), (3, 5, 799), (9, 9, 999)]);
+        // One left out of a quote while everyone's stays the same.
+        let gap = [
+            usd(NonMember, (0, 1), 2_000),
+            usd(Member, (0, 1), 1_000),
+            usd(NonMember, (2, 2), 2_000),
+            usd(NonMember, (3, 3), 2_000),
+            usd(Member, (3, 3), 1_000),
+        ];
+        assert_eq!(
+            read(&gap),
+            vec![(0, 1, 1_000), (2, 2, 2_000), (3, 3, 1_000)]
+        );
         // A sale just before the first member price is not one quote with it.
         let mut sale_first = [usd(NonMember, (3, 3), 500), usd(Member, (3, 5), 1_000)];
         sale_first[0].first_seen_at -= chrono::Duration::minutes(30);

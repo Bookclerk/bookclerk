@@ -186,14 +186,47 @@ const LEFT_OUT: &str = "EXISTS (SELECT 1 FROM listing_offers e WHERE e.listing_i
      AND e.audience = 'non_member' AND e.observed_at > (SELECT o.observed_at \
      FROM listing_offers o WHERE o.listing_id = ? AND o.audience = ?))";
 
+/// Whether the store began or stopped naming a member price since everyone's
+/// newest stretch was last seen. That stretch then ends although everyone's
+/// price is the same, so each is either wholly beside a member price or
+/// wholly without one. Never holds for a member price itself.
+///
+/// The member price of the same quote is written first, so one that begins
+/// started after everyone's stretch was last seen; and as
+/// [`member_seen_too`] moves both last-seen times together, one that ends was
+/// last seen no earlier than that stretch. Binds what [`member_moved`] does.
+const MEMBER_MOVED: &str = "(? = 'non_member' AND EXISTS (\
+     SELECT 1 FROM listing_price_history m, listing_price_history e \
+     WHERE m.listing_id = ? AND m.audience = 'member' \
+     AND m.first_seen_at = (SELECT MAX(n.first_seen_at) FROM listing_price_history n \
+     WHERE n.listing_id = ? AND n.audience = 'member') \
+     AND e.listing_id = ? AND e.audience = 'non_member' \
+     AND e.first_seen_at = (SELECT MAX(n.first_seen_at) FROM listing_price_history n \
+     WHERE n.listing_id = ? AND n.audience = 'non_member') \
+     AND CASE WHEN EXISTS (SELECT 1 FROM listing_offers o WHERE o.listing_id = ? \
+     AND o.audience = 'member' AND o.observed_at >= ? \
+     AND (o.price_cents IS NOT NULL OR o.credit_price IS NOT NULL)) \
+     THEN m.first_seen_at > e.last_seen_at ELSE m.last_seen_at >= e.last_seen_at END))";
+
+/// The binds of [`MEMBER_MOVED`] for one offer.
+fn member_moved(listing_id: &str, offer: &ListingOffer) -> Vec<bookclerk_plugin_abi::DbValue> {
+    let mut binds = vec![batch::text(offer.audience.as_str())];
+    binds.extend((0..5).map(|_| batch::text(listing_id)));
+    binds.push(batch::text(
+        &(offer.observed_at - SAME_QUOTE_LAG).to_rfc3339(),
+    ));
+    binds
+}
+
 /// Whether the current offer is newer than the bound time. Binds the
 /// listing, the audience and the time.
 const SUPERSEDED: &str = "EXISTS (SELECT 1 FROM listing_offers c WHERE c.listing_id = ? \
      AND c.audience = ? AND c.observed_at > ?)";
 
 /// The two statements that add one offer to the history: the newest stretch
-/// is carried on when it states the same price and the store named it in its
-/// last quote too, else a new one starts. An offer older than the current
+/// is carried on when it states the same price, the store named it in its
+/// last quote too, and named a member price beside it or not as before; else
+/// a new one starts. An offer older than the current
 /// one, or no newer than the newest stretch, adds nothing: the stretch alone
 /// can't tell, as its last-seen time is up to [`HISTORY_STEP`] behind.
 fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 2] {
@@ -228,6 +261,7 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
     carry_on.extend(same());
     carry_on.extend(key());
     carry_on.extend(left_out());
+    carry_on.extend(member_moved(listing_id, offer));
     let mut start: Vec<bookclerk_plugin_abi::DbValue> = key().into();
     start.extend([
         batch::text(&at),
@@ -244,13 +278,14 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
     start.extend(same());
     start.extend(key());
     start.extend(left_out());
+    start.extend(member_moved(listing_id, offer));
     let own = |condition: &str| condition.replace("h.", "");
     [
         batch::exec(
             &format!(
                 "UPDATE listing_price_history SET last_seen_at = ? \
                  WHERE listing_id = ? AND audience = ? AND last_seen_at < ? AND {} AND {} \
-                 AND NOT {LEFT_OUT}",
+                 AND NOT {LEFT_OUT} AND NOT {MEMBER_MOVED}",
                 own(SAME_PRICE),
                 own(NEWEST_STRETCH),
             ),
@@ -265,7 +300,7 @@ fn history_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 
                  SELECT 1 FROM listing_price_history h \
                  WHERE h.listing_id = ? AND h.audience = ? \
                  AND (h.last_seen_at >= ? OR ({SAME_PRICE} AND {NEWEST_STRETCH} \
-                 AND NOT {LEFT_OUT})))"
+                 AND NOT {LEFT_OUT} AND NOT {MEMBER_MOVED})))"
             ),
             start,
         ),

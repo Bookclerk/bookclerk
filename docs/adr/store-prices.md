@@ -62,13 +62,15 @@ Discover stored prices, and only the newest one. So:
 
 6. **History is one row per unchanged stretch.** `listing_price_history`
    holds when a price was first and last seen. An unchanged price moves the
-   last-seen time, at most once an hour, and that of a member price named
-   in the same quote with it; a change starts a row. So does a
-   member price that comes back after a quote without one, such as a public
-   sale, also when it is the same as before. A quote older than the current
-   price adds nothing. A year of
-   daily lookups at one price is one row. A stretch is kept for two years
-   after it was last seen, and goes with its listing.
+   last-seen time, at most once an hour, and that of a member price named in
+   the same quote with it; a change starts a row. So does a member price
+   that comes back after a quote without one, such as a public sale, also
+   when it is the same as before. Everyone's unchanged price starts a row
+   too when the store begins or stops naming a member price beside it, so a
+   member sees what they were asked at each time. A quote older than the
+   current price adds nothing. A year of daily lookups at one price is one
+   row. A stretch is kept for two years after it was last seen, and goes
+   with its listing.
 
 7. **What a patron may see decides what they are told.** The history
    answers nothing to a patron who may not see prices, and shows member
