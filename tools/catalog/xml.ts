@@ -64,8 +64,13 @@ export interface XmlHandler {
    * @param text - The text, with entities resolved.
    */
   text(text: string): void;
-  /** The innermost open element closes. */
-  close(): void;
+  /**
+   * The innermost open element closes.
+   *
+   * @param unfinished - Whether only the document's end closes it, so that
+   *   some of it may be missing.
+   */
+  close(unfinished: boolean): void;
 }
 
 /**
@@ -226,7 +231,7 @@ export function readXml(
       const from = open.lastIndexOf(named(xml.slice(tag + 2, Math.min(end, tag + MAX_TAG)).trim()));
       while (from >= 0 && open.length > from) {
         open.pop();
-        handler.close();
+        handler.close(false);
       }
       continue;
     }
@@ -245,8 +250,8 @@ export function readXml(
     }
     const name = named(raw);
     handler.open(name, attributes);
-    if (selfClosing) handler.close();
+    if (selfClosing) handler.close(false);
     else open.push(name);
   }
-  while (open.pop() !== undefined) handler.close();
+  while (open.pop() !== undefined) handler.close(true);
 }

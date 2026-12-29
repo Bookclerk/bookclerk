@@ -1370,7 +1370,7 @@ and two hashes of what it says).
   back in a longer feed is therefore missed.
 - One of the 50 that is missing was removed when an older one is still
   listed. A document cut short at 8 MB removes nothing, also when it ends
-  before the first remembered one.
+  before the first remembered one, and the episode it ends in is not read.
 - Some feeds give their episodes new ids. An episode that says exactly
   what a missing one said keeps that one's id.
 - A line of text in more than three episodes and more than a tenth of them,

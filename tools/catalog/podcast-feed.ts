@@ -329,8 +329,12 @@ class FeedReader implements XmlHandler {
     if (this.#kept !== undefined && this.#kept.text.length < MAX_RAW_NOTES) this.#kept.text += text;
   }
 
-  /** The innermost open element closes. */
-  close(): void {
+  /**
+   * The innermost open element closes.
+   *
+   * @param unfinished - Whether the document ends inside it.
+   */
+  close(unfinished: boolean): void {
     const depth = this.#path.length;
     const name = this.#path.pop();
     const kept = this.#kept;
@@ -348,7 +352,8 @@ class FeedReader implements XmlHandler {
       return;
     }
     if (name !== "item" || this.#item === undefined || this.#path.includes("item")) return;
-    if (this.#media !== undefined && this.episodes.length < MAX_FEED_EPISODES)
+    // An episode cut short would replace what is known of it with less.
+    if (!unfinished && this.#media !== undefined && this.episodes.length < MAX_FEED_EPISODES)
       this.episodes.push(episodeOf(this.#item, this.#itemTags, this.#media));
     this.#item = undefined;
   }

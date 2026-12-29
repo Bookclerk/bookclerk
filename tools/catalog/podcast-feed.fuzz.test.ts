@@ -423,6 +423,23 @@ describe("parseFeed fuzz", () => {
     assert.deepEqual([list("podcast"), list("reel")], [{}, {}]);
   });
 
+  it("reads the same episodes from a document cut anywhere, only fewer", () => {
+    for (let s = 1; s <= 200; s++) {
+      const rand = rng(s);
+      const { xml } = known(rand);
+      const ends = [...xml.matchAll(/<\/item>/g)].map(({ index }) => index + 7);
+      const cut = Math.floor(rand() * xml.length);
+      const whole = new Map(parseFeed(xml)?.episodes.map((e) => [e.guid, e]));
+      const read = parseFeed(xml.slice(0, cut))?.episodes ?? [];
+      const complete = ends.filter((end) => end <= cut).length;
+      if (read.length > 0) assert.equal(read.length, complete, `seed ${s}`);
+      for (const { notes: _notes, ...episode } of read) {
+        const { notes: _all, ...all } = whole.get(episode.guid) ?? { notes: "" };
+        assert.deepEqual(episode, all, `seed ${s}`);
+      }
+    }
+  });
+
   // The runtime's clock stands still while code runs, so the runner's limit is the check.
   it("takes no more than a moment for documents made to be slow", { timeout: 15_000 }, () => {
     const n = 200_000;
