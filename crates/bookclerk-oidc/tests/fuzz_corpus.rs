@@ -61,8 +61,9 @@ fn signed_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let token = test_id_token(&claims);
     let (signed, _) = token.rsplit_once('.').expect("three parts");
     let seed = |mode: u8, text: &str| {
+        let nonce = claims["nonce"].as_str().expect("text");
         let mut bytes = vec![mode];
-        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(format!("{nonce}\n{text}").as_bytes());
         bytes
     };
     let keys = test_jwks_json();

@@ -5,7 +5,8 @@
 //! checked against the keys the provider publishes, and names the patron a
 //! session is opened for, so a token that is taken without the provider's
 //! signature, or that was made for another application or another sign-in,
-//! signs a stranger in. The first byte picks what the rest is:
+//! signs a stranger in. The first byte picks what the rest is; for all but a
+//! discovery document, a line with this sign-in's nonce comes first:
 //!
 //! - `0`, `4`: a token's header and claims, one JSON text per line, signed
 //!   here with the provider's key. Taken only as an RS256 token of this
@@ -39,8 +40,6 @@ pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 const ISSUER: &str = "https://idp.example";
 /// This application's id at the provider.
 const CLIENT: &str = "bookclerk";
-/// This sign-in's nonce.
-const NONCE: &str = "n-0S6_WzA2Mj";
 
 /// Seconds since 1970.
 fn now() -> i64 {
@@ -59,9 +58,14 @@ fn modulus() -> Vec<u8> {
     URL_SAFE_NO_PAD.decode(text).expect("base64url")
 }
 
-/// Verifies `token` for this sign-in against `keys`.
-fn verify(token: &str, keys: &Value, algs: &[CoreJwsSigningAlgorithm]) -> Option<Value> {
-    verify_id_token_with_jwks(token, keys, ISSUER, CLIENT, NONCE, algs).ok()
+/// Verifies `token` for the sign-in with `nonce` against `keys`.
+fn verify(
+    nonce: &str,
+    token: &str,
+    keys: &Value,
+    algs: &[CoreJwsSigningAlgorithm],
+) -> Option<Value> {
+    verify_id_token_with_jwks(token, keys, ISSUER, CLIENT, nonce, algs).ok()
 }
 
 /// Whether `aud` is this application and no other.
@@ -75,9 +79,9 @@ fn for_us_alone(aud: Option<&Value>) -> bool {
 
 /// Checks a token of this header and these claims, both written by the
 /// fuzzer and signed with the provider's key.
-fn check_signed(header: &str, claims: &str, algs: &[CoreJwsSigningAlgorithm]) -> bool {
+fn check_signed(nonce: &str, header: &str, claims: &str, algs: &[CoreJwsSigningAlgorithm]) -> bool {
     let token = test_signed_text(header.as_bytes(), claims.as_bytes());
-    let taken = verify(&token, keys(), algs);
+    let taken = verify(nonce, &token, keys(), algs);
     let head = serde_json::from_str::<Value>(header).unwrap_or(Value::Null);
     let said = serde_json::from_str::<Value>(claims).unwrap_or(Value::Null);
     let exp = said.get("exp").and_then(Value::as_f64);
@@ -89,7 +93,7 @@ fn check_signed(header: &str, claims: &str, algs: &[CoreJwsSigningAlgorithm]) ->
         assert_eq!(head.get("alg"), Some(&json!("RS256")), "{header}");
         assert_eq!(said.get("iss"), Some(&json!(ISSUER)), "{claims}");
         assert!(for_us_alone(said.get("aud")), "{claims}");
-        assert_eq!(said.get("nonce"), Some(&json!(NONCE)), "{claims}");
+        assert_eq!(said.get("nonce"), Some(&json!(nonce)), "{claims}");
         assert!(live, "{claims}");
         assert!(said["sub"].is_string(), "{claims}");
         for (key, value) in got.as_object().expect("an object") {
@@ -108,7 +112,7 @@ fn check_signed(header: &str, claims: &str, algs: &[CoreJwsSigningAlgorithm]) ->
     let plain = said.as_object().is_some_and(|said| said.len() == 6)
         && said["iss"] == ISSUER
         && said["aud"] == CLIENT
-        && said["nonce"] == NONCE
+        && said["nonce"] == nonce
         && said["sub"].is_string()
         && whole("exp")
         && whole("iat")
@@ -122,12 +126,12 @@ fn check_signed(header: &str, claims: &str, algs: &[CoreJwsSigningAlgorithm]) ->
 }
 
 /// Checks a key set written by the fuzzer.
-fn check_keys(text: &str) -> bool {
+fn check_keys(nonce: &str, text: &str) -> bool {
     let Ok(set) = serde_json::from_str::<Value>(text) else {
         return false;
     };
     let claims = json!({
-        "iss": ISSUER, "aud": CLIENT, "nonce": NONCE, "sub": "user-1",
+        "iss": ISSUER, "aud": CLIENT, "nonce": nonce, "sub": "user-1",
         "exp": now() + 600, "iat": now(),
     });
     let confused = {
@@ -148,9 +152,12 @@ fn check_keys(text: &str) -> bool {
         CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
     ];
     for algs in [&[][..], &both[..], &both[..1]] {
-        assert!(verify(&confused, &set, algs).is_none(), "a shared secret");
+        assert!(
+            verify(nonce, &confused, &set, algs).is_none(),
+            "a shared secret"
+        );
     }
-    let taken = verify(&test_id_token(&claims), &set, &[]).is_some();
+    let taken = verify(nonce, &test_id_token(&claims), &set, &[]).is_some();
     if taken {
         let ours = modulus();
         let all = set["keys"].as_array().expect("a list of keys");
@@ -168,8 +175,8 @@ fn check_keys(text: &str) -> bool {
 }
 
 /// Checks a whole token written by the fuzzer.
-fn check_token(token: &str) -> bool {
-    let taken = verify(token, keys(), &[]).is_some();
+fn check_token(nonce: &str, token: &str) -> bool {
+    let taken = verify(nonce, token, keys(), &[]).is_some();
     if taken {
         let (signed, signature) = token.rsplit_once('.').expect("three parts");
         let signature = URL_SAFE_NO_PAD.decode(signature).expect("base64url");
@@ -233,13 +240,18 @@ pub fn check(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(rest) else {
         return false;
     };
+    let mode = mode % 5;
+    if mode == 3 {
+        return check_discovery(text);
+    }
+    let (nonce, text) = text.split_once('\n').unwrap_or((text, ""));
     let (header, claims) = text.split_once('\n').unwrap_or((text, ""));
-    match mode % 5 {
-        0 => check_signed(header, claims, &[]),
-        1 => check_keys(text),
-        2 => check_token(text),
-        3 => check_discovery(text),
+    match mode {
+        0 => check_signed(nonce, header, claims, &[]),
+        1 => check_keys(nonce, text),
+        2 => check_token(nonce, text),
         _ => check_signed(
+            nonce,
             header,
             claims,
             &[
