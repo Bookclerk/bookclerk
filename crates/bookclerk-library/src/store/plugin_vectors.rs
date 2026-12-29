@@ -14,9 +14,9 @@ use bookclerk_plugin_abi::{PluginError, RecordingVector, VectorPage, MAX_FINGERP
 use bookclerk_transcript::passages::VECTOR_FORMAT;
 use bookclerk_transcript::plan::Mode;
 use sea_orm::sea_query::{Query, SelectStatement};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _};
 
-use super::library_model::find_chunked_paged;
+use super::library_model::{find_chunked_columns, find_chunked_paged};
 use super::patron_activity::refusal;
 use super::patron_activity_lists::{PageOrder, Position};
 use super::plugin_fingerprints::FileKey;
@@ -131,6 +131,40 @@ impl LibraryStore {
         Ok(VectorPage { vectors, cursor })
     }
 
+    /// How many files each complete transcript of `edition_ids` is of, by
+    /// write id.
+    async fn files_heard(&self, edition_ids: &[String]) -> Result<HashMap<String, i64>> {
+        use transcripts::Column as C;
+        /// One write's rows, counted; decoded by column name.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct Write {
+            /// `edition_file_transcripts.write_id`.
+            write_id: String,
+            /// Its complete rows.
+            files: i64,
+        }
+        let counted = find_chunked_columns::<transcripts::Entity, Write, _>(
+            self,
+            edition_ids,
+            C::WriteId,
+            |write| &write.write_id,
+            |part| {
+                transcripts::Entity::find()
+                    .select_only()
+                    .column(C::WriteId)
+                    .column_as(C::StorageKey.count(), "files")
+                    .filter(C::Complete.eq(1))
+                    .filter(C::EditionId.is_in(part.iter().cloned()))
+                    .group_by(C::WriteId)
+            },
+        )
+        .await?;
+        Ok(counted
+            .into_iter()
+            .map(|write| (write.write_id, write.files))
+            .collect())
+    }
+
     /// The transcripts of `edition_ids` whose every file has a print of the
     /// bytes that were listened to, by write id.
     async fn recordings_heard(&self, edition_ids: &[String]) -> Result<HashMap<String, Heard>> {
@@ -147,6 +181,8 @@ impl LibraryStore {
             },
         )
         .await?;
+        // Read after the rows, so it tells when some went between two pages.
+        let standing = self.files_heard(edition_ids).await?;
         let stored: HashMap<FileKey, edition_files::Model> = self
             .audio_files_of(edition_ids)
             .await?
@@ -161,7 +197,10 @@ impl LibraryStore {
         let most = usize::try_from(MAX_FINGERPRINT_FILES).unwrap_or(usize::MAX);
         let mut heard = HashMap::new();
         for (write, mut rows) in writes {
-            if rows.len() > most {
+            // A transcript made again while its rows were read leaves the
+            // first of them, which would name another recording.
+            let whole = i64::try_from(rows.len()).ok() == standing.get(&write).copied();
+            if rows.len() > most || !whole {
                 continue;
             }
             rows.sort_by(|a, b| (a.offset_ms, &a.storage_key).cmp(&(b.offset_ms, &b.storage_key)));

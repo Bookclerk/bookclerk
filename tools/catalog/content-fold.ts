@@ -115,6 +115,30 @@ export interface Heard {
   readonly coveredMs: number;
 }
 
+/** A vector and how many libraries have one like it. */
+interface Backed {
+  /** The vector. */
+  readonly of: Heard;
+  /** The libraries, its own included. */
+  readonly keys: number;
+}
+
+/**
+ * Orders vectors by which is published first, as weighVectors says.
+ *
+ * @param a - One.
+ * @param b - Another.
+ * @returns Negative when `a` goes first.
+ */
+function byPreference(a: Backed, b: Backed): number {
+  return (
+    Number(a.of.sampled) - Number(b.of.sampled) ||
+    b.keys - a.keys ||
+    b.of.coveredMs - a.of.coveredMs ||
+    (a.of.vector.join() < b.of.vector.join() ? -1 : 1)
+  );
+}
+
 /**
  * Finds the vector of a recording to publish. A vector is vested when two
  * libraries or more, whose weights add up to one, have one like it. Of the
@@ -131,8 +155,8 @@ export function weighVectors(
   heard: readonly Heard[],
   weight: (keyId: string) => number,
 ): { best: Heard | undefined; waiting: boolean } {
-  const vested: { of: Heard; keys: number }[] = [];
-  const young: { of: Heard; keys: number }[] = [];
+  const vested: Backed[] = [];
+  const young: Backed[] = [];
   for (const of of heard) {
     const keys = new Set([of.keyId]);
     for (const other of heard)
@@ -142,18 +166,9 @@ export function weighVectors(
     const counts = [...keys].reduce((sum, key) => sum + weight(key), 0) >= 1 - 1e-9;
     (counts ? vested : young).push({ of, keys: keys.size });
   }
-  vested.sort(
-    (a, b) =>
-      Number(a.of.sampled) - Number(b.of.sampled) ||
-      b.keys - a.keys ||
-      b.of.coveredMs - a.of.coveredMs ||
-      (a.of.vector.join() < b.of.vector.join() ? -1 : 1),
-  );
+  vested.sort(byPreference);
   const [best] = vested;
-  const waiting = young.some(
-    ({ of, keys }) =>
-      best === undefined || (Number(of.sampled) - Number(best.of.sampled) || best.keys - keys) < 0,
-  );
+  const waiting = young.some((one) => best === undefined || byPreference(one, best) < 0);
   return { best: best?.of, waiting };
 }
 

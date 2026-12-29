@@ -336,6 +336,9 @@ describe("content vector weighing", () => {
     assert.deepEqual([better.best?.sampled, better.waiting], [true, true]);
     const third = of("e", { vector: vectorOf(1) });
     assert.equal(weighVectors([...pair, ...young, third], old).waiting, true);
+    // Or what as many libraries heard more of.
+    const longer = young.map((one) => ({ ...one, coveredMs: one.coveredMs + 1 }));
+    assert.equal(weighVectors([...pair, ...longer], old).waiting, true);
   });
 });
 
