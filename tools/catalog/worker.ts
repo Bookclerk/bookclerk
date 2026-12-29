@@ -116,6 +116,8 @@ import {
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
+import type { TextVectorsService } from "./embed-changes.ts";
+import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
@@ -308,6 +310,10 @@ export interface Env extends BucketEnv {
   readonly CLEANUP?: string;
   /** The Open Library import (import-workflow.ts), bound where it is deployed. */
   readonly OL_IMPORT?: Workflow;
+  /** The embedding of changed works (embed-workflow.ts), bound where it is deployed. */
+  readonly EMBEDDING?: Workflow;
+  /** The Worker that embeds texts; without it no embedding starts. */
+  readonly TEXT_VECTORS?: TextVectorsService;
   /**
    * The intake database (migrations/), bound where contributions are
    * taken. Without it the contribution routes answer 503.
@@ -1808,11 +1814,13 @@ export async function handle(
  * @param env - Bindings.
  * @param bucket - The catalog bucket; the deployed Worker's when left out.
  * @param fetcher - fetch; tests replace it.
+ * @param embedded - What scheduleEmbedding answered.
  */
 export async function scheduleOpenLibrary(
   env: Pick<Env, "OL_IMPORT" | "SCHEDULED_IMPORTS"> & BucketEnv,
   bucket?: CatalogBucket,
   fetcher: typeof fetch = fetch,
+  embedded?: string,
 ): Promise<void> {
   if (env.OL_IMPORT === undefined) return;
   if (!importEnabled(env.SCHEDULED_IMPORTS, "openlibrary")) {
@@ -1826,9 +1834,46 @@ export async function scheduleOpenLibrary(
     console.error(JSON.stringify({ import: "openlibrary", error: "no manifest" }));
     return;
   }
-  const outcome = await startOpenLibrary(env.OL_IMPORT as ImportStarter, manifest, fetcher);
+  const outcome = await startOpenLibrary(
+    env.OL_IMPORT as ImportStarter,
+    manifest,
+    fetcher,
+    embedded,
+  );
   const log = outcome.state === "failed" ? console.error : console.log;
   log(JSON.stringify({ import: "openlibrary", ...outcome }));
+}
+
+/**
+ * Starts the embedding of works Open Library changed, when they have no
+ * vectors yet and SCHEDULED_IMPORTS names `vectors`. What came of it goes to
+ * the log.
+ *
+ * @param env - Bindings.
+ * @param bucket - The catalog bucket; the deployed Worker's when left out.
+ * @returns The record changes that have vectors, `none` when none have, or
+ *   undefined when vectors are not kept current.
+ */
+export async function scheduleEmbedding(
+  env: Pick<Env, "EMBEDDING" | "TEXT_VECTORS" | "SCHEDULED_IMPORTS"> & BucketEnv,
+  bucket?: CatalogBucket,
+): Promise<string | undefined> {
+  if (env.EMBEDDING === undefined) return undefined;
+  const on = importEnabled(env.SCHEDULED_IMPORTS, "vectors");
+  if (!on || env.TEXT_VECTORS === undefined) {
+    const log = on ? console.error : console.log;
+    log(
+      JSON.stringify({ import: "vectors", started: false, bound: env.TEXT_VECTORS !== undefined }),
+    );
+    return undefined;
+  }
+  const { outcome, embedded } = await startEmbedding(
+    env.EMBEDDING as ImportStarter<EmbedParams>,
+    bucket ?? b2Bucket(bucketConfig(env)),
+  );
+  const log = outcome.state === "failed" ? console.error : console.log;
+  log(JSON.stringify({ import: "vectors", ...outcome }));
+  return embedded;
 }
 
 /**
@@ -1905,7 +1950,8 @@ export default {
       return;
     }
     if (controller.cron === OPEN_LIBRARY_CRON) {
-      await scheduleOpenLibrary(env);
+      const embedded = await scheduleEmbedding(env);
+      await scheduleOpenLibrary(env, undefined, fetch, embedded);
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
@@ -2023,6 +2069,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
 export { EpisodeSearch } from "./episode-import.ts";
 export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
+export { TextEmbedding } from "./embed-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { PodcastImport } from "./podcast-import.ts";
 export { PodcastNotices } from "./podcast-notices.ts";

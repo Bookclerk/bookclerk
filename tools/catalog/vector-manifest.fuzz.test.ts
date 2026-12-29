@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { parseVectorManifest, type VectorManifest } from "./vector-files.ts";
+import { parseVectorManifest, vectorManifestJson, type VectorManifest } from "./vector-files.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -51,6 +51,8 @@ interface Expected {
       textFormat: number | undefined;
       revision: string | undefined;
       files: { path: string; first: string; size: number }[];
+      changes:
+        { generation: string; files: { path: string; first: string; size: number }[] } | undefined;
     }
   >;
 }
@@ -112,28 +114,53 @@ function oracle(value: unknown): Expected | undefined {
       if (typeof revision !== "string" || revision.length !== 32) return undefined;
       if (!only(revision, "0123456789abcdef")) return undefined;
     }
-    if (!Array.isArray(spec.files)) return undefined;
-    const files: Expected["models"][string]["files"] = [];
-    let previous = "";
-    for (const item of spec.files as unknown[]) {
-      if (!isObject(item)) return undefined;
-      const { path, first, size } = item;
-      const folder = "vectors/" + generation + "/" + name + "/";
-      if (typeof path !== "string" || path.slice(0, folder.length) !== folder) return undefined;
-      const rest = path.slice(folder.length);
-      if (rest.length !== 15 || rest[3] !== "-" || rest.slice(7) !== ".parquet") return undefined;
-      if (!only(rest.slice(0, 3) + rest.slice(4, 7), "0123456789")) return undefined;
-      if (typeof first !== "string" || first.length > 64) return undefined;
-      // Code-unit order, as the files are sorted.
-      if (first !== previous && [previous, first].sort()[0] !== previous) return undefined;
-      if (typeof size !== "number" || size % 1 !== 0 || size < 1 || size > Number.MAX_SAFE_INTEGER)
-        return undefined;
-      previous = first;
-      files.push({ path, first, size });
+    const files = oracleFiles(spec.files, "vectors/" + generation + "/" + name + "/");
+    if (files === undefined) return undefined;
+    let changes: Expected["models"][string]["changes"];
+    if (spec.changes !== undefined) {
+      if (!isObject(spec.changes)) return undefined;
+      const newer = spec.changes.generation;
+      if (typeof newer !== "string" || newer.length < 1 || newer.length > 40) return undefined;
+      if (!only(newer, ALNUM + "-") || newer === generation) return undefined;
+      const list = oracleFiles(spec.changes.files, "vectors/" + newer + "/" + name + "/");
+      if (list === undefined) return undefined;
+      changes = { generation: newer, files: list };
     }
-    models[name] = { dims, textFormat, revision, files };
+    models[name] = { dims, textFormat, revision, files, changes };
   }
   return { generation, models };
+}
+
+/**
+ * The independent check of a list of files.
+ *
+ * @param value - The parsed list.
+ * @param folder - The folder every file is in.
+ * @returns The files, or undefined when the list is invalid.
+ */
+function oracleFiles(
+  value: unknown,
+  folder: string,
+): Expected["models"][string]["files"] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const files: Expected["models"][string]["files"] = [];
+  let previous = "";
+  for (const item of value as unknown[]) {
+    if (!isObject(item)) return undefined;
+    const { path, first, size } = item;
+    if (typeof path !== "string" || path.slice(0, folder.length) !== folder) return undefined;
+    const rest = path.slice(folder.length);
+    if (rest.length !== 15 || rest[3] !== "-" || rest.slice(7) !== ".parquet") return undefined;
+    if (!only(rest.slice(0, 3) + rest.slice(4, 7), "0123456789")) return undefined;
+    if (typeof first !== "string" || first.length > 64) return undefined;
+    // Code-unit order, as the files are sorted.
+    if (first !== previous && [previous, first].sort()[0] !== previous) return undefined;
+    if (typeof size !== "number" || size % 1 !== 0 || size < 1 || size > Number.MAX_SAFE_INTEGER)
+      return undefined;
+    previous = first;
+    files.push({ path, first, size });
+  }
+  return files;
 }
 
 /**
@@ -169,7 +196,10 @@ function check(text: string, label: string): void {
       spec.files,
       `${label}: ${name} files`,
     );
+    assert.deepEqual(g.changes, spec.changes, `${label}: ${name} changes`);
   }
+  // What the embedding run writes back is what was read.
+  assert.deepEqual(parseVectorManifest(JSON.parse(vectorManifestJson(got))), got, label);
 }
 
 describe("parseVectorManifest fuzz", () => {

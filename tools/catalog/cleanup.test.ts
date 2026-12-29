@@ -157,6 +157,18 @@ describe("cleanUp", () => {
     for (const key of kept) assert.ok(objects.has(key), key);
   });
 
+  it("keeps the newer vectors a model's manifest names", async () => {
+    const changes = { generation: "ol-2-changes", files: [] };
+    const models = { m: { dims: 16, files: [], changes } };
+    put("vectors/manifest.json", { version: 1, generation: "v-1", models });
+    for (const g of ["v-1", "ol-2-changes", "ol-1-changes"]) put(`vectors/${g}/m/000-000.parquet`);
+    const { unused } = await cleanUp(bucket, "report", NOW);
+    assert.deepEqual(
+      unused.map(({ folder }) => folder).filter((folder) => folder.startsWith("vectors/")),
+      ["vectors/ol-1-changes"],
+    );
+  });
+
   it("waits anew when its notes are damaged", async () => {
     await cleanUp(bucket, "delete", NOW);
     objects.set(CLEANUP_KEY, new TextEncoder().encode("{"));

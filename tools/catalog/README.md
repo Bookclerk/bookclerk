@@ -99,6 +99,8 @@ plugin. The design is in the
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
 | `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
 | `changes.ts` | Joins the base's records with those changed since |
+| `embed-changes.ts` | Makes vectors for the works whose text changed, a range of ids at a time |
+| `embed-workflow.ts` | Runs that as a Workflow, and starts it for new changes |
 | `ol-schedule.ts` | Finds a new Open Library dump and starts its import, of the changes or of everything |
 | `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
 | `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
@@ -173,9 +175,10 @@ is on the Container's own disk and would be lost.
 
 Every scheduled import is off until the Actions variable
 `CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata`,
-`podcast-index` (the weekly list of shows) or `podcast-feeds` (their episodes,
-hourly, and the daily build of their search). Separate
-several with commas, and run the workflow after changing it.
+`podcast-index` (the weekly list of shows), `podcast-feeds` (their episodes,
+hourly, and the daily build of their search) or `vectors` (embeds what Open
+Library changed). Separate several with commas, and run the workflow after
+changing it.
 
 The first deploy also creates the intake database for contributions
 (`INTAKE`), and every deploy applies the migrations it lacks.

@@ -88,7 +88,15 @@ const SETS: Readonly<Record<string, Source>> = {
   wikidata: single(FACTS_MANIFEST_KEY, parseFactManifest),
   librivox: single(LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest),
   search: single(SEARCH_MANIFEST_KEY, parseSearchManifest),
-  vectors: single(VECTOR_MANIFEST_KEY, parseVectorManifest),
+  vectors: {
+    manifest: VECTOR_MANIFEST_KEY,
+    used: (value) => {
+      const live = parseVectorManifest(value);
+      if (live === undefined) return undefined;
+      const newer = Object.values(live.models).flatMap(({ changes }) => changes ?? []);
+      return [live.generation, ...newer.map(({ generation }) => generation)];
+    },
+  },
 };
 
 /** A generation's folder in one set. */

@@ -76,8 +76,9 @@ invocation_logs = false
 # entrypoint = "SearchWords"
 
 # Turns new episodes' texts into vectors in the hourly podcast run
-# (episode-embed.ts); left out for the same reason. Until it is bound, the
-# changes wait in the bucket.
+# (episode-embed.ts), and the texts of works an import changed
+# (docs/adr/global-catalog.md#embedding-changes); left out for the same
+# reason. Until it is bound, the changes wait in the bucket.
 # [[services]]
 # binding = "TEXT_VECTORS"
 # service = "bookclerk-search-words"
@@ -128,6 +129,14 @@ class_name = "PodcastFeeds"
 [[durable_objects.bindings]]
 name = "PODCAST_NOTICES"
 class_name = "PodcastNotices"
+
+# The embedding of works Open Library changed (embed-workflow.ts). The same
+# cron starts it, before it looks for a new dump, when SCHEDULED_IMPORTS names
+# `vectors` and TEXT_VECTORS is bound.
+[[workflows]]
+name = "bookclerk-catalog-embedding"
+binding = "EMBEDDING"
+class_name = "TextEmbedding"
 
 # The Wikidata import (wikidata-import.ts): a Container that streams the
 # dump and packs the facts files, run by the WikidataImport object, which

@@ -3655,7 +3655,8 @@ The tests and corpora live in `tools/catalog/` (see the
     model and distinct prefixes in order.
 - **Vector manifests** (`parseVectorManifest` in `vector-files.ts`). It
   reads `vectors/manifest.json`, which an operator publishes from an
-  embedding job that ran outside Cloudflare.
+  embedding job that ran outside Cloudflare, and to which the embedding
+  Workflow adds newer vectors.
   - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
   - Oracle: an independent validator (version 1, a generation and at most
     eight model names of lowercase letters, digits and dashes, whole

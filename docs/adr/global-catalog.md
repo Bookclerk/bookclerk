@@ -791,9 +791,44 @@ run on Cloudflare). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
-> Built so far: both of Open Library's runs, Wikidata's, and both of the
-> podcasts'. Embedding on Cloudflare, joining Wikidata again after an Open
-> Library run and LibriVox's runs are not.
+> Built so far: both of Open Library's runs, Wikidata's, both of the
+> podcasts', and the embedding of what Open Library changed. The embedding
+> waits for the model's Worker to be deployed and bound. Joining Wikidata
+> again after an Open Library run and LibriVox's runs are not built.
+
+#### Embedding changes
+
+After an import of Open Library's changes, a Workflow
+(`embed-workflow.ts`, `embed-changes.ts`) makes vectors for the works whose
+text changed. The daily cron starts it when `SCHEDULED_IMPORTS` names
+`vectors` and the live changes have no vectors yet.
+
+1. It goes through the changed records in 256 ranges of ids, one step each,
+   and joins the other sources' statements to them as the records route does.
+2. It builds each changed work's text and hashes it. A work whose text hashes
+   to what its last vector was made from is skipped.
+3. The rest go to the model's Worker (`TextVectors`,
+   [Search words to a vector](#search-words-to-a-vector)), 64 texts a call.
+4. The new vectors, and those kept from the run before, become one file a
+   range. The manifest names them as the model's `changes`, in place of the
+   run's before. The files of the first bulk run are not touched.
+
+A reader takes a work's vector from the changes when it is there. A vector
+file of changes has one more column than the others: the text's hash.
+
+- The first run after a base embeds every work in the changes, since the bulk
+  run's files hold no hashes. At most 3.2% of the works changed in a month we
+  measured, about 1.3 million.
+- Works with neither genres nor a description are skipped. Their text would be
+  a title and authors' names, and finding the names costs more than the
+  vector is worth. Such a work keeps the vector it has, if any.
+- A new base replaces the changes. So while `vectors` is on, the dump that
+  would become the new base is first imported as changes. The new base is
+  built from the same dump once those have their vectors.
+- A work only Wikidata, LibriVox or a contribution changed keeps its vector
+  until Open Library changes it too.
+- The files of [Search](#search) still hold the bulk run's vectors. They are
+  built from its output and are not updated here.
 
 #### Turning scheduled imports on
 
@@ -941,7 +976,8 @@ starts the Workflow, if `SCHEDULED_IMPORTS` names `openlibrary`:
   deleted and merged records. A line whose `last_modified` is more than two
   days before the base's dump is skipped before its JSON is parsed.
 - **A full import** after that, so an old base never has more than about
-  three months of changes over it.
+  three months of changes over it. While changed works are embedded, one more
+  import of changes goes before it ([Embedding changes](#embedding-changes)).
 
 Each import of changes starts again from the base's date and replaces the
 one before it. That costs no more than reading one month, because the whole
