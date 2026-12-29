@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use bookclerk_library::{
-    AcquireTitle, EditionAsin, EditionEnrichment, EnrichCandidate, LibraryStore, NewBook,
+    AcquireTitle, EditionAsin, EditionEnrichment, EnrichCandidate, LibraryStore, NewBook, Reporter,
 };
 use bookclerk_plugin_sdk::http::Client;
 use bookclerk_plugin_sdk::{
@@ -355,6 +355,15 @@ fn better_match(
 /// * `edition_id` - The held edition matched (`editions.id`).
 /// * `marketplace` - The marketplace the ASIN was matched in (such as `us`).
 /// * `matched` - The catalog match and its confidence.
+/// * `led_by` - Whose word the search followed
+///   ([`bookclerk_library::EnrichCandidate::led_by`]). After outside word
+///   the match is outside word too: it confirms nothing, and changes
+///   nothing of a work the library vouches for by the time of a write.
+///
+/// # Returns
+///
+/// Whether the edition is marked filled; `false` when the library came to
+/// vouch for its work meanwhile, so the next run looks it up again.
 ///
 /// # Errors
 ///
@@ -365,12 +374,13 @@ pub async fn apply_enrichment_to_edition(
     edition_id: &str,
     marketplace: &str,
     matched: &ScoredMatch,
-) -> Result<()> {
+    led_by: Reporter,
+) -> Result<bool> {
     let enrichment = &matched.enrichment;
     for title in library.held_titles_of_edition(edition_id).await? {
-        merge_into_title(library, &title, enrichment).await?;
+        merge_into_title(library, &title, enrichment, led_by).await?;
     }
-    library
+    Ok(library
         .enrich_edition(
             edition_id,
             &EditionEnrichment {
@@ -385,10 +395,10 @@ pub async fn apply_enrichment_to_edition(
                 language: enrichment.language.clone(),
                 source: String::from(AUDIBLE_SOURCE),
                 confidence: matched.confidence,
+                work_vouched: Some(led_by == Reporter::Library),
             },
         )
-        .await?;
-    Ok(())
+        .await?)
 }
 
 /// Merges a catalog match onto one held title's listing.
@@ -402,6 +412,7 @@ pub async fn apply_enrichment_to_edition(
 /// * `library` - Open library store used for reads/writes.
 /// * `existing` - The held title merged into.
 /// * `enrichment` - Catalog fields to merge onto the title.
+/// * `led_by` - Whose word led to them.
 ///
 /// # Errors
 ///
@@ -410,6 +421,7 @@ async fn merge_into_title(
     library: &LibraryStore,
     existing: &AcquireTitle,
     enrichment: &Enrichment,
+    led_by: Reporter,
 ) -> Result<()> {
     let title = if enrichment.title.is_empty() {
         existing.title.clone()
@@ -463,7 +475,7 @@ async fn merge_into_title(
 
     // Metadata only: enrichment never asserts that the account holds the
     // title, so it cannot bring back a holding a scan removed.
-    library.update_book_metadata(&book).await?;
+    library.update_book_metadata(&book, led_by).await?;
     Ok(())
 }
 
@@ -488,6 +500,10 @@ pub enum AudibleMatch {
     /// No candidate was sure enough, and a provider that might have known
     /// better asked to be left alone for this long.
     Paused(Duration),
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the edition is to be matched again by what the library
+    /// says.
+    Superseded,
 }
 
 /// Whether the Audible match considers `edition`.
@@ -562,7 +578,17 @@ pub async fn match_edition_to_audible(
         }
     };
     if let Some(matched) = found.best {
-        apply_enrichment_to_edition(library, &edition.edition_id, region, &matched).await?;
+        let filled = apply_enrichment_to_edition(
+            library,
+            &edition.edition_id,
+            region,
+            &matched,
+            edition.led_by(),
+        )
+        .await?;
+        if !filled {
+            return Ok(AudibleMatch::Superseded);
+        }
         tracing::info!(
             edition_id = %edition.edition_id,
             title = %edition.title,
@@ -582,6 +608,11 @@ pub async fn match_edition_to_audible(
     );
     if let Some(pause) = found.pause {
         return Ok(AudibleMatch::Paused(pause));
+    }
+    // What outside word asked for says nothing of a work the library vouches
+    // for by now.
+    if library.superseded(edition).await? {
+        return Ok(AudibleMatch::Superseded);
     }
     Ok(match (found.answered, found.coverage) {
         (false, _) => AudibleMatch::Unanswered,
@@ -864,7 +895,7 @@ mod tests {
             enrichment,
             confidence: 0.95,
         };
-        apply_enrichment_to_edition(&store, &edition, "us", &matched)
+        apply_enrichment_to_edition(&store, &edition, "us", &matched, Reporter::Library)
             .await
             .unwrap();
         let updated = store
@@ -941,7 +972,7 @@ mod tests {
             enrichment,
             confidence: 0.95,
         };
-        apply_enrichment_to_edition(&store, &edition, "us", &matched)
+        apply_enrichment_to_edition(&store, &edition, "us", &matched, Reporter::Library)
             .await
             .unwrap();
         let updated = store
@@ -951,6 +982,117 @@ mod tests {
             .unwrap();
         assert_eq!(updated.asin.as_deref(), Some("B00EXIST01"));
         assert_eq!(updated.title, "Audible Title");
+    }
+
+    /// A match is found by what the titles say. On a title only a patron's
+    /// branch reported it is that branch's word still, so the library comes
+    /// to vouch for nothing by it.
+    #[tokio::test]
+    async fn a_match_never_confirms_what_only_outside_word_says() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        store
+            .upsert_account("libro", "patron", "us", None, true, "libro")
+            .await
+            .unwrap();
+        let mut told = NewBook::minimal("MADEUP", "patron", "us", "Made Up");
+        told.source = "libro".into();
+        told.plugin_key = "libro".into();
+        told.asin = None;
+        store
+            .upsert_reported_title(&told.clone().into(), Reporter::Outside)
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        let candidate = &page.candidates[0];
+        let work = candidate.work_id.as_deref().unwrap();
+        assert!(!store.work_vouched(work).await.unwrap());
+        apply_enrichment_to_edition(
+            &store,
+            &candidate.edition_id,
+            "us",
+            &real_match(),
+            candidate.led_by(),
+        )
+        .await
+        .unwrap();
+        assert!(!store.work_vouched(work).await.unwrap());
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(page.candidates[0].asin.as_deref(), Some("B00REAL001"));
+        assert_eq!(page.candidates[0].description.as_deref(), Some("Blurb"));
+    }
+
+    /// The library confirms a title while a match for what a patron's branch
+    /// called it is on its way: the match changes nothing then.
+    #[tokio::test]
+    async fn a_match_that_followed_outside_word_changes_no_confirmed_title() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        for account in ["patron", "library"] {
+            store
+                .upsert_account("libro", account, "us", None, true, "libro")
+                .await
+                .unwrap();
+        }
+        let mut told = NewBook::minimal("P1", "patron", "us", "The Title");
+        told.source = "libro".into();
+        told.plugin_key = "libro".into();
+        told.asin = None;
+        store
+            .upsert_reported_title(&told.clone().into(), Reporter::Outside)
+            .await
+            .unwrap();
+        let page = store.enrich_candidates_page(None, 10).await.unwrap();
+        let stale = page.candidates[0].clone();
+        told.account_id = "library".into();
+        store.upsert_book(&told).await.unwrap();
+        let confirmed = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert!(confirmed.candidates[0].work_vouched);
+        let filled = apply_enrichment_to_edition(
+            &store,
+            &stale.edition_id,
+            "us",
+            &real_match(),
+            stale.led_by(),
+        )
+        .await
+        .unwrap();
+        assert!(!filled);
+        let after = store.enrich_candidates_page(None, 10).await.unwrap();
+        assert_eq!(after.candidates, confirmed.candidates);
+        let title = store
+            .held_titles_of_edition(&stale.edition_id)
+            .await
+            .unwrap();
+        assert!(title.iter().all(|t| t.title == "The Title"));
+    }
+
+    /// A match for a book the library may hold.
+    fn real_match() -> ScoredMatch {
+        ScoredMatch {
+            enrichment: Enrichment {
+                asin: "B00REAL001".into(),
+                title: "A Real Book".into(),
+                authors: Some("Ann Author".into()),
+                narrators: None,
+                series: None,
+                series_index: None,
+                series_asin: None,
+                length_minutes: None,
+                publisher: None,
+                subtitle: None,
+                cover_url: Some("https://img.example/real.jpg".into()),
+                isbn: None,
+                published_at: None,
+                categories: None,
+                description: Some("Blurb".into()),
+                language: Some("en".into()),
+                confidence: Some(0.95),
+            },
+            confidence: 0.95,
+        }
     }
 
     /// Answers each ASIN lookup with the record registered for it.
@@ -1274,6 +1416,7 @@ mod tests {
             .unwrap();
         // An ASIN-shaped title is scored without a catalog search.
         let draft = resolve::ListingDraft {
+            reported_by: resolve::Reporter::Library,
             plugin_key: "core.import".into(),
             marketplace: None,
             product_id: "0123456789abcdef0123456789abcdef".into(),

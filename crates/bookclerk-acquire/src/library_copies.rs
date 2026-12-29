@@ -30,7 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bookclerk_library::{CopyTimelineCut, FileRole};
+use bookclerk_library::{CopySupplier, CopyTimelineCut, FileOrigin, FileRole};
 use bookclerk_media::{FileRange, MediaPool};
 use bookclerk_source::{PlainAudioPart, PlainFetch};
 
@@ -104,6 +104,13 @@ pub trait LibraryCopy: Send + Sync {
     /// How much of its store's timeline the copy's audio leaves out, when
     /// that is recorded. `None` (unknown) unless an implementation says so.
     fn timeline_cut(&self) -> Option<CopyTimelineCut> {
+        None
+    }
+
+    /// The branch of this library that sent the copy, or the stored copy it
+    /// was made from; the acquire records it with what it stores. `None`
+    /// unless an implementation says so.
+    fn supplier(&self) -> Option<CopySupplier> {
         None
     }
 
@@ -212,8 +219,9 @@ struct AudioOrigin {
     /// set when a library's copy from another store replaced the title's
     /// own download.
     store: Option<String>,
-    /// How much of the store's timeline it leaves out; `None` when unknown.
-    cut: Option<CopyTimelineCut>,
+    /// What its row records of it: how much of the store's timeline it
+    /// leaves out, and the branch that sent it.
+    recorded: FileOrigin,
 }
 
 impl StoredFrom {
@@ -229,10 +237,12 @@ impl StoredFrom {
         self.origin().store = Some(store.to_owned());
     }
 
-    /// Forgets the store named: the audio stored from now on is the title's
-    /// own store download.
+    /// Forgets the store and the branch named: the audio stored from now on
+    /// is the title's own store download.
     pub(crate) fn clear(&self) {
-        self.origin().store = None;
+        let mut origin = self.origin();
+        origin.store = None;
+        origin.recorded.supplier = None;
     }
 
     /// The store named, if any.
@@ -243,12 +253,25 @@ impl StoredFrom {
     /// Records what the audio stored from now on leaves out of the store's
     /// timeline; `None` when nothing says.
     pub(crate) fn set_cut(&self, cut: Option<CopyTimelineCut>) {
-        self.origin().cut = cut;
+        self.origin().recorded.cut = cut;
     }
 
-    /// What the audio being stored leaves out of the store's timeline.
-    pub(crate) fn cut(&self) -> Option<CopyTimelineCut> {
-        self.origin().cut
+    /// Names the branch that sent the audio stored from now on, or the copy
+    /// it is made from; `None` when none did.
+    pub(crate) fn set_supplier(&self, supplier: Option<CopySupplier>) {
+        self.origin().recorded.supplier = supplier;
+    }
+
+    /// Records the origin of the stored copy that the audio stored from now
+    /// on is made from: it leaves out the same, and the same branch sent it.
+    pub(crate) fn set_recorded(&self, recorded: FileOrigin) {
+        self.origin().recorded = recorded;
+    }
+
+    /// What the row of the audio being stored records of where it came
+    /// from.
+    pub(crate) fn recorded(&self) -> FileOrigin {
+        self.origin().recorded.clone()
     }
 }
 
@@ -785,6 +808,8 @@ pub(crate) mod tests {
         pub chapters: Vec<(String, u64)>,
         /// True when the copy is taken without a catalog record.
         pub alone: bool,
+        /// The branch that sent the copy.
+        pub supplier: Option<CopySupplier>,
     }
 
     impl MemoryCopy {
@@ -809,6 +834,7 @@ pub(crate) mod tests {
                 claims: (None, false),
                 chapters: Vec::new(),
                 alone: false,
+                supplier: None,
             }
         }
     }
@@ -849,6 +875,10 @@ pub(crate) mod tests {
 
         fn stands_without_record(&self) -> bool {
             self.alone
+        }
+
+        fn supplier(&self) -> Option<CopySupplier> {
+            self.supplier.clone()
         }
 
         fn store_chapters(&self) -> &[(String, u64)] {

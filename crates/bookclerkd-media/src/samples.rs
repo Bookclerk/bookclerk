@@ -18,7 +18,10 @@
 //!   `format` names ([`bookclerk_media::SampleCodec`]: Opus, AAC or MP3,
 //!   MP3 when none is named). The title-sample route lists them in the
 //!   order to prefer, each with the `Content-Type` a player tests with
-//!   `canPlayType`, as an image offers sources. A sample keeps the source's
+//!   `canPlayType`, as an image offers sources. Opus and AAC come in MP4
+//!   with the index in front: a browser reads the end of an Ogg or ADTS
+//!   file before it plays any of it, and the end of a sample being cut
+//!   arrives last. A sample keeps the source's
 //!   channels (up to stereo) and about its bit rate. The bytes served are
 //!   never the stored file's or the store's own bytes.
 //! - **Own samples.** An edition's sample starts at its second chapter when
@@ -95,13 +98,14 @@ pub fn sample_response(
     codec: SampleCodec,
     cache: &'static str,
 ) -> Response {
+    let content_type = body.content_type(codec);
     let (size, live) = match body {
         SampleBody::Whole(bytes) => (u64::try_from(bytes.len()).unwrap_or(u64::MAX), Ok(bytes)),
         SampleBody::Live(live) => match live.byte_len() {
             Some(size) => (size, Err(live)),
             None => {
                 let mut response = Response::new(Body::from_stream(live.read(0, None)));
-                sample_headers(response.headers_mut(), codec, cache, None);
+                sample_headers(response.headers_mut(), content_type, cache, None);
                 return response;
             }
         },
@@ -135,7 +139,7 @@ pub fn sample_response(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    sample_headers(headers, codec, cache, Some(length));
+    sample_headers(headers, content_type, cache, Some(length));
     if status == StatusCode::PARTIAL_CONTENT {
         let last = offset + length.saturating_sub(1);
         if let Ok(value) = HeaderValue::from_str(&format!("bytes {offset}-{last}/{size}")) {
@@ -145,18 +149,15 @@ pub fn sample_response(
     response
 }
 
-/// The headers of a sample answer: the format's type, `cache`, and, with a
+/// The headers of a sample answer: `content_type`, `cache`, and, with a
 /// `length`, the body's size and byte ranges.
 fn sample_headers(
     headers: &mut HeaderMap,
-    codec: SampleCodec,
+    content_type: &'static str,
     cache: &'static str,
     length: Option<u64>,
 ) {
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(codec.content_type()),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     if let Some(length) = length {
         headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -200,8 +201,8 @@ impl SampleFormatQuery {
         ("Range" = Option<String>, Header, description = "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of the sample; anything else reads the whole sample. A range of a sample still being cut is answered as soon as its bytes are encoded; one whose source states no duration has no size yet and is always read whole."),
     ),
     responses(
-        (status = 200, description = "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).", content((crate::openapi::BinaryBody = "audio/ogg"), (crate::openapi::BinaryBody = "audio/aac"), (crate::openapi::BinaryBody = "audio/mpeg"))),
-        (status = 206, description = "The requested byte range, with `Content-Range`.", content((crate::openapi::BinaryBody = "audio/ogg"), (crate::openapi::BinaryBody = "audio/aac"), (crate::openapi::BinaryBody = "audio/mpeg"))),
+        (status = 200, description = "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).", content((crate::openapi::BinaryBody = "audio/mp4"), (crate::openapi::BinaryBody = "audio/mpeg"))),
+        (status = 206, description = "The requested byte range, with `Content-Range`.", content((crate::openapi::BinaryBody = "audio/mp4"), (crate::openapi::BinaryBody = "audio/mpeg"))),
         (status = 400, description = "`format` names no format a sample is encoded in (`unknown_format`).", body = ErrorMessage, example = json!({"error": "unknown_format"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
@@ -280,12 +281,13 @@ pub(crate) async fn get_edition_sample(
         keys: &keys,
         languages: &languages,
     };
-    // What the cut depends on names it in the cache.
+    // What the cut depends on names it in the cache; the media type, so a
+    // format laid in another container is cut again.
     let cache_key = |start_ms: u64, track: Option<u32>| {
         format!(
             "edition\n{}\n{destination_id}\n{digest}\n{track_key}\n{start_ms}\n{SAMPLE_LENGTH_MS}\n{}{}",
             edition.edition_id,
-            codec.name(),
+            codec.content_type(),
             track
                 .map(|track| format!("\ntrack {track}"))
                 .unwrap_or_default(),
@@ -539,8 +541,10 @@ pub struct SampleFormatJson {
     /// The `format` to add to the sample path.
     #[schema(example = "opus")]
     format: &'static str,
-    /// The `Content-Type` it is served with, to test with `canPlayType`.
-    #[schema(example = "audio/ogg; codecs=opus")]
+    /// The `Content-Type` it is served with, to test with `canPlayType`. A
+    /// sample whose source states no duration is served as `audio/mpeg`
+    /// instead, whichever format was asked for.
+    #[schema(example = "audio/mp4; codecs=opus")]
     content_type: &'static str,
 }
 
@@ -679,8 +683,8 @@ pub(crate) async fn post_title_sample(
         ("Range" = Option<String>, Header, description = "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of the sample; anything else reads the whole sample. A range of a sample still being cut is answered as soon as its bytes are encoded; one whose source states no duration has no size yet and is always read whole."),
     ),
     responses(
-        (status = 200, description = "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).", content((crate::openapi::BinaryBody = "audio/ogg"), (crate::openapi::BinaryBody = "audio/aac"), (crate::openapi::BinaryBody = "audio/mpeg"))),
-        (status = 206, description = "The requested byte range, with `Content-Range`.", content((crate::openapi::BinaryBody = "audio/ogg"), (crate::openapi::BinaryBody = "audio/aac"), (crate::openapi::BinaryBody = "audio/mpeg"))),
+        (status = 200, description = "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one, and always in MP3, when the source states none).", content((crate::openapi::BinaryBody = "audio/mp4"), (crate::openapi::BinaryBody = "audio/mpeg"))),
+        (status = 206, description = "The requested byte range, with `Content-Range`.", content((crate::openapi::BinaryBody = "audio/mp4"), (crate::openapi::BinaryBody = "audio/mpeg"))),
         (status = 400, description = "`format` names no format a sample is encoded in (`unknown_format`).", body = ErrorMessage, example = json!({"error": "unknown_format"})),
         (status = 404, description = "The token was not issued by this node (`unknown_sample`).", body = ErrorMessage, example = json!({"error": "unknown_sample"})),
         (status = 416, description = "The range starts at or past the end of the sample (`range_not_satisfiable`); `Content-Range` states the size.", body = ErrorMessage, example = json!({"error": "range_not_satisfiable"})),
@@ -700,7 +704,7 @@ pub(crate) async fn get_store_sample(
         .samples
         .open_token(&token)
         .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "unknown_sample"))?;
-    let cache_key = format!("store\n{url}\n{}", codec.name());
+    let cache_key = format!("store\n{url}\n{}", codec.content_type());
     let integrations = Arc::clone(&state.integrations);
     let body = state
         .samples

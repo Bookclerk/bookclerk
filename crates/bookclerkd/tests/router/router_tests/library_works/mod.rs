@@ -7,4 +7,4 @@ use bookclerkd_works::test_support::BROWSE_READ;
 use crate::api::AppState;
 use crate::library_works::*;
 
-mod tests;
+pub(crate) mod tests;

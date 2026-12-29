@@ -858,7 +858,7 @@ async fn write_copy_file(
         .await
         .unwrap();
     assert!(store
-        .set_written_file_cut(destination, key, &owner, &writer, cut)
+        .set_written_file_origin(destination, key, &owner, &writer, &cut.into())
         .await
         .unwrap());
 }
@@ -1685,6 +1685,95 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         assert_eq!(
             (gone.wish, gone.listed),
             (LinkedWish::None, false),
+            "{name}"
+        );
+    }
+}
+
+/// A work's stored copies name the store, bitrate and branch of the audio
+/// at their own key; a copy only owed is left out, and an unknown work is
+/// none, under every database profile.
+#[tokio::test]
+async fn a_works_stored_copies_say_who_sent_them_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0COPIES01").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        assert_eq!(
+            store.stored_copies_of_work(&work).await.unwrap(),
+            Some(Vec::new()),
+            "{name}"
+        );
+
+        let owner = crate::FileOwner::Edition(edition.clone());
+        let supplier = crate::CopySupplier {
+            node_id: "den".into(),
+            user_id: Some(user),
+        };
+        for (destination, supplier) in [("local", Some(&supplier)), ("s3", None)] {
+            let key = format!("{destination}.m4b");
+            let writer = crate::AcquireWriter::for_run();
+            store
+                .record_run_edition_file(
+                    destination,
+                    &key,
+                    &owner,
+                    crate::FileRole::Audio,
+                    None,
+                    None,
+                    None,
+                    &writer,
+                )
+                .await
+                .unwrap();
+            let origin = crate::FileOrigin {
+                cut: None,
+                supplier: supplier.cloned(),
+            };
+            assert!(store
+                .set_written_file_origin(destination, &key, &owner, &writer, &origin)
+                .await
+                .unwrap());
+            store
+                .set_copy_stored(&edition, destination, &crate::CopyLabel::default(), &key)
+                .await
+                .unwrap();
+        }
+        store
+            .set_copy_pending(
+                &edition,
+                "phone",
+                &crate::CopyLabel::default(),
+                "unreachable",
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+
+        let copies = store
+            .stored_copies_of_work(&work)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: the work is known"));
+        let said: Vec<_> = copies
+            .iter()
+            .map(|stored| {
+                (
+                    stored.copy.destination.as_str(),
+                    stored.written_at.is_some(),
+                    stored.supplier.as_ref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [("local", true, Some(&supplier)), ("s3", true, None)],
+            "{name}"
+        );
+        assert_eq!(
+            store.stored_copies_of_work("no-such-work").await.unwrap(),
+            None,
             "{name}"
         );
     }

@@ -381,6 +381,21 @@ impl Asker<'_> {
                 }
                 AudibleMatch::Unmatched => Some((true, EnrichAttemptOutcome::Unmatched)),
                 AudibleMatch::Unsettled => Some((false, EnrichAttemptOutcome::Unmatched)),
+                AudibleMatch::Superseded => {
+                    // What the library says now leads the next step, and the
+                    // next match.
+                    let ids = std::slice::from_ref(&id);
+                    let Some(now) = self.library.enrich_candidates_of(ids).await?.pop() else {
+                        return Ok(());
+                    };
+                    book = now;
+                    // The library confirmed the work after the ASIN was
+                    // written.
+                    if book.asin.is_some() {
+                        turn.matched.push(matched());
+                    }
+                    None
+                }
                 AudibleMatch::Unanswered | AudibleMatch::Paused(_) => None,
             };
             if let Some((settled, outcome)) = record {
@@ -397,7 +412,7 @@ impl Asker<'_> {
                     asked.pause = pause;
                 }
                 GapFill::Paused(pause) => asked.pause = Some(pause),
-                GapFill::Unfilled | GapFill::Unanswered => {}
+                GapFill::Unfilled | GapFill::Unanswered | GapFill::Superseded => {}
             }
             asked.metadata = Some(found != GapFill::Unanswered);
         }

@@ -16,16 +16,33 @@
 //! 3. **Expression** within the work: same kind, known and equal language
 //!    and abridgement, and equal performer credits. Unknown values never
 //!    match, so missing data makes a new expression rather than a wrong merge.
+//!
+//! A listing is the library's own word or outside word ([`Reporter`]), and
+//! outside word must never decide what the library believes:
+//!
+//! - Outside word reaches rows the same way, but a work the library vouches
+//!   for keeps its identifiers, credits, series and texts: the plan adds a
+//!   listing (and an edition when none matches) and nothing else.
+//! - What outside word makes stays doubtful until the library's word
+//!   confirms it. A listing's doubtful link is kept only when the listing's
+//!   own title and authors name that work; otherwise the listing is placed
+//!   again from its identifiers.
+//! - An identifier outside word put on a doubtful work the listing does not
+//!   name is no reason to join that work: the library's listing takes a
+//!   strong one (or a work's) for itself and passes a weak one over.
+//! - A doubtful work is confirmed by one listing of the library's that
+//!   accounts for all of it: the same matcher key, the same show and every
+//!   doubtful identifier.
 
 use std::collections::BTreeSet;
 
 use crate::identifiers::IdentifierKey;
 use crate::kinds::{Abridgement, ExpressionKind, Level, Strength, WorkKind};
-use crate::listing::{HoldingDraft, Listing, ListingKey};
+use crate::listing::{HoldingDraft, Listing, ListingKey, Reporter};
 use crate::model::{
     Conflict, CreditWrite, EditionIdentifierRow, EditionRow, Event, ExpressionRow, HoldingRow,
-    LinkReason, ListingRow, Override, Plan, SeriesWrite, Snapshot, WorkIdentifierRow, WorkMatchKey,
-    WorkParent, WorkReason, WorkRow,
+    LinkReason, ListingRow, Override, Plan, SeriesWrite, Snapshot, WorkConfirmation,
+    WorkIdentifierRow, WorkMatchKey, WorkParent, WorkReason, WorkRow,
 };
 
 /// The kind of row a new id is minted for.
@@ -132,6 +149,9 @@ fn push_unique(out: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
 
 /// The show work of an episode listing's parent listing, once the parent
 /// has been resolved to a podcast show.
+///
+/// The library's word for an episode only follows a show the library vouches
+/// for, so outside word about a show never moves an episode under it.
 fn parent_show<'a>(snapshot: &'a Snapshot, listing: &Listing) -> Option<&'a WorkRow> {
     if !listing.is_episode() {
         return None;
@@ -140,8 +160,133 @@ fn parent_show<'a>(snapshot: &'a Snapshot, listing: &Listing) -> Option<&'a Work
         .parent_listing
         .as_ref()
         .filter(|row| Some(&row.key) == listing.parent_key().as_ref())
+        .filter(|row| listing.reported_by == Reporter::Outside || row.vouched)
         .and_then(|row| snapshot.work_of_edition(&row.edition_id))
+        .filter(|w| listing.reported_by == Reporter::Outside || w.vouched)
         .filter(|w| w.kind == WorkKind::Podcast && w.parent_work_id.is_none())
+}
+
+/// Whether `listing` carries every identifier outside word gave the doubtful
+/// `work`.
+fn accounts_for(snapshot: &Snapshot, listing: &Listing, work: &WorkRow) -> bool {
+    snapshot
+        .doubtful_identifiers
+        .iter()
+        .filter(|(work_id, _)| *work_id == work.id)
+        .all(|(_, key)| listing.identifiers.contains(key))
+}
+
+/// Whether the listing's own title, authors and show name `work`, so a
+/// doubtful link between them can stand.
+///
+/// A work the library vouches for must carry the listing's matcher key. A
+/// doubtful one may also carry none when the listing accounts for all of its
+/// doubtful identifiers, so the same plan confirms it.
+fn names_work(snapshot: &Snapshot, listing: &Listing, work: &WorkRow) -> bool {
+    let key = listing.work_match_key();
+    let isolated = snapshot.overrides.iter().any(|o| match o {
+        Override::IsolateWork { work_id } => *work_id == work.id,
+        Override::PinListing { .. } => false,
+    });
+    let same_key = work.match_key == key && !key.is_empty();
+    let same_show = match parent_show(snapshot, listing) {
+        Some(show) => work
+            .parent_work_id
+            .as_ref()
+            .is_none_or(|parent| *parent == show.id),
+        None => work.parent_work_id.is_none(),
+    };
+    !isolated
+        && work.kind == listing.work_kind
+        && same_show
+        && (same_key
+            || (!work.vouched
+                && work.match_key.is_empty()
+                && accounts_for(snapshot, listing, work)))
+}
+
+/// Whether outside word made `work` and the library's `listing` does not name
+/// it, so an identifier the two share says nothing about which book the
+/// listing is.
+fn foreign_work(snapshot: &Snapshot, listing: &Listing, work: &WorkRow) -> bool {
+    listing.reported_by == Reporter::Library
+        && !work.vouched
+        && !names_work(snapshot, listing, work)
+}
+
+/// `snapshot` without the unique identifiers (strong ones and a work's) the
+/// library's `listing` takes back from a [`foreign_work`], and those
+/// identifiers; `None` when it takes none.
+///
+/// The work `linked` (the one the listing already has) keeps its own.
+fn without_foreign_claims(
+    snapshot: &Snapshot,
+    listing: &Listing,
+    linked: Option<&str>,
+) -> Option<(Snapshot, Vec<IdentifierKey>)> {
+    let taken: BTreeSet<&IdentifierKey> = snapshot
+        .doubtful_identifiers
+        .iter()
+        .filter(|(_, key)| key.scheme.level() == Level::Work || key.strength() == Strength::Strong)
+        .filter(|(work_id, key)| {
+            linked != Some(work_id.as_str())
+                && listing.identifiers.contains(key)
+                && snapshot
+                    .work(work_id)
+                    .is_some_and(|work| foreign_work(snapshot, listing, work))
+        })
+        .map(|(_, key)| key)
+        .collect();
+    if taken.is_empty() {
+        return None;
+    }
+    let mut view = snapshot.clone();
+    view.edition_identifiers
+        .retain(|row| !taken.contains(&row.key));
+    view.work_identifiers
+        .retain(|row| !taken.contains(&row.key));
+    Some((view, taken.into_iter().cloned().collect()))
+}
+
+/// The confirmation of `work` when `listing`, linked to `edition_id`,
+/// accounts for all of it (see the module docs).
+fn confirmation(
+    snapshot: &Snapshot,
+    listing: &Listing,
+    work: &WorkRow,
+    edition_id: &str,
+    expression_id: &str,
+) -> Option<WorkConfirmation> {
+    let accounted = listing.reported_by == Reporter::Library
+        && !work.vouched
+        && names_work(snapshot, listing, work)
+        && accounts_for(snapshot, listing, work);
+    accounted.then(|| WorkConfirmation {
+        work_id: work.id.clone(),
+        title: listing.title.clone(),
+        match_key: work.match_key.clone(),
+        parent_work_id: work.parent_work_id.clone(),
+        edition: EditionRow {
+            id: edition_id.to_string(),
+            expression_id: expression_id.to_string(),
+            media_kind: listing.media_kind,
+            title: listing.title.clone(),
+            subtitle: listing.subtitle.clone(),
+            published_at: listing.published_at.clone(),
+            duration_minutes: listing.duration_minutes,
+        },
+        expression: snapshot
+            .expression(expression_id)
+            .is_none_or(|stored| stored.kind == listing.expression_kind)
+            .then(|| ExpressionRow {
+                id: expression_id.to_string(),
+                work_id: work.id.clone(),
+                kind: listing.expression_kind,
+                language: listing.language.clone(),
+                abridgement: listing.abridgement,
+                credit_key: listing.expression_credit_key(),
+            }),
+    })
 }
 
 /// Whether `work` sits at the listing's level of a podcast: an episode
@@ -186,7 +331,8 @@ fn weak_candidate(snapshot: &Snapshot, listing: &Listing) -> Option<String> {
             let Some(work) = snapshot.work(&expression.work_id) else {
                 continue;
             };
-            if edition.media_kind == listing.media_kind
+            if !foreign_work(snapshot, listing, work)
+                && edition.media_kind == listing.media_kind
                 && work.kind == listing.work_kind
                 && fits_level(work, listing, show)
                 && expression_compatible(expression, listing)
@@ -360,6 +506,24 @@ fn resolve_with(
         .listing
         .as_ref()
         .filter(|row| row.key == listing.key && snapshot.edition(&row.edition_id).is_some());
+    // Outside word's link of a listing the library now reports itself is
+    // only kept when the listing names that work; otherwise the listing is
+    // placed as if it had never been stored.
+    let kept_link = stored.filter(|row| {
+        listing.reported_by == Reporter::Outside
+            || row.vouched
+            || snapshot
+                .work_of_edition(&row.edition_id)
+                .is_some_and(|work| names_work(snapshot, listing, work))
+    });
+    let linked = pinned
+        .as_deref()
+        .or(kept_link.map(|row| row.edition_id.as_str()))
+        .and_then(|edition_id| snapshot.work_of_edition(edition_id))
+        .map(|work| work.id.as_str());
+    let (view, identifiers_taken) = without_foreign_claims(snapshot, listing, linked)
+        .map_or_else(|| (None, Vec::new()), |(view, taken)| (Some(view), taken));
+    let snapshot = view.as_ref().unwrap_or(snapshot);
     let mut strong_owners = Vec::new();
     for key in listing
         .edition_identifiers()
@@ -373,7 +537,7 @@ fn resolve_with(
 
     let found = if let Some(edition_id) = pinned {
         Some((edition_id, LinkReason::Pinned))
-    } else if let Some(row) = stored {
+    } else if let Some(row) = kept_link {
         Some((row.edition_id.clone(), LinkReason::Listing))
     } else if let Some(first) = strong_owners.first() {
         Some((first.clone(), LinkReason::StrongIdentifier))
@@ -413,6 +577,7 @@ fn resolve_with(
                                 listing.work_match_key()
                             },
                             parent_work_id,
+                            vouched: listing.reported_by == Reporter::Library,
                         };
                         new_work = Some(work.clone());
                         (work, WorkReason::New)
@@ -543,19 +708,39 @@ fn resolve_with(
     // wrote gets them on the next scan.
     let expression_id = new_expression.as_ref().map_or_else(
         || {
-            snapshot
-                .edition(&edition_id)
+            // A new edition may sit on a stored expression.
+            new_edition
+                .as_ref()
+                .or_else(|| snapshot.edition(&edition_id))
                 .map(|e| e.expression_id.clone())
                 .unwrap_or_default()
         },
         |e| e.id.clone(),
     );
+    let work_confirmed = snapshot
+        .work(&work_id)
+        .filter(|_| new_work.is_none())
+        .and_then(|work| confirmation(snapshot, listing, work, &edition_id, &expression_id));
+    // The library's first listing of an edition only outside word described
+    // says what the edition is. A confirmation does the same for the work.
+    let retells = listing.reported_by == Reporter::Library && work_confirmed.is_none();
+    let edition_retold = retells && snapshot.outside_editions.contains(&edition_id);
+    let expression_retold = edition_retold
+        && snapshot.outside_expressions.contains(&expression_id)
+        && snapshot
+            .expression(&expression_id)
+            .is_some_and(|stored| stored.kind == listing.expression_kind);
+    // A confirmation drops the credits and series outside word wrote, and a
+    // retelling the credits.
     let uncredited = |level: Level, id: &str| {
         !id.is_empty()
-            && !snapshot
-                .credited
-                .iter()
-                .any(|(l, target)| *l == level && target == id)
+            && (work_confirmed.is_some()
+                || (level == Level::Edition && edition_retold)
+                || (level == Level::Expression && expression_retold)
+                || !snapshot
+                    .credited
+                    .iter()
+                    .any(|(l, target)| *l == level && target == id))
     };
     let mut credits = Vec::new();
     for (level, target) in [
@@ -583,7 +768,7 @@ fn resolve_with(
     let has_series = snapshot.series_languages.iter().any(|(work, known)| {
         *work == work_id && (language.is_empty() || known.is_empty() || *known == language)
     });
-    if !work_id.is_empty() && !has_series {
+    if !work_id.is_empty() && (work_confirmed.is_some() || !has_series) {
         series.extend(listing.series.iter().map(|entry| SeriesWrite {
             work_id: work_id.clone(),
             language: language.clone(),
@@ -595,6 +780,14 @@ fn resolve_with(
     // lacks: two listings of one edition that disagree must not overwrite
     // each other on every scan.
     let edition_update = match link {
+        _ if edition_retold => snapshot.edition(&edition_id).map(|current| EditionRow {
+            media_kind: listing.media_kind,
+            title: listing.title.clone(),
+            subtitle: listing.subtitle.clone(),
+            published_at: listing.published_at.clone(),
+            duration_minutes: listing.duration_minutes,
+            ..current.clone()
+        }),
         LinkReason::Listing
         | LinkReason::Pinned
         | LinkReason::StrongIdentifier
@@ -620,6 +813,16 @@ fn resolve_with(
     // becomes known, so later listings can pass `expression_compatible`.
     // A listing of another expression kind fills nothing.
     let expression_update = match link {
+        _ if expression_retold => {
+            snapshot
+                .expression(&expression_id)
+                .map(|current| ExpressionRow {
+                    language: listing.language.clone(),
+                    abridgement: listing.abridgement,
+                    credit_key: listing.expression_credit_key(),
+                    ..current.clone()
+                })
+        }
         LinkReason::Listing
         | LinkReason::Pinned
         | LinkReason::StrongIdentifier
@@ -649,10 +852,14 @@ fn resolve_with(
         LinkReason::New => None,
     };
 
+    let listing_vouched = listing.reported_by == Reporter::Library || link == LinkReason::Pinned;
+    let listing_confirmed =
+        stored.is_some_and(|row| !row.vouched) && listing.reported_by == Reporter::Library;
     let (listing_row, listing_is_new, relinked) = match stored {
         Some(row) => (
             ListingRow {
                 edition_id: edition_id.clone(),
+                vouched: listing_vouched || row.vouched,
                 ..row.clone()
             },
             false,
@@ -667,6 +874,7 @@ fn resolve_with(
                     .map_or_else(|| ids.next_id(EntityKind::Listing), |row| row.id.clone()),
                 key: listing.key.clone(),
                 edition_id: edition_id.clone(),
+                vouched: listing_vouched,
             },
             snapshot
                 .listing
@@ -769,6 +977,20 @@ fn resolve_with(
         None
     };
 
+    // A doubtful work without a key gains the listing's in the same plan,
+    // unless another work already has it.
+    let work_confirmed = work_confirmed.map(|confirmed| WorkConfirmation {
+        match_key: work_match_key
+            .as_ref()
+            .map_or(confirmed.match_key, |fill| fill.match_key.clone()),
+        parent_work_id: work_parent
+            .as_ref()
+            .map_or(confirmed.parent_work_id, |link| {
+                Some(link.parent_work_id.clone())
+            }),
+        ..confirmed
+    });
+
     // A new catalog listing holds nothing, so its link is not announced; the
     // scan that later holds it announces it with `holding_added`. A relink or
     // a fill of a stored edition changes rows the library may hold, so those
@@ -780,7 +1002,25 @@ fn resolve_with(
             listing_id: listing_row.id.clone(),
         });
     }
-    if edition_update.is_some() || expression_update.is_some() {
+    // Outside word never changes a work the library vouches for.
+    let settled = listing.reported_by == Reporter::Outside
+        && new_work.is_none()
+        && snapshot.work(&work_id).is_some_and(|work| work.vouched);
+    if settled {
+        edition_identifiers.clear();
+        work_identifiers.clear();
+        credits.clear();
+        series.clear();
+    }
+    let edition_update = edition_update.filter(|_| !settled);
+    let expression_update = expression_update.filter(|_| !settled);
+    let work_parent = work_parent.filter(|_| !settled);
+    let work_match_key = work_match_key.filter(|_| !settled);
+    if edition_update.is_some()
+        || expression_update.is_some()
+        || (listing_confirmed && !listing_is_new)
+        || work_confirmed.is_some()
+    {
         events.push(Event::EditionUpdated {
             edition_id: edition_id.clone(),
         });
@@ -804,6 +1044,9 @@ fn resolve_with(
     }
 
     Plan {
+        reported_by: listing.reported_by,
+        listing_confirmed,
+        work_confirmed,
         listing: listing_row,
         listing_is_new,
         link,
@@ -812,9 +1055,12 @@ fn resolve_with(
         new_expression,
         new_edition,
         edition_update,
+        edition_retold,
         expression_update,
+        expression_retold,
         work_parent,
         work_match_key,
+        identifiers_taken,
         edition_identifiers,
         work_identifiers,
         credits,

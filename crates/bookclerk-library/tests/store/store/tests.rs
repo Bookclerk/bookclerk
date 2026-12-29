@@ -11475,6 +11475,7 @@ async fn a_scanned_page_writes_store_text_only_when_it_changes_under_every_profi
 #[test]
 fn listing_text_changes_only_for_a_set_field_that_differs() {
     let row = crate::entities::store_listings::Model {
+        vouched: 1,
         id: "l".into(),
         plugin_key: "audible".into(),
         marketplace: "us".into(),

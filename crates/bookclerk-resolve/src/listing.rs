@@ -199,9 +199,27 @@ impl SeriesEntry {
     }
 }
 
+/// Whose word a listing is.
+///
+/// The library's own word is what its stores answer to it (a scan, a
+/// catalog search) or to a branch it trusts with everybody's work.
+/// Anything a patron, their own branch or another library says is outside
+/// word: the resolver files it, but never lets it change or widen a row the
+/// library vouches for (see [`crate::resolve()`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reporter {
+    /// The library itself, or a branch trusted with everybody's work.
+    #[default]
+    Library,
+    /// A patron, a patron's own branch, or another library.
+    Outside,
+}
+
 /// An unchecked listing, field for field as a plugin reported it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListingDraft {
+    /// Whose word the listing is; the host sets it, never the reporter.
+    pub reported_by: Reporter,
     /// PluginKey of the storefront; the host sets it, never the guest.
     pub plugin_key: String,
     /// Marketplace when known; blank reads as `us`.
@@ -278,6 +296,8 @@ impl std::error::Error for ListingError {}
 /// A validated, normalised listing: the resolver's only input record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing {
+    /// Whose word the listing is.
+    pub reported_by: Reporter,
     /// The store, marketplace and product it is.
     pub key: ListingKey,
     /// Kind of work.
@@ -328,6 +348,24 @@ fn clean_optional(raw: Option<&str>, field: &'static str) -> Result<Option<Strin
 }
 
 impl Listing {
+    /// The same listing as `reporter`'s word.
+    ///
+    /// Outside word loses its store ids for people and series: they name
+    /// rows every work shares, and two of them on one name merge two people.
+    #[must_use]
+    pub fn said_by(mut self, reporter: Reporter) -> Self {
+        self.reported_by = reporter;
+        if reporter == Reporter::Outside {
+            for credit in &mut self.credits {
+                credit.store_id = None;
+            }
+            for entry in &mut self.series {
+                entry.store_id = None;
+            }
+        }
+        self
+    }
+
     /// Validates and normalises a draft.
     ///
     /// # Arguments
@@ -489,6 +527,7 @@ impl Listing {
             WorkKind::Book => None,
         };
         Ok(Self {
+            reported_by: draft.reported_by,
             key: ListingKey {
                 plugin_key,
                 marketplace,
@@ -509,7 +548,8 @@ impl Listing {
             credits,
             series,
             parent_product_id,
-        })
+        }
+        .said_by(draft.reported_by))
     }
 
     /// Whether this listing is a podcast episode: a podcast that names its

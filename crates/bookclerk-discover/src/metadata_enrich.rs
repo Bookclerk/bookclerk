@@ -212,7 +212,7 @@ pub async fn enrich_books_from_metadata(
                         break 'pages;
                     }
                 }
-                GapFill::Unfilled | GapFill::Unanswered => {}
+                GapFill::Unfilled | GapFill::Unanswered | GapFill::Superseded => {}
                 // The next run goes on with this edition.
                 GapFill::Paused(_) => break 'pages,
             }
@@ -273,6 +273,9 @@ pub(crate) enum GapFill {
     Unfilled,
     /// Every provider failed.
     Unanswered,
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the next run asks again, by what the library says.
+    Superseded,
     /// No record filled a gap, and a provider that might have had one asked
     /// to be left alone for this long.
     Paused(Duration),
@@ -347,9 +350,23 @@ pub(crate) async fn fill_edition(
             "metadata provider failed for this edition"
         );
     }
-    let filled = match &matched {
-        Some(matched) => apply_record(library, book, gaps, matched).await?,
-        None => None,
+    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
+    // A search outside word led says nothing of a work the library vouches
+    // for by now.
+    let applied = if library.superseded(book).await? {
+        Applied::Superseded
+    } else {
+        match &matched {
+            Some(matched) => apply_record(library, book, gaps, matched).await?,
+            None => Applied::Nothing,
+        }
+    };
+    let filled = match applied {
+        Applied::Superseded => {
+            return Ok(pause.map_or(GapFill::Superseded, GapFill::Paused));
+        }
+        Applied::Filled(filled) => Some(filled),
+        Applied::Nothing => None,
     };
     if filled.is_some() {
         tracing::info!(
@@ -367,7 +384,6 @@ pub(crate) async fn fill_edition(
         None => Some(EnrichAttemptOutcome::Unmatched),
     };
     let answered = answer.failures.len() < providers.provider_keys().len();
-    let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
     let open = outcome.is_some();
     if let Some(outcome) = outcome.filter(|_| answered && pause.is_none()) {
         let settled = answer.failures.is_empty();
@@ -498,18 +514,32 @@ fn normalized_title(title: &str) -> String {
         .join(" ")
 }
 
+/// What came of a matched record ([`apply_record`]).
+enum Applied {
+    /// It filled these gaps.
+    Filled(Gaps),
+    /// It fills no gap the edition has.
+    Nothing,
+    /// The library came to vouch for the work after outside word led the
+    /// search, so the edition stays unmarked.
+    Superseded,
+}
+
 /// Writes the fields `matched` fills onto the edition, its work and its
 /// expression, then marks the edition.
 ///
+/// What outside word led to writes nothing once the library vouches for the
+/// work.
+///
 /// # Returns
 ///
-/// The gaps the record filled; `None` when it fills none of them.
+/// What came of the record.
 async fn apply_record(
     library: &LibraryStore,
     book: &EnrichCandidate,
     gaps: Gaps,
     matched: &ProvidedRecord,
-) -> Result<Option<Gaps>> {
+) -> Result<Applied> {
     let record = &matched.record;
     let fill = |gap: bool, value: Option<&String>| -> Option<String> {
         value
@@ -528,7 +558,7 @@ async fn apply_record(
         language: language.is_some(),
     };
     if !filled.any() {
-        return Ok(None);
+        return Ok(Applied::Nothing);
     }
 
     // The work's ids and its authors' first: the edition is marked last, so a
@@ -552,7 +582,7 @@ async fn apply_record(
             .collect();
         if !people.is_empty() {
             library
-                .attach_catalog_contributor_ids(work_id, &matched.provider, &people)
+                .attach_catalog_contributor_ids(work_id, &matched.provider, &people, book.led_by())
                 .await?;
         }
     }
@@ -577,11 +607,11 @@ async fn apply_record(
                 | IdentifierScheme::SourceEdition => continue,
             };
             work_id = library
-                .add_work_identifier(&work_id, scheme, &id.value)
+                .add_work_identifier_led_by(&work_id, scheme, &id.value, book.led_by())
                 .await?;
         }
     }
-    library
+    let marked = library
         .enrich_edition(
             &book.edition_id,
             &EditionEnrichment {
@@ -591,11 +621,16 @@ async fn apply_record(
                 language,
                 source: format!("{METADATA_ENRICH_SOURCE_PREFIX}{}", matched.provider),
                 confidence: PROVIDER_CONFIDENCE,
+                work_vouched: Some(book.work_vouched),
                 ..EditionEnrichment::default()
             },
         )
         .await?;
-    Ok(Some(filled))
+    Ok(if marked {
+        Applied::Filled(filled)
+    } else {
+        Applied::Superseded
+    })
 }
 
 /// First non-empty author token from a comma/semicolon/ampersand-separated list.
@@ -875,6 +910,52 @@ mod tests {
         for book in [first, second] {
             assert_eq!(book.enrich_source.as_deref(), Some("metadata:openlibrary"));
         }
+    }
+
+    /// The library confirms a title while the record outside word led to is
+    /// being written: neither its ids nor its texts reach the work, and the
+    /// edition is left for the next run.
+    #[tokio::test]
+    async fn a_record_that_followed_outside_word_fills_no_confirmed_work() {
+        use bookclerk_library::entities::{contributor_identifiers, work_identifiers};
+        use sea_orm::EntityTrait;
+        let (store, uuids) = store_with(&[("p1", "Dune", Some("9780441172719"))]).await;
+        let before = filled(&store, &uuids[0]).await;
+        assert!(before.work_vouched);
+        let stale = EnrichCandidate {
+            work_vouched: false,
+            ..before.clone()
+        };
+        let mut record = ol_record("Dune");
+        record.credits = vec![bookclerk_plugin_sdk::Credit {
+            name: "Ann Author".into(),
+            role: bookclerk_plugin_sdk::CreditRole::Author,
+            store_contributor_id: Some("OL7A".into()),
+            ..bookclerk_plugin_sdk::Credit::default()
+        }];
+        let matched = ProvidedRecord {
+            provider: "openlibrary".into(),
+            record,
+        };
+        let applied = apply_record(&store, &stale, Gaps::of(&stale), &matched)
+            .await
+            .unwrap();
+        assert!(matches!(applied, Applied::Superseded));
+        assert_eq!(filled(&store, &uuids[0]).await, before);
+        let people = contributor_identifiers::Entity::find().all(store.db());
+        assert!(people.await.unwrap().is_empty());
+        let works = work_identifiers::Entity::find().all(store.db());
+        assert!(works.await.unwrap().is_empty());
+
+        // The library's own search fills it.
+        let applied = apply_record(&store, &before, Gaps::of(&before), &matched)
+            .await
+            .unwrap();
+        assert!(matches!(applied, Applied::Filled(_)));
+        let people = contributor_identifiers::Entity::find().all(store.db());
+        assert_eq!(people.await.unwrap().len(), 1);
+        let works = work_identifiers::Entity::find().all(store.db());
+        assert_eq!(works.await.unwrap().len(), 1);
     }
 
     #[tokio::test]

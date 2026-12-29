@@ -255,7 +255,7 @@ export async function suggestBooks(
  * @returns The value, or undefined past that; a failure that comes first
  *   is thrown.
  */
-function inTime<T>(work: Promise<T>, patience: number): Promise<T | undefined> {
+export function inTime<T>(work: Promise<T>, patience: number): Promise<T | undefined> {
   return new Promise<T | undefined>((resolve, reject) => {
     const timer = setTimeout(() => resolve(undefined), patience);
     // Both outcomes are handled, so a failure past the time is dropped.

@@ -49,6 +49,7 @@ mod pool;
 mod probe;
 mod reply;
 pub mod sample;
+mod sample_mp4;
 mod stream_view;
 mod tag_worker;
 mod worker_pipe;

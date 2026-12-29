@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { SAMPLE_ERROR, SamplePlayer, type SampleAudio, type SampleTarget } from "./samplePlayer";
+import {
+  SAMPLE_ERROR,
+  sampleByline,
+  SamplePlayer,
+  type SampleAudio,
+  type SampleTarget,
+} from "./samplePlayer";
 
 // An audio element stand-in: events are fired by hand.
 function fakeAudio() {
@@ -39,11 +45,24 @@ const target: SampleTarget = {
   key: "piranesi",
   title: "Piranesi",
   authors: "Susanna Clarke",
+  narrators: "Chiwetel Ejiofor",
+  book: { work: "wrk_1" },
   coverPath: null,
   sample: { url: "/api/library/editions/ed/sample", kind: "edition" },
 };
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("sampleByline", () => {
+  it("names whoever is known", () => {
+    expect(sampleByline(target)).toBe("Susanna Clarke, read by Chiwetel Ejiofor");
+    expect(sampleByline({ authors: "Susanna Clarke", narrators: null })).toBe("Susanna Clarke");
+    expect(sampleByline({ authors: null, narrators: "Chiwetel Ejiofor" })).toBe(
+      "Read by Chiwetel Ejiofor",
+    );
+    expect(sampleByline({ authors: null, narrators: null })).toBe("");
+  });
+});
 
 describe("SamplePlayer", () => {
   it("loads the sample, pauses the book and shows it playing", () => {

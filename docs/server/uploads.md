@@ -98,6 +98,10 @@ about its books:
   title and one of its authors is used. A book whose files name neither is
   not filled this way.
 
+A book a Member uploads as another recording of a title the library itself
+listed is left out: what a Member says never leads a search for such a title
+(see [Whose word counts](../adr/library-data-model.md#whose-word-counts)).
+
 This needs no store account and no scan. With no metadata provider
 running, no job is queued and the book keeps what its files say.
 

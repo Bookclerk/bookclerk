@@ -39,7 +39,7 @@ import {
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
 import { rng, seed } from "./test-support/fuzz.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import type { CatalogBucket } from "./bucket.ts";
 import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import { indexKey } from "./identifiers.ts";
@@ -271,6 +271,7 @@ let blocksRead = 0;
 /** Test dependencies: blocks from memory, fixed clock. */
 const deps: Deps = {
   bucket: manifests(),
+  readRange: memoryRanges(files),
   readBlock: async (path, index) => {
     blocksRead++;
     const bytes = files.get(path);
@@ -571,7 +572,7 @@ describe("worker", () => {
     assert.equal(list.headers.get("mcp-session-id"), null);
     const listed = (await list.json()) as { id: number; result: { tools: { name: string }[] } };
     assert.equal(listed.id, 1);
-    assert.equal(listed.result.tools.length, 4);
+    assert.equal(listed.result.tools.length, 5);
     const search = await post({
       jsonrpc: "2.0",
       id: "s",

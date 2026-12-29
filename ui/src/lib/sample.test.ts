@@ -91,15 +91,15 @@ describe("readSample", () => {
 
 describe("chooseSampleFormat", () => {
   const formats = [
-    { format: "opus", content_type: "audio/ogg; codecs=opus" },
-    { format: "aac", content_type: "audio/aac" },
+    { format: "opus", content_type: "audio/mp4; codecs=opus" },
+    { format: "aac", content_type: "audio/mp4; codecs=mp4a.40.2" },
     { format: "mp3", content_type: "audio/mpeg" },
   ];
 
   it("takes the first offered format the browser can play", () => {
     expect(chooseSampleFormat(formats, () => "maybe")).toBe("opus");
     expect(
-      chooseSampleFormat(formats, (type) => (type === "audio/ogg; codecs=opus" ? "" : "probably")),
+      chooseSampleFormat(formats, (type) => (type === "audio/mp4; codecs=opus" ? "" : "probably")),
     ).toBe("aac");
     expect(chooseSampleFormat(formats, (type) => (type === "audio/mpeg" ? "maybe" : ""))).toBe(
       "mp3",
@@ -114,7 +114,7 @@ describe("chooseSampleFormat", () => {
   it("never puts an odd name into the URL", () => {
     expect(
       chooseSampleFormat(
-        [{ format: "opus&x=1", content_type: "audio/ogg" }, formats[2]],
+        [{ format: "opus&x=1", content_type: "audio/mp4" }, formats[2]],
         () => "maybe",
       ),
     ).toBe("mp3");

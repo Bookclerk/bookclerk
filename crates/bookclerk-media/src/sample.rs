@@ -11,6 +11,10 @@ pub const AAC_FRAME_SAMPLES: u64 = 1024;
 /// carries audio (its codec delay for AAC-LC).
 pub const AAC_ENCODER_DELAY: u64 = 2048;
 
+/// Bytes of the ADTS header FDK-AAC writes before each frame, which a sample
+/// drops: its MP4 index describes the frames instead.
+pub const ADTS_HEADER_BYTES: u64 = 7;
+
 /// Samples of silence LAME puts before the audio (its encoder delay), at
 /// the stream's rate.
 pub const LAME_ENCODER_DELAY: u64 = 576;
@@ -38,13 +42,18 @@ pub fn mp3_rate_for(hz: u32) -> u32 {
 }
 
 /// A format a sample is offered in.
+///
+/// Opus and AAC are laid in MP4 with the index in front, not in Ogg or
+/// ADTS: a browser reads the end of an Ogg or ADTS file before it plays it,
+/// to learn how long it runs, and the end of a sample still being encoded
+/// arrives last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SampleCodec {
     /// MPEG-1/2 Layer III: plays everywhere.
     Mp3,
-    /// Opus in an Ogg stream (RFC 7845): the best sound for its size.
+    /// Opus in MP4: the best sound for its size.
     Opus,
-    /// AAC-LC in ADTS frames.
+    /// AAC-LC in MP4.
     Aac,
 }
 
@@ -77,8 +86,32 @@ impl SampleCodec {
     pub const fn content_type(self) -> &'static str {
         match self {
             Self::Mp3 => "audio/mpeg",
-            Self::Opus => "audio/ogg; codecs=opus",
-            Self::Aac => "audio/aac",
+            Self::Opus => "audio/mp4; codecs=opus",
+            Self::Aac => "audio/mp4; codecs=mp4a.40.2",
+        }
+    }
+
+    /// The format a sample of a source is encoded in when this one was asked
+    /// for: this one, or MP3 when the source states no duration. An MP4's
+    /// index says how long the sample is, and only MP3 plays without it.
+    #[must_use]
+    pub const fn for_duration(self, duration_ms: Option<u64>) -> Self {
+        match duration_ms {
+            Some(_) => self,
+            None => Self::Mp3,
+        }
+    }
+
+    /// The `Content-Type` of a sample asked for in this format whose first
+    /// bytes are `head`: this format's, or MP3's for a sample that came out
+    /// as MP3 instead ([`Self::for_duration`]).
+    #[must_use]
+    pub fn content_type_of(self, head: &[u8]) -> &'static str {
+        match self {
+            Self::Opus | Self::Aac if head.get(4..8) == Some(b"ftyp".as_slice()) => {
+                self.content_type()
+            }
+            Self::Opus | Self::Aac | Self::Mp3 => Self::Mp3.content_type(),
         }
     }
 
@@ -153,13 +186,6 @@ const DEFAULT_BPS_PER_CHANNEL: u64 = 64_000;
 
 /// Opus packet length, in milliseconds.
 pub const OPUS_PACKET_MS: u32 = 20;
-
-/// Most Opus packets on one Ogg page: one second of audio.
-const OPUS_PACKETS_PER_PAGE: u64 = 50;
-
-/// Vendor string of a sample's `OpusTags` header; fixed, so the header's
-/// size is known to the host.
-pub const OPUS_VENDOR: &[u8] = b"bookclerk";
 
 /// The bit rate of a source `size` bytes long that runs `duration_ms`, in
 /// bit/s; `None` when it states no duration.
@@ -302,7 +328,7 @@ pub struct SampleLayout {
     pub samples: u64,
     /// Frames or packets of audio.
     pub units: u64,
-    /// Bytes in every frame or packet.
+    /// Bytes in every frame or packet, as the sample holds it.
     pub unit_bytes: u64,
 }
 
@@ -358,7 +384,10 @@ impl SampleLayout {
                 let frames = samples
                     .saturating_add(AAC_ENCODER_DELAY)
                     .div_ceil(AAC_FRAME_SAMPLES);
-                (frames, bitrate * AAC_FRAME_SAMPLES / 8 / rate)
+                (
+                    frames,
+                    (bitrate * AAC_FRAME_SAMPLES / 8 / rate).saturating_sub(ADTS_HEADER_BYTES),
+                )
             }
         };
         u32::try_from(units).ok()?;
@@ -376,16 +405,20 @@ impl SampleLayout {
         match self.encoding.codec {
             // The Info frame, then the audio frames.
             SampleCodec::Mp3 => (self.units + 1) * self.unit_bytes,
-            SampleCodec::Aac => self.units * self.unit_bytes,
-            SampleCodec::Opus => {
-                let lacing = self.unit_bytes / 255 + 1;
-                let pages = self.units.div_ceil(opus_packets_per_page(self.unit_bytes));
-                ogg_page_bytes(OPUS_HEAD_BYTES)
-                    + ogg_page_bytes(opus_tags_bytes())
-                    + pages * 27
-                    + self.units * (lacing + self.unit_bytes)
+            SampleCodec::Opus | SampleCodec::Aac => {
+                u64::try_from(self.mp4_head().len()).unwrap_or(u64::MAX)
+                    + self.units * self.unit_bytes
             }
         }
+    }
+
+    /// What an Opus or AAC sample opens with: an MP4's `ftyp` and `moov`
+    /// boxes and the header of the `mdat` box its frames follow in. The
+    /// index is complete because every frame has one size, so a player
+    /// knows the running time, and where to seek to, from the first bytes.
+    #[must_use]
+    pub fn mp4_head(&self) -> Vec<u8> {
+        crate::sample_mp4::head(self)
     }
 
     /// Bytes of MP3 audio after the Info frame.
@@ -468,27 +501,6 @@ impl SampleLayout {
     }
 }
 
-/// Bytes of an `OpusHead` header.
-const OPUS_HEAD_BYTES: u64 = 19;
-
-/// Bytes of a sample's `OpusTags` header: magic, vendor and an empty
-/// comment list.
-fn opus_tags_bytes() -> u64 {
-    8 + 4 + OPUS_VENDOR.len() as u64 + 4
-}
-
-/// Bytes of an Ogg page holding one packet of `packet` bytes.
-fn ogg_page_bytes(packet: u64) -> u64 {
-    27 + packet / 255 + 1 + packet
-}
-
-/// Packets of `packet_bytes` on each full Ogg page: a second's worth, or
-/// fewer when their lacing values would pass a page's 255.
-#[must_use]
-pub fn opus_packets_per_page(packet_bytes: u64) -> u64 {
-    (255 / (packet_bytes / 255 + 1)).clamp(1, OPUS_PACKETS_PER_PAGE)
-}
-
 /// The Opus encoder's look-ahead in `Application::Audio` at `rate_hz`, in samples:
 /// 6.5 ms.
 #[must_use]
@@ -524,6 +536,17 @@ mod tests {
             assert_eq!(SampleCodec::from_name(codec.name()), Some(codec));
             assert_eq!(SampleCodec::from_wire(codec.wire()), Some(codec));
             assert!(codec.content_type().starts_with("audio/"));
+        }
+        for codec in [SampleCodec::Opus, SampleCodec::Aac] {
+            assert_eq!(codec.for_duration(Some(1)), codec);
+            assert_eq!(codec.for_duration(None), SampleCodec::Mp3);
+            let encoding = SampleEncoding::for_source(codec, 48_000, 2, None);
+            let head = SampleLayout::for_samples(encoding, 48_000)
+                .unwrap()
+                .mp4_head();
+            assert_eq!(codec.content_type_of(&head), codec.content_type());
+            assert_eq!(codec.content_type_of(&[0xff; 12]), "audio/mpeg");
+            assert_eq!(codec.content_type_of(&[]), "audio/mpeg");
         }
         assert_eq!(SampleCodec::from_name("flac"), None);
         assert_eq!(SampleCodec::from_wire(3), None);

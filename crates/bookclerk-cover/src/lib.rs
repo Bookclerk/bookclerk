@@ -11,7 +11,9 @@
 //! 3. Transparency is flattened onto white, so every output is plain RGB,
 //!    and [`fingerprint`] hashes the picture for cover similarity.
 //! 4. `fast_image_resize` (Lanczos3) fits the image into each
-//!    [`CoverSize`], never enlarging it.
+//!    [`CoverSize`], never enlarging it. A client asks for the smallest one
+//!    that covers the pixels it draws on. An image that already fits a size
+//!    is not encoded again for it: the full one is served instead.
 //! 5. `jpeg-encoder` writes each size as a 4:4:4 JPEG (no chroma
 //!    subsampling), at quality [`THUMB_QUALITY`] for the small sizes and
 //!    [`FULL_QUALITY`] for the full one.
@@ -49,7 +51,7 @@ pub const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 /// Longest edge of the [`CoverSize::Full`] output, in pixels.
 pub const FULL_MAX_EDGE: u32 = 2400;
 
-/// JPEG quality of the [`CoverSize::Thumb`] and [`CoverSize::Card`] outputs.
+/// JPEG quality of every output smaller than [`CoverSize::Full`].
 pub const THUMB_QUALITY: u8 = 85;
 
 /// JPEG quality of the [`CoverSize::Full`] output.
@@ -104,10 +106,18 @@ pub fn sniff(bytes: &[u8]) -> Option<CoverFormat> {
 /// One of the sizes [`process`] produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CoverSize {
-    /// Fits in 128 × 128: list rows and search results.
+    /// Fits in 128 × 128.
     Thumb,
-    /// Fits in 360 × 360: cards and detail panes.
+    /// Fits in 240 × 240.
+    Small,
+    /// Fits in 360 × 360.
     Card,
+    /// Fits in 540 × 540.
+    Medium,
+    /// Fits in 720 × 720.
+    Large,
+    /// Fits in 1080 × 1080.
+    Huge,
     /// Fits in [`FULL_MAX_EDGE`] on its longer edge: the book page and the
     /// cover embedded into an acquired file.
     Full,
@@ -115,24 +125,41 @@ pub enum CoverSize {
 
 impl CoverSize {
     /// Every size, smallest first.
-    pub const ALL: [Self; 3] = [Self::Thumb, Self::Card, Self::Full];
+    pub const ALL: [Self; 7] = [
+        Self::Thumb,
+        Self::Small,
+        Self::Card,
+        Self::Medium,
+        Self::Large,
+        Self::Huge,
+        Self::Full,
+    ];
 
     /// The longest edge this size allows, in pixels.
     #[must_use]
     pub fn max_edge(self) -> u32 {
         match self {
             Self::Thumb => 128,
+            Self::Small => 240,
             Self::Card => 360,
+            Self::Medium => 540,
+            Self::Large => 720,
+            Self::Huge => 1080,
             Self::Full => FULL_MAX_EDGE,
         }
     }
 
-    /// The size's name in URLs and file names (`128`, `360`, `full`).
+    /// The size's name in URLs and file names (its [`Self::max_edge`] in
+    /// pixels, such as `360`, or `full`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Thumb => "128",
+            Self::Small => "240",
             Self::Card => "360",
+            Self::Medium => "540",
+            Self::Large => "720",
+            Self::Huge => "1080",
             Self::Full => "full",
         }
     }
@@ -141,7 +168,7 @@ impl CoverSize {
     ///
     /// # Arguments
     ///
-    /// * `name` - `128`, `360` or `full`, exactly.
+    /// * `name` - One of the names, exactly.
     ///
     /// # Returns
     ///
@@ -166,23 +193,30 @@ pub struct CoverSet {
     pub source_width: u32,
     /// Height of the decoded image before any resizing, in pixels.
     pub source_height: u32,
-    /// [`CoverSize::Thumb`] JPEG.
-    pub thumb: Vec<u8>,
-    /// [`CoverSize::Card`] JPEG.
-    pub card: Vec<u8>,
-    /// [`CoverSize::Full`] JPEG.
-    pub full: Vec<u8>,
+    /// The JPEG of each [`CoverSize`], in the order of [`CoverSize::ALL`].
+    /// An empty one means the image already fits that size, so the full
+    /// one, which is never empty, stands for it.
+    pub images: [Vec<u8>; CoverSize::ALL.len()],
 }
 
 impl CoverSet {
-    /// The JPEG for `size`.
+    /// The JPEG to show for `size`.
     #[must_use]
     pub fn get(&self, size: CoverSize) -> &[u8] {
-        match size {
-            CoverSize::Thumb => &self.thumb,
-            CoverSize::Card => &self.card,
-            CoverSize::Full => &self.full,
+        match self.own(size) {
+            [] => self.own(CoverSize::Full),
+            own => own,
         }
+    }
+
+    /// The JPEG made for `size`, empty when the full one stands for it.
+    #[must_use]
+    pub fn own(&self, size: CoverSize) -> &[u8] {
+        CoverSize::ALL
+            .iter()
+            .zip(&self.images)
+            .find_map(|(&at, image)| (at == size).then_some(image.as_slice()))
+            .unwrap_or_default()
     }
 }
 
@@ -234,17 +268,38 @@ pub fn process(bytes: &[u8]) -> Result<CoverSet, CoverError> {
     let source = decode(bytes, format)?;
     let fingerprint = fingerprint::fingerprint_rgb(source.width, source.height, &source.pixels);
     let full = fit(&source, CoverSize::Full.max_edge())?;
-    let card = fit(&full, CoverSize::Card.max_edge())?;
-    let thumb = fit(&card, CoverSize::Thumb.max_edge())?;
+    let mut images = [const { Vec::new() }; CoverSize::ALL.len()];
+    // Largest first, each made from the smallest image at least twice its
+    // size: less work than starting from the full one every time, without
+    // the blur of many small steps.
+    let mut made = vec![full];
+    for (size, image) in CoverSize::ALL.into_iter().zip(&mut images).rev() {
+        let edge = size.max_edge();
+        let [full, ..] = made.as_slice() else {
+            continue;
+        };
+        if size == CoverSize::Full {
+            *image = encode(full, FULL_QUALITY, true)?;
+        } else if full.longest() > edge {
+            let from = made
+                .iter()
+                .rfind(|image| image.longest() >= edge * 2)
+                .unwrap_or(full);
+            let fitted = fit(from, edge)?;
+            *image = encode(&fitted, THUMB_QUALITY, false)?;
+            made.push(fitted);
+        }
+    }
+    let [full, ..] = made.as_slice() else {
+        return Err(CoverError::Empty);
+    };
     Ok(CoverSet {
         width: full.width,
         height: full.height,
         fingerprint,
         source_width: source.width,
         source_height: source.height,
-        thumb: encode(&thumb, THUMB_QUALITY, false)?,
-        card: encode(&card, THUMB_QUALITY, false)?,
-        full: encode(&full, FULL_QUALITY, true)?,
+        images,
     })
 }
 
@@ -257,6 +312,13 @@ struct Rgb {
     height: u32,
     /// `width * height * 3` bytes.
     pixels: Vec<u8>,
+}
+
+impl Rgb {
+    /// The longer side, in pixels.
+    fn longest(&self) -> u32 {
+        self.width.max(self.height)
+    }
 }
 
 /// Decodes `bytes` as `format` under the limits, flattened to RGB on white.
@@ -424,8 +486,7 @@ mod tests {
         for bad in ["", "64", "FULL", "full ", "1280"] {
             assert_eq!(CoverSize::parse(bad), None, "{bad:?}");
         }
-        assert!(CoverSize::Thumb.max_edge() < CoverSize::Card.max_edge());
-        assert!(CoverSize::Card.max_edge() < CoverSize::Full.max_edge());
+        assert!(CoverSize::ALL.is_sorted_by(|a, b| a.max_edge() < b.max_edge()));
     }
 
     #[test]
@@ -442,13 +503,31 @@ mod tests {
         let set = process(&png(3000, 1500, false)).expect("processed");
         assert_eq!((set.width, set.height), (2400, 1200));
         assert_eq!((set.source_width, set.source_height), (3000, 1500));
-        assert_eq!(jpeg_info(&set.full).0, 2400);
-        let (w, h, _) = jpeg_info(&set.card);
+        assert_eq!(jpeg_info(set.get(CoverSize::Full)).0, 2400);
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Card));
         assert_eq!((w, h), (360, 180));
-        let (w, h, _) = jpeg_info(&set.thumb);
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb));
         assert_eq!((w, h), (128, 64));
         for size in CoverSize::ALL {
-            assert!(!set.get(size).is_empty());
+            let (w, h, _) = jpeg_info(set.own(size));
+            assert_eq!((w, h), (size.max_edge(), size.max_edge() / 2), "{size:?}");
+        }
+    }
+
+    /// Sizes the image already fits hold nothing of their own; the full
+    /// image is served for them.
+    #[test]
+    fn sizes_an_image_fits_are_served_the_full_one() {
+        let set = process(&png(500, 500, false)).expect("processed");
+        for size in CoverSize::ALL {
+            let smaller = size.max_edge() < 500;
+            assert_eq!(
+                !set.own(size).is_empty(),
+                smaller || size == CoverSize::Full,
+                "{size:?}"
+            );
+            let shown = if smaller { size.max_edge() } else { 500 };
+            assert_eq!(jpeg_info(set.get(size)).0, shown, "{size:?}");
         }
     }
 
@@ -456,14 +535,14 @@ mod tests {
     fn process_keeps_small_images_at_their_size() {
         let set = process(&png(100, 80, false)).expect("processed");
         assert_eq!((set.width, set.height), (100, 80));
-        let (w, h, _) = jpeg_info(&set.thumb);
+        let (w, h, _) = jpeg_info(set.get(CoverSize::Thumb));
         assert_eq!((w, h), (100, 80));
     }
 
     #[test]
     fn transparency_becomes_white() {
         let set = process(&png(16, 16, true)).expect("processed");
-        let (_, _, first) = jpeg_info(&set.thumb);
+        let (_, _, first) = jpeg_info(set.get(CoverSize::Thumb));
         assert!(first.iter().all(|&c| c > 245), "{first:?}");
     }
 

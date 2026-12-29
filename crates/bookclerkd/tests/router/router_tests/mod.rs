@@ -47,4 +47,5 @@ mod store_connect;
 pub(crate) mod totp;
 pub(crate) mod unsubscribe;
 mod uploads;
+mod work_copies;
 mod work_tags;

@@ -98,6 +98,27 @@ pub enum ScanRequester {
     User(i64),
 }
 
+/// Whose word node `node_id`'s rows about titles are: what it scanned, the
+/// catalog it shares and its lookup answers. A node trusted with every
+/// patron's work speaks for this library. A branch trusted only with its
+/// owner's work reports that patron's word, which never changes a title the
+/// library vouches for and never opens a book a reading limit hides.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub(crate) async fn node_reporter(
+    store: &LibraryStore,
+    node_id: &str,
+) -> Result<bookclerk_library::Reporter> {
+    Ok(match node_trust(store, node_id, Claimant::Remote).await? {
+        NodeTrust::All => bookclerk_library::Reporter::Library,
+        NodeTrust::OwnedBy(_) | NodeTrust::AllOfOwner(_) | NodeTrust::Nothing => {
+            bookclerk_library::Reporter::Outside
+        }
+    })
+}
+
 /// A store account, keyed as in `accounts`: `(plugin_key, account_id)`.
 pub type AccountKey = (String, String);
 

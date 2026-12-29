@@ -313,7 +313,7 @@ export function StatusPage({
               ) : (
                 <ul
                   aria-label={owned ? "Your branches" : "Branches"}
-                  className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,27rem),1fr))] items-start gap-5"
+                  className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,27rem),1fr))] gap-5"
                 >
                   {status.nodes.map((node) => (
                     <BranchStatus key={node.node_id} node={node} running={running} />

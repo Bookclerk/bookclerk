@@ -689,6 +689,8 @@ async fn prepare_catalog_batch(
         "UPDATE nodes SET catalog_cursor = ?, catalog_synced_at = ? WHERE node_id = ?",
         vec![text(cursor), text(&now), text(node_id)],
     )];
+    // A Member's branch shares that patron's word for its titles.
+    let reporter = crate::trust::node_reporter(store, node_id).await?;
     let mut skipped = 0u64;
     let mut wanted = Vec::new();
     let mut plugin_keys: BTreeMap<String, String> = BTreeMap::new();
@@ -724,7 +726,7 @@ async fn prepare_catalog_batch(
             }
         };
         let listing = match listing_from_catalog_title(title, &plugin_key) {
-            Ok(listing) => listing,
+            Ok(listing) => listing.said_by(reporter),
             Err(err) => {
                 tracing::warn!(
                     node_id,

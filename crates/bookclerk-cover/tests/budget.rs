@@ -52,7 +52,7 @@ fn a_page_of_covers_fits_the_one_core_budget() {
     let started = Instant::now();
     for bytes in &page {
         let set = bookclerk_cover::process(bytes).expect("cover processes");
-        assert!(!set.thumb.is_empty() && !set.card.is_empty() && !set.full.is_empty());
+        assert!(!set.get(bookclerk_cover::CoverSize::Full).is_empty());
     }
     let took = started.elapsed();
 

@@ -180,6 +180,23 @@ impl SourceScope {
         self.store.upsert_scanned_title(&title).await
     }
 
+    /// Records a scanned title as this plugin's and as `reported_by`'s word
+    /// (see [`LibraryStore::upsert_reported_title`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryStore::upsert_scanned_title`].
+    pub async fn upsert_reported_title(
+        &self,
+        title: &ScannedTitle,
+        reported_by: bookclerk_resolve::Reporter,
+    ) -> Result<AcquireTitle> {
+        let mut title = title.clone();
+        title.book.plugin_key = self.plugin_key.clone();
+        title.book.source = self.source_id.clone();
+        self.store.upsert_reported_title(&title, reported_by).await
+    }
+
     /// Records a page of scanned titles as this plugin's, resolving their
     /// listings as one page (see [`LibraryStore::upsert_scanned_titles`]).
     ///
@@ -252,7 +269,7 @@ impl SourceScope {
         account_id: &str,
         pass_id: &str,
         product_ids: &[String],
-        reporter: crate::ScanReporter,
+        reporter: crate::Reporter,
     ) -> Result<()> {
         self.store
             .mark_holdings_seen(&self.plugin_key, account_id, pass_id, product_ids, reporter)
@@ -922,7 +939,7 @@ mod tests {
                 "bob",
                 "p1",
                 &["ISBN1".to_string()],
-                crate::ScanReporter::Library,
+                crate::Reporter::Library,
             )
             .await
             .unwrap();

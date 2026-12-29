@@ -422,6 +422,11 @@ behind it.
 
 A node that runs no provider passes the job on up to ten times.
 
+An ask that followed only what a Member's branch or upload says counts for
+nothing when the library comes to vouch for the title meanwhile: nothing is
+written or recorded, and the next match asks again (see
+[Whose word counts](../adr/library-data-model.md#whose-word-counts)).
+
 An edition whose ask left it unmatched is recorded in
 `edition_enrich_attempts` under the enricher and the providers asked (such
 as `audible@90:audnexus,catalog`), and waits 7 days for the Audible match and
@@ -576,7 +581,7 @@ acquired one, then audio. A held work always names one, even before any
 cover is known, because store text and a title's enrichment are written
 after the link whose event refreshed the row. The route reads the cover
 when it serves the page: the edition's own (the first store cover a
-listing of it reported), else the first store cover among its listings, else its work's (or, for an episode, its show's), so
+listing of it reported), else the first store cover among its listings (on a title the library vouches for, only the listings it vouches for), else its work's (or, for an episode, its show's), so
 a cover stored later shows without another refresh. A store cover that
 may make another edition the better choice (store text, or a catalog
 answer such as a Discover expansion naming a held edition) refreshes the

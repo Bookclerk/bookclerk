@@ -1,0 +1,1 @@
+{"version": 1, "generation": "2026-12-27", "model": "bekko-a8m", "revision": "d970b484e405f9e1301dd8953a541c8c", "dims": 384, "works": 2000000, "clusters": 4096, "sample": 1024, "sizes": {"works": 1280000000, "centers": 2002948, "terms": 36864000, "postings": 310000000}}

@@ -143,7 +143,6 @@ function ResultRow({ title, ...handlers }: ResultProps) {
       <CoverButton
         title={title}
         onOpen={open}
-        size={360}
         className="h-18 w-18 @3xl/results:h-19 @3xl/results:w-19"
       />
       <div className="min-w-0">
@@ -298,7 +297,7 @@ function PriceRow({
     <tr ref={ref} className="border-b border-ink/10 hover:bg-card-mid">
       <th scope="row" className="w-full max-w-0 min-[120rem]:w-1/2 py-2 pr-3 text-left font-normal">
         <div className="flex items-center gap-3">
-          <CoverButton title={title} onOpen={open} size={128} className="h-14 w-14" />
+          <CoverButton title={title} onOpen={open} className="h-14 w-14" />
           <div className="min-w-0">
             <TitleButton title={title} onOpen={open} className="font-display font-semibold" />
             <p className="truncate text-sm text-ink/70">{title.authors ?? "Unknown author"}</p>
@@ -357,7 +356,7 @@ function PriceCard({
   return (
     <li ref={ref} className="border-b border-ink/10 py-3">
       <div className="flex items-center gap-3">
-        <CoverButton title={title} onOpen={open} size={128} className="h-14 w-14" />
+        <CoverButton title={title} onOpen={open} className="h-14 w-14" />
         <div className="min-w-0 flex-1">
           <TitleButton
             title={title}

@@ -123,6 +123,7 @@ async fn uploads(titles: &[&str]) -> (LibraryStore, Vec<String>) {
     let mut editions = Vec::new();
     for (n, title) in titles.iter().enumerate() {
         let draft = resolve::ListingDraft {
+            reported_by: resolve::Reporter::Library,
             plugin_key: "core.import".into(),
             marketplace: None,
             product_id: format!("{n:032x}"),
@@ -464,4 +465,81 @@ async fn no_provider_ends_a_turn_and_a_stop_leaves_the_rest() {
     .await;
     assert_eq!((stopped.asked, stopped.next.as_deref()), (0, Some("")));
     assert!(providers.take_asks().is_empty());
+}
+
+/// [`Known`], beside a scan that confirms every work while it is asked the
+/// way `during` names (`lookup` or `search`).
+struct Confirming<'a> {
+    /// Who answers.
+    known: Known,
+    /// The library whose works are confirmed.
+    store: &'a LibraryStore,
+    /// The kind of ask the confirmation falls into.
+    during: &'a str,
+}
+
+impl Confirming<'_> {
+    async fn vouch(&self, vouched: bool) {
+        use sea_orm::ConnectionTrait as _;
+        let sql = format!("UPDATE works SET vouched = {}", i64::from(vouched));
+        self.store.db().execute_unprepared(&sql).await.unwrap();
+    }
+}
+
+#[async_trait]
+impl MetadataProviders for Confirming<'_> {
+    fn provider_keys(&self) -> Vec<String> {
+        self.known.provider_keys()
+    }
+
+    async fn lookup(&self, params: &MetadataLookupParams) -> MetadataAnswer {
+        if self.during == "lookup" {
+            self.vouch(true).await;
+        }
+        self.known.lookup(params).await
+    }
+
+    async fn search(&self, params: &MetadataSearchParams) -> MetadataAnswer {
+        if self.during == "search" {
+            self.vouch(true).await;
+        }
+        self.known.search(params).await
+    }
+
+    async fn chapters(&self, params: &MetadataChaptersParams) -> ChaptersAnswer {
+        self.known.chapters(params).await
+    }
+}
+
+/// What a search led by outside word found, or did not, counts for nothing
+/// once the library vouches for the work: the next turn asks again.
+#[tokio::test]
+async fn a_book_confirmed_during_an_ask_is_asked_about_again() {
+    for (title, during) in [
+        (ASIN, "lookup"),
+        ("B00NONE001", "lookup"),
+        ("B00NONE001", "search"),
+    ] {
+        let (store, _) = uploads(&[title]).await;
+        let providers = Confirming {
+            known: Known::new(&["catalog"]),
+            store: &store,
+            during,
+        };
+        providers.vouch(false).await;
+        let run = || async {
+            let scope = EditionMatchScope::Library;
+            let done = match_editions(&store, &providers, &opts(5), scope, None, &|| false).await;
+            assert!(done.failure.is_none(), "{:?}", done.failure);
+            (done, providers.known.take_asks())
+        };
+        let (first, _) = run().await;
+        assert_eq!((first.asked, first.matched.len()), (1, 0), "{title}");
+        let (second, asks) = run().await;
+        let again = format!("{during}:{title}");
+        assert!(asks.contains(&again), "{title} {during}: {asks:?}");
+        assert_eq!(second.matched.len(), usize::from(title == ASIN));
+        let (_, asks) = run().await;
+        assert!(asks.is_empty(), "{title} {during}: {asks:?}");
+    }
 }
