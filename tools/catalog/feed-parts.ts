@@ -484,9 +484,10 @@ export async function listKeys(
 }
 
 /**
- * Publishes the shows that changed: those of the hour's rounds, and of the
- * hour before's that ended after its list was made. The list comes first
- * and the index last. Lists, announcements and rounds' numbers past their
+ * Publishes the shows that changed: those of every round since the last list
+ * was made, and of rounds of its hour and the one before that ended after
+ * it. So hours without a list, as when a run failed, are told in the next
+ * one. The list comes first and the index last. Lists, announcements and rounds' numbers past their
  * time are deleted.
  *
  * @param bucket - The catalog bucket.
@@ -498,35 +499,33 @@ export async function publishChanged(bucket: CatalogBucket, hour: number): Promi
   const text = await getText(bucket, CHANGED_INDEX_KEY);
   const index = text === undefined ? { hours: [], counted: [] } : parseChangedIndex(text);
   if (index === undefined) throw new Error(`${CHANGED_INDEX_KEY} is malformed`);
-  // Done again after its index was written: the list stands.
-  if (index.hours.includes(hour)) return 0;
-  const keys = (
-    await Promise.all([hour - 1, hour].map((h) => listKeys(bucket, `podcasts/changes/${h}/`)))
-  )
-    .flat()
-    .filter((key) => key.endsWith(".txt"));
+  const last = index.hours.at(-1) ?? 0;
+  // Done again after its index was written, or after a later run's: the lists stand.
+  if (hour <= last) return 0;
+  const rounds = (await listKeys(bucket, "podcasts/changes/")).flatMap((key) => {
+    const own = Number(/\/(\d+)\/[^/]+\.txt$/.exec(key)?.[1] ?? NaN);
+    return own <= hour ? [{ key, own }] : [];
+  });
   const counted = new Set(index.counted);
   const shows = new Set<number>();
-  for (const key of keys) {
-    if (counted.has(key)) continue;
+  for (const { key, own } of rounds) {
+    if (own < last - 1 || counted.has(key)) continue;
     const numbers = parseNumbers((await getText(bucket, key)) ?? "");
     if (numbers === undefined) throw new Error(`${key} is malformed`);
     for (const show of numbers) shows.add(show);
   }
   await bucket.put(changedKey(hour), encoder.encode(numberLines([...shows].sort((a, b) => a - b))));
   const hours = [...index.hours, hour].sort((a, b) => a - b).filter((h) => h > hour - CHANGED_KEPT);
-  await bucket.put(CHANGED_INDEX_KEY, encoder.encode(JSON.stringify({ hours, counted: keys })));
+  const recent = rounds.filter(({ own }) => own >= hour - 1).map(({ key }) => key);
+  await bucket.put(CHANGED_INDEX_KEY, encoder.encode(JSON.stringify({ hours, counted: recent })));
 
   const old = async (prefix: string, kept: number): Promise<string[]> =>
     (await listKeys(bucket, prefix)).filter(
       (key) => Number(/\/(\d+)\.\w+$/.exec(key)?.[1] ?? hour) <= hour - kept,
     );
   // Changes themselves go once they are embedded (episode-embed.ts).
-  const rounds = (await listKeys(bucket, "podcasts/changes/")).filter(
-    (key) => Number(/\/(\d+)\/[^/]+\.txt$/.exec(key)?.[1] ?? hour) <= hour - SIGNALS_KEPT,
-  );
   await bucket.delete([
-    ...rounds,
+    ...rounds.filter(({ own }) => own <= hour - SIGNALS_KEPT).map(({ key }) => key),
     ...(await old("podcasts/signals/", SIGNALS_KEPT)),
     ...(await old("podcasts/changed/", CHANGED_KEPT)),
   ]);

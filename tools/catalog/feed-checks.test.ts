@@ -596,6 +596,24 @@ describe("the list of changed shows", () => {
     assert.equal((await changedAfter(bucket, 5))?.complete, false);
   });
 
+  it("tells what changed while no list was made", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const bucket = memoryBucket(objects);
+    await publishChanged(bucket, HOUR);
+    found(objects, HOUR + 1, 1, "7\n");
+    assert.equal(await publishChanged(bucket, HOUR + 3), 1);
+    const list = { hour: HOUR + 3, latest: HOUR + 3, complete: true, shows: [7] };
+    assert.deepEqual(await changedAfter(bucket, HOUR), list);
+    // A failed run done again adds no list behind the newest, and nothing is told twice.
+    assert.equal(await publishChanged(bucket, HOUR + 2), 0);
+    assert.deepEqual(await changedAfter(bucket, HOUR), list);
+    assert.equal(await publishChanged(bucket, HOUR + 4), 0);
+    // After an outage longer than rounds are kept, they are told before they go.
+    found(objects, HOUR + 5, 1, "8\n");
+    assert.equal(await publishChanged(bucket, HOUR + 90), 1);
+    assert.ok(!objects.has(changesKeys(HOUR + 5, 1, 0).shows));
+  });
+
   it("deletes lists past their time", async () => {
     const objects = new Map<string, Uint8Array>();
     const bucket = memoryBucket(objects);

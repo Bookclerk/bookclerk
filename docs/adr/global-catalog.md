@@ -1388,7 +1388,8 @@ that hour: its `hour`, the `latest` hour there is, `complete` (false when
 older lists were deleted in between; they are kept for 14 days) and
 `shows`, the Podcast Index numbers of the shows that changed. Every
 library gets the same list, so asking says nothing of which shows it
-follows.
+follows. A list holds everything since the one before it, so an hour whose
+run failed is told in the next.
 
 **The first run.** The hourly checks run only the parts whose file is in
 the bucket. `scripts/seed-feeds.ts` makes those files on a workstation: it
