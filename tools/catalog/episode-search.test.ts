@@ -1,0 +1,854 @@
+// The search over podcast episodes from end to end, in Node: rows as the
+// hourly runs leave them, the daily job that builds a month's set, the
+// object's steps that publish it, and searches over it beside older sets.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+
+import { CATALOG_ORIGIN, serveFound } from "./catalog-outbound.ts";
+import {
+  episodeKey,
+  episodeOf,
+  foundOrder,
+  showKey,
+  showRow,
+  type EmbeddedEpisode,
+} from "./episode-embed.ts";
+import {
+  episodeTick,
+  isEpisodeOutput,
+  MADE_KEY,
+  monthBuilt,
+  monthsBuilt,
+  parseEpisodeStart,
+  publishedSets,
+  setsDue,
+  type EpisodeState,
+} from "./episode-job.ts";
+import { searchEpisodes, searchPodcasts, SetCache, type FoundEpisodes } from "./episode-search.ts";
+import { buildEpisodeSet } from "./episode-set-build.ts";
+import {
+  EPISODE_SETS_KEY,
+  episodeSetsBytes,
+  GoneKeys,
+  MAX_SETS,
+  parseEpisodeSets,
+  readSetFile,
+  SET_PIECE,
+  setPiecePath,
+  setPieces,
+  SHOWS_SET,
+  versioned,
+  withSets,
+  writeGone,
+  type EpisodeSet,
+  type EpisodeSets,
+  type SetFile,
+} from "./episode-sets.ts";
+import type { PodcastDeps } from "./podcast-job.ts";
+import { episodeSteps } from "./scripts/episode-steps.ts";
+import { jobServer, runScript } from "./scripts/job-server.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
+import { vectorOf } from "./test-support/search-set.ts";
+import { quantize } from "./vector-files.ts";
+
+/** What made the test's vectors. */
+const MADE = { model: "bookclerk-a8m-1", revision: "0123456789abcdef0123456789abcdef" };
+
+/** The bucket's objects. */
+const objects = new Map<string, Uint8Array>();
+const bucket = memoryBucket(objects);
+
+/** An episode of the test. */
+interface TestEpisode extends Partial<Omit<EmbeddedEpisode, "vector" | "key">> {
+  /** Its vector, by dimension. */
+  readonly near?: Readonly<Record<number, number>>;
+}
+
+/**
+ * An episode's id.
+ *
+ * @param n - Its number.
+ * @returns 16 hex digits.
+ */
+function idOf(n: number): string {
+  return n.toString(16).padStart(16, "0");
+}
+
+/**
+ * A row as embedPiece writes it.
+ *
+ * @param show - The show's number.
+ * @param n - The episode's number.
+ * @param over - What it is about.
+ * @returns A line of JSON.
+ */
+function row(show: number, n: number, { near = { 9: 1 }, ...over }: TestEpisode = {}): string {
+  const { vector } = quantize([...vectorOf(near)]);
+  return JSON.stringify({
+    key: episodeKey(show, idOf(n)),
+    title: `Episode ${n}`,
+    show: `Show ${show}`,
+    at: 1_798_000_000 + n,
+    notes: "",
+    ...over,
+    vector: Buffer.from(vector.buffer).toString("base64"),
+  } satisfies EmbeddedEpisode);
+}
+
+/**
+ * A file of rows.
+ *
+ * @param rows - The rows.
+ * @param gone - The keys whose rows so far are gone.
+ * @param made - What made the vectors.
+ * @returns Its text.
+ */
+function found(rows: readonly string[], gone: readonly string[] = [], made = MADE): string {
+  return [JSON.stringify({ ...(rows.length > 0 ? made : {}), gone }), ...rows, ""].join("\n");
+}
+
+/** Rows about nothing in particular. */
+const FILLER = Array.from({ length: 60 }, (_, i) =>
+  row(900 + (i % 7), i, { near: { [8 + (i % 8)]: 1, [8 + ((i * 3 + 1) % 8)]: 0.5 } }),
+);
+
+/**
+ * Builds a set and puts it live after the others.
+ *
+ * @param name - The set's name.
+ * @param texts - Its files of rows.
+ * @param generation - The build's generation.
+ * @returns The set.
+ */
+async function publish(
+  name: string,
+  texts: readonly string[],
+  generation = "g1",
+): Promise<EpisodeSet> {
+  const parts = new Map<SetFile, Uint8Array[]>();
+  const set = await buildEpisodeSet(
+    name,
+    generation,
+    async function* () {
+      yield* texts;
+    },
+    (file, bytes) => void parts.set(file, [...(parts.get(file) ?? []), bytes]),
+  );
+  assert.ok(set !== undefined);
+  for (const [file, own] of parts) {
+    const bytes = new Uint8Array(Buffer.concat(own));
+    if (bytes.length > 0) objects.set(setPiecePath(set, file, 0), bytes);
+  }
+  const { sets } = withSets(await publishedSets(bucket), [set]);
+  objects.set(EPISODE_SETS_KEY, episodeSetsBytes(sets));
+  return set;
+}
+
+/**
+ * Searches what is live.
+ *
+ * @param text - The search.
+ * @param near - Its vector, by dimension; none searches by words alone.
+ * @param limit - Most episodes wanted.
+ * @returns What was found.
+ */
+async function find(
+  text: string,
+  near?: Readonly<Record<number, number>>,
+  limit = 10,
+): Promise<FoundEpisodes> {
+  const sets = (await publishedSets(bucket))?.sets ?? [];
+  const vector = near && { revision: MADE.revision, vector: vectorOf(near) };
+  return searchEpisodes(
+    text,
+    limit,
+    Promise.resolve(vector),
+    sets,
+    memoryRanges(objects),
+    new SetCache(),
+  );
+}
+
+beforeEach(() => objects.clear());
+
+describe("a search over episodes", () => {
+  it("weighs the episodes of all sets together", async () => {
+    await publish("seed-00", [
+      found([...FILLER, row(1, 1, { title: "Lighthouse grief", near: { 0: 1 } })]),
+    ]);
+    await publish("2026-12", [
+      found([
+        row(2, 1, { title: "Keepers", notes: "A lighthouse by the sea.", near: { 0: 1, 1: 1 } }),
+        row(3, 1, { title: "Taxes", near: { 12: 1 } }),
+      ]),
+    ]);
+    const got = await find("lighthouse", { 0: 1 });
+    assert.equal(got.meaning, true);
+    assert.deepEqual(
+      got.episodes
+        .slice(0, 2)
+        .map(({ show, id, title, podcast, at }) => [show, id, title, podcast, at]),
+      [
+        [1, idOf(1), "Lighthouse grief", "Show 1", 1_798_000_001],
+        [2, idOf(1), "Keepers", "Show 2", 1_798_000_001],
+      ],
+    );
+    const words = await find("lighthouse");
+    assert.equal(words.meaning, false);
+    assert.deepEqual(new Set(words.episodes.map(({ show }) => show)), new Set([1, 2]));
+    assert.equal((await find("lighthouse", { 0: 1 }, 1)).episodes.length, 1);
+    assert.deepEqual((await find("zebra")).episodes, []);
+  });
+
+  it("leaves out what a newer set says is gone or changed", async () => {
+    const old = [1, 2, 3].map((n) => row(1, n, { title: `Whales ${n}` }));
+    await publish("seed-00", [found([...FILLER, ...old, row(2, 1, { title: "Whales too" })])]);
+    assert.equal((await find("whales")).episodes.length, 4);
+    // 1 was removed, 2 has another title now, and all of show 2 went.
+    await publish("2026-11", [
+      found(
+        [row(1, 2, { title: "Dolphins" })],
+        [episodeKey(1, idOf(1)), episodeKey(1, idOf(2)), episodeKey(2, "")],
+      ),
+    ]);
+    assert.deepEqual(
+      (await find("whales")).episodes.map(({ id }) => id),
+      [idOf(3)],
+    );
+    assert.deepEqual(
+      (await find("dolphins")).episodes.map(({ show, id }) => [show, id]),
+      [[1, idOf(2)]],
+    );
+    // A month later it is back: its newest row counts.
+    await publish("2026-12", [found([row(2, 1, { title: "Whales again" })])]);
+    assert.deepEqual(
+      new Set((await find("whales")).episodes.map(({ title }) => title)),
+      new Set(["Whales 3", "Whales again"]),
+    );
+  });
+
+  it("leaves out what a newer set without episodes says is gone", async () => {
+    await publish("seed-00", [
+      found([...FILLER, row(1, 1, { title: "Whales" }), row(2, 1, { title: "Whales too" })]),
+    ]);
+    await publish("2026-11", [found([row(3, 1, { title: "Whales" })])]);
+    // The month's one episode went, and one of the seed's.
+    await publish("2026-11", [
+      found([row(3, 1, { title: "Whales" })]),
+      found([], [episodeKey(1, idOf(1)), episodeKey(3, idOf(1))]),
+    ]);
+    await publish("2026-12", [found([row(4, 1, { title: "Whales" })])]);
+    for (const near of [undefined, { 9: 1 }])
+      assert.deepEqual(
+        new Set(
+          (await find("whales", near)).episodes
+            .filter(({ show }) => show < 900)
+            .map(({ show }) => show),
+        ),
+        new Set([2, 4]),
+      );
+  });
+
+  it("reads on when the best matches are gone", async () => {
+    const many = Array.from({ length: 300 }, (_, i) => row(1, i, { title: "Whales" }));
+    // Shorter texts weigh more, so all of show 1 comes first.
+    const last = row(2, 1, { title: "Whales and much else besides, told slowly" });
+    await publish("seed-00", [found([...FILLER, ...many, last])]);
+    await publish("2026-12", [found([row(3, 1, { title: "Taxes" })], [episodeKey(1, "")])]);
+    for (const near of [undefined, { 0: 1 }]) {
+      const { episodes } = await find("whales", near, 1);
+      assert.deepEqual(
+        episodes.map(({ show }) => show),
+        [2],
+      );
+    }
+    // Without anything gone, no more is read than before.
+    let reads = 0;
+    const [first] = (await publishedSets(bucket))?.sets ?? [];
+    await searchEpisodes(
+      "whales",
+      1,
+      Promise.resolve(undefined),
+      [first as EpisodeSet],
+      (path, offset, length) => {
+        if (path.includes("/works-")) reads++;
+        return memoryRanges(objects)(path, offset, length);
+      },
+      new SetCache(),
+    );
+    assert.equal(reads, 4);
+  });
+
+  it("answers no episode twice", async () => {
+    await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
+    await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);
+    assert.equal(
+      (await find("whales", { 9: 1 }, 50)).episodes.filter((e) => e.show === 1).length,
+      1,
+    );
+  });
+
+  it("compares a set another model made by words only", async () => {
+    await publish("seed-00", [
+      found([...FILLER, row(1, 1, { title: "Whales", near: { 0: 1 } })], [], {
+        ...MADE,
+        revision: "f".repeat(32),
+      }),
+    ]);
+    await publish("2026-12", [
+      found([row(2, 1, { title: "Orcas", near: { 0: 1 } }), ...FILLER.slice(0, 20)]),
+    ]);
+    const got = await find("whales", { 0: 1 });
+    assert.equal(got.meaning, true);
+    const scores = new Map(got.episodes.map(({ show, score }) => [show, score]));
+    // Half of a score is meaning, which the old set has none of.
+    const alone = (await find("whales")).episodes[0]?.score ?? 0;
+    assert.ok(Math.abs((scores.get(1) ?? 0) - alone / 2) < 0.002);
+    assert.ok(scores.has(2));
+  });
+
+  it("cuts long titles, and has a date or none", async () => {
+    const long = "é".repeat(300);
+    await publish("seed-00", [
+      found([
+        row(1, 1, { title: `whales ${long}`, show: long }),
+        JSON.stringify({
+          ...(JSON.parse(row(1, 2, { title: "whales" })) as object),
+          at: undefined,
+        }),
+      ]),
+    ]);
+    const [first, second] = (await find("whales")).episodes.toSorted((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    assert.ok(first !== undefined && second !== undefined);
+    assert.equal(first.at, 1_798_000_001);
+    assert.match(first.title, /^whales é{70,}$/);
+    assert.match(first.podcast, /^é{20,}\ufffd?$/);
+    assert.ok(!("at" in second));
+  });
+
+  it("reads a set's centers and gone keys once, and again after a failure", async () => {
+    await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
+    const sets = (await publishedSets(bucket))?.sets ?? [];
+    const cache = new SetCache();
+    let failing = true;
+    let reads = 0;
+    const read: ReturnType<typeof memoryRanges> = async (path, offset, length) => {
+      if (path.includes("/centers-")) {
+        reads++;
+        if (failing) throw new Error("no answer");
+      }
+      return memoryRanges(objects)(path, offset, length);
+    };
+    const search = (): Promise<FoundEpisodes> =>
+      searchEpisodes("whales", 5, Promise.resolve(undefined), sets, read, cache);
+    await assert.rejects(search(), /no answer/);
+    failing = false;
+    await search();
+    await search();
+    assert.equal(reads, 2);
+  });
+});
+
+describe("building a set", () => {
+  /**
+   * Builds from some files.
+   *
+   * @param texts - The files.
+   * @param name - The set's name.
+   * @returns The set.
+   */
+  const build = (texts: string[], name = "2026-12"): Promise<EpisodeSet | undefined> =>
+    buildEpisodeSet(
+      name,
+      "g1",
+      async function* () {
+        yield* texts;
+      },
+      () => undefined,
+    );
+
+  it("takes each episode's last row and drops those that went", async () => {
+    const set = await build([
+      found([row(1, 1), row(1, 2), row(2, 1), row(3, 1)]),
+      found([row(1, 1)], [episodeKey(1, idOf(1)), episodeKey(2, "")]),
+      found([], [episodeKey(1, idOf(2))]),
+    ]);
+    assert.equal(set?.search.works, 2);
+    assert.equal(set.gone, 3);
+  });
+
+  it("makes nothing of no episodes, and names nothing gone in the seed", async () => {
+    assert.equal(await build([]), undefined);
+    assert.equal((await build([found([row(1, 1)], [episodeKey(1, "")])], "seed-03"))?.gone, 0);
+  });
+
+  it("still names what is gone when no episode is left", async () => {
+    for (const texts of [
+      [found([], [episodeKey(1, "")])],
+      [found([row(1, 1)]), found([], [episodeKey(1, "")])],
+    ]) {
+      const set = await build(texts);
+      assert.deepEqual([set?.search.works, set?.gone], [0, 1]);
+      assert.deepEqual(
+        setPieces(set as EpisodeSet).map(({ size }) => size),
+        [8],
+      );
+    }
+    const shows = await build([found([row(1, 1)]), found([], [episodeKey(1, idOf(1))])], SHOWS_SET);
+    assert.deepEqual([shows?.search.works, shows?.gone], [0, 0]);
+    const nothing = searchPodcasts(
+      "whales",
+      5,
+      Promise.resolve(undefined),
+      shows as EpisodeSet,
+      memoryRanges(objects),
+      new SetCache(),
+    );
+    assert.deepEqual(await nothing, { podcasts: [], meaning: false });
+    const unnamed = found([row(1, 1)], [], {} as typeof MADE);
+    await assert.rejects(build([unnamed]), /which model/);
+  });
+
+  it("refuses vectors of two models or sizes, and a name that is none", async () => {
+    const other = { ...MADE, revision: "f".repeat(32) };
+    await assert.rejects(build([found([row(1, 1)]), found([row(1, 2)], [], other)]), /two models/);
+    const short = JSON.stringify({ ...(JSON.parse(row(1, 2)) as object), vector: "AAAA" });
+    await assert.rejects(build([found([row(1, 1), short])]), /another size/);
+    await assert.rejects(build([found([row(1, 1)])], "2026-13"), /no name/);
+  });
+
+  it("orders files by hour, part, round and piece as numbers", () => {
+    const at = (name: string): string => `podcasts/found/2026-12/${name}.jsonl.gz`;
+    assert.deepEqual(
+      foundOrder([at("10-00-0-0"), at("9-0a-0-10"), at("9-0a-0-2"), at("9-09-1-0"), "x"]),
+      [at("9-09-1-0"), at("9-0a-0-2"), at("9-0a-0-10"), at("10-00-0-0")],
+    );
+  });
+});
+
+describe("the files of the sets", () => {
+  it("are read across pieces", async () => {
+    const set = await publish("2026-12", [found([row(1, 1)])]);
+    const at = (path: string, i: number): number =>
+      (Number(/-(\d{3})\.bin$/.exec(path)?.[1]) * 7 + i) % 251;
+    const read = async (path: string, offset: number, length: number): Promise<Uint8Array> =>
+      Uint8Array.from({ length }, (_, i) => at(path, offset + i));
+    const got = await readSetFile(set, read, "works", 2 * SET_PIECE - 3, 6);
+    const one = setPiecePath(set, "works", 1);
+    const two = setPiecePath(set, "works", 2);
+    assert.deepEqual(
+      [...got],
+      [-3, -2, -1].map((i) => at(one, SET_PIECE + i)).concat([0, 1, 2].map((i) => at(two, i))),
+    );
+    assert.equal((await readSetFile(set, read, "gone", 0, 0)).length, 0);
+  });
+
+  it("have a manifest that keeps a replaced set's files for one more build", async () => {
+    const set = await publish("2026-12", [found([row(1, 1)])], "2026-12-29");
+    const again = { ...set, search: { ...set.search, generation: "2026-12-30" } };
+    const third = { ...set, search: { ...set.search, generation: "2026-12-31" } };
+    const first = withSets(undefined, [set]);
+    const second = withSets(first.sets, [again]);
+    assert.deepEqual([first.expired, second.expired], [[], []]);
+    assert.deepEqual(second.sets.retired, [set]);
+    const last = withSets(second.sets, [third]);
+    assert.deepEqual(
+      last.expired,
+      setPieces(set).map(({ path }) => path),
+    );
+    assert.deepEqual(last.sets.sets, [third]);
+    // The same build once more deletes nothing that is live.
+    const live = new Set(setPieces(third).map(({ path }) => path));
+    assert.ok(withSets(last.sets, [third]).expired.every((path) => !live.has(path)));
+    const read = (value: unknown): unknown => parseEpisodeSets(value);
+    const bytes = JSON.parse(new TextDecoder().decode(episodeSetsBytes(last.sets))) as {
+      sets: unknown[];
+    };
+    assert.deepEqual(read(bytes), last.sets);
+    for (const bad of [
+      null,
+      [],
+      { ...bytes, version: 2 },
+      { ...bytes, sets: {} },
+      { ...bytes, sets: [...bytes.sets, ...bytes.sets] },
+      { ...bytes, sets: [1] },
+      { ...bytes, retired: ["x"] },
+      { ...bytes, sets: Array.from({ length: MAX_SETS + 1 }, () => bytes.sets[0]) },
+    ])
+      assert.equal(read(bad), undefined);
+  });
+
+  it("find a gone key or its show", () => {
+    const gone = new GoneKeys(
+      writeGone([episodeKey(7, idOf(1)), episodeKey(8, ""), episodeKey(8, "")]),
+    );
+    assert.ok(gone.has(episodeKey(7, idOf(1))));
+    assert.ok(gone.has(episodeKey(8, idOf(5))));
+    assert.ok(!gone.has(episodeKey(7, idOf(2))));
+    assert.ok(!new GoneKeys(new Uint8Array(0)).has(episodeKey(7, idOf(1))));
+  });
+});
+
+describe("the daily build", () => {
+  const DAY = "2026-12-29";
+  const folder = mkdtempSync(join(tmpdir(), "episode-job-"));
+  /** Serves the bucket's rows as the Worker does. */
+  let outside: Server;
+  /** Its address. */
+  let origin = "";
+
+  beforeAll(async () => {
+    outside = createServer((request, response) => {
+      void serveFound(new Request(CATALOG_ORIGIN + (request.url ?? "")), bucket).then(
+        async (answer) => {
+          response.writeHead(answer.status).end(new Uint8Array(await answer.arrayBuffer()));
+        },
+      );
+    });
+    await new Promise<void>((resolve) => outside.listen(0, "127.0.0.1", resolve));
+    origin = `http://127.0.0.1:${(outside.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => {
+    outside.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  /**
+   * Runs the job's server for one build and steps the object over it.
+   *
+   * @param name - A folder of its own.
+   * @param sets - The sets to build.
+   * @returns Where the run ended.
+   */
+  async function run(name: string, sets = ["2026-12"]): Promise<EpisodeState> {
+    const work = join(folder, name);
+    const server = jobServer({
+      parse: parseEpisodeStart,
+      run: (start) =>
+        episodeSteps((script, args) => runScript(512, script, args), work, start, origin, 1),
+      out: join(work, "out"),
+      serves: isEpisodeOutput,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const job = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await fetch(`${job}/start`, {
+        method: "POST",
+        body: JSON.stringify({ generation: DAY, sets }),
+      });
+      const deps: PodcastDeps = { get: (path) => fetch(`${job}${path}`), bucket };
+      let state: EpisodeState = { phase: "running", generation: DAY };
+      while (state.phase === "running" || state.phase === "copying") {
+        state = await episodeTick(state, deps);
+        if (state.phase === "running") await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return state;
+    } finally {
+      server.close();
+    }
+  }
+
+  it("publishes the month's episodes, and searches find them", async () => {
+    await publish("seed-00", [found(FILLER)]);
+    const at = (name: string): string => `podcasts/found/2026-12/${name}.jsonl.gz`;
+    objects.set(
+      at("496001-00-0-0"),
+      gzipSync(found([row(1, 1, { title: "Whales" }), row(1, 2, { title: "Squid" })])),
+    );
+    objects.set(at("496002-00-0-0"), gzipSync(found([], [episodeKey(1, idOf(2))])));
+    objects.set(
+      "podcasts/found/2026-11/1-00-0-0.jsonl.gz",
+      gzipSync(found([row(5, 1, { title: "Whales" })])),
+    );
+    const state = await run("good");
+    assert.equal(state.phase, "published");
+    assert.deepEqual(
+      (await publishedSets(bucket))?.sets.map(({ name }) => name),
+      ["seed-00", "2026-12"],
+    );
+    assert.deepEqual(
+      (await find("whales")).episodes.map(({ show }) => show),
+      [1],
+    );
+    assert.deepEqual((await find("squid")).episodes, []);
+    assert.ok(!objects.has(MADE_KEY));
+    // Done again it changes nothing.
+    assert.equal((await run("again")).phase, "published");
+  });
+
+  it("puts an emptied month in place of the live one", async () => {
+    await publish("seed-00", [found([...FILLER, row(2, 1, { title: "Whales" })])]);
+    await publish("2026-12", [found([row(1, 1, { title: "Whales" })])], "2026-12-28");
+    const at = (name: string): string => `podcasts/found/2026-12/${name}.jsonl.gz`;
+    objects.set(at("496001-00-0-0"), gzipSync(found([row(1, 1, { title: "Whales" })])));
+    const gone = [episodeKey(1, idOf(1)), episodeKey(2, idOf(1))];
+    objects.set(at("496002-00-0-0"), gzipSync(found([], gone)));
+    assert.equal((await run("emptied")).phase, "published");
+    const live = (await publishedSets(bucket))?.sets.at(-1);
+    assert.deepEqual([live?.name, live?.search.works, live?.gone], ["2026-12", 0, 2]);
+    assert.deepEqual((await find("whales")).episodes, []);
+  });
+
+  it("fails without episodes or without the catalog, and leaves what is live", async () => {
+    await publish("seed-00", [found(FILLER)]);
+    const before = objects.get(EPISODE_SETS_KEY);
+    assert.deepEqual(await run("empty"), {
+      phase: "failed",
+      generation: DAY,
+      error: "the build step failed",
+    });
+    const broken = await episodeSteps(
+      () => Promise.resolve(),
+      folder,
+      { generation: DAY, sets: ["2026-12"] },
+      `${origin}/no`,
+      1,
+    );
+    assert.equal(broken, "episodes");
+    assert.deepEqual(objects.get(EPISODE_SETS_KEY), before);
+  });
+
+  it("publishes nothing that is not what it says", async () => {
+    const set = await publish("2026-12", [found([row(1, 1)])], DAY);
+    const pieces = new Map(setPieces(set).map(({ path }) => [path, objects.get(path)]));
+    const copying: EpisodeState = { phase: "copying", generation: DAY, next: 0 };
+    const deps = (over: object = {}, files = pieces): PodcastDeps => ({
+      bucket,
+      get: async (path) => {
+        if (path === `/out/${MADE_KEY}`)
+          return Response.json([{ ...(versioned(set) as object), ...over }]);
+        const bytes = files.get(path.slice("/out/".length));
+        return bytes === undefined
+          ? new Response(null, { status: 404 })
+          : new Response(new Uint8Array(bytes));
+      },
+    });
+    const tick = async (own: PodcastDeps): Promise<string> => {
+      const state = await episodeTick(copying, own);
+      return state.phase === "failed" ? state.error : state.phase;
+    };
+    assert.equal(await tick(deps()), "published");
+    assert.equal(await tick(deps({ name: "2026-11" })), "the job wrote malformed sets");
+    objects.delete(EPISODE_SETS_KEY);
+    assert.match(await tick(deps({}, new Map())), /did not serve/);
+    const [first = ""] = pieces.keys();
+    assert.match(
+      await tick(deps({}, new Map([...pieces, [first, new Uint8Array(3)]]))),
+      /another size/,
+    );
+    assert.equal(objects.has(EPISODE_SETS_KEY), false);
+    assert.equal(await tick(deps()), "published");
+    const newer = { ...set, search: { ...set.search, generation: "2026-12-30" } };
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: [newer], retired: [] }));
+    assert.match(await tick(deps()), /newer/);
+    const full = Array.from({ length: MAX_SETS }, (_, i) => ({
+      ...set,
+      name: `seed-${String(i).padStart(2, "0")}`,
+    }));
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: full, retired: [] }));
+    assert.match(await tick(deps()), /too many sets/);
+    objects.set(EPISODE_SETS_KEY, new TextEncoder().encode("{}"));
+    await assert.rejects(tick(deps()), /malformed/);
+  });
+
+  it("builds the shows' set beside the month's", async () => {
+    const show = (n: number, title: string): string => {
+      const { vector } = quantize([...vectorOf({ [n]: 1 })]);
+      const text = `${title}\u001fAbout ${title.toLowerCase()} and the sea.`;
+      return showRow(
+        { id: "0".repeat(32), show: n, title, text },
+        Buffer.from(vector.buffer).toString("base64"),
+      );
+    };
+    const at = (name: string): string => `podcasts/found/${name}.jsonl.gz`;
+    objects.set(at("2026-12/496001-00-0-0"), gzipSync(found([row(1, 1, { title: "Whales" })])));
+    const shows = [show(1, "Whale Hour"), show(2, "Tax Hour"), show(3, "Old Hour")];
+    objects.set(at("shows/1-ff-0-0"), gzipSync(found(shows)));
+    objects.set(at("shows/496002-ff-0-0"), gzipSync(found([], [showKey(3)])));
+    objects.set(at("shows/496002-ff-1-0"), gzipSync(found([show(2, "Tea Hour")])));
+    assert.equal((await run("both", ["2026-12", SHOWS_SET])).phase, "published");
+    const live = await publishedSets(bucket);
+    const set = live?.sets.find(({ name }) => name === SHOWS_SET);
+    assert.ok(live !== undefined && set !== undefined);
+    assert.equal(live.sets.length, 2);
+    const search = (text: string, near?: Readonly<Record<number, number>>) =>
+      searchPodcasts(
+        text,
+        5,
+        Promise.resolve(near && { revision: MADE.revision, vector: vectorOf(near) }),
+        set,
+        memoryRanges(objects),
+        new SetCache(),
+      );
+    const { podcasts, meaning } = await search("whale sea", { 1: 1 });
+    assert.equal(meaning, true);
+    assert.deepEqual([podcasts[0]?.show, podcasts[0]?.title], [1, "Whale Hour"]);
+    const all = await search("hour");
+    assert.deepEqual(
+      new Map(all.podcasts.map(({ show, title }) => [show, title])),
+      new Map([
+        [1, "Whale Hour"],
+        [2, "Tea Hour"],
+      ]),
+    );
+    // Nothing of the shows changed since, and the month's is of today.
+    const rows = [...objects.keys()].filter((key) => key.startsWith("podcasts/found/shows/"));
+    const newest = at(`shows/${Date.UTC(2026, 11, 30) / 3_600_000}-ff-0-0`);
+    assert.deepEqual(setsDue(DAY, live, ["2026-12"], [...rows, newest]), []);
+    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), ["2026-12"]);
+    assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET]);
+    assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET]);
+  });
+
+  it("completes the month before when the build on the first failed", () => {
+    assert.deepEqual(["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04"].map(monthsBuilt), [
+      ["2026-12"],
+      ["2026-12", "2027-01"],
+      ["2026-12", "2027-01"],
+      ["2027-01"],
+    ]);
+    const live = (generation: string): EpisodeSets => ({
+      sets: [{ name: "2026-12", gone: 0, search: { generation } } as EpisodeSet],
+      retired: [],
+    });
+    const months = ["2026-12", "2027-01"];
+    assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), months, []), months);
+    assert.deepEqual(setsDue("2027-01-02", undefined, months, []), months);
+    assert.deepEqual(setsDue("2027-01-02", live("2027-01-01"), months, []), ["2027-01"]);
+    assert.deepEqual(setsDue("2027-01-03", live("2027-01-02"), months, []), ["2027-01"]);
+    assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), ["2026-12"], []), ["2026-12"]);
+  });
+
+  it("is of the month before on the first of a month", () => {
+    assert.deepEqual(["2027-01-01", "2027-01-02", "2026-03-01"].map(monthBuilt), [
+      "2026-12",
+      "2027-01",
+      "2026-02",
+    ]);
+  });
+});
+
+describe("the seed's tools", () => {
+  const folder = mkdtempSync(join(tmpdir(), "seed-episodes-"));
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it("take episodes to an embedding job and its vectors to a live set", async () => {
+    /** One show's line of a changes file. */
+    const change = (show: number, count: number): string =>
+      `${JSON.stringify({
+        show,
+        title: `Show ${show}`,
+        replaced: true,
+        episodes: Array.from({ length: count }, (_, i) => ({
+          id: idOf(i),
+          title: i === 0 ? "Whales" : `Part ${i}`,
+          notes: "",
+        })),
+        removed: [],
+      })}\n`;
+    const changes = join(folder, "podcasts/changes/499587");
+    mkdirSync(changes, { recursive: true });
+    writeFileSync(join(changes, "05-0.jsonl"), change(5, 600));
+    // The tenth round after it, and one of its own before that.
+    writeFileSync(join(changes, "05-10.jsonl"), change(6, 1));
+    writeFileSync(join(changes, "05-2.jsonl"), change(4, 1));
+    writeFileSync(join(changes, "05-0.txt"), "5\n");
+    writeFileSync(join(changes, "09-0.jsonl"), change(9, 1));
+    const texts = join(folder, "texts.jsonl");
+    await runScript(512, "seed-episodes.ts", ["texts", folder, "0-5", texts]);
+    const lines = readFileSync(texts, "utf8").trim().split("\n");
+    assert.equal(lines.length, 602);
+    assert.deepEqual(
+      lines.slice(-2).map((line) => episodeOf((JSON.parse(line) as { id: string }).id).show),
+      [4, 6],
+    );
+    assert.deepEqual(JSON.parse(lines[0] ?? ""), {
+      id: episodeKey(5, idOf(0)),
+      text: "Whales\nShow 5",
+    });
+
+    const vectors = join(folder, "vectors.jsonl");
+    const answer = lines.map((line, i) => {
+      const { id } = JSON.parse(line) as { id: string };
+      return JSON.stringify({ id, vector: [...vectorOf({ [i % 16]: 1 })] });
+    });
+    const rows = (own: readonly string[]): Promise<void> => {
+      writeFileSync(vectors, `${own.join("\n")}\n`);
+      const { model, revision } = MADE;
+      return runScript(512, "seed-episodes.ts", [
+        "rows",
+        folder,
+        "0-5",
+        vectors,
+        "seed-00",
+        model,
+        revision,
+      ]);
+    };
+    await assert.rejects(rows(answer.slice(1)));
+    await assert.rejects(rows(answer.slice(0, -1)));
+    await assert.rejects(rows([...answer, answer[0] ?? ""]));
+    await rows(answer);
+    const out = join(folder, "out");
+    await runScript(512, "build-episodes.ts", ["seed-00", "g1", folder, out, "--publish"]);
+    const manifest = readFileSync(join(out, EPISODE_SETS_KEY));
+    const sets = parseEpisodeSets(JSON.parse(manifest.toString()))?.sets ?? [];
+    assert.deepEqual(
+      sets.map(({ name, search, gone }) => [name, search.works, gone]),
+      [["seed-00", 602, 0]],
+    );
+    const got = await searchEpisodes(
+      "whales",
+      5,
+      Promise.resolve(undefined),
+      sets,
+      async (path, offset, length) =>
+        new Uint8Array(readFileSync(join(out, path))).slice(offset, offset + length),
+      new SetCache(),
+    );
+    assert.deepEqual(
+      got.episodes.map(({ show, id }) => [show, id]).sort(),
+      [4, 5, 6].map((show) => [show, idOf(0)]),
+    );
+  });
+
+  it("does the same with the shows of the first list", async () => {
+    mkdirSync(join(folder, "changes"), { recursive: true });
+    const show = {
+      id: "0".repeat(32),
+      show: 7,
+      title: "Whale Hour",
+      text: "Whale Hour\u001fThe sea.",
+    };
+    writeFileSync(join(folder, "changes/texts-000.jsonl"), `${JSON.stringify(show)}\n`);
+    writeFileSync(join(folder, "changes/texts-count.txt"), "1");
+    const texts = join(folder, "shows.jsonl");
+    await runScript(512, "seed-episodes.ts", ["texts", folder, "shows", texts]);
+    const { id, text } = JSON.parse(readFileSync(texts, "utf8")) as { id: string; text: string };
+    assert.deepEqual([id, text], [showKey(7), show.text]);
+    const vectors = join(folder, "show-vectors.jsonl");
+    writeFileSync(vectors, JSON.stringify({ id, vector: [...vectorOf({ 1: 1 })] }));
+    const { model, revision } = MADE;
+    const rows = (set: string): Promise<void> =>
+      runScript(512, "seed-episodes.ts", ["rows", folder, "shows", vectors, set, model, revision]);
+    await assert.rejects(rows("seed-00"));
+    await rows(SHOWS_SET);
+    const out = join(folder, "shows-out");
+    await runScript(512, "build-episodes.ts", [SHOWS_SET, "2026-12-29", folder, out, "--publish"]);
+    const live = parseEpisodeSets(JSON.parse(readFileSync(join(out, EPISODE_SETS_KEY), "utf8")));
+    assert.deepEqual(
+      live?.sets.map(({ name, search }) => [name, search.works]),
+      [[SHOWS_SET, 1]],
+    );
+  });
+});

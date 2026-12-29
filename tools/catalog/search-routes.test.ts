@@ -6,14 +6,17 @@ import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
-import { SEARCH_MANIFEST_KEY } from "./search-files.ts";
+import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
+import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import {
+  EPISODE_SEARCH_PATH,
   handle,
   MCP_PATH,
+  PODCAST_SEARCH_PATH,
   SEARCH_PATH,
   searchForWorker,
   type Deps,
@@ -290,5 +293,88 @@ describe("bucketRanges", () => {
     assert.equal(reads, 1);
     await assert.rejects(read("search/x/works.bin", 3, 2), /missing catalog file/);
     await assert.rejects(read("search/x/none.bin", 0, 2), /missing catalog file/);
+  });
+});
+
+describe("the podcast search routes", () => {
+  /**
+   * A set of one show's episodes, published as the only set.
+   *
+   * @param name - The set's name.
+   * @returns The bucket's objects.
+   */
+  const published = (name = "2026-12"): Map<string, Uint8Array> => {
+    const own = searchSet([
+      { n: 1, title: "Tide", authors: ["1798000000", "Sea Talk"], near: { 0: 1 } },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        n: 10 + i,
+        title: `Part ${i}`,
+        authors: ["-", "Sea Talk"],
+        near: { [4 + (i % 9)]: 1 },
+      })),
+    ]);
+    const set = { name, gone: 0, search: own.manifest };
+    const objects = new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set], retired: [] })]]);
+    for (const file of SEARCH_FILES)
+      objects.set(
+        setPiecePath(set, file, 0),
+        own.files.get(searchFilePath(own.manifest.generation, file)) ?? new Uint8Array(),
+      );
+    return objects;
+  };
+
+  it("answers episodes with their show, id and date", async () => {
+    const deps = depsOver(published());
+    const response = await post(EPISODE_SEARCH_PATH, { text: "tide", limit: 1 }, env(loss), deps);
+    assert.equal(response.status, 200);
+    const { episodes, meaning } = (await response.json()) as {
+      episodes: Record<string, unknown>[];
+      meaning: boolean;
+    };
+    assert.equal(meaning, true);
+    const { score, ...episode } = episodes[0] ?? {};
+    assert.ok(typeof score === "number" && score > 0.5);
+    assert.deepEqual(
+      [episode, episodes.length],
+      [
+        {
+          show: 0,
+          id: "1".padStart(16, "0"),
+          title: "Tide",
+          podcast: "Sea Talk",
+          at: 1_798_000_000,
+        },
+        1,
+      ],
+    );
+  });
+
+  it("answers shows from their own set, and each route only its own kind", async () => {
+    const deps = depsOver(published("shows"));
+    const response = await post(PODCAST_SEARCH_PATH, { text: "tide", limit: 1 }, env(loss), deps);
+    assert.equal(response.status, 200);
+    const { podcasts } = (await response.json()) as { podcasts: Record<string, unknown>[] };
+    const { score, ...show } = podcasts[0] ?? {};
+    assert.ok(typeof score === "number" && score > 0.5);
+    assert.deepEqual([show, podcasts.length], [{ show: 0, title: "Tide" }, 1]);
+    assert.equal((await post(EPISODE_SEARCH_PATH, { text: "tide" }, env(), deps)).status, 503);
+    const episodes = depsOver(published());
+    assert.equal((await post(PODCAST_SEARCH_PATH, { text: "tide" }, env(), episodes)).status, 503);
+  });
+
+  it("refuses a bad request, and answers 503 while no set is live", async () => {
+    const live = depsOver(published());
+    assert.equal((await post(EPISODE_SEARCH_PATH, { text: "" }, env(), live)).status, 400);
+    const none = [
+      new Map<string, Uint8Array>(),
+      new Map([[EPISODE_SETS_KEY, new TextEncoder().encode("{}")]]),
+      new Map([[EPISODE_SETS_KEY, new TextEncoder().encode("{")]]),
+      new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets: [], retired: [] })]]),
+    ];
+    for (const objects of none)
+      assert.equal(
+        (await post(EPISODE_SEARCH_PATH, { text: "tide" }, env(), depsOver(objects))).status,
+        503,
+      );
   });
 });
