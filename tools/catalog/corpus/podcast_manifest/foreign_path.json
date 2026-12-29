@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "export": "2026-12-26",
+  "shows": 2,
+  "records": [
+    {
+      "path": "podcasts/r-0a1-1111111111111111.parquet",
+      "first": "0a100000000000000000000000000000",
+      "size": 10
+    },
+    {
+      "path": "podcasts/r-fff-2222222222222222.parquet",
+      "first": "fff00000000000000000000000000000",
+      "size": 10
+    }
+  ],
+  "index": [
+    {
+      "path": "librivox/i-0b-3333333333333333.parquet",
+      "first": "0b",
+      "size": 10
+    }
+  ],
+  "state": "podcasts/state-4444444444444444.txt",
+  "retired": [
+    {
+      "path": "podcasts/n-5555555555555555.parquet",
+      "at": 5
+    },
+    {
+      "path": "podcasts/state-6666666666666666.txt",
+      "at": 9
+    }
+  ],
+  "names": [
+    {
+      "path": "podcasts/n-7777777777777777.parquet",
+      "first": "history hour",
+      "size": 10
+    },
+    {
+      "path": "podcasts/n-8888888888888888.parquet",
+      "first": "été",
+      "size": 10
+    }
+  ],
+  "sounds": [
+    {
+      "path": "podcasts/s-9999999999999999.parquet",
+      "first": "hstr hr",
+      "size": 10
+    }
+  ]
+}

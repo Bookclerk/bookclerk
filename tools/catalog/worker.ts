@@ -29,6 +29,11 @@ import {
   type LibrivoxManifest,
 } from "./librivox-records.ts";
 import type { NameFile } from "./name-files.ts";
+import {
+  parsePodcastManifest,
+  PODCAST_MANIFEST_KEY,
+  type PodcastManifest,
+} from "./podcast-files.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import {
@@ -106,6 +111,7 @@ import {
   FooterCache,
   lookupFacts,
   lookupNames,
+  namesManifest,
   lookupRecords,
   lookupVectors,
   MANIFEST_KEY,
@@ -519,20 +525,51 @@ async function liveClaimManifest(
   return manifest;
 }
 
+/** The podcast manifest last read, and when. */
+let podcastCache: { manifest: PodcastManifest | undefined; at: number } | undefined;
+
+/**
+ * The live podcast manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function livePodcastManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<PodcastManifest | undefined> {
+  if (podcastCache !== undefined && now - podcastCache.at < MANIFEST_TTL)
+    return podcastCache.manifest;
+  let manifest: PodcastManifest | undefined;
+  const bytes = await bucket.get(PODCAST_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parsePodcastManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  podcastCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * The other sources' record files, read beside Open Library's.
  *
  * @param wikidata - The live Wikidata manifest.
  * @param librivox - The live LibriVox manifest.
  * @param contributed - The live manifest of contributed files.
+ * @param podcasts - The live podcast manifest; left out where only books are read.
  * @returns Each source's files.
  */
 function recordLayers(
   wikidata: FactManifest | undefined,
   librivox: LibrivoxManifest | undefined,
   contributed: ClaimManifest | undefined,
+  podcasts?: PodcastManifest,
 ): (readonly NameFile[])[] {
-  return [wikidata?.records, librivox?.records, contributed?.records].filter(
+  return [wikidata?.records, librivox?.records, contributed?.records, podcasts?.records].filter(
     (files) => files !== undefined,
   );
 }
@@ -584,10 +621,11 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const contributed = await liveClaimManifest(deps.bucket, now);
+  const podcasts = await livePodcastManifest(deps.bucket, now);
   const results = await lookupIdentifiers(
     parsed.request.prefixes,
     manifest,
-    contributed?.index ?? [],
+    [contributed?.index ?? [], podcasts?.index ?? []],
     deps.readBlock,
     footers,
   );
@@ -618,17 +656,19 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   const wikidata = await liveFactManifest(deps.bucket, now);
   const librivox = await liveLibrivoxManifest(deps.bucket, now);
   const contributed = await liveClaimManifest(deps.bucket, now);
+  const podcasts = await livePodcastManifest(deps.bucket, now);
   const sources = {
     ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
     ...(librivox === undefined ? {} : { librivox: librivox.generation }),
     ...(contributed === undefined ? {} : { contributed: String(contributed.sequence) }),
+    ...(podcasts === undefined ? {} : { podcastindex: podcasts.export }),
   };
   const results = await lookupRecords(
     parsed.request.prefixes,
     manifest,
     deps.readBlock,
     footers,
-    recordLayers(wikidata, librivox, contributed),
+    recordLayers(wikidata, librivox, contributed, podcasts),
   );
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
@@ -859,7 +899,13 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const found = await lookupNames(parsed.request, manifest, deps.readBlock, footers);
+  const podcasts = await livePodcastManifest(deps.bucket, now);
+  const found = await lookupNames(
+    parsed.request,
+    namesManifest(parsed.request, manifest, podcasts),
+    deps.readBlock,
+    footers,
+  );
   return json(
     {
       generation: manifest.generation,
@@ -899,11 +945,13 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
       const wikidata = await liveFactManifest(deps.bucket, now);
       const librivox = await liveLibrivoxManifest(deps.bucket, now);
       const contributed = await liveClaimManifest(deps.bucket, now);
+      const podcasts = await livePodcastManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
         fingerprints: await liveFingerprintManifest(deps.bucket, now),
         contributed: contributed?.index ?? [],
-        layers: recordLayers(wikidata, librivox, contributed),
+        podcasts,
+        layers: recordLayers(wikidata, librivox, contributed, podcasts),
         search: (text, limit) => searchLive(text, limit, env, deps),
         readBlock: deps.readBlock,
         footers,

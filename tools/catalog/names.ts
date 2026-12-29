@@ -23,6 +23,8 @@ export const NAME_KINDS = {
   title: 16,
   person: 18,
   series: 20,
+  /** A podcast's title, in the podcast files alone (podcast-files.ts). */
+  podcast: 44,
 } as const;
 
 /** One kind of name. */
@@ -30,6 +32,19 @@ export type NameKind = keyof typeof NAME_KINDS;
 
 /** A kind's exact scheme code, as name entries store it. */
 export type KindCode = (typeof NAME_KINDS)[NameKind];
+
+/** The kinds' exact scheme codes. */
+const KIND_CODES: ReadonlySet<number> = new Set(Object.values(NAME_KINDS));
+
+/**
+ * Whether a code is a name kind's exact scheme code.
+ *
+ * @param code - The code.
+ * @returns True for a NAME_KINDS code.
+ */
+export function isKindCode(code: number): code is KindCode {
+  return KIND_CODES.has(code);
+}
 
 /** Which key of a name a row holds. */
 export type NameMatch = "exact" | "phonetic";
@@ -297,6 +312,7 @@ export function seriesPart(text: string): SeriesPart | undefined {
 export function kindName(kind: NameKind, text: string): string | undefined {
   switch (kind) {
     case "title":
+    case "podcast":
       return normalizeName(text);
     case "person": {
       let raw = cap(text, MAX_INPUT).replace(LIFE_DATES, "");
