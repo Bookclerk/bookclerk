@@ -1867,10 +1867,18 @@ export async function scheduleEmbedding(
     );
     return undefined;
   }
-  const { outcome, embedded } = await startEmbedding(
-    env.EMBEDDING as ImportStarter<EmbedParams>,
-    bucket ?? b2Bucket(bucketConfig(env)),
-  );
+  let found: Awaited<ReturnType<typeof startEmbedding>>;
+  try {
+    found = await startEmbedding(
+      env.EMBEDDING as ImportStarter<EmbedParams>,
+      bucket ?? b2Bucket(bucketConfig(env)),
+    );
+  } catch (error) {
+    // The import of Open Library goes on; only a new base waits.
+    console.error(JSON.stringify({ import: "vectors", started: false, error: String(error) }));
+    return "none";
+  }
+  const { outcome, embedded } = found;
   const log = outcome.state === "failed" ? console.error : console.log;
   log(JSON.stringify({ import: "vectors", ...outcome }));
   return embedded;

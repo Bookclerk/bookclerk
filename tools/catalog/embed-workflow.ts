@@ -87,22 +87,26 @@ export type EmbedOutcome =
  *
  * @param runs - Finds and starts instances.
  * @param bucket - The bucket.
- * @returns What came of it, and which record changes have vectors, `none`
- *   when none have.
+ * @returns What came of it, and which record changes have vectors: `none`
+ *   when none have, undefined when there is no set of the model's vectors to
+ *   keep current.
  */
 export async function startEmbedding(
   runs: ImportStarter<EmbedParams>,
   bucket: Pick<CatalogBucket, "get">,
-): Promise<{ outcome: EmbedOutcome; embedded: string }> {
+): Promise<{ outcome: EmbedOutcome; embedded: string | undefined }> {
   const manifest = await read(bucket, MANIFEST_KEY, parseManifest);
   const vectors = await read(bucket, VECTOR_MANIFEST_KEY, parseVectorManifest);
-  const embedded = vectors?.models[EMBED_MODEL]?.changes?.generation ?? "none";
+  const model = vectors?.models[EMBED_MODEL];
+  if (vectors === undefined || model === undefined)
+    return { outcome: { state: "current" }, embedded: undefined };
+  const embedded = model.changes?.generation ?? "none";
   const generation =
-    manifest === undefined || vectors === undefined
-      ? undefined
-      : unembedded(manifest, vectors, EMBED_MODEL);
+    manifest === undefined ? undefined : unembedded(manifest, vectors, EMBED_MODEL);
   if (generation === undefined) return { outcome: { state: "current" }, embedded };
-  const outcome = await startOnce(runs, `vectors-${generation}`, () => ({ generation }));
+  // A newly packed set has no changes yet, so it needs a run of its own.
+  const name = `vectors-${generation}-${vectors.generation}`;
+  const outcome = await startOnce(runs, name, () => ({ generation }));
   return { outcome, embedded };
 }
 

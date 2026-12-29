@@ -821,7 +821,9 @@ file of changes has one more column than the others: the text's hash.
   measured, about 1.3 million.
 - Works with neither genres nor a description are skipped. Their text would be
   a title and authors' names, and finding the names costs more than the
-  vector is worth. Such a work keeps the vector it has, if any.
+  vector is worth. Such a work keeps the bulk run's
+  vector, if it has one. One that lost its description after a later run is
+  embedded again without it.
 - A new base replaces the changes. So while `vectors` is on, the dump that
   would become the new base is first imported as changes. The new base is
   built from the same dump once those have their vectors.

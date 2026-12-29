@@ -193,6 +193,12 @@ describe("embedding what changed", () => {
     assert.equal(model.asked.length, 1);
     assert.equal((await vectorsUnder("15")).length, 0);
     assert.equal((await vectorsUnder("10")).length, 1);
+    // A work that lost its genres no longer answers with their vector.
+    model.asked.length = 0;
+    const third = "ol-2027-02-28-changes";
+    await publishChanges(third, [dune, work("12", "Emma")]);
+    assert.equal((await run(third)).made, 1);
+    assert.deepEqual(model.asked, ["Emma"]);
   });
 
   it("joins the other sources' facts to a work", async () => {
@@ -276,7 +282,7 @@ describe("the embedding's schedule", () => {
     assert.equal((await startEmbedding(runs, store)).outcome.state, "current");
     await publishChanges(FIRST, [work("10", "Dune", ["Science fiction"])]);
     assert.deepEqual(await startEmbedding(runs, store), {
-      outcome: { state: "started", generation: `vectors-${FIRST}` },
+      outcome: { state: "started", generation: `vectors-${FIRST}-v-1` },
       embedded: "none",
     });
     assert.equal((await startEmbedding(runs, store)).outcome.state, "running");
@@ -286,6 +292,17 @@ describe("the embedding's schedule", () => {
       embedded: FIRST,
     });
     assert.equal(runs.started.length, 1);
+    // A newly packed set starts over, though the run before is complete.
+    runs.status = "complete";
+    const models = { [EMBED_MODEL]: { dims: DIMS, text_format: 4, files: [] } };
+    await putJson(VECTOR_MANIFEST_KEY, { version: 1, generation: "v-2", models });
+    assert.equal((await startEmbedding(runs, store)).outcome.state, "started");
+    // Without the model's vectors nothing is kept current.
+    await putJson(VECTOR_MANIFEST_KEY, { version: 1, generation: "v-3", models: {} });
+    assert.deepEqual(await startEmbedding(runs, store), {
+      outcome: { state: "current" },
+      embedded: undefined,
+    });
   });
 
   it("stops at a manifest it cannot read", async () => {
@@ -308,6 +325,12 @@ describe("the embedding's schedule", () => {
     assert.equal(runs.started.length, 0);
     assert.equal(await look("vectors", model), "none");
     assert.equal(runs.started.length, 1);
+    // A set it cannot read keeps neither the schedule nor an import from going on.
+    const good = await store.get(VECTOR_MANIFEST_KEY);
+    await putJson(VECTOR_MANIFEST_KEY, { version: 2 });
+    assert.equal(await look("vectors", model), "none");
+    assert.ok(good);
+    await store.put(VECTOR_MANIFEST_KEY, good);
     await assert.rejects(
       runEmbedding({}, { do: () => Promise.reject(new Error()) } as never, store, model),
       /generation/,

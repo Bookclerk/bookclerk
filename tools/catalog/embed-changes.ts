@@ -307,7 +307,10 @@ export async function embedRange(
     const [record] = recordAnswers(entries);
     const fields = record === undefined ? undefined : workFields(record, new Map());
     if (fields === undefined) continue;
-    if (fields.genres.length === 0 && fields.description.trim() === "") continue;
+    // A work that lost its description still has a vector made from it here,
+    // which its bare text replaces.
+    const bare = fields.genres.length === 0 && fields.description.trim() === "";
+    if (bare && !rows.has(key)) continue;
     const text = workText(fields);
     const hash = await textHash(text);
     if (rows.get(key)?.text !== hash) wanted.push({ key, text, hash });
