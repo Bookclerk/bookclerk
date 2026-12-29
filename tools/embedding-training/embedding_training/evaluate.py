@@ -142,6 +142,51 @@ def novels(environment: Environment, embed: Embed) -> dict[str, float]:
     return result
 
 
+def many_books(environment: Environment, embed: Embed) -> dict[str, Any]:
+    """Looks for a description in another language among 100,000 other books.
+
+    With few candidates, or with those of one language only, a model that
+    prefers books in the question's own language does not show it.
+
+    Args:
+        environment: Where the work folder is.
+        embed: The model.
+
+    Returns:
+        How often the same work comes first and in the first ten, asked from
+        both sides, with the 95% range over the works' first authors. Then the
+        same without titles, and for each pair of languages of 100 works.
+    """
+    tests = rows(environment, "unseen.jsonl")
+    others = [book["text"] for book in rows(environment, "unseen-others.jsonl")]
+    authors = np.unique([test["authors"][0] for test in tests], return_inverse=True)[1]
+    pairs = np.array(["-".join(text["language"] for text in test["texts"]) for test in tests])
+    names, counts = np.unique(pairs, return_counts=True)
+    result: dict[str, Any] = {}
+    for form, shape in (("", str), (" without titles", body)):
+        pool = embed([shape(text) for text in others])
+        sides = [embed([shape(test["texts"][side]["text"]) for test in tests]) for side in (0, 1)]
+        before = [
+            np.concatenate(
+                [
+                    scoring.places(asked[i : i + 256] @ candidates.T, own[i : i + 256])
+                    for i in range(0, len(asked), 256)
+                ]
+            )
+            for asked, found in (sides, sides[::-1])
+            for candidates, own in [(np.concatenate([found, pool]), np.arange(len(found)))]
+        ]
+        for name, most in (("", 1), (", first ten", 10)):
+            hits = np.mean([side < most for side in before], axis=0)
+            measure = f"description, other language, many books{form}{name}"
+            result[measure] = percent(hits.mean())
+            low, high = scoring.spread(hits, authors.tolist())
+            result[f"{measure}, range"] = [percent(low), percent(high)]
+            for pair in names[counts >= 100]:
+                result[f"{measure}, {pair}"] = percent(hits[pairs == pair].mean())
+    return result
+
+
 def genres(environment: Environment, embed: Embed) -> dict[str, float]:
     """Runs the final same-genre test; no setting is chosen on it.
 
@@ -207,6 +252,6 @@ def everything(environment: Environment, embed: Embed, with_phrases: bool) -> di
         Percentages by the name of the measure.
     """
     result: dict[str, Any] = {}
-    for part in (genres, quick, novels, *([phrases] if with_phrases else [])):
+    for part in (genres, quick, novels, many_books, *([phrases] if with_phrases else [])):
         result |= part(environment, embed)
     return result

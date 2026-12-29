@@ -47,6 +47,7 @@ from embedding_training import (  # noqa: E402
     testsets,
     texts,
     transcribe,
+    unseen,
     wikipedia,
 )
 
@@ -399,8 +400,10 @@ class DataTests(unittest.TestCase):
     def test_every_file_a_score_is_taken_on_is_kept_out_of_training(self) -> None:
         source = (TOOL / "embedding_training" / "evaluate.py").read_text(encoding="utf-8")
         read = set(re.findall(r'"([a-z-]+\.jsonl)"', source))
-        # These three come from the committed lists, which left_out covers.
+        # These come from the committed lists, which left_out covers.
         listed = {"genre-test.jsonl", "genre-dev.jsonl", "wikipedia.jsonl"}
+        # So does the first of these; the others only fill the shelves around it.
+        listed |= {"unseen.jsonl", "unseen-others.jsonl"}
         self.assertEqual(read - listed, set(testsets.DEVELOPMENT))
 
     def test_the_series_test_needs_two_books_of_a_series(self) -> None:
@@ -470,6 +473,122 @@ class DataTests(unittest.TestCase):
                 rows = list(files.read_lines(testsets.LISTS / f"{name}.jsonl"))
                 self.assertEqual(len(rows), count)
                 self.assertTrue(all(set(row) <= keys for row in rows))
+        rows = list(files.read_lines(testsets.LISTS / "unseen-works.jsonl"))
+        self.assertEqual(len(rows), 1582)
+        for row in rows:
+            self.assertEqual(set(row), {"works", "authors", "texts"})
+            self.assertTrue(all(re.fullmatch("W[0-9A-Z]{26}", work) for work in row["works"]))
+            self.assertTrue(all(re.fullmatch("P[0-9A-Z]{26}", name) for name in row["authors"]))
+            (one, _), (other, _) = row["texts"]
+            self.assertNotEqual(one, other)
+            for language, key in row["texts"]:
+                self.assertRegex(f"{language} {key}", "^[a-z]{3} [0-9a-f]{32}$")
+
+
+class UnseenTests(unittest.TestCase):
+    """The test on works that no goal trains on."""
+
+    WORKS = [f"{number:032x}" for number in range(1, 8)]
+    EDITIONS = [f"{number:032x}" for number in range(101, 104)]
+
+    def rows(self) -> list[tuple[str, catalog.Kind, dict[str, Any]]]:
+        """Seven works: 1 is trained on, 2 to 4 are held back by it, 5 to 7 are new."""
+        kind = catalog.Kind
+        titles = ["Seen", "SEEN!", "Copy", "Owned", "New", "Newer", "Newest"]
+        writers = ["P1", "P1", "P3", "P4", "P5", "P6", "P7"]
+        told = ["seen " * 20, "second " * 20, "seen " * 20, "fourth " * 20, "fifth " * 20]
+        editions = [(4, "Neu", "fifth in German " * 10), (0, "", "seen too " * 20)]
+        editions += [(6, "", "seventh " * 20)]
+        found: list[tuple[str, catalog.Kind, dict[str, Any]]] = []
+        for key, title, writer in zip(self.WORKS, titles, writers, strict=True):
+            found.append((key, kind.WORK, {"title": title, "authors": [writer]}))
+        for key, text in zip(self.WORKS, [*told, "seen too " * 20], strict=False):
+            found.append((key, kind.WORK_DESCRIPTION, {"text": text}))
+        for key, (place, title, text) in zip(self.EDITIONS, editions, strict=True):
+            work = catalog.printed_id("W", self.WORKS[place])
+            found.append((key, kind.EDITION, {"title": title, "work": work, "languages": []}))
+            found.append((key, kind.EDITION_DESCRIPTION, {"text": text}))
+        return found
+
+    def patched(self) -> contextlib.ExitStack[bool | None]:
+        """Stands in for the record files and for pyarrow, which the plan job lacks."""
+        arrow = types.SimpleNamespace(array=lambda values, _: set(values), string=lambda: None)
+        stack: contextlib.ExitStack[bool | None] = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(sys.modules, {"pyarrow": arrow}))
+        for name, value in (
+            ("record_files", lambda _: [Path("x")]),
+            ("table", lambda _, kinds: [row for row in self.rows() if row[1] in kinds]),
+            ("with_keys", lambda rows, keys: [row for row in rows if row[0] in keys]),
+            ("parsed", iter),
+        ):
+            stack.enter_context(mock.patch.object(unseen, name, value))
+        return stack
+
+    def test_only_works_and_texts_that_no_goal_has_are_used(self) -> None:
+        seen, second, copy, _, new, newer, newest = (
+            catalog.printed_id("W", key) for key in self.WORKS
+        )
+        with self.patched():
+            records = unseen.read_records(mock.MagicMock(), {seen})
+        found = unseen.usable(records, frozenset({"P4"}))
+        # The second has the title and author of the trained one; the fourth's
+        # author wrote an owned audiobook.
+        self.assertNotIn(second, found)
+        self.assertEqual(set(found), {copy, new, newer, newest})
+        # The third's text is the trained work's, the sixth's one of its editions'.
+        self.assertEqual((found[copy], found[newer]), ([], []))
+        self.assertEqual([text.title for text in found[new]], ["New", "Neu"])
+        self.assertEqual([text.title for text in found[newest]], ["Newest"])
+        self.assertEqual(records.shown(new).title, "New")
+
+    def test_the_files_hold_the_listed_works_and_other_books(self) -> None:
+        listed = [catalog.printed_id("W", key) for key in (self.WORKS[4], self.WORKS[0])]
+        texts = [["eng", self.WORKS[4]], ["ger", self.EDITIONS[0]]]
+        rows = [{"works": [work], "authors": ["P5"], "texts": texts} for work in listed]
+        with tempfile.TemporaryDirectory() as folder:
+            lists = Path(folder) / "lists"
+            lists.mkdir()
+            files.write_lines(lists / "unseen-works.jsonl", rows)
+            example = TOOL / "environment.example.toml"
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            files.write_lines(environment.file("data", "train.jsonl"), [{"id": listed[1]}])
+            for name in unseen.GOALS:
+                files.write_lines(environment.file("data", name), [])
+            recipe = settings.read(settings.Recipe, TOOL / "recipe.toml")
+            with self.patched(), mock.patch.object(unseen, "LISTS", lists):
+                unseen.unseen(environment, recipe)
+            tests = list(files.read_lines(environment.file("data", "unseen.jsonl")))
+            others = list(files.read_lines(environment.file("data", "unseen-others.jsonl")))
+        self.assertEqual([test["works"] for test in tests], [listed[:1]])
+        self.assertEqual([text["language"] for text in tests[0]["texts"]], ["eng", "ger"])
+        self.assertTrue(tests[0]["texts"][1]["text"].startswith("Neu\nfifth in German"))
+        self.assertEqual(
+            {row["work"] for row in others},
+            {catalog.printed_id("W", self.WORKS[place]) for place in (3, 6)},
+        )
+
+    def test_the_two_languages_differ_enough(self) -> None:
+        def pick(*texts: tuple[str | None, int]) -> list[tuple[str, int]]:
+            made = [(name, unseen.Text("", "", "x" * length)) for name, length in texts]
+            return [(name, len(t.description)) for name, t in unseen.two_languages(made)]
+
+        self.assertEqual(pick(("ita", 5), ("ger", 3), ("ger", 4)), [("ger", 4), ("ita", 5)])
+        self.assertEqual(pick(("nor", 1), ("dan", 1)), [])
+        self.assertEqual(pick(("nor", 1), ("dan", 1), ("fin", 1)), [("dan", 1), ("fin", 1)])
+        self.assertEqual(pick(("eng", 9), (None, 9)), [])
+
+    def test_the_test_is_kept_out_of_training(self) -> None:
+        listed = list(files.read_lines(testsets.LISTS / "unseen-works.jsonl"))
+        with (
+            mock.patch.object(testsets, "record_files", lambda _: []),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            example = TOOL / "environment.example.toml"
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            left_out = testsets.left_out(environment)
+        for row in listed:
+            self.assertTrue(all(left_out.covers(work, "", []) for work in row["works"]))
+            self.assertTrue(all(left_out.covers("W0", "", [name]) for name in row["authors"]))
 
 
 class FileTests(unittest.TestCase):
@@ -690,6 +809,41 @@ class NumberTests(unittest.TestCase):
         self.assertEqual(places.tolist(), [0, 1, 2])
         found = scoring.finds(np.ones((3, 1)), np.ones((3, 1)))
         self.assertEqual((places == 0).tolist(), (found == 1).tolist())
+
+    def test_a_language_is_told_by_its_letters(self) -> None:
+        from embedding_training.languages import Languages
+
+        english = "the ship that sailed through the thick fog with nobody at the wheel"
+        german = "das Schiff, das ohne Steuermann durch den dichten Nebel gefahren ist"
+        samples = [("t-eng", english), ("e-en", english), ("t-deu", german), ("e-de", german)]
+        languages = Languages([*samples, ("t-tlh", english)])
+        self.assertEqual(languages.names, ["eng", "ger"])
+        self.assertEqual(languages.of(f"{english} {english}"), "eng")
+        self.assertEqual(languages.of(f"{german} {german}"), "ger")
+        self.assertIsNone(languages.of(f"{english} {german}"))
+        self.assertIsNone(languages.of("the ship"))
+
+    def test_many_books_hide_a_translation(self) -> None:
+        import numpy as np
+        from embedding_training import evaluate
+
+        places = {"one": [1.0, 0.0], "eins": [0.8, 0.6], "two": [0.0, 1.0], "zwei": [0.0, 1.0]}
+        places |= {"near": [0.96, 0.28], "far": [-1.0, 0.0]}
+
+        def embed(asked: Any) -> Any:
+            return np.array([places[text.split("\n")[-1]] for text in asked])
+
+        def shelf(*names: str) -> list[dict[str, Any]]:
+            return [{"language": "eng", "text": f"T\n{name}"} for name in names]
+
+        tests = [{"authors": ["P1"], "texts": shelf("one", "eins")}]
+        tests += [{"authors": ["P2"], "texts": shelf("two", "zwei")}]
+        for others, first in ((["far"], 100.0), (["far", "near"], 50.0)):
+            data = {"unseen.jsonl": tests, "unseen-others.jsonl": shelf(*others)}
+            with mock.patch.object(evaluate, "rows", lambda _, name, data=data: data[name]):
+                found = evaluate.many_books(mock.MagicMock(), embed)
+            self.assertEqual(found["description, other language, many books"], first)
+            self.assertEqual(found["description, other language, many books, first ten"], 100.0)
 
     def test_vectors_of_other_books_are_refused(self) -> None:
         import numpy as np

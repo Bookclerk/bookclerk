@@ -1,0 +1,11 @@
+The embedding model bookclerk-a8m-1 was trained with sentences from Tatoeba
+(https://tatoeba.org/), written and translated by its contributors. Tatoeba
+releases its sentences under the Creative Commons Attribution 2.0 France
+license (CC BY 2.0 FR), and a part of them also under CC0 1.0:
+
+  https://creativecommons.org/licenses/by/2.0/fr/
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+The sentences were sampled by language and used to keep the model's vectors
+for general text where they were. None of them is in the model or in this
+package.
