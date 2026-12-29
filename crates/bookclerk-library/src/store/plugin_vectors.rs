@@ -14,7 +14,7 @@ use bookclerk_plugin_abi::{PluginError, RecordingVector, VectorPage, MAX_FINGERP
 use bookclerk_transcript::passages::VECTOR_FORMAT;
 use bookclerk_transcript::plan::Mode;
 use sea_orm::sea_query::{Query, SelectStatement};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _ as _};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::library_model::find_chunked_paged;
 use super::patron_activity::refusal;
