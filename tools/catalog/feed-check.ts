@@ -341,7 +341,10 @@ export interface ChangedShow {
   readonly tags?: ShowTags;
   /** New episodes, and those whose facts changed. */
   readonly episodes: readonly PublishedEpisode[];
-  /** Ids of those in `episodes` that were known before; absent when none was. */
+  /**
+   * Ids of those in `episodes` that were known before, to the check or to the
+   * show's file (publishEpisodes); absent when none was.
+   */
   readonly changed?: readonly string[];
   /** Ids of episodes the feed no longer lists. */
   readonly removed: readonly string[];

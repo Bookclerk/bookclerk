@@ -411,12 +411,13 @@ export async function checkPart(
     // The numbers come last before the state, so without them the state is as it was.
     while ((await bucket.get(changesKeys(hour, part, file).shows)) !== undefined) file++;
     const keys = changesKeys(hour, part, file);
-    await bucket.put(keys.changes, encoder.encode(changes.map(({ line }) => line).join("")));
-    await publishEpisodes(
+    // A round done again names what the first try published as known, which does no harm.
+    const lines = await publishEpisodes(
       bucket,
       changes.map(({ line }) => line),
       hour,
     );
+    await bucket.put(keys.changes, encoder.encode(lines.join("")));
     await bucket.put(keys.shows, encoder.encode(numberLines(changes.map(({ show }) => show))));
   }
   const hubs = await askHubs(feeds, tools);

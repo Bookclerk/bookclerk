@@ -1476,6 +1476,9 @@ finds changes rewrites that show's file and nothing else.
 - Nothing is merged later and no layer is laid over another, so the hourly
   runs are all the upkeep there is. The files of the other sources are
   sorted across works, where one new episode would rewrite a whole shard.
+- The part remembers only a show's newest 50, so an old episode that is
+  given a new date looks new to it. The file tells that it was known, and the
+  search leaves out its older row.
 - Making the same changes twice gives the same file, so a round that is
   done again does no harm.
 - An episode that the feed no longer lists because the feed only shows its

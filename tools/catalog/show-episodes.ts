@@ -217,31 +217,58 @@ export async function readShowEpisodes(
 }
 
 /**
+ * A show's changes that also name, as known before, the new episodes its
+ * file already held. A check remembers only a show's newest episodes, so it
+ * takes an old one that a publisher gives a new date for new, although
+ * search has a row for it from before.
+ *
+ * @param held - What the show's file holds, if it has one.
+ * @param change - What a check found.
+ * @param line - The same as a line of a changes file.
+ * @returns The line to write in its place.
+ */
+function namingHeld(held: ShowEpisodes | undefined, change: ChangedShow, line: string): string {
+  const { episodes, changed = [] } = change;
+  if (held === undefined || episodes.length === changed.length) return line;
+  const ids = new Set(held.lines.map((own) => LINE_HEAD.exec(own)?.[1]));
+  const known = new Set(changed);
+  const again = episodes.flatMap(({ id }) => (ids.has(id) && !known.has(id) ? [id] : []));
+  if (again.length === 0) return line;
+  return `${JSON.stringify({ ...change, changed: [...changed, ...again] })}\n`;
+}
+
+/**
  * Brings the files of some shows up to date.
  *
  * @param bucket - The catalog bucket.
  * @param changes - What a round found, a line of its changes file for each show.
  * @param hour - The round's hour.
+ * @returns The lines in the same order, each naming every episode that was
+ *   known before (namingHeld).
  * @throws Error when a file is malformed: writing over it would lose the
  *   episodes the feed no longer lists.
  */
 export async function publishEpisodes(
   bucket: CatalogBucket,
-  changes: Iterable<string>,
+  changes: readonly string[],
   hour: number,
-): Promise<void> {
-  const queue = changes[Symbol.iterator]();
+): Promise<string[]> {
+  const lines = [...changes];
+  const queue = changes.entries();
   const work = async (): Promise<void> => {
     for (let next = queue.next(); next.done !== true; next = queue.next()) {
-      const change = JSON.parse(next.value) as ChangedShow;
+      const [at, line] = next.value;
+      const change = JSON.parse(line) as ChangedShow;
       const { show, replaced } = change;
       const held = replaced === true ? undefined : await readShowEpisodes(bucket, show);
+      lines[at] = namingHeld(held, change, line);
       const after = withChanges(held, change, hour);
       if (after === undefined) await bucket.delete([episodesKey(show)]);
       else await bucket.put(episodesKey(show), await gzip(showEpisodesText(after)));
     }
   };
   await Promise.all(Array.from({ length: REWRITTEN_AT_ONCE }, work));
+  return lines;
 }
 
 /** A request for a show's episodes. */

@@ -261,6 +261,26 @@ describe("a show's episodes", () => {
     assert.equal(await readShowEpisodes(bucket, 65), undefined);
   });
 
+  it("name the episodes they held that a check takes for new", async () => {
+    const bucket = memoryBucket(new Map());
+    const first = [change({ episodes: [episode(1), episode(2), episode(3)] })];
+    assert.deepEqual(await publishEpisodes(bucket, first, 7), first);
+    const other = change({ show: 66, episodes: [episode(1)] });
+    const again = change({
+      episodes: [episode(4), episode(1, 50), episode(2)],
+      changed: [episode(2).id],
+    });
+    const [named = "", same] = await publishEpisodes(bucket, [again, other], 8);
+    assert.deepEqual(JSON.parse(named), {
+      ...(JSON.parse(again) as ChangedShow),
+      changed: [episode(2).id, episode(1).id],
+    });
+    assert.equal(same, other);
+    // A replaced show's episodes all go, so none need be named.
+    const replaced = change({ episodes: [episode(1)], replaced: true });
+    assert.deepEqual(await publishEpisodes(bucket, [replaced], 9), [replaced]);
+  });
+
   it("are never written over when the file cannot be read", async () => {
     const other = gzipSync(seed("show_episodes", "none.jsonl").replace("65", "66"));
     for (const bytes of [new Uint8Array(), new Uint8Array([1, 2, 3]), gzipSync("{}\n"), other]) {

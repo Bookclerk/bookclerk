@@ -14,6 +14,7 @@ import {
   MAX_FEED_BYTES,
   retryAfter,
   ROUND_LIMITS,
+  type ChangedShow,
   type RoundTools,
 } from "./feed-check.ts";
 import { isOpenAddress, USER_AGENT } from "./open-address.ts";
@@ -623,6 +624,27 @@ describe("a part's round", () => {
       [...(parseFeedState(textOf(objects, feedStateKey(1)))?.keys() ?? [])],
       [1, 65],
     );
+  });
+
+  it("says that an old episode published anew was known", async () => {
+    const objects = await catalog([1]);
+    const bucket = memoryBucket(objects);
+    objects.set(feedStateKey(1), new TextEncoder().encode(feedStateText([fresh(1)])));
+    const numbers = Array.from({ length: 60 }, (_, i) => 60 - i);
+    const found = async (feed: string, round: number, at: number): Promise<ChangedShow> => {
+      const world = { ...tools(() => new Response(feed)), clock: () => at * 1000 };
+      await checkPart(bucket, { hour: HOUR, part: 1 }, round, world);
+      return JSON.parse(textOf(objects, changesKeys(HOUR, 1, round).changes)) as ChangedShow;
+    };
+    assert.equal((await found(rss(numbers), 0, NOW)).changed, undefined);
+    // The third episode takes the place of a 62nd: its id with a later date.
+    const anew = rss([62, 61, ...numbers.filter((n) => n !== 3)]).replace("g62<", "g3<");
+    const { episodes, changed } = await found(anew, 1, NOW + 1e7);
+    assert.deepEqual(
+      episodes.map(({ guid }) => guid),
+      ["g3", "g61"],
+    );
+    assert.deepEqual(changed, [episodes[0]?.id]);
   });
 
   it("keeps what a round found that is done again", async () => {
