@@ -270,9 +270,9 @@ it("searches the library by an identifier before the title", () => {
 
 it("tries the stored cover first and the mark last", () => {
   expect(
-    coversFor({ title: "Emma", library_edition_id: "e1", cover_path: "/api/covers/x" }),
-  ).toEqual(["/api/library/editions/e1/cover", "/api/covers/x/full", FALLBACK_COVER]);
-  expect(coversFor({ title: "Emma" })).toEqual([FALLBACK_COVER]);
+    coversFor({ title: "Emma", library_edition_id: "e1", cover_path: "/api/covers/x" }, 720),
+  ).toEqual(["/api/library/editions/e1/cover", "/api/covers/x/720", FALLBACK_COVER]);
+  expect(coversFor({ title: "Emma" }, "full")).toEqual([FALLBACK_COVER]);
 });
 
 it("offers acquire while something is left to acquire", () => {

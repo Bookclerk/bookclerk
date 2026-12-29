@@ -27,7 +27,7 @@ export function PersonPortrait({
   path?: string;
   className?: string;
 }) {
-  if (path) return <CoverThumb path={path} size={360} className={className} />;
+  if (path) return <CoverThumb path={path} className={className} />;
   return (
     <span
       aria-hidden

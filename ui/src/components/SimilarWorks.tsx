@@ -60,7 +60,6 @@ export function SimilarWorks({ workId, onOpen }: SimilarWorksProps) {
                     : []
                 }
                 sourcesLast
-                size={360}
                 className="aspect-square h-auto w-full rounded-md shadow-sm"
               />
               <span className="line-clamp-2 text-sm font-medium leading-snug text-ink group-hover:underline">
