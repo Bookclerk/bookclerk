@@ -52,7 +52,7 @@ export const PUBLIC_KEY: string = [
 export function testEnv(extra: Partial<Env> = {}): Env {
   return {
     ...bindings,
-    DISCORD_PUBLIC_KEY: PUBLIC_KEY,
+    DISCORD_BOT_KEY: PUBLIC_KEY,
     LIMIT_LIBRARY: OPEN,
     LIMIT_REGISTER: OPEN,
     LIMIT_CODES: OPEN,

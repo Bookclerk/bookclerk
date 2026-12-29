@@ -6,9 +6,7 @@ WebSocket open to it, so a library needs no public address. The design is in
 the [Discord bot ADR](../../docs/adr/discord-bot.md).
 
 > [!NOTE]
-> Nothing here is deployed yet, no Discord application is registered, and
-> there is no plugin to connect to it. A deploy workflow is added once the
-> application exists and the deployment is approved.
+> There is no plugin to connect to it yet, so a library can't be linked.
 
 ## What is here
 
@@ -25,6 +23,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings and codes |
 | `render.ts` | Every message the bot writes, and the escaping of outside text |
 | `discord.ts` | The calls to Discord's API |
+| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord |
 
 ## Routes
 
@@ -75,16 +74,64 @@ npm run coverage    # the same, with V8 coverage under coverage/
 The tests run a stand-in for Discord and a stand-in for a library over a
 real WebSocket. They reach no other host.
 
-## Before it can be deployed
+## Deploy
 
-1. Read Discord's Developer Policy and terms, then register the application.
-   Its public key and id become the `DISCORD_PUBLIC_KEY` and
-   `DISCORD_APPLICATION_ID` variables, and its bot token the
-   `DISCORD_BOT_TOKEN` secret.
-2. Create the D1 database, put its id in `wrangler.toml` and apply
-   `migrations/`.
-3. Register `COMMANDS` (`commands.ts`) with Discord's bulk overwrite call.
-4. Deploy, then set the interactions endpoint in Discord's developer portal
-   to `/v1/interactions`. Discord checks it with good and bad signatures.
-5. Publish a privacy text and terms, which Discord asks for when a bot is
-   verified.
+[`discord-deploy.yml`](../../.github/workflows/discord-deploy.yml) deploys on
+a push to `main` that changes `tools/discord/`, and on demand from `main`.
+Without any of the settings below it posts a notice and deploys nothing.
+
+### Settings
+
+1. The repository secrets `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID`, shared with the other Worker deploys. The token
+   must be allowed to deploy `bookclerk-discord`, add its custom domain and
+   edit D1 (see
+   [API token permissions](../../docs/contributing/automation.md#api-token-permissions)).
+   A new Worker has to be
+   [created first](../../docs/contributing/automation.md#first-deploy-of-a-new-worker).
+2. The organization variable `DOMAIN`. The Worker is served at
+   `discord.<DOMAIN>`, the address the Discord plugin dials.
+3. Three repository secrets from the application's pages in
+   [Discord's developer portal](https://discord.com/developers/applications):
+
+   | Secret | In the portal |
+   | --- | --- |
+   | `DISCORD_BOT_ID` | General Information, Application ID |
+   | `DISCORD_BOT_KEY` | General Information, Public Key |
+   | `DISCORD_BOT_TOKEN` | Bot, Token |
+
+> [!IMPORTANT]
+> Discord's developer terms forbid embedding an application's credentials
+> in an open source project. Keep all three out of the repository, also the
+> id and the public key.
+
+### What a deploy does
+
+1. It asks Discord which application the token belongs to, and stops when
+   the id or the public key is another one's.
+2. It deploys the Worker with its route and the three secrets. The first
+   deploy creates the D1 database.
+3. It applies `migrations/`.
+4. It waits until `/v1/interactions` refuses an unsigned request.
+5. It registers `COMMANDS` (`commands.ts`), replacing the ones Discord has.
+   It also sets that adding the bot to a server asks for View Channels and
+   Send Messages.
+6. It gives Discord the address. Discord calls it with good and bad
+   signatures before it accepts it, and from then on the bot answers people.
+
+### By hand, in the developer portal
+
+These have no setting in Discord's API:
+
+1. Read Discord's developer terms and developer policy.
+2. Under **General Information**, set the privacy policy URL to
+   `https://<DOMAIN>/privacy#discord`. The terms ask it of every
+   application, so set it before anyone else uses the bot.
+3. Terms of service for the bot's users have to be written before the bot is
+   submitted for verification.
+
+### Turn it off
+
+Turning off **Public Bot** in the portal stops new servers from adding it.
+To stop the bot at once, clear the interactions endpoint URL there, or reset
+its token. The next deploy sets the URL again, so disable the workflow too.

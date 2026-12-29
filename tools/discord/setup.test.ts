@@ -1,0 +1,139 @@
+// Setting the Discord application up (scripts/setup.ts), against a stand-in
+// for Discord's API.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { COMMANDS } from "./commands.ts";
+import { apply, check, type FetchFn, readCredentials, run } from "./scripts/setup.ts";
+
+/** The application's values, as the environment holds them. */
+const ENV = {
+  DISCORD_BOT_ID: "123456789012345678",
+  DISCORD_BOT_KEY: "ab".repeat(32),
+  DISCORD_BOT_TOKEN: "test-token.".repeat(6),
+};
+
+/** A request the stand-in took. */
+interface Sent {
+  /** HTTP method. */
+  readonly method: string;
+  /** Address. */
+  readonly url: string;
+  /** The Authorization header. */
+  readonly authorization: string | null;
+  /** Parsed body, if there was one. */
+  readonly body: unknown;
+}
+
+/**
+ * A stand-in for Discord that knows one application.
+ *
+ * @param refuse - Method answered with 400, if any.
+ * @param key - The application's public key.
+ * @returns The fetch function and what it was sent.
+ */
+function discord(
+  refuse?: string,
+  key = ENV.DISCORD_BOT_KEY,
+): { /** Sends. */ fetchFn: FetchFn; /** What came. */ sent: Sent[] } {
+  const sent: Sent[] = [];
+  const fetchFn: FetchFn = async (url, init) => {
+    const method = init.method ?? "GET";
+    const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    sent.push({ method, url, authorization: new Headers(init.headers).get("Authorization"), body });
+    if (method === refuse) return new Response("secret detail", { status: 400 });
+    return Response.json({ id: ENV.DISCORD_BOT_ID, verify_key: key });
+  };
+  return { fetchFn, sent };
+}
+
+describe("setup", () => {
+  it("names a missing or malformed value without showing it", () => {
+    assert.deepEqual(readCredentials(ENV), {
+      id: ENV.DISCORD_BOT_ID,
+      key: ENV.DISCORD_BOT_KEY,
+      token: ENV.DISCORD_BOT_TOKEN,
+    });
+    for (const name of Object.keys(ENV)) {
+      assert.throws(() => readCredentials({ ...ENV, [name]: "" }), {
+        message: `${name} is not set`,
+      });
+      for (const bad of ["wrong value", `${ENV[name as keyof typeof ENV]}\n`])
+        assert.throws(() => readCredentials({ ...ENV, [name]: bad }), {
+          message: `${name} does not look like one`,
+        });
+    }
+  });
+
+  it("checks that the values are one application's and changes nothing", async () => {
+    const { fetchFn, sent } = discord();
+    await run(["check"], ENV, fetchFn);
+    assert.deepEqual(
+      sent.map(({ method, url }) => `${method} ${url}`),
+      ["GET https://discord.com/api/v10/applications/@me"],
+    );
+    assert.equal(sent[0]?.authorization, `Bot ${ENV.DISCORD_BOT_TOKEN}`);
+    const other = readCredentials({ ...ENV, DISCORD_BOT_ID: "999999999999999999" });
+    await assert.rejects(check(other, fetchFn), /DISCORD_BOT_ID is not/);
+    const wrongKey = discord(undefined, "cd".repeat(32));
+    await assert.rejects(check(readCredentials(ENV), wrongKey.fetchFn), /DISCORD_BOT_KEY is not/);
+    await assert.rejects(
+      check(readCredentials(ENV), async () => new Response("{}")),
+      /names no application/,
+    );
+  });
+
+  it("registers the commands, then hands Discord the address", async () => {
+    const { fetchFn, sent } = discord();
+    await run(["apply", "https://discord.example.org"], ENV, fetchFn);
+    assert.deepEqual(
+      sent.map(({ method }) => method),
+      ["GET", "PUT", "PATCH"],
+    );
+    assert.equal(
+      sent[1]?.url,
+      `https://discord.com/api/v10/applications/${ENV.DISCORD_BOT_ID}/commands`,
+    );
+    assert.deepEqual(sent[1]?.body, JSON.parse(JSON.stringify(COMMANDS)));
+    assert.deepEqual(sent[2]?.body, {
+      integration_types_config: {
+        "0": {
+          oauth2_install_params: {
+            scopes: ["applications.commands", "bot"],
+            permissions: "3072",
+          },
+        },
+      },
+      interactions_endpoint_url: "https://discord.example.org/v1/interactions",
+    });
+  });
+
+  it("stops at the first refusal and repeats nothing Discord said", async () => {
+    const { fetchFn, sent } = discord("PUT");
+    await assert.rejects(apply(readCredentials(ENV), "https://discord.example.org", fetchFn), {
+      message: "PUT the slash commands: Discord answered 400",
+    });
+    assert.equal(sent.length, 2);
+    const offline: FetchFn = async () => {
+      throw new Error(ENV.DISCORD_BOT_TOKEN);
+    };
+    await assert.rejects(check(readCredentials(ENV), offline), {
+      message: "GET the application: Discord could not be reached",
+    });
+  });
+
+  it("takes only its two commands and an https origin", async () => {
+    const { fetchFn, sent } = discord();
+    for (const args of [[], ["check", "more"], ["apply"], ["remove"]])
+      await assert.rejects(run(args, ENV, fetchFn), /usage/);
+    for (const origin of [
+      "http://discord.example.org",
+      "https://discord.example.org/",
+      "https://discord.example.org\n",
+      "https://user@discord.example.org",
+    ])
+      await assert.rejects(run(["apply", origin], ENV, fetchFn), /not an https origin/);
+    assert.equal(sent.length, 0);
+  });
+});

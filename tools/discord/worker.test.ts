@@ -98,7 +98,7 @@ describe("routes", () => {
   });
 
   it("answers 503 to Discord until the application is registered", async () => {
-    for (const missing of [{ DISCORD_PUBLIC_KEY: "" }, { DISCORD_APPLICATION_ID: "" }]) {
+    for (const missing of [{ DISCORD_BOT_KEY: "" }, { DISCORD_BOT_ID: "" }]) {
       const response = await call("/v1/interactions", { method: "POST" }, testEnv(missing));
       assert.equal(response.status, 503);
     }
@@ -121,7 +121,7 @@ describe("interactions", () => {
 
   it("does not act on commands it does not know or that are for another bot", async () => {
     assert.equal((await type("dance")).data?.content, TEXT.unknown);
-    const env = testEnv({ DISCORD_APPLICATION_ID: "999999999999999999" });
+    const env = testEnv({ DISCORD_BOT_ID: "999999999999999999" });
     assert.equal((await type("help", {}, {}, env)).data?.content, TEXT.unknown);
   });
 
