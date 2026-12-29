@@ -185,9 +185,12 @@ fn answered(html: &str) -> SignedIn {
 /// Checks a page of Amazon's.
 fn check_page(html: &str) -> Outcome {
     let mut outcome = None;
+    // Two different passwords, made from the page so that a run repeats.
+    let password = html.len().to_string();
+    let other_password = password.repeat(2);
     for first in [true, false] {
-        let fill = |password| CredentialForm::fill(html, first, &typed(password), "metadata");
-        let (Some(form), Some(other)) = (fill("one"), fill("two")) else {
+        let fill = |password: &str| CredentialForm::fill(html, first, &typed(password), "metadata");
+        let (Some(form), Some(other)) = (fill(&password), fill(&other_password)) else {
             continue;
         };
         assert_eq!(
@@ -210,7 +213,7 @@ fn check_page(html: &str) -> Outcome {
             .collect();
         if form.asks_password {
             assert_eq!(differing, ["password"], "the password's own field");
-            assert_eq!(form.inputs.get("password").map(String::as_str), Some("one"));
+            assert_eq!(form.inputs.get("password"), Some(&password));
         } else {
             assert!(differing.is_empty(), "a password nobody asked for");
             assert!(!form.inputs.contains_key("password"));
