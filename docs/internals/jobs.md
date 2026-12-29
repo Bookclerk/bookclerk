@@ -23,7 +23,9 @@ without an instance (`plugin_id` stores the canonical PluginKey, not the
 display alias) and does **not** delete other nodes’ rows. The catalog key is
 the node id from `node-identity.json`, the same id the node registers with
 the library and claims its `node.<node_id>` queue under. Dispatch uses
-the live union (any enabled node whose heartbeat is within 60s). Optional
+the live union (any enabled node whose heartbeat is within 60s). The events of
+one pass are dispatched together: one read finds them, and one atomic batch
+writes every event's deliveries. Optional
 payload-object filters and `resource_class` (currently `network` only) are
 matched host-side. Each dispatcher tick dispatches at most 32 undispatched
 events, then always runs a wake slice (so a backlog cannot starve sleepers or
@@ -63,7 +65,8 @@ about. Publish commits `domain_events.wake_pending = 1` and
 returns; the dispatcher claims bounded wake slices with a unique UUID fence
 token (`wake_lease_*` + delivery cursor, at most 32 events and one page
 each sized from negotiated `maxBinds`)
-so producer latency does not track sleeper count. Cursor release, finish,
+so producer latency does not track sleeper count. Events that no parked
+delivery waits for are finished together in one write. Cursor release, finish,
 and the sleeper UPDATE require that token in the same statement; a lost
 fence does not clobber another owner or a later wake registration.
 Accepting a wake clears the registration so a later matching event does not
@@ -413,7 +416,9 @@ ways:
   node rebuilds. The consumer handles the delivery it was given together
   with up to 63 more of its own that are ready, refreshing each work they
   touch once, so a podcast scan's event per episode does not read the
-  whole show once per episode.
+  whole show once per episode. The ready deliveries are leased in one
+  write and acknowledged in one write, so a scan's thousands of events
+  cost the database a few statements per 64 of them, not a dozen each.
 - **Rebuild job.** A finished rebuild leaves a marker for the current
   document layout in the index folder. When it is missing (a new node, a
   deleted folder, or an index of an older layout, which is discarded), the
@@ -484,7 +489,7 @@ library database, so the whole library shares one index:
   listing of it is held; a refresh that ran between them is followed by
   one that sees them. Like the search consumer, this one folds the
   deliveries that are ready (up to 64) into one refresh of the works they
-  touch; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
+  touch, leasing and acknowledging them together; a delivery whose work lookup fails is retried on its own. A work whose last holding is gone keeps its row
   with a holding count of 0, which pages skip, and the row is deleted
   only when the work itself is. A failed refresh is retried up to ten
   times, then dead-lettered.
@@ -1222,10 +1227,43 @@ historical `work_lock` still wraps `run_*` so the shared `StorageIndex` stays
 single-writer within one process. Codec work stays in the `[media].workers`
 pool.
 
+## Giving way to pages
+
+A job nobody waits for steps aside while a page loads, on hosts with one or
+two cores. A NAS or a small VPS has no core to spare: a job that embeds the
+library would otherwise compete with every request for the only one.
+
+- The daemon counts each HTTP request from its arrival until its response is
+  ready. A streamed body and an open socket are not counted.
+- The worker runs a job whose `JobKind::is_background()` is true as
+  background work. Scans, downloads, uploads and mail are not background
+  work: someone asked for them. Neither is a `transcribe` job someone asked
+  for; only a scheduled walk gives way.
+- Background work waits before each unit until no request is being answered.
+  A unit is one database request (at most 100 ms of waiting), one batch of
+  texts for the embedding model (at most 1 second) or one stretch of speech
+  for the transcription model (at most 5 seconds).
+- Work that waited then runs for as long as it waited without waiting again,
+  also when the server became quiet first. So a server that is never quiet, or
+  only for moments, slows these jobs to about half speed and never stops them.
+- Tasks a job starts through `bookclerk_config::task` give way too, except
+  `spawn_detached` and `spawn_service`, which start work of their own. Work
+  whose result requests also wait for, such as rebuilding the index of work
+  vectors, is marked `foreground::shared` and does not.
+- The core count is what the process may use, so a container's CPU quota
+  counts. With more than two cores nothing waits.
+
+The code is
+[`crates/bookclerk-config/src/foreground.rs`](../../crates/bookclerk-config/src/foreground.rs),
+and the reasons are in the
+[Responsive on small servers](../adr/responsive-small-servers.md) decision.
+
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs),
+   and say in `JobKind::is_background()` whether it
+   [gives way to pages](#giving-way-to-pages).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the

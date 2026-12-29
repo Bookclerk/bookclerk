@@ -305,7 +305,8 @@ where
 }
 
 /// Opens the file through the host, seeks to `start_ms`, and streams
-/// `length_ms` of it encoded in `codec`.
+/// `length_ms` of it encoded in `codec`, or in MP3 when the file states no
+/// duration ([`SampleCodec::for_duration`]).
 ///
 /// # Errors
 ///
@@ -329,7 +330,7 @@ where
     } = open_at(pipes, size, start_ms)?;
     let source = opened.pcm_format(OutChannels::SourceUpToStereo);
     let encoding = SampleEncoding::for_source(
-        codec,
+        codec.for_duration(duration_ms),
         source.sample_rate,
         source.channels,
         source_bitrate(size, duration_ms),

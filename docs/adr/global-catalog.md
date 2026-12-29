@@ -569,8 +569,8 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
 Records do not hold a row number into a vector file, as first planned:
 the prefix layout needs no join between the import and the embedding
 run, and a node fetches vectors for many works in one request. Search by
-meaning, when it comes, uses cluster files in the same bucket rather than
-a hosted vector database.
+meaning uses files of its own in the same bucket ([Search](#search)) rather
+than a hosted vector database.
 
 ### MCP
 
@@ -578,12 +578,13 @@ The same files answer agents through MCP at `POST /catalog/mcp`, on the
 stateless Streamable HTTP transport of MCP revision 2026-07-28: one
 JSON-RPC request per POST, a plain JSON reply, no session, no stream and
 no initialize handshake. It serves `server/discover`, `tools/list` and
-`tools/call` with four read-only tools:
+`tools/call` with five read-only tools:
 
 - `lookup_identifier`: the editions an ISBN, OCLC number, LCCN, Open
   Library id or ASIN belongs to, with their records.
 - `search_names`: titles, people and series whose name starts with some
   text, by spelling or by sound (the autocomplete files).
+- `search_books`: works that fit a theme in any words ([Search](#search)).
 - `get_records`: records for up to 20 catalog ids.
 - `identify_audio`: the audiobook files a clip of audio is from
   ([Matching](#matching)). The agent sends the clip's Chromaprint hashes
@@ -610,13 +611,15 @@ Another of the project's Workers does not go through the public routes.
 It binds the catalog Worker as a service and names the `CatalogBooks`
 entrypoint (`book-reads.ts`). No address leads there, so it takes no token.
 The [Discord bot](discord-bot.md) is the first caller. It answers books the
-way a person names them, in three methods:
+way a person names them, in four methods:
 
 - `suggest(text, limit)`: works whose title starts with the typed text, with
   their authors. Works that read the same are offered once. If the authors
   take more than 1.2 seconds to read, the titles are answered without them,
   since Discord drops an answer to typing after 3 seconds.
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
+- `search(text, limit)`: up to 50 works that fit a theme
+  ([Search](#search)), title and authors each, with a score.
 - `books(ids)`: up to 25 works by id.
 
 A book carries its title, authors, description, genres, series, first
@@ -635,6 +638,105 @@ sharing a single token's allowance among all its users. The caller limits
 its own users instead, and bounds what it costs the catalog in a day. As
 with MCP, the Worker sees the typed text; it is used for the one call and
 never logged or stored.
+
+### Search words to a vector
+
+Search by meaning compares the vector of the words someone typed with the
+works' vectors, so the words must go through the model that made those. A
+library does that in its `embedder` plugin. For callers without a library,
+such as the Discord bot in a book club's server, a Worker of its own does it:
+`bookclerk-search-words` (`tools/search-words`), reached only through a
+service binding to its `SearchWords` entrypoint.
+
+- It runs the plugin's own code. `bookclerk-text-model` (tokenizer, graph and
+  scaling) is compiled to Wasm by `bookclerk-search-words`, so both sides give
+  the same vector. An answer names the model and revision, and a caller
+  compares it only with vectors of that revision.
+- The model stays out of the Worker's bundle, in a private R2 bucket under
+  the digest of its `model.json`, which the Worker pins. A new model is an
+  upload and a changed setting. An isolate loads the tokenizer and the graph
+  (19 MB) on its first call and reads the 101 MB token table 4 KB at a time,
+  only where the words need it. Every file and block is checked against its
+  SHA-256.
+- Measured in the local Workers runtime with bookclerk-a8m-1: 10 to 25 ms for
+  a phrase, about 0.3 s for an isolate's first call and for the longest search
+  it takes (1,600 characters). Nothing has run on Cloudflare yet.
+- It is apart from the catalog Worker because of its memory: about 60 of the
+  128 MB an isolate gets.
+- The words are used for the one call and never logged or stored.
+
+We did not use a hosted embedding service: the vector must come from the
+same model and revision as the works' vectors, and the words would leave our
+own Workers.
+
+### Search
+
+A theme such as "a lighthouse keeper's grief" names no title, so neither the
+identifiers nor the names find it. The search compares it with the works that
+have a description, about 2 million of the 42 million: the rest say too
+little to tell whether they fit. Three callers reach the same code
+(`search.ts`): `POST /catalog/v1/search` with `{"text", "limit"}` and a
+token, the MCP tool `search_books`, and our own Workers through
+`CatalogBooks`. A library keeps searching its own books itself.
+
+**The score** is half words and half meaning:
+
+- Words: what the search's words count for in the work's title, authors,
+  series, genres and description together (BM25), as a share of the most any
+  text could reach. A word more than a tenth of the works hold is left out,
+  and only the 32 rarest words count.
+- Meaning: how many standard deviations the work's vector is closer to the
+  search's than an unrelated work's, where 8 is full marks and under 1
+  counts as nothing. The mean and the deviation come from a fixed random
+  sample of 1,024 vectors, since a search never sees all of them.
+- A title that holds every word earns nothing extra: among 2 million works
+  dozens are titled "Grief", and they would fill the list. `suggest` and
+  `search_names` find books by name.
+
+Copies of one book (same title and first author) are answered once. A row may
+cut a long title, so it also holds a hash of the whole one to compare.
+
+**The files** are a set of their own under `search/<generation>/`, with
+`search/manifest.json` naming the live one:
+
+| File | Holds |
+| --- | --- |
+| `works.bin` | A fixed-size row a work: id, int8 vector, title, authors, and a hash of the whole title and first author. Rows are grouped into clusters of about 512 works near in meaning |
+| `centers.bin` | Where each cluster starts, its center, and the sample. About 2 MB, kept in memory |
+| `terms.bin` | A hash table of 4 KB pages from a word's stem to its posting list |
+| `postings.bin` | For each stem, the works that hold it and how much each counts, one byte a weight |
+
+- A search reads the clusters nearest its vector until they hold 8,192
+  works, one page and one list for each word, and the rows of the 32 works
+  with the best words outside those clusters. At 2 million works that is
+  about 55 reads and 6 MB, each range cached at the edge as one answer.
+- A row carries the title and authors, so a list of results needs no record
+  reads.
+- `scripts/export-texts.ts --search` writes the works' fields next to their
+  embedding texts, and `scripts/build-search.ts` builds the set from those
+  and the embedding job's vectors, outside Cloudflare like the vectors.
+- A set names its model's revision. When the search's vector comes from
+  another revision, fails, or takes over 1.5 seconds, the words alone decide
+  and the answer says `"meaning": false`.
+- Words are cut to English stems whatever the language. Other languages are
+  still found by whole words and by meaning; text without spaces between
+  words, such as Chinese, only by meaning.
+
+**Measured** on 22,402 Open Library works with 40 themes and
+bookclerk-a8m-1, leaving the subjects out of the text and counting a result
+as right when its subjects name the theme. Of the first ten results 60% were
+right by words alone, 74% by meaning alone and 72% by both; the last two are
+too close for 40 themes to tell apart, and words also find what someone
+quotes exactly. With bekko-a8m, the model before it, it was 65% by meaning
+and 68% by both. Reading only the nearest 128 works by meaning (0.6% of them,
+more than the 0.4% that 8,192 are of 2 million) still gave 69%. With made-up files the size of 2 million works a search took about
+30 ms of computing, and 0.9 s when every read waited 80 ms and six ran at a
+time. Nothing has run on Cloudflare or on the whole catalog yet.
+
+We did not use a hosted search or vector database: it would hold a second
+copy of the catalog at a monthly price, where these files cost cents. How
+many people rated a book (Open Library publishes the counts) could break
+ties later.
 
 ### Keeping the catalog current
 

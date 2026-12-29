@@ -39,3 +39,7 @@ limit_ms = 100
 [workers.discord]
 path = "tools/discord"
 limit_ms = 100
+
+[workers.search-words]
+path = "tools/search-words"
+limit_ms = 100

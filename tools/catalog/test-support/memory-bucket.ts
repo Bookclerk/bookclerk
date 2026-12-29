@@ -2,6 +2,7 @@
 // paging is exercised without many objects.
 
 import type { CatalogBucket } from "../bucket.ts";
+import type { RangeReader } from "../search.ts";
 
 /** Keys per listing page. */
 const PAGE = 2;
@@ -36,5 +37,19 @@ export function memoryBucket(objects: Map<string, Uint8Array> = new Map()): Cata
     async delete(keys) {
       for (const key of keys) objects.delete(key);
     },
+  };
+}
+
+/**
+ * A reader of ranges over a map of files.
+ *
+ * @param files - The files, by key.
+ * @returns The reader; it throws for a file the map lacks.
+ */
+export function memoryRanges(files: ReadonlyMap<string, Uint8Array> = new Map()): RangeReader {
+  return async (path, offset, length) => {
+    const bytes = files.get(path);
+    if (bytes === undefined) throw new Error(`missing ${path}`);
+    return bytes.slice(offset, offset + length);
   };
 }

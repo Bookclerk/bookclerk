@@ -292,7 +292,7 @@ class RepoScanTests(unittest.TestCase):
         for path in (
             "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
             "assets/brand/svg/bookclerk-logo.svg",
-            "packages/plugin-sdk/embed/bookclerk_plugin.js",
+            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
         ):
             with self.subTest(path=path):
                 self.assertFalse(self.reuses(path))

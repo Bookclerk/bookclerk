@@ -61,13 +61,15 @@ npm run test:entrypoints      # event/job translation, env bindings, named dispa
 
 ## Isolate embed
 
-`embed/bookclerk_plugin.js` is the module `bookclerk-workerd` injects into
-every plugin isolate as `@bookclerk/plugin-sdk/workerd`. It is **generated**:
-`npm run build` compiles `src/` with `tsc` and bundles `dist/workerd.js` into
-that single file with `scripts/build-embed.mjs` (esbuild; only
+`embed/bookclerk_plugin.js` is the SDK as one module, imported in an isolate
+as `@bookclerk/plugin-sdk/workerd`. `embed/bookclerk_plugin.min.js` is the same
+module minified: `bookclerk-workerd` injects that one into every plugin
+isolate, because each isolate keeps its source in memory. Both are
+**generated**: `npm run build` compiles `src/` with `tsc` and bundles
+`dist/workerd.js` with `scripts/build-embed.mjs` (esbuild; only
 `cloudflare:workers` stays external). Edit `src/plugin.ts` and friends, never
-the embed. The bundle is committed; CI fails when it is stale, and
+the embeds. The bundles are committed; CI fails when one is stale, and
 `scripts/gen-plugin-abi.py --check` / `scripts/sync-workerd-pin.py --check`
-keep the Rust and Python mirrors byte-identical. See
+keep the Rust and Python mirrors of the readable one byte-identical. See
 [`docs/internals/workerd-bridge.md`](../../docs/internals/workerd-bridge.md) for the wire the
 launcher and the embedded adapter speak.

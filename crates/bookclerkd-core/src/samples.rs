@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use bookclerk_cover::token::{self, is_coverable, TokenKey};
 use bookclerk_library::COPY_RUNTIME_TOLERANCE_MS;
-use bookclerk_media::{ByteSpan, MediaError, RangeSource, SampleStream};
+use bookclerk_media::{ByteSpan, MediaError, RangeSource, SampleCodec, SampleStream};
 use bookclerk_storage::{ByteRange, StorageBackend};
 use futures::{Stream, StreamExt};
 use sha2::{Digest, Sha256};
@@ -156,6 +156,22 @@ pub enum SampleBody {
     Whole(Vec<u8>),
     /// The sample as it is made, shared by every request for it meanwhile.
     Live(Arc<LiveSample>),
+}
+
+impl SampleBody {
+    /// The `Content-Type` of this sample, asked for in `codec`: a source
+    /// that states no duration is sampled in MP3 instead
+    /// ([`SampleCodec::content_type_of`]).
+    pub fn content_type(&self, codec: SampleCodec) -> &'static str {
+        match self {
+            Self::Whole(bytes) => codec.content_type_of(bytes),
+            // Holds its first bytes before anyone is answered with it.
+            Self::Live(live) => {
+                let bytes = live.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+                codec.content_type_of(&bytes)
+            }
+        }
+    }
 }
 
 /// A worker's cut as a [`SampleCut`].

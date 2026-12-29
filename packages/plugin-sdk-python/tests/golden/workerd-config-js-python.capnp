@@ -31,7 +31,7 @@ const pluginWorker :Workerd.Worker = (
     (name = "index.js", esModule = embed "/modules/index.js"),
     (name = "helper.py", pythonModule = embed "/modules/helper.py"),
     (name = "@bookclerk/plugin-sdk/workerd", esModule = embed ".bookclerk/sdk-workerd.js"),
-    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-workerd.js"),
+    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-alias.js"),
     (name = "bookclerk_plugin_sdk/_abi.py", pythonModule = embed ".bookclerk/sdk-product-abi.py"),
     (name = "bookclerk_plugin_sdk/_capnp.py", pythonModule = embed ".bookclerk/sdk-capnp.py"),
     (name = "bookclerk_plugin_sdk/_wire.py", pythonModule = embed ".bookclerk/sdk-wire.py"),
@@ -58,7 +58,7 @@ const adapterWorker :Workerd.Worker = (
   modules = [
     (name = "adapter.js", esModule = embed ".bookclerk/adapter.js"),
     (name = "@bookclerk/plugin-sdk/workerd", esModule = embed ".bookclerk/sdk-workerd.js"),
-    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-workerd.js")
+    (name = "@bookclerk/plugin-sdk", esModule = embed ".bookclerk/sdk-alias.js")
   ],
   compatibilityDate = "2026-08-01",
   

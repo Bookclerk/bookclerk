@@ -133,8 +133,30 @@ pub fn write_model(
     pooling: Pooling,
     query_prefix: &str,
 ) -> ModelDir {
+    write_with(models_dir, model_id, pooling, query_prefix, in_base)
+}
+
+/// Writes a model directory whose base rows hold every token, as the
+/// published packs do.
+pub fn write_whole_model(
+    models_dir: &Path,
+    model_id: &str,
+    pooling: Pooling,
+    query_prefix: &str,
+) -> ModelDir {
+    write_with(models_dir, model_id, pooling, query_prefix, |_, _| true)
+}
+
+/// Writes a model directory whose base rows hold the tokens `keep` picks.
+fn write_with(
+    models_dir: &Path,
+    model_id: &str,
+    pooling: Pooling,
+    query_prefix: &str,
+    keep: impl Fn(&Tokenizer, u32) -> bool,
+) -> ModelDir {
     let tokenizer = tokenizer();
-    let base = pack((0..VOCAB).filter(|id| in_base(&tokenizer, *id)));
+    let base = pack((0..VOCAB).filter(|id| keep(&tokenizer, *id)));
     let even = pack((0..VOCAB).filter(|id| !in_base(&tokenizer, *id) && id % 2 == 0));
     let odd = pack((0..VOCAB).filter(|id| !in_base(&tokenizer, *id) && id % 2 == 1));
     let manifest = PackManifest {

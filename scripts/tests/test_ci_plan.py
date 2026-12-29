@@ -282,6 +282,30 @@ class ScenarioTests(unittest.TestCase):
             ["npm ci (tools/discord)", "tsc (tools/discord)", "oxlint (tools/discord)", "npm test (tools/discord)"],
         )
 
+    def test_search_words_only_runs_its_tests(self) -> None:
+        p = plan("tools/search-words/engine.ts")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["lint", "search_words_test"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_search_words_test_builds_its_module_first(self) -> None:
+        art = artifact(plan("tools/search-words/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "search_words_test", CTX)]
+        self.assertEqual(
+            labels,
+            [
+                "npm ci (tools/search-words)",
+                "npm run build (tools/search-words)",
+                "tsc (tools/search-words)",
+                "oxlint (tools/search-words)",
+                "npm test (tools/search-words)",
+            ],
+        )
+
+    def test_the_search_words_modules_crates_run_its_tests(self) -> None:
+        for path in ("crates/bookclerk-sentencepiece/src/lib.rs", "crates/bookclerk-model-pack/src/rows.rs"):
+            self.assertIn("search_words_test", plan(path).checks)
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -491,7 +515,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(stage["all"])
 
     def test_embedded_ts_sdk_selects_workerd_runtime_subset(self) -> None:
-        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.js")
+        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.min.js")
         self.assertIn("bookclerk-workerd", p.test_packages())
         self.assertTrue(p.packages["bookclerk-workerd"].compiled)
         self.assertEqual(p.params("e2e")["scope"], WORKERD_RUNTIME)
@@ -1024,7 +1048,7 @@ class FullSuiteTests(unittest.TestCase):
             check_argv(p, "rust_test"),
         )
         self.assertIn(
-            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "-p", "bookclerk-plugin-ai-transcriber", "--examples"],
+            ["cargo", "build", "-p", "bookclerk-mp4", "-p", "bookclerk-plugin-ai-embedder", "-p", "bookclerk-plugin-ai-transcriber", "-p", "bookclerk-search-words", "--examples"],
             check_argv(p, "rust_test"),
         )
         self.assertIn(
@@ -1133,6 +1157,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
             ("tools/link/worker.ts", "link_test", "link"),
             ("tools/discord/worker.ts", "discord_test", "discord"),
+            ("tools/search-words/worker.ts", "search_words_test", "search-words"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1328,6 +1353,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
                 ("tools/link/worker.ts", "link_test", "link"),
                 ("tools/discord/worker.ts", "discord_test", "discord"),
+                ("tools/search-words/worker.ts", "search_words_test", "search-words"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)
@@ -1369,7 +1395,7 @@ class NativeGatewayTests(unittest.TestCase):
             "crates/bookclerk-workerd/src/socket_proxy.rs",
             "crates/bookclerk-workerd/src/pipe_bind.rs",
             "crates/bookclerk-workerd/workerd-pin.json",
-            "packages/plugin-sdk/embed/bookclerk_plugin.js",
+            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
             "crates/bookclerk-plugin-sdk/src/net.rs",
             "crates/bookclerk-sandbox/src/lib.rs",
             "crates/bookclerk-jail/src/main.rs",

@@ -14,8 +14,8 @@ use bookclerk_plugin_sdk::{
 };
 
 use crate::model::{inspect, load, Listing, LoadedModel, ModelError};
-use crate::text::Role;
 use crate::{ID, MODELS_DIR};
+use bookclerk_text_model::text::Role;
 
 /// Result alias matching the ABI crate.
 type Result<T> = std::result::Result<T, PluginError>;

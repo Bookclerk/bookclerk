@@ -8,14 +8,21 @@
 //! crate the pipeline decodes with:
 //!
 //! - an input without a JPEG, PNG or WebP signature is refused;
-//! - every accepted cover yields three baseline-or-progressive JPEGs that
+//! - every accepted cover yields baseline-or-progressive JPEGs that
 //!   start with SOI, end with EOI and have three components sampled 1×1
 //!   (4:4:4, never 4:2:0);
 //! - the full image's frame header matches the reported size and fits in
-//!   2400 px, the card fits in 360 px and within the full image, and the
-//!   thumbnail fits in 128 px and within the card.
+//!   2400 px; each smaller size has an image exactly when the full one is
+//!   larger than it, whose longer side is that size and whose shorter side
+//!   keeps the shape to within a pixel.
 
-use bookclerk_cover::{process, CoverError, FULL_MAX_EDGE};
+use bookclerk_cover::{process, CoverError};
+
+/// The longer side of each size below the full one, in pixels.
+const EDGES: [u32; 6] = [128, 240, 360, 540, 720, 1080];
+
+/// Longest side of a full image, in pixels.
+const FULL_EDGE: u32 = 2400;
 
 /// Largest input worth checking; decoding is the expensive part.
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -50,18 +57,29 @@ pub fn check(data: &[u8]) {
     let Ok(set) = result else {
         return;
     };
-    let full = frame(&set.full).expect("full image is a JPEG");
-    let card = frame(&set.card).expect("card image is a JPEG");
-    let thumb = frame(&set.thumb).expect("thumbnail is a JPEG");
-    assert_eq!(full, (set.width, set.height), "reported size");
-    for ((width, height), edge, within) in [
-        (full, FULL_MAX_EDGE, full),
-        (card, 360, full),
-        (thumb, 128, card),
-    ] {
-        assert!(width >= 1 && height >= 1, "empty image");
-        assert!(width.max(height) <= edge, "{width}x{height} over {edge}");
-        assert!(width <= within.0 && height <= within.1, "enlarged");
+    let [smaller @ .., full] = &set.images;
+    let (width, height) = frame(full).expect("full image is a JPEG");
+    assert_eq!((width, height), (set.width, set.height), "reported size");
+    assert!(width >= 1 && height >= 1, "empty image");
+    let longest = width.max(height);
+    assert!(longest <= FULL_EDGE, "{width}x{height} is over the limit");
+    assert_eq!(smaller.len(), EDGES.len(), "one image for each size");
+    for (image, edge) in smaller.iter().zip(EDGES) {
+        if longest <= edge {
+            assert!(image.is_empty(), "{edge} repeats the full image");
+            continue;
+        }
+        let (w, h) = frame(image).expect("smaller image is a JPEG");
+        assert_eq!(w.max(h), edge, "{w}x{h} for {edge}");
+        for (side, of) in [(w, width), (h, height)] {
+            // side / edge = of / longest, to within a pixel and never zero.
+            let exact = u64::from(of) * u64::from(edge);
+            let off = (u64::from(side) * u64::from(longest)).abs_diff(exact);
+            assert!(
+                side >= 1 && (off <= u64::from(longest) || side == 1),
+                "{w}x{h} is not the shape of {width}x{height}"
+            );
+        }
     }
 }
 

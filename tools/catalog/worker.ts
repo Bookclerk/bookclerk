@@ -13,6 +13,7 @@ import {
   DEFAULT_SUGGESTIONS,
   findBooks,
   getBooks,
+  inTime,
   suggestBooks,
   type Book,
   type BookFiles,
@@ -30,6 +31,18 @@ import {
 import type { NameFile } from "./name-files.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
+import {
+  CenterCache,
+  DEFAULT_FOUND,
+  MAX_FOUND,
+  MAX_SEARCH,
+  searchBooks,
+  type Found,
+  type RangeReader,
+  type SearchVector,
+} from "./search.ts";
+import { parseSearchManifest, SEARCH_MANIFEST_KEY, type SearchManifest } from "./search-files.ts";
+import { checkSearch, MAX_SEARCH_BODY, parseSearchRequest } from "./search-request.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
 import {
@@ -98,6 +111,7 @@ import {
   MANIFEST_KEY,
   parseManifest,
   bucketBlocks,
+  bucketRanges,
   type BlockReader,
   type Manifest,
 } from "./storage.ts";
@@ -122,6 +136,9 @@ export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
 
 /** Path of the Wikidata facts route. */
 export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
+
+/** Path of the search by words and meaning. */
+export const SEARCH_PATH = `${BASE_PATH}/v1/search`;
 
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
@@ -168,6 +185,17 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** The Worker that turns search words into a vector (tools/search-words, `SearchWords`). */
+export interface SearchWordsService {
+  /** The words' vector and the model that made it, or why there is none. */
+  vector(
+    text: string,
+  ): Promise<
+    | { ok: true; model: string; revision: string; vector: Float32Array }
+    | { ok: false; reason: string }
+  >;
+}
+
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
   /** The token signing secret, at least 32 characters. */
@@ -178,6 +206,8 @@ export interface Env extends BucketEnv {
   readonly LIMIT_CONTRIBUTOR: RateLimiter;
   /** Rate limit for steward tokens. */
   readonly LIMIT_STEWARD: RateLimiter;
+  /** Makes a search's vector; without it a search compares words only. */
+  readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
   /**
@@ -214,6 +244,8 @@ export interface Deps {
   readonly bucket: CatalogBucket;
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
+  /** Reads file ranges, for the search files. */
+  readonly readRange: RangeReader;
   /** Current time, whole seconds since the Unix epoch. */
   readonly now: () => number;
 }
@@ -370,6 +402,34 @@ async function liveVectorManifest(
     }
   }
   vectorCache = { manifest, at: now };
+  return manifest;
+}
+
+/** The search manifest last read, and when. */
+let searchCache: { manifest: SearchManifest | undefined; at: number } | undefined;
+
+/**
+ * The live search manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param bucket - The catalog bucket.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveSearchManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<SearchManifest | undefined> {
+  if (searchCache !== undefined && now - searchCache.at < MANIFEST_TTL) return searchCache.manifest;
+  let manifest: SearchManifest | undefined;
+  const bytes = await bucket.get(SEARCH_MANIFEST_KEY);
+  if (bytes !== undefined) {
+    try {
+      manifest = parseSearchManifest(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      manifest = undefined;
+    }
+  }
+  searchCache = { manifest, at: now };
   return manifest;
 }
 
@@ -663,6 +723,73 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   );
 }
 
+/** The search set's centers, kept by this isolate. */
+const centers = new CenterCache();
+
+/** Longest a search waits for its vector, in milliseconds, before it goes by words alone. */
+const VECTOR_MS = 1500;
+
+/**
+ * A search's vector.
+ *
+ * @param text - The search.
+ * @param service - The Worker that makes it, where one is bound.
+ * @returns The vector, or undefined when there is none in time: a search
+ *   by words is better than no answer.
+ */
+async function searchVector(
+  text: string,
+  service: SearchWordsService | undefined,
+): Promise<SearchVector | undefined> {
+  if (service === undefined) return undefined;
+  try {
+    const made = await inTime(service.vector(text), VECTOR_MS);
+    return made?.ok === true ? { revision: made.revision, vector: made.vector } : undefined;
+  } catch {
+    // The error could quote the search, so only the fact is logged.
+    console.warn("search words: no vector");
+    return undefined;
+  }
+}
+
+/**
+ * Searches the live search set.
+ *
+ * @param text - The search, already checked.
+ * @param limit - Most works wanted.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The works found, or undefined while no search set is published.
+ */
+async function searchLive(
+  text: string,
+  limit: number,
+  env: Pick<Env, "SEARCH_WORDS">,
+  deps: Deps,
+): Promise<Found | undefined> {
+  const manifest = await liveSearchManifest(deps.bucket, deps.now());
+  if (manifest === undefined) return undefined;
+  const set = { manifest, readRange: deps.readRange, centers };
+  return searchBooks(text, limit, searchVector(text, env.SEARCH_WORDS), set);
+}
+
+/**
+ * Answers a search.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The response: the works, best first.
+ */
+async function search(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSearchRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
+  return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
+}
+
 /**
  * Checks a POST's token and counts it against the token's rate limit.
  *
@@ -777,6 +904,7 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
         fingerprints: await liveFingerprintManifest(deps.bucket, now),
         contributed: contributed?.index ?? [],
         layers: recordLayers(wikidata, librivox, contributed),
+        search: (text, limit) => searchLive(text, limit, env, deps),
         readBlock: deps.readBlock,
         footers,
       });
@@ -1181,6 +1309,7 @@ const POST_ROUTES: ReadonlyMap<
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
   [FACTS_PATH, facts],
+  [SEARCH_PATH, search],
   [MCP_PATH, mcp],
 ]);
 
@@ -1253,6 +1382,7 @@ function deployedDeps(env: Env): Deps {
       deps: {
         bucket,
         readBlock: bucketBlocks(bucket, caches.default),
+        readRange: bucketRanges(bucket, caches.default),
         now: () => Math.floor(Date.now() / 1000),
       },
     };
@@ -1330,7 +1460,7 @@ export default {
  * @returns Its answer, or `not_loaded` while no generation is published.
  */
 export async function withBookFiles<T>(
-  deps: Deps,
+  deps: Omit<Deps, "readRange">,
   read: (files: BookFiles) => Promise<BookReply<T>>,
 ): Promise<BookReply<T>> {
   const now = deps.now();
@@ -1345,6 +1475,29 @@ export async function withBookFiles<T>(
   const layers = recordLayers(wikidata, librivox, contributed);
   const index = contributed?.index ?? [];
   return read({ manifest, layers, contributed: index, readBlock: deps.readBlock, footers });
+}
+
+/**
+ * Searches for one of our own Workers.
+ *
+ * @param text - What someone typed; the start of it when it is too long.
+ * @param limit - Most works wanted, held within 1 to MAX_FOUND.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns The works found, `invalid` for a text without a letter or digit, or
+ *   `not_loaded` while no search set is published.
+ */
+export async function searchForWorker(
+  text: string,
+  limit: number,
+  env: Pick<Env, "SEARCH_WORDS">,
+  deps: Deps,
+): Promise<BookReply<Found>> {
+  const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;
+  const checked = checkSearch(text.slice(0, MAX_SEARCH), wanted);
+  if (!checked.ok) return { ok: false, reason: "invalid" };
+  const found = await searchLive(checked.request.text, checked.request.limit, env, deps);
+  return found === undefined ? { ok: false, reason: "not_loaded" } : { ok: true, value: found };
 }
 
 /**
@@ -1373,6 +1526,17 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    */
   find(text: string): Promise<BookReply<Book[]>> {
     return withBookFiles(deployedDeps(this.env), (files) => findBooks(text, files));
+  }
+
+  /**
+   * Books that fit a theme in anyone's words, by those words and by meaning.
+   *
+   * @param text - The theme.
+   * @param limit - Most books wanted, at most 50.
+   * @returns The books, best first, title and authors each.
+   */
+  search(text: string, limit: number = DEFAULT_FOUND): Promise<BookReply<Found>> {
+    return searchForWorker(text, limit, this.env, deployedDeps(this.env));
   }
 
   /**
