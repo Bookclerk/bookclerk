@@ -119,3 +119,68 @@ pub fn note_batched_delivery(delivery: &bookclerk_library::EventDeliveryRecord) 
         tracing::debug!("handled in the batch named by batch_trace_id");
     });
 }
+
+/// Most deliveries a host consumer handles together: the claimed one and up
+/// to this many minus one more that are ready.
+pub const HOST_BATCH: usize = 64;
+
+/// Lease length of the deliveries a host consumer adds to its batch, as the
+/// delivery workers lease theirs.
+const HOST_BATCH_LEASE_SECS: u64 = 60;
+
+/// Claims the deliveries of `delivery`'s consumer that are ready now, to be
+/// handled together with it (up to [`HOST_BATCH`] in all).
+///
+/// For consumers that refresh what the library holds when they run, so
+/// neither the order nor the number of the events matters: a backlog costs a
+/// few database requests per batch instead of a handful per delivery.
+///
+/// # Arguments
+///
+/// * `library` - Open library store.
+/// * `node_id` - This node's catalog id.
+/// * `event` - The claimed delivery's event.
+/// * `delivery` - The claimed delivery, which comes first in the batch.
+///
+/// # Returns
+///
+/// The batch. When claiming more fails it holds the claimed delivery alone,
+/// and the rest come back once their lease lapses.
+#[doc(hidden)]
+pub async fn claim_host_batch(
+    library: &bookclerk_library::LibraryStore,
+    node_id: &str,
+    event: bookclerk_library::DomainEventRecord,
+    delivery: bookclerk_library::EventDeliveryRecord,
+) -> Vec<(
+    bookclerk_library::DomainEventRecord,
+    bookclerk_library::EventDeliveryRecord,
+)> {
+    let claimed = library
+        .lease_ready_event_deliveries(
+            &format!("host-batch-{}", uuid::Uuid::new_v4()),
+            HOST_BATCH_LEASE_SECS,
+            &delivery.plugin_id,
+            node_id,
+            Some(&delivery.id),
+            HOST_BATCH.saturating_sub(1),
+        )
+        .await;
+    let mut batch = vec![(event, delivery)];
+    match claimed {
+        Ok(more) => {
+            for (_, delivery) in &more {
+                note_batched_delivery(delivery);
+            }
+            batch.extend(more);
+        }
+        Err(err) => {
+            tracing::debug!(
+                consumer = %batch[0].1.plugin_id,
+                error = %err,
+                "could not claim more deliveries for this batch"
+            );
+        }
+    }
+    batch
+}

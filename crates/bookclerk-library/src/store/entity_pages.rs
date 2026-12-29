@@ -30,7 +30,7 @@ use crate::entities::{
     series_entries, series_identifiers, store_entities, store_listings, title_requests,
 };
 use crate::error::{LibraryError, Result};
-use crate::{RequestStatus, WorkPageQuery, WorkScope};
+use crate::{RequestStatus, WorkFormat, WorkPageQuery, WorkScope};
 
 /// The role a person page lists a contributor in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1202,6 +1202,7 @@ impl LibraryStore {
     ///   result-row limit.
     /// * `scope` - Count only the works inside this patron scope; `None`
     ///   for a caller who sees the whole library.
+    /// * `format` - Count only the works the library has in this format.
     ///
     /// # Errors
     ///
@@ -1213,6 +1214,7 @@ impl LibraryStore {
         after: Option<&EntityBrowseCursor>,
         limit: u64,
         scope: Option<&WorkScope>,
+        format: Option<WorkFormat>,
     ) -> Result<EntityBrowsePage> {
         self.ensure_scope_keys(scope).await?;
         let cap = self.result_row_cap();
@@ -1229,7 +1231,7 @@ impl LibraryStore {
         let mut entities: Vec<(String, String, String)> = match kind {
             BrowseKind::Series => {
                 let mut select = series::Entity::find()
-                    .filter(series::Column::Id.in_subquery(series_of_held(scope)));
+                    .filter(series::Column::Id.in_subquery(series_of_held(scope, format)));
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[series::Column::NameKey, series::Column::Id],
@@ -1251,8 +1253,9 @@ impl LibraryStore {
                     .collect()
             }
             BrowseKind::Person(role) => {
+                let people = people_of_held(role, scope, format);
                 let mut select = contributors::Entity::find()
-                    .filter(contributors::Column::Id.in_subquery(people_of_held(role, scope)));
+                    .filter(contributors::Column::Id.in_subquery(people));
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[contributors::Column::NameKey, contributors::Column::Id],
@@ -1285,7 +1288,9 @@ impl LibraryStore {
                 .map(|(id, _, key)| EntityBrowseCursor::after(key, id))
         });
         let ids: Vec<String> = entities.iter().map(|(id, _, _)| id.clone()).collect();
-        let held = self.held_works_of_entities(kind, &ids, scope).await?;
+        let held = self
+            .held_works_of_entities(kind, &ids, scope, format)
+            .await?;
         let rows = entities
             .into_iter()
             .map(|(id, name, _)| {
@@ -1303,13 +1308,14 @@ impl LibraryStore {
         })
     }
 
-    /// The held works inside `scope` of each of `ids` (series, or people in
-    /// a role).
+    /// The held works inside `scope`, and in `format` when one is given, of
+    /// each of `ids` (series, or people in a role).
     async fn held_works_of_entities(
         &self,
         kind: BrowseKind,
         ids: &[String],
         scope: Option<&WorkScope>,
+        format: Option<WorkFormat>,
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         match kind {
@@ -1327,7 +1333,7 @@ impl LibraryStore {
                             .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
                             .filter(
                                 series_entries::Column::WorkId
-                                    .in_subquery(held_works_in_scope(scope)),
+                                    .in_subquery(held_works_in_scope(scope, format)),
                             )
                             .filter(of_held_recordings())
                     },
@@ -1355,7 +1361,7 @@ impl LibraryStore {
                             .filter(
                                 credits::Column::Role.is_in(role.credit_roles().iter().copied()),
                             )
-                            .filter(credited_on_held(role, scope))
+                            .filter(credited_on_held(role, scope, format))
                     },
                 )
                 .await?;
@@ -1451,12 +1457,13 @@ fn named_groups(
     out
 }
 
-/// The series of the held works inside `scope`, as a subquery.
-fn series_of_held(scope: Option<&WorkScope>) -> SelectStatement {
+/// The series of the held works inside `scope`, and in `format` when one is
+/// given, as a subquery.
+fn series_of_held(scope: Option<&WorkScope>, format: Option<WorkFormat>) -> SelectStatement {
     Query::select()
         .column(series_entries::Column::SeriesId)
         .from(series_entries::Entity)
-        .and_where(series_entries::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .and_where(series_entries::Column::WorkId.in_subquery(held_works_in_scope(scope, format)))
         .cond_where(of_held_recordings())
         .to_owned()
 }
@@ -1482,12 +1489,17 @@ pub(super) fn held_recordings() -> SelectStatement {
 /// A credit on a held work inside `scope`, on one of its recordings, or on
 /// one of those recordings' editions. A narrator counts only for the
 /// recordings the library holds, as in the works index's filter values: a
-/// store also lists others, such as a translation.
-fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
+/// store also lists others, such as a translation. With `format`, only the
+/// works the library has in it count.
+fn credited_on_held(
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    format: Option<WorkFormat>,
+) -> Condition {
     let mut recordings = Query::select()
         .column(expressions::Column::Id)
         .from(expressions::Entity)
-        .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope, format)))
         .to_owned();
     if role == PersonRole::Narrator {
         recordings.and_where(expressions::Column::Id.in_subquery(held_recordings()));
@@ -1501,7 +1513,7 @@ fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
         .add(
             Condition::all()
                 .add(credits::Column::TargetKind.eq("work"))
-                .add(credits::Column::TargetId.in_subquery(held_works_in_scope(scope))),
+                .add(credits::Column::TargetId.in_subquery(held_works_in_scope(scope, format))),
         )
         .add(
             Condition::all()
@@ -1515,13 +1527,17 @@ fn credited_on_held(role: PersonRole, scope: Option<&WorkScope>) -> Condition {
         )
 }
 
-/// The people credited in `role` on the held works inside `scope`, as a
-/// subquery.
-pub(super) fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
+/// The people credited in `role` on the held works inside `scope`, and in
+/// `format` when one is given, as a subquery.
+pub(super) fn people_of_held(
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    format: Option<WorkFormat>,
+) -> SelectStatement {
     Query::select()
         .column(credits::Column::ContributorId)
         .from(credits::Entity)
         .and_where(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
-        .cond_where(credited_on_held(role, scope))
+        .cond_where(credited_on_held(role, scope, format))
         .to_owned()
 }

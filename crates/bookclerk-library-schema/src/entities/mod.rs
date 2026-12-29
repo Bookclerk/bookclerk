@@ -72,6 +72,7 @@ pub mod edition_identifiers;
 pub mod edition_lookups;
 pub mod edition_progress;
 pub mod edition_transcript_requests;
+pub mod edition_transcript_words;
 pub mod editions;
 pub mod email_verifications;
 pub mod embeddings;

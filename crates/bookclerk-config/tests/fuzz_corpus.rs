@@ -23,6 +23,10 @@ mod destination_filter_oracle;
 #[path = "../../../fuzz/oracles/intake_settings.rs"]
 mod intake_settings_oracle;
 
+/// The `folder_rules` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/folder_rules.rs"]
+mod folder_rules_oracle;
+
 /// The `destination_id` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/destination_id.rs"]
 mod destination_id_oracle;
@@ -91,6 +95,19 @@ fn fuzz_corpus_traceparent_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no traceparent seed");
+}
+
+/// Mirrors `fuzz/fuzz_targets/folder_rules.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_folder_rules_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("folder_rules") {
+        folder_rules_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no folder_rules seed");
 }
 
 /// Mirrors `fuzz/fuzz_targets/destination_id.rs` with the shared oracle.

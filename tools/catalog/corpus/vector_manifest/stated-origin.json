@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "generation": "2026-12-28",
+  "models": {
+    "bookclerk-a8m-1": {
+      "dims": 384,
+      "text_format": 4,
+      "revision": "00112233445566778899aabbccddeeff",
+      "files": [
+        { "path": "vectors/2026-12-28/bookclerk-a8m-1/000-000.parquet", "first": "00ab", "size": 9 }
+      ]
+    }
+  }
+}

@@ -72,12 +72,18 @@ export const Tools: Story = {
   args: { children: <ToolsMenu speed={1.2} sleepLeft="12:00" patrons={3} onPick={() => {}} /> },
 };
 
-/** The full player's menu for a book with two languages. */
+/** The full player's menu for a book with two languages and captions. */
 export const More: Story = {
   args: {
     children: (
       <MoreMenu
-        {...of({ ...deep, language: "en", languages: ["en", "fr"] })}
+        {...of({
+          ...deep,
+          language: "en",
+          languages: ["en", "fr"],
+          captioned: true,
+          captionsOn: true,
+        })}
         settings={DEFAULT_PLAYER_SETTINGS}
         extras={extras}
         actions={still}

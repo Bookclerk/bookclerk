@@ -7,6 +7,7 @@ import {
   audioEditions,
   playableEdition,
   readShelf,
+  SHELF_REACH,
   rowOffersAcquire,
   rowOffersPlay,
   targetFor,
@@ -21,6 +22,7 @@ function edition(id: string, over: Partial<Edition> = {}): Edition {
     language: "en",
     abridgement: "unabridged",
     media_kind: "audio",
+    format: "audiobook",
     title: `Edition ${id}`,
     subtitle: null,
     published_at: null,
@@ -62,18 +64,28 @@ function progress(editionId: string, over: Partial<PlaybackProgress> = {}): Play
 
 describe("rowOffersPlay", () => {
   const row = (over: Partial<WorkSummary>) =>
-    ({ acquire_status: "acquired", media_kinds: ["audio"], ...over }) as WorkSummary;
+    ({
+      acquire_status: "acquired",
+      formats: ["audiobook"],
+      held_formats: ["audiobook"],
+      ...over,
+    }) as WorkSummary;
 
   it("offers play for acquired audio only", () => {
     expect(rowOffersPlay(row({}))).toBe(true);
     expect(rowOffersPlay(row({ acquire_status: "queued" }))).toBe(false);
-    expect(rowOffersPlay(row({ media_kinds: ["ebook"] }))).toBe(false);
+    expect(rowOffersPlay(row({ held_formats: ["ebook"] }))).toBe(false);
   });
 });
 
 describe("rowOffersAcquire", () => {
   const row = (over: Partial<WorkSummary>) =>
-    ({ acquire_status: "acquired", media_kinds: ["audio"], ...over }) as WorkSummary;
+    ({
+      acquire_status: "acquired",
+      formats: ["audiobook"],
+      held_formats: ["audiobook"],
+      ...over,
+    }) as WorkSummary;
 
   it("offers acquire while a held edition is left, whatever the summed state", () => {
     expect(rowOffersAcquire(row({ acquirable_editions: 1 }))).toBe(true);
@@ -91,7 +103,7 @@ describe("rowOffersAcquire", () => {
 
 describe("playableEdition", () => {
   const w = work("w1", [
-    edition("e-book", { media_kind: "ebook" }),
+    edition("e-book", { media_kind: "ebook", format: "ebook" }),
     edition("pending", { acquire_status: "not_acquired" }),
     edition("a"),
     edition("b"),
@@ -110,7 +122,9 @@ describe("playableEdition", () => {
   });
 
   it("answers nothing when no audio is acquired", () => {
-    expect(playableEdition(work("w2", [edition("e", { media_kind: "print" })]))).toBeNull();
+    expect(
+      playableEdition(work("w2", [edition("e", { media_kind: "print", format: "print" })])),
+    ).toBeNull();
   });
 });
 
@@ -155,6 +169,7 @@ describe("readShelf", () => {
         if (id === "w-gone") throw new Error("404");
         return work(id, [edition(id === "w1" ? "a" : "b")]);
       },
+      null,
     );
     expect(asked).toEqual([SHELF_SIZE]);
     expect(shelf.map((item) => [item.target.workId, item.target.editionId])).toEqual([
@@ -162,6 +177,30 @@ describe("readShelf", () => {
       ["w2", "b"],
     ]);
     expect(shelf[0].progress.position_ms).toBe(30_000);
+  });
+
+  it("looks past other formats for one format's books, and stops when full", async () => {
+    const rows = Array.from({ length: SHELF_REACH + 4 }, (_, i) =>
+      progress(`e${i}`, { work_id: `w${i}` }),
+    );
+    const read: string[] = [];
+    const shelfOf = (podcasts: (i: number) => boolean) =>
+      readShelf(
+        async () => ({ items: rows }),
+        async (id) => {
+          read.push(id);
+          const i = Number(id.slice(1));
+          return work(id, [edition(`e${i}`, { format: podcasts(i) ? "podcast" : "audiobook" })]);
+        },
+        "podcast",
+      );
+    const few = await shelfOf((i) => i === 7 || i === 26);
+    expect(few.map((item) => item.target.editionId)).toEqual(["e7"]);
+    expect(read).toHaveLength(SHELF_REACH);
+
+    read.length = 0;
+    expect(await shelfOf(() => true)).toHaveLength(SHELF_SIZE);
+    expect(read).toHaveLength(SHELF_SIZE);
   });
 });
 

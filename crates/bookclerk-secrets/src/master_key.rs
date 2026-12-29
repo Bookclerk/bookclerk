@@ -444,10 +444,6 @@ pub fn configure_master_key(files_dir: &Path) -> Result<MasterKey> {
 /// in place (same DEK bytes — sealed ciphertext stays valid). Empty `password`
 /// is treated as absent.
 ///
-/// If the resolved DEK identity differs from the previously cached one (e.g. a
-/// replaced `master.key`), the plaintext unseal cache is flushed so callers
-/// cannot observe stale plaintext under the new key.
-///
 /// # Errors
 ///
 /// Returns an error when the operation fails.
@@ -457,6 +453,22 @@ pub fn configure_master_key_with(files_dir: &Path, password: Option<&str>) -> Re
         .filter(|p| !p.is_empty())
         .inspect(|p| bookclerk_config::register_secret(p));
     let key = resolve_master_key_with(files_dir, password)?;
+    cache_master_key(&key);
+    Ok(key)
+}
+
+/// Caches a resolved DEK for the process, for a caller that has it from
+/// [`resolve_master_key_detailed`]: resolving it again would repeat the
+/// password's Argon2id derivation, which is slow on purpose.
+///
+/// If the DEK differs from the previously cached one (e.g. a replaced
+/// `master.key`), the plaintext unseal cache is flushed so callers cannot
+/// observe stale plaintext under the new key.
+///
+/// # Arguments
+///
+/// * `key` - The DEK this process seals and unseals with from now on.
+pub fn cache_master_key(key: &MasterKey) {
     let mut dek_changed = false;
     if let Ok(mut guard) = cache_slot().lock() {
         dek_changed = guard
@@ -467,7 +479,6 @@ pub fn configure_master_key_with(files_dir: &Path, password: Option<&str>) -> Re
     if dek_changed {
         crate::secrets::clear_unseal_cache();
     }
-    Ok(key)
 }
 
 /// Return the process-cached DEK, or resolve from `files_dir` if not configured.

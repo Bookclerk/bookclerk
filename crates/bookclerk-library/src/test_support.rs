@@ -275,6 +275,13 @@ impl ProfileStore {
         self.exec.lose_next_replies(n);
     }
 
+    /// How many replies armed with [`Self::lose_next_replies`] are not lost
+    /// yet: zero once every fault has reached a batch.
+    #[must_use]
+    pub fn replies_left_to_lose(&self) -> u32 {
+        self.exec.replies_left_to_lose()
+    }
+
     /// The next `n` batches are refused with SQLite lock contention before
     /// anything is applied, the way a busy file lock answers.
     pub fn lock_next_requests(&self, n: u32) {

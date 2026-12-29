@@ -1,0 +1,6 @@
+s/var
+s/etc
+f/var
+?/var/lib/docker
+?/etc/ssh
+?/srv/books

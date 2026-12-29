@@ -455,9 +455,10 @@ contribute the fingerprints of store audiobooks to the shared catalog.
 ### Transcripts
 
 A node that runs a speech-to-text model writes down what is said in the
-books on its destinations. The text is for captions and ebooks made
-from audiobooks, which later releases build, and for
-[vectors of what a book says](#vectors-of-a-transcript); the
+books on its destinations. The Library's search finds books by
+[the words said in them](#words-of-a-transcript) and by
+[what they are about](#vectors-of-a-transcript). The text is also for
+captions and ebooks made from audiobooks. The
 [transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
 transcribed until a plugin serves the model: install and deploy the
 optional `transcriber` plugin and choose its model (see
@@ -552,9 +553,11 @@ from the transcript files on request; see
 On a node that also serves the library's text-embedding model, the same
 job turns each transcript into vectors: one for every two minutes that
 were listened to and one for the book. They are stored in the library's
-database beside the vectors of its works, in the same vector space, and
-nothing uses them yet: they are there for search by what a book says and
-for the catalog, which later releases build.
+database beside the vectors of its works, in the same vector space. A
+search by meaning reads the book's beside the vector of its description
+([Library search](../internals/library-search.md#meaning)); those of the
+two-minute windows are for the catalog, which a later release sends them
+to.
 
 - A transcript is embedded as soon as the job has stored it. A walk then
   looks for transcripts without vectors, which is how books transcribed
@@ -584,6 +587,25 @@ short texts for the model.
 > stored book. On a destination that bills for downloads, set
 > `media.transcripts = "off"` before deploying a speech model if that is
 > not wanted.
+
+#### Words of a transcript
+
+The transcript files lie on the destination that holds the audio, which
+other nodes may not reach, and every node keeps a search index of its own.
+So the job also stores a transcript's words in the library's database, each
+once with how often it is said, and the indexes read them there (see
+[Library search](../internals/library-search.md#descriptions-and-spoken-words)).
+The order of the words is not kept, so the text cannot be read from them.
+
+- The words are stored as soon as the transcript is. A walk looks for
+  transcripts without them, so books transcribed by an earlier release get
+  theirs. This needs no model.
+- A sampled book takes about 10 KB of the database, a ten-hour book heard
+  whole 40 to 75 KB.
+- `media.transcripts = "off"` stops the walk that looks for them. The words
+  that are stored still count in a search.
+- When a book's audio is removed, the words of its transcript are removed
+  within the hour, with any setting, and the search forgets them.
 
 ### A file in several languages
 

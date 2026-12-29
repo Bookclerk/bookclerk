@@ -2489,8 +2489,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // holdings. A library-wide event consumer refreshes a work's row when
     // its editions or holdings change; `refreshed_at` is when that refresh
     // read the model, and a refresh never overwrites one that read later.
-    // `media_kinds` is the sorted, comma-joined set of the work's edition
-    // media kinds; `acquire_status` the furthest state any edition reached.
+    // `formats` is the comma-joined set of what the work's editions are read
+    // or listened to as (`WorkFormat`), `held_formats` those of them the
+    // library has, each as `format:acquire_status:acquirable_editions`;
+    // `acquire_status` the furthest state any edition reached.
     // `sort_series`, `length_minutes` and `purchased_at` are sort keys:
     // series then position (works with no series last), the longest held
     // edition's runtime (0 when unknown) and the newest purchase time
@@ -2512,7 +2514,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         series TEXT,
         series_position TEXT,
         cover_edition_id TEXT,
-        media_kinds TEXT NOT NULL,
+        formats TEXT NOT NULL,
+        held_formats TEXT NOT NULL,
         acquire_status TEXT NOT NULL CHECK (acquire_status IN ('not_acquired', 'queued', 'downloading', 'acquired', 'error')),
         edition_count INTEGER NOT NULL,
         holding_count INTEGER NOT NULL,
@@ -4090,6 +4093,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS edition_transcript_requests (
         edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         requested_at TEXT NOT NULL
+    )",
+    ),
+    // The words of an edition's transcript and how often each is said, for
+    // the search index every node keeps: the transcript files are only on
+    // the destination that holds the audio. `write_id` is the transcript's
+    // (`edition_file_transcripts.write_id`), and rows whose write is gone
+    // count for nothing. `data` is one segment of the words, in byte order
+    // over `seq` from 0 (`bookclerk_transcript::words`, at most 24 KiB).
+    // Segment 0 is written last, so words with one are whole.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_transcript_words (
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        write_id TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (edition_id, write_id, seq)
     )",
     ),
 ];

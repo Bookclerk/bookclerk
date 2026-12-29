@@ -5,15 +5,15 @@ import { PersonPortrait } from "@/components/PersonAbout";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
-import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
+import { fetchLibraryEntities, type EntityKind, type EntityTile, type WorkFormat } from "@/lib/api";
 import { watchNearScreen } from "@/lib/nearScreen";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
-/** Empty-list text for each list. */
-const EMPTY: Record<EntityKind, string> = {
-  series: "No series in the library yet.",
-  authors: "No authors in the library yet.",
-  narrators: "No narrators in the library yet.",
+/** Empty-list text for each list, of titles called `noun`. */
+const EMPTY: Record<EntityKind, (noun: string) => string> = {
+  series: (noun) => `None of the library's ${noun} are in a series.`,
+  authors: (noun) => `None of the library's ${noun} name who made them.`,
+  narrators: (noun) => `None of the library's ${noun} name a narrator.`,
 };
 
 /**
@@ -21,10 +21,21 @@ const EMPTY: Record<EntityKind, string> = {
  * name, each opening its page. Reads a page at a time as it scrolls; a
  * page that fails to load waits for the patron's retry.
  *
- * @param props - Which list to show, and `reload`, a counter whose every
- *   change reads the first page again (the Library's Refresh).
+ * @param props - Which list to show; the only format whose works count,
+ *   `null` for every one; `noun`, what its titles are called; and `reload`, a counter whose every change reads
+ *   the first page again (the Library's Refresh).
  */
-export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reload?: number }) {
+export function EntityBrowseGrid({
+  kind,
+  format,
+  noun,
+  reload = 0,
+}: {
+  kind: EntityKind;
+  format: WorkFormat | null;
+  noun: string;
+  reload?: number;
+}) {
   const [items, setItems] = useState<EntityTile[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -39,7 +50,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
   const readFirst = useCallback(async () => {
     const mine = ++generation.current;
     try {
-      const page = await fetchLibraryEntities(kind);
+      const page = await fetchLibraryEntities(kind, format);
       if (mine !== generation.current) return;
       setItems(page.items);
       setNext(page.next_cursor ?? null);
@@ -48,7 +59,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
       if (mine !== generation.current) return;
       setState("failed");
     }
-  }, [kind]);
+  }, [kind, format]);
 
   /** Reads the first page again (Try again). */
   function loadFirst() {
@@ -59,7 +70,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
 
   // Another list, or a reload, starts empty; the reset runs while
   // rendering, so the last list is never painted under the new one.
-  const listKey = `${kind}|${reload}`;
+  const listKey = `${kind}|${format ?? ""}|${reload}`;
   const listChanged = useKeyChanged(listKey);
   if (listChanged) {
     setItems([]);
@@ -76,7 +87,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
     setLoadingMore(true);
     setMoreFailed(false);
     try {
-      const page = await fetchLibraryEntities(kind, next);
+      const page = await fetchLibraryEntities(kind, format, next);
       if (mine !== generation.current) return;
       setItems((prev) => [...prev, ...page.items]);
       setNext(page.next_cursor ?? null);
@@ -88,7 +99,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
     } finally {
       if (mine === generation.current) setLoadingMore(false);
     }
-  }, [kind, next, loadingMore]);
+  }, [kind, format, next, loadingMore]);
 
   useEffect(() => {
     const el = sentinel.current;
@@ -122,7 +133,7 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
   // A page can come back empty while more follow (the database's row cap
   // ends a page early): keep reading until one has tiles or none follow.
   if (items.length === 0 && !next) {
-    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind]}</p>;
+    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind](noun)}</p>;
   }
   return (
     <div className="py-4">

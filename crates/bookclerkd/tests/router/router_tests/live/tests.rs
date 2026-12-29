@@ -1,6 +1,7 @@
 //! `/api/live` socket and feed tests: admission, topics per caller,
 //! change frames, re-authentication, binary refusal and the operator feed.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload};
 use bookclerk_library::{LibraryStore, UserRole};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
+use tower::ServiceExt as _;
 
 use super::*;
 
@@ -202,6 +204,95 @@ async fn the_operator_hears_job_and_consent_changes() {
         .unwrap();
     assert_eq!(closed["type"], "closed");
     assert_eq!(closed["code"], 1003);
+}
+
+/// Asks `GET /api/auth/me` with `bearer`, or signed out.
+async fn session_answer(state: &Arc<AppState>, bearer: Option<&str>) -> axum::response::Response {
+    let mut request = axum::http::Request::get("/api/auth/me");
+    if let Some(bearer) = bearer {
+        request = request.header("authorization", bearer);
+    }
+    crate::api::router(Arc::clone(state), None)
+        .oneshot(request.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+/// The marks `GET /api/auth/me` carries, by topic.
+async fn marks_before(state: &Arc<AppState>, bearer: &str) -> BTreeMap<String, String> {
+    let answer = session_answer(state, Some(bearer)).await;
+    assert_eq!(answer.status(), 200);
+    let header = answer.headers()[crate::live::MARKS_HEADER]
+        .to_str()
+        .unwrap()
+        .to_string();
+    header
+        .split(',')
+        .map(|pair| pair.split_once('=').unwrap())
+        .map(|(topic, mark)| (topic.to_string(), mark.to_string()))
+        .collect()
+}
+
+/// The topics `hello` says moved since `before`.
+fn moved(before: &BTreeMap<String, String>, hello: &serde_json::Value) -> Vec<String> {
+    topics(hello)
+        .into_iter()
+        .filter(|topic| hello["marks"][topic].as_str() != before.get(topic).map(String::as_str))
+        .collect()
+}
+
+/// `hello` tells what moved since the page asked who is signed in, both by a
+/// write to the library and by a poke that moves no revision; nobody signed
+/// in gets no marks.
+#[tokio::test]
+async fn hello_marks_what_moved_since_the_session_answer() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, addr) = served(&files).await;
+    let own = format!("http://127.0.0.1:{}", addr.port());
+    let bearer = format!("Bearer {TOKEN}");
+    let before = marks_before(&state, &bearer).await;
+    assert_eq!(before.len(), LiveTopic::ALL.len());
+
+    enqueue(&store).await;
+    crate::library_link::consent::notify_consent_changed();
+    // Past the read the answer shared with the sockets.
+    tokio::time::sleep(POLL_INTERVAL).await;
+    let mut socket = open(addr, &own, &[("authorization", &bearer)])
+        .await
+        .expect("admitted");
+    let hello = next_frame(&mut socket, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let moved = moved(&before, &hello);
+    assert!(moved.contains(&"jobs".to_string()), "{moved:?}");
+    assert!(moved.contains(&"consents".to_string()), "{moved:?}");
+    assert!(!moved.contains(&"discover".to_string()), "{moved:?}");
+
+    let nobody = session_answer(&state, None).await;
+    assert_eq!(nobody.status(), 401);
+    assert!(!nobody.headers().contains_key(crate::live::MARKS_HEADER));
+}
+
+/// A library that does not answer costs the session check a moment, not its
+/// whole time limit: the answer goes out without marks.
+#[tokio::test]
+async fn marks_do_not_wait_for_a_library_that_stalls() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, _store, _addr) = served(&files).await;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let stalled = state.library.write().await;
+    let marks = tokio::time::timeout(
+        Duration::from_secs(4),
+        crate::live::marks_header(&state, &headers),
+    )
+    .await
+    .expect("answered well inside the session check's limit");
+    assert_eq!(marks, None);
+    drop(stalled);
+    assert!(crate::live::marks_header(&state, &headers).await.is_some());
 }
 
 /// A write made right after `hello` arrives is reported: the baseline is
