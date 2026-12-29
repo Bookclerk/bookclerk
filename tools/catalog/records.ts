@@ -674,8 +674,16 @@ export interface Resolved {
   readonly seconds?: Sourced<number>;
   /** A recording's narrators by name, who read longest first. */
   readonly narrators?: Sourced<string>[];
-  /** An edition's authors by name, when only its stores name them. */
+  /** An edition's authors by name, when libraries state them. */
   readonly authors?: Sourced<string>[];
+  /** An edition's title, when libraries state one; `data` holds the record's own. */
+  readonly title?: Sourced<string>;
+  /** An edition's subtitle, when libraries state one. */
+  readonly subtitle?: Sourced<string>;
+  /** An edition's publisher, when libraries state one. */
+  readonly publisher?: Sourced<string>;
+  /** An edition's language tag, when libraries state one. */
+  readonly language?: Sourced<string>;
   /** Whether an edition's text is shortened. */
   readonly abridged?: Sourced<boolean>;
 }
@@ -753,12 +761,13 @@ export interface RecordStatements {
  * the statements, so the order sources were imported in cannot change the
  * result, and the Worker, the embedding texts and any other reader agree.
  *
- * Wikidata leads for what it curates per book: genres, series and their
- * order, the first publication date, and an edition's format (Open
- * Library sometimes lists an ebook's ISBN on a print edition). Open
- * Library's subjects follow Wikidata's genres; its series statements and
- * dates are used where Wikidata has none. What libraries' stores say fills
- * what no other source gives: it is agreed on by libraries, not curated.
+ * What libraries contribute about an edition leads: at least two of them
+ * agree on it, and it is kept up between dumps. Of the imports, Wikidata
+ * leads for what it curates per book: genres, series and their order, the
+ * first publication date, and an edition's format (Open Library sometimes
+ * lists an ebook's ISBN on a print edition). Open Library's subjects follow
+ * Wikidata's genres; its series statements and dates are used where
+ * Wikidata has none.
  *
  * @param statements - The record's statements.
  * @returns The resolved values, or undefined when no source gives any.
@@ -819,15 +828,23 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
   if (recording !== undefined) seconds = { value: recording.seconds, source };
   const stated = type === "edition" ? contributed?.facts : undefined;
   const claimed = <T>(value: T): Sourced<T> => ({ value, source: "contributed" });
-  if (series.length === 0)
-    for (const { name, position } of stated?.series ?? [])
-      series.push(claimed({ name, ...(position === undefined ? {} : { place: position }) }));
-  if (stated?.published !== undefined) published ??= claimed(stated.published);
-  if (stated?.media !== undefined) media ??= claimed(stated.media);
-  if (stated?.minutes !== undefined) seconds ??= claimed(60 * stated.minutes);
-  if (narrators.length === 0)
-    for (const name of stated?.narrators ?? []) narrators.push(claimed(name));
-  const authors = (edition?.authors?.length ?? 0) > 0 ? [] : (stated?.authors ?? []).map(claimed);
+  if (stated?.series !== undefined && stated.series.length > 0)
+    series.splice(
+      0,
+      series.length,
+      ...stated.series.map(({ name, position }) =>
+        claimed({ name, ...(position === undefined ? {} : { place: position }) }),
+      ),
+    );
+  if (stated?.published !== undefined) published = claimed(stated.published);
+  if (stated?.media !== undefined) media = claimed(stated.media);
+  // Libraries state whole minutes: an import's length that rounds to the
+  // same is the same statement, only more exact.
+  if (stated?.minutes !== undefined && Math.round((seconds?.value ?? 0) / 60) !== stated.minutes)
+    seconds = claimed(60 * stated.minutes);
+  if (stated?.narrators !== undefined && stated.narrators.length > 0)
+    narrators.splice(0, narrators.length, ...stated.narrators.map(claimed));
+  const authors = (stated?.authors ?? []).map(claimed);
   const resolved: Resolved = {
     ...(genres.length === 0 ? {} : { genres }),
     ...(series.length === 0 ? {} : { series }),
@@ -838,6 +855,10 @@ export function resolveRecord(statements: RecordStatements): Resolved | undefine
     ...(narrators.length === 0 ? {} : { narrators }),
     ...(authors.length === 0 ? {} : { authors }),
     ...(stated?.abridged === undefined ? {} : { abridged: claimed(stated.abridged) }),
+    ...(stated === undefined ? {} : { title: claimed(stated.title) }),
+    ...(stated?.subtitle === undefined ? {} : { subtitle: claimed(stated.subtitle) }),
+    ...(stated?.publisher === undefined ? {} : { publisher: claimed(stated.publisher) }),
+    ...(stated?.language === undefined ? {} : { language: claimed(stated.language) }),
   };
   return Object.keys(resolved).length === 0 ? undefined : resolved;
 }

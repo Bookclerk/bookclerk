@@ -436,11 +436,12 @@ catalog id.
 - One pure function, `resolveRecord`, folds a record's statements into
   single values, so the order sources were imported in cannot change the
   result and every reader (the Worker's answers, the embedding texts, a
-  node) agrees. Wikidata leads for what it curates per book: genres, series and their
+  node) agrees. What libraries contribute about an edition leads, once it has
+  [vested](#edition-claims): two of them agree on it, and it is kept up
+  between dumps. Of the imports, Wikidata leads for what it curates per book: genres, series and their
   order, the first publication date, and an edition's format. Open
   Library's subjects follow Wikidata's genres, and its series statements
-  and dates are used where Wikidata has none. What libraries' stores say
-  fills what no other source gives. Each resolved value names
+  and dates are used where Wikidata has none. Each resolved value names
   its source, and the answer still carries every source's statement
   (`data`, `wikidata`, `contributed`, `plot`), so a node's own claim resolver can rank
   them its own way.
@@ -1514,9 +1515,13 @@ once no reader can still hold the old manifest.
 Lookups read the contributed index after the base's, and a record's answer
 carries what the stores say as `contributed`: the facts, the identifiers and
 the packages behind them. An edition only stores describe answers with
-`"source": "contributed"`. `resolved` takes a contributed value where no other
-source gives one, and adds `authors` (names, for an edition whose authors have
-no records) and `abridged`.
+`"source": "contributed"`. In `resolved` a contributed value goes before Open
+Library's, LibriVox's and Wikidata's, field by field, and what no library
+states stays theirs. It also holds the contributed `title`, `subtitle`,
+`authors` (as names), `publisher`, `language` and `abridged`, for which `data`
+keeps the import's own statement. A LibriVox length in seconds stays when it
+rounds to the minutes stated, since it says the same more exactly. Works and
+people have no claims yet, so there the imports lead.
 
 A claim nobody has stated for 400 days is deleted from the database; what it
 helped publish stays.

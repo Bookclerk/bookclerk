@@ -139,6 +139,52 @@ test("an edition only stores describe is read with its people, length and abridg
   assert.ok(bare !== undefined && !("lengthMinutes" in bare));
 });
 
+test("what libraries state leads, and an author the catalog knows keeps their id", async () => {
+  const said = <T>(value: T) => ({ value, source: "contributed" });
+  const answer = fixture("editions");
+  const [digits, records] =
+    Object.entries(answer.records as Record<string, Record<string, unknown>[]>).find(([, all]) =>
+      all.some((r) => r["id"] === EDITION_ID),
+    ) ?? [];
+  assert.ok(digits !== undefined && records !== undefined);
+  const { client } = service((request) =>
+    request.path !== PATHS.records || !request.prefixes.includes(digits)
+      ? undefined
+      : Response.json({
+          records: {
+            ...(answer.records as object),
+            [digits]: records.map((r) =>
+              r["id"] === EDITION_ID
+                ? {
+                    ...r,
+                    resolved: {
+                      title: said("Hail Mary"),
+                      subtitle: said("Unabridged"),
+                      publisher: said("Audible Studios"),
+                      language: said("en"),
+                      authors: [said("ANDY WEIR"), said("Someone Else")],
+                      series: [said({ name: "Stated", place: "2" })],
+                    },
+                  }
+                : r,
+            ),
+          },
+        }),
+  );
+  const [record] = await lookup(client, lookupParams([{ scheme: "isbn", value: ISBN }]));
+  assert.equal(record?.title, "Hail Mary");
+  assert.equal(record?.subtitle, "Unabridged");
+  assert.equal(record?.publisher, "Audible Studios");
+  assert.equal(record?.language, "en");
+  assert.deepEqual(record?.seriesEntries, [{ name: "Stated", position: "2" }]);
+  assert.deepEqual(
+    record?.credits.map(({ name }) => name),
+    ["ANDY WEIR", "Someone Else"],
+  );
+  assert.match(record?.credits[0]?.storeContributorId ?? "", /^P[0-9A-Z]{26}$/);
+  assert.ok(record?.credits[1] !== undefined && !("storeContributorId" in record.credits[1]));
+});
+
 test("a translation names its original's work beside its own", async () => {
   const original = "W4248YMH56E3TK7BBM5ZTXG2YCD";
   const works = fixture("works");

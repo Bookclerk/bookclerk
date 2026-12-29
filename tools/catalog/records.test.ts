@@ -662,4 +662,66 @@ describe("records", () => {
     assert.equal(workSameKey(work("!!", ["OL1A"])), undefined);
     assert.equal(workSameKey(work("A", new Array<string>(9).fill("OL1A"))), undefined);
   });
+
+  it("puts what libraries state before every import, field by field", () => {
+    const data: EditionData = {
+      title: "Hobbit",
+      publishers: ["Old House"],
+      published: "1995",
+      media: "print",
+      authors: [],
+      series: ["Old series"],
+      inSeries: [{ name: "Old series" }],
+      languages: ["eng"],
+      covers: [],
+      identifiers: [],
+      recording: { seconds: 40_990, narrators: [{ name: "Old Reader" }], archive: "x" },
+    } as unknown as EditionData;
+    const contributed = (facts: object) => ({
+      facts: { title: "The Hobbit", ...facts },
+      identifiers: [],
+      sources: [],
+    });
+    const resolve = (facts: object) =>
+      resolveRecord({
+        type: "edition",
+        data,
+        contributed: contributed(facts) as never,
+      });
+    const said = (value: unknown) => ({ value, source: "contributed" });
+    const full = resolve({
+      subtitle: "There and Back Again",
+      authors: ["J. R. R. Tolkien"],
+      narrators: ["Rob Inglis"],
+      publisher: "Recorded Books",
+      published: "2012-10-02",
+      minutes: 700,
+      language: "en",
+      media: "audio",
+      series: [{ name: "Middle-earth", position: "0.5" }],
+    });
+    assert.deepEqual(full, {
+      series: [said({ name: "Middle-earth", place: "0.5" })],
+      published: said("2012-10-02"),
+      media: said("audio"),
+      seconds: said(42_000),
+      narrators: [said("Rob Inglis")],
+      authors: [said("J. R. R. Tolkien")],
+      title: said("The Hobbit"),
+      subtitle: said("There and Back Again"),
+      publisher: said("Recorded Books"),
+      language: said("en"),
+    });
+    // What no library states stays the import's, and a length that rounds to
+    // the minutes stated keeps its seconds.
+    const some = resolve({ minutes: 683, narrators: [], series: [] });
+    assert.deepEqual(some?.series, [{ value: { name: "Old series" }, source: "openlibrary" }]);
+    assert.deepEqual(some?.published, { value: "1995", source: "openlibrary" });
+    assert.deepEqual(some?.media, { value: "print", source: "openlibrary" });
+    assert.deepEqual(some?.seconds, { value: 40_990, source: "openlibrary" });
+    assert.deepEqual(
+      some?.narrators?.map((n) => n.value),
+      ["Old Reader"],
+    );
+  });
 });

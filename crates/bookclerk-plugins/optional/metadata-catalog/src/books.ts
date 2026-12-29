@@ -430,7 +430,10 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
       identifiers.push({ scheme: "catalogWork", value: work.original });
   }
   const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
-  const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
+  const series =
+    work !== undefined && work.series.length > 0 && edition?.seriesStated !== true
+      ? work.series
+      : edition?.series;
   const known = book.authors.flatMap((a) =>
     a.name === undefined
       ? []
@@ -441,11 +444,16 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
           },
         ],
   );
-  // An edition only stores describe has names, and no people of the catalog's.
+  // The names libraries state lead. A name that is one of the catalog's
+  // people keeps that person's id.
+  const stated = (edition?.authorNames ?? []).slice(0, MAX_AUTHORS);
   const authors =
-    known.length > 0
+    stated.length === 0
       ? known
-      : (edition?.authorNames ?? []).slice(0, MAX_AUTHORS).map((name) => credit(name, "author"));
+      : stated.map((name) => ({
+          ...known.find((person) => sameName(person.name, name)),
+          ...credit(name, "author"),
+        }));
   const record: MetadataRecord = {
     title,
     abridgement:
@@ -473,6 +481,22 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
   const language = edition?.languages[0];
   if (language !== undefined) record.language = language;
   return record;
+}
+
+/**
+ * Whether two spellings are one name: `J.R.R. Tolkien` and `J. R. R. Tolkien`.
+ *
+ * @param a - One name.
+ * @param b - The other.
+ * @returns True when their letters and digits are the same.
+ */
+function sameName(a: string, b: string): boolean {
+  const plain = (name: string): string =>
+    name
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]/gu, "")
+      .toLowerCase();
+  return plain(a) === plain(b) && plain(a) !== "";
 }
 
 /**

@@ -538,6 +538,8 @@ describe("claim fold", () => {
       narrators: [{ value: "Rob Inglis", source: "contributed" }],
       authors: [{ value: "J. R. R. Tolkien", source: "contributed" }],
       abridged: { value: false, source: "contributed" },
+      title: { value: "The Hobbit", source: "contributed" },
+      language: { value: "en", source: "contributed" },
     });
     // As the plugin of another library reads it.
     const {
@@ -628,8 +630,8 @@ describe("claim fold", () => {
     assert.deepEqual(record?.resolved?.seconds, { value: 683 * 60, source: "contributed" });
     assert.deepEqual(
       record?.resolved?.published,
-      { value: "1995", source: "openlibrary" },
-      "the base's own date stays",
+      { value: "1996", source: "contributed" },
+      "two libraries outrank the base's date",
     );
     assert.deepEqual((await recordOf(HOBBIT))?.editions, [formatId(PRINT)]);
   });
