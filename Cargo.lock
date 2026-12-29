@@ -3178,6 +3178,7 @@ dependencies = [
  "bookclerk-control-plane",
  "bookclerk-cover",
  "bookclerk-discover",
+ "bookclerk-enrich",
  "bookclerk-fingerprint",
  "bookclerk-genres",
  "bookclerk-intake",

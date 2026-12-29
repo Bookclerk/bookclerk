@@ -21,7 +21,9 @@ mod catalog_fill;
 mod catalog_search;
 mod dramatised;
 mod edition_lookups;
+mod edition_match;
 mod embed;
+mod enrich_attempts;
 mod entity_pages;
 /// Discover crate error types for shelves, embeddings, and catalog search.
 mod error;
@@ -78,6 +80,10 @@ pub use catalog_search::{
     CatalogSearchPageOpts,
 };
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
+pub use edition_match::{
+    match_editions, EditionMatchOptions, EditionMatchScope, EditionMatchTurn, MatchedEdition,
+    AUDIBLE_RETRY_AFTER,
+};
 pub use embed::{
     bytes_to_vector, cosine, embed_dirty_works, embed_dirty_works_from, embed_text,
     fill_from_listings, is_stand_in, open_embedder, prune_vectors, serving_of, serving_space,
