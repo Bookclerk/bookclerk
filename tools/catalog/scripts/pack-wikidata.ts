@@ -1,16 +1,17 @@
 // Packs filter-wikidata.ts's output into Wikidata facts files and writes
 // their manifest (docs/adr/global-catalog.md#wikidata-import).
 //
-// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl] [catalog folder] [catalog generation] [bios.jsonl]
+// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl] [catalog] [catalog generation] [bios.jsonl]
 //
 // Each book is filed under its ISBNs and Open Library edition and work
 // ids, with the labels of its authors, series, genres and awards from
 // linked.jsonl and, when fetch-plots.ts found one, its article's plot; each linked person with an Open Library author id is
 // filed under it. A second set holds Wikidata's rows of the catalog's
 // records, keyed by catalog id (wikidata-facts.ts recordEntries), under
-// <out folder>/wikidata/<generation>/records/. Given a catalog folder laid
-// out like the bucket (index/<catalog generation>/, records/<catalog
-// generation>/), a book's ISBNs are joined to the catalog's editions
+// <out folder>/wikidata/<generation>/records/. Given a catalog, either a
+// folder laid out like the bucket (index/<catalog generation>/,
+// records/<catalog generation>/) or an http URL that serves the bucket's
+// keys, whose live generation is read, a book's ISBNs are joined to the catalog's editions
 // through the identifier index, and each edition's facts are carried to
 // its work, read from the edition's record; works that are translations of
 // one another are linked (translations.ts). bios.jsonl is fetch-plots.ts's
@@ -45,6 +46,7 @@ import {
   translationEntries,
   Translations,
 } from "../translations.ts";
+import { folderSource, liveSource, type CatalogSource } from "./catalog-source.ts";
 import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
@@ -111,19 +113,19 @@ const plots = await factsOf(plotsPath, parsePlotFact);
 const bios = await factsOf(biosPath, parseBioFact);
 
 /**
- * Reads what the pack joins from a catalog generation on disk: the
+ * Reads what the pack joins from a catalog generation: the
  * editions each of the books' ISBNs belongs to, from the identifier
  * index, and the work of each edition the books reach, from its record.
  *
- * @param folder - A folder laid out like the bucket.
- * @param of - The catalog generation.
+ * @param source - The catalog generation.
  * @returns The lookups recordEntries takes, whose ISBNs lead to at most
  *   MAX_ISBN_EDITIONS editions each, and the same with every edition: what
  *   items say of translations must reach each work it is about.
+ * @throws Error when books have ISBNs and the catalog holds none of them:
+ *   facts packed without the join would replace better ones.
  */
 async function catalogJoins(
-  folder: string,
-  of: string,
+  source: CatalogSource,
 ): Promise<{ joins: CatalogJoins; complete: CatalogJoins }> {
   const isbns: Identifier[] = [];
   const reach = new Set<string>();
@@ -133,9 +135,13 @@ async function catalogJoins(
       else if (id.scheme === "olid" && id.value.endsWith("M"))
         reach.add(recordKey((await openLibraryEditionId(id.value)).bytes));
     }
-  const editions = await idsByIdentifier(folder, of, isbns, Infinity);
+  const editions = await idsByIdentifier(source, isbns, Infinity);
+  if (isbns.length > 0 && editions.size === 0)
+    throw new Error(
+      `catalog generation ${source.generation} holds none of the ${isbns.length} ISBNs`,
+    );
   for (const list of editions.values()) for (const cid of list) reach.add(recordKey(cid));
-  const found = await editionSummaries(folder, of, reach);
+  const found = await editionSummaries(source, reach);
   console.log(
     `${isbns.length} ISBNs, ${editions.size} in the catalog, ${reach.size} editions, ${found.size} read`,
   );
@@ -147,12 +153,24 @@ async function catalogJoins(
   };
 }
 
-if (catalog !== undefined && catalogGeneration === undefined)
-  throw new Error("a catalog folder needs its generation");
+/**
+ * Opens the catalog named on the command line.
+ *
+ * @returns The generation, or undefined when none was named.
+ * @throws Error when a folder comes without its generation, or a URL's
+ *   catalog cannot be read.
+ */
+async function openCatalog(): Promise<CatalogSource | undefined> {
+  if (catalog === undefined || catalog === "") return undefined;
+  if (/^https?:\/\//.test(catalog)) return liveSource(catalog);
+  if (catalogGeneration === undefined || catalogGeneration === "")
+    throw new Error("a catalog folder needs its generation");
+  return folderSource(catalog, catalogGeneration);
+}
+
+const source = await openCatalog();
 const { joins, complete } =
-  catalog === undefined || catalogGeneration === undefined
-    ? { joins: {}, complete: {} }
-    : await catalogJoins(catalog, catalogGeneration);
+  source === undefined ? { joins: {}, complete: {} } : await catalogJoins(source);
 
 const runFolder = join(outFolder, "runs");
 mkdirSync(runFolder, { recursive: true });
@@ -193,15 +211,10 @@ for await (const book of entities(books)) {
   if (doubt !== undefined) translations.doubt(doubt, about);
 }
 for (const entity of linked.values()) await add(entity, "person");
-if (catalog !== undefined && catalogGeneration !== undefined) {
+if (source !== undefined) {
   const claimed = translations.works();
   const wanted = new Set([...claimed, ...(await translations.originals())]);
-  const { editions, recorded } = await workEditions(
-    catalog,
-    catalogGeneration,
-    wanted,
-    translations.stated,
-  );
+  const { editions, recorded } = await workEditions(source, wanted, translations.stated);
   const links = await translations.links(
     (key) => editions.get(key)?.languages,
     (key) => recorded.has(key),
