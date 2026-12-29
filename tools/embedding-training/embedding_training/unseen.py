@@ -20,7 +20,7 @@ from .catalog import Kind, key_of, parsed, printed_id, record_files, table, with
 from .export import SHORTEST
 from .files import read_lines, write_lines
 from .settings import Environment, Recipe
-from .testsets import LISTS, owned_authors
+from .testsets import ANCHOR_BOOKS, LISTS, owned_authors
 from .texts import DESCRIPTION_CHARS, book_text, plain
 
 #: Files in ``data/`` that hold a goal's rows, besides ``train.jsonl``.
@@ -114,7 +114,7 @@ def book_print(title: str, authors: Iterable[str]) -> bytes:
 
 
 def trained_works(environment: Environment, recipe: Recipe) -> set[str]:
-    """Reads which works any goal trains on.
+    """Reads which works any goal of either stage trains on.
 
     Args:
         environment: Where the work folder is.
@@ -123,7 +123,8 @@ def trained_works(environment: Environment, recipe: Recipe) -> set[str]:
     Returns:
         Printed ids.
     """
-    books = read_lines(environment.file("data", "train.jsonl"), recipe.train.books)
+    most = max(recipe.train.books, ANCHOR_BOOKS)
+    books = read_lines(environment.file("data", "train.jsonl"), most)
     works = {row["id"] for row in books}
     for name in GOALS:
         works.update(row["work"] for row in read_lines(environment.file("data", name)))
@@ -240,8 +241,8 @@ def two_languages(texts: Iterable[tuple[str | None, Text]]) -> list[tuple[str, T
 def find_works(environment: Environment, records: Records, new: dict[str, list[Text]]) -> str:
     """Lists the works that have descriptions in two languages.
 
-    This made the committed list, except for ten works whose translation is a
-    work of its own in the catalog. No embedding model takes part, since that
+    This made the committed list, except for six works whose translation
+    is a work of its own in the catalog. No embedding model takes part, since that
     would favor the model that picks.
 
     Args:

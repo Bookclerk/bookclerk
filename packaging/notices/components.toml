@@ -134,7 +134,7 @@ license = "Creative Commons Attribution 2.0 France (https://creativecommons.org/
 url = "https://tatoeba.org/"
 copyright = "Sentences by the contributors to Tatoeba"
 with = ["bookclerk-demo-seed"]
-texts = ["packaging/notices/texts/tatoeba.txt"]
+texts = ["packaging/notices/texts/tatoeba.txt", "packaging/notices/texts/cc-by-2.0-fr.txt"]
 
 [[component]]
 name = "Europarl (debates that bookclerk-a8m-1 was trained with)"

@@ -142,11 +142,11 @@ Scored through the plugin's own code from the published 8-bit pack, on
 
 ### Translations among many books
 
-Added on 2026-12-29. A larger test on 1,582 works the model never saw asks for
+Added on 2026-12-29. A larger test on 1,578 works the model never saw asks for
 a description in another language among 102,154 other unseen books. With
 titles, `bookclerk-a8m-1` puts the same work first for 55.2%, and Bekko for
-65.4%. Without titles it is 52.7% against 54.4%, and among the 1,582 partners
-alone 68.1% against 68.6%. On 1,844 unseen books in series it is 83.5% against
+65.3%. Without titles it is 52.7% against 54.4%, and among the 1,578 partners
+alone 68.1% against 68.5%. On 1,844 unseen books in series it is 83.5% against
 84.2%, so there is no gain on series. With a title in the text, the model
 prefers books in the text's own language; among books in one language the two
 models are level

@@ -159,6 +159,10 @@ def find_owned_authors(environment: Environment) -> str:
     return f"{len(names)} names, {len(found)} people left out"
 
 
+#: Books from the start of ``train.jsonl`` that the last step holds the model
+#: steady on, whatever number the first stage trained on.
+ANCHOR_BOOKS = 20_000
+
 #: Files in ``data/`` that scores are taken on while a model is made. Each is
 #: drawn on its own, so a book of one can be a training row of another goal.
 DEVELOPMENT = (

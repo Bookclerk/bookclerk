@@ -120,7 +120,7 @@ training stages leave out every work and author of all of them.
 | Next in series | Is the nearest book one of the same series? |
 | Right series first | A description looks for its audiobook's spoken text (109 owned books) |
 | Description, other language | A description looks for the same work in another language |
-| Description, other language, many books | The same with titles, among 100,000 other books in all languages (1,582 works) |
+| Description, other language, many books | The same with titles, among 100,000 other books in all languages (1,578 works) |
 | Titles en-de, en-es, en-fr | A novel's title looks for its translation (up to 758 novels) |
 | Same work en-es | An English introduction looks for the Spanish one |
 | Introduction alone en-de, en-es, en-fr | The same without the titles; reported, not part of the bar |
@@ -141,7 +141,7 @@ development books, never on the 765.
 | Next in series | 79.2% | 77.2% | 81.2% |
 | Right series first | 79.8% | 77.8% | 87.2% |
 | Description, other language | 63.5% | 61.5% | 66.5% |
-| Description, other language, many books | 65.9% | 63.9% | **56.3%** |
+| Description, other language, many books | 66.1% | 64.1% | **56.4%** |
 | Titles en-de | 77.6% | 75.6% | 76.7% |
 | Titles en-es | 82.3% | 80.3% | 84.4% |
 | Titles en-fr | 78.7% | 76.7% | 78.7% |
@@ -208,21 +208,21 @@ of the books, 8.5% of the translations, 8.4% of the second descriptions and
 
 ### Other languages in a large catalog
 
-`bookclerk-a8m-1` was tested again on 1,582 works that no goal had trained on,
-each with a description in two languages. For 1,464 of them no goal had seen
+`bookclerk-a8m-1` was tested again on 1,578 works that no goal had trained on,
+each with a description in two languages. For 1,460 of them no goal had seen
 the author either; on those alone, no difference in the first table changes by
 more than half a point.
-Each description looks for the other among the 1,582 partners and 102,154
+Each description looks for the other among the 1,578 partners and 102,154
 other unseen books, 87% of them in English. Both models are in 32 bits.
 
 | How often the same work is found | Bekko | bookclerk-a8m-1 | Difference, 95% range |
 | --- | --- | --- | --- |
-| With titles, first | 65.4% | 55.2% | -10.1 (-12.0 to -8.5) |
+| With titles, first | 65.3% | 55.2% | -10.1 (-12.0 to -8.5) |
 | With titles, first ten | 86.9% | 79.0% | -7.9 (-9.8 to -6.2) |
 | Without titles, first | 54.4% | 52.7% | -1.7 (-3.9 to +0.7) |
-| Without titles, first ten | 76.4% | 75.9% | -0.4 (-3.7 to +2.4) |
-| A description alone finds the titled book, first | 55.7% | 51.5% | -4.3 (-5.9 to -2.5) |
-| Without titles, among the 1,582 partners only | 68.6% | 68.1% | -0.5 (-2.8 to +2.0) |
+| Without titles, first ten | 76.3% | 76.0% | -0.4 (-3.6 to +2.5) |
+| A description alone finds the titled book, first | 55.7% | 51.5% | -4.2 (-5.9 to -2.5) |
+| Without titles, among the 1,578 partners only | 68.5% | 68.1% | -0.4 (-2.8 to +2.0) |
 
 The pairs of languages with 100 works or more, by how often the work comes
 first:
@@ -230,8 +230,8 @@ first:
 | Pair | Works | Difference with titles | Difference without titles |
 | --- | --- | --- | --- |
 | English and German | 434 | -3.9 (-7.5 to -0.9) | -4.7 (-8.8 to +0.8) |
-| English and Spanish | 388 | -5.2 (-7.7 to -2.6) | 0.0 (-3.3 to +3.2) |
-| English and French | 318 | -20.0 (-24.1 to -16.0) | +0.2 (-3.1 to +3.3) |
+| English and Spanish | 386 | -5.2 (-7.7 to -2.7) | 0.0 (-3.3 to +3.2) |
+| English and French | 316 | -19.9 (-24.1 to -16.0) | +0.2 (-3.2 to +3.4) |
 | English and Dutch | 142 | -21.5 (-27.0 to -16.1) | +5.3 (-1.0 to +11.2) |
 
 - **Among books in all languages, the model is worse than Bekko at finding a
@@ -252,7 +252,7 @@ Some of these works may have descriptions that do not match, or a second
 record among the other books. Both models meet the same ones.
 
 The scripts draw 100,000 other books of their own. With those and in 8 bits,
-the first line is 65.9% against 56.3%.
+the first line is 66.1% against 56.4%.
 
 Where it can show in Bookclerk:
 

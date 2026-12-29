@@ -11,6 +11,7 @@ answer is held against an oracle that reads the reply on its own.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib
 import importlib.util
 import io
@@ -474,7 +475,13 @@ class DataTests(unittest.TestCase):
                 self.assertEqual(len(rows), count)
                 self.assertTrue(all(set(row) <= keys for row in rows))
         rows = list(files.read_lines(testsets.LISTS / "unseen-works.jsonl"))
-        self.assertEqual(len(rows), 1582)
+        self.assertEqual(len(rows), 1578)
+        # A pair that stood there twice would be its own wrong answer.
+        for held in (
+            [work for row in rows for work in row["works"]],
+            [key for row in rows for _, key in row["texts"]],
+        ):
+            self.assertEqual(len(held), len(set(held)))
         for row in rows:
             self.assertEqual(set(row), {"works", "authors", "texts"})
             self.assertTrue(all(re.fullmatch("W[0-9A-Z]{26}", work) for work in row["works"]))
@@ -566,6 +573,19 @@ class UnseenTests(unittest.TestCase):
             {row["work"] for row in others},
             {catalog.printed_id("W", self.WORKS[place]) for place in (3, 6)},
         )
+
+    def test_the_last_steps_books_are_trained_on_too(self) -> None:
+        recipe = settings.read(settings.Recipe, TOOL / "recipe.toml")
+        small = dataclasses.replace(recipe, train=dataclasses.replace(recipe.train, books=1))
+        with tempfile.TemporaryDirectory() as folder:
+            example = TOOL / "environment.example.toml"
+            environment = settings.read(settings.Environment, example, [f"paths.work={folder}"])
+            for name in unseen.GOALS:
+                files.write_lines(environment.file("data", name), [])
+            rows = [{"id": f"W{number}"} for number in range(testsets.ANCHOR_BOOKS + 5)]
+            files.write_lines(environment.file("data", "train.jsonl"), rows)
+            found = unseen.trained_works(environment, small)
+        self.assertEqual(found, {row["id"] for row in rows[: testsets.ANCHOR_BOOKS]})
 
     def test_the_two_languages_differ_enough(self) -> None:
         def pick(*texts: tuple[str | None, int]) -> list[tuple[str, int]]:
