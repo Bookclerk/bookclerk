@@ -121,6 +121,13 @@ impl ProfileExec {
         *Self::counter(&self.lose_replies) = n;
     }
 
+    /// How many armed lost replies no batch has taken yet, so a test can
+    /// tell that its fault reached the write it was meant for.
+    #[must_use]
+    pub fn replies_left_to_lose(&self) -> u32 {
+        *Self::counter(&self.lose_replies)
+    }
+
     /// Arms `n` lock-contention refusals: nothing is applied, the caller
     /// sees `unavailable` naming `SQLITE_BUSY`.
     pub fn lock_next_requests(&self, n: u32) {

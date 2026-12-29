@@ -931,7 +931,7 @@ async fn finish_login(
         return Err(StatusCode::FORBIDDEN);
     }
     let res = issue_portal_session(state, &library, &user, headers, "passkey_login").await?;
-    auth.remember_sign_in_client(SignInAccount::User(user.id), client_key)
+    auth.remember_sign_in_client(&library, SignInAccount::User(user.id), client_key)
         .await;
     Ok(res)
 }

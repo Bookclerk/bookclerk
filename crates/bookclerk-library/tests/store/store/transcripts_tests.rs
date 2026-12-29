@@ -728,8 +728,43 @@ async fn a_transcript_wants_vectors_until_its_write_has_them_on(store: LibrarySt
         "{on}"
     );
 
+    // A search reads the vectors of standing transcripts, each under its
+    // work.
+    let work = store.work_of_edition(emma).await.unwrap().unwrap();
+    let said = store.transcript_vectors_in(&space).await.unwrap();
+    assert_eq!(said.len(), 1, "{on}");
+    assert_eq!(said[0].0, work, "{on}");
+    let (count, stored) = store.transcript_vector_coverage(&space).await.unwrap();
+    assert_eq!(count, 1, "{on}");
+    assert_eq!(
+        store.transcript_vector_coverage(&next).await.unwrap(),
+        (0, stored),
+        "{on}"
+    );
+    // A vector that takes the place of another is told by its own count,
+    // since the clock of the node that wrote it may be behind.
+    embed(&store, &space, emma).await;
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (1, stored + 1),
+        "{on}"
+    );
+
     // A forgotten transcript leaves vectors of no transcript.
     store.forget_copy_transcript(emma).await.unwrap();
+    assert!(
+        store
+            .transcript_vectors_in(&space)
+            .await
+            .unwrap()
+            .is_empty(),
+        "{on}"
+    );
+    assert_eq!(
+        store.transcript_vector_coverage(&space).await.unwrap(),
+        (0, stored + 1),
+        "{on}"
+    );
     assert_eq!(
         unembedded(&store, &space).await,
         vec![persuasion.clone()],
@@ -754,6 +789,24 @@ async fn the_names_a_reading_says_are_read_in_order() {
         }
         assert!(store
             .edition_spoken_names("no-such-edition")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_edition_is_by_the_authors_of_its_work() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        let emma = edition(&store, "Emma").await;
+        assert_eq!(
+            store.edition_authors(&emma).await.unwrap(),
+            vec!["Jane Austen".to_owned()],
+            "{profile:?}: the narrator is not an author"
+        );
+        assert!(store
+            .edition_authors("no-such-edition")
             .await
             .unwrap()
             .is_empty());

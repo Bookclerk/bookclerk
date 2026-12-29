@@ -23,6 +23,7 @@ import {
   type TitleRequest,
   type WorkDetail,
   type WorkEntities,
+  type WorkFormat,
   type WorkState,
 } from "@/lib/api";
 import {
@@ -37,7 +38,7 @@ import {
 } from "@/lib/bookDetail";
 import { announceBookChange } from "@/lib/bookNav";
 import { fetchStoreBook, fetchWorkCard } from "@/lib/bookPage";
-import type { BookRoute, BookSeed } from "@/lib/bookRoute";
+import { formatFromSearch, searchWithFormat, type BookRoute, type BookSeed } from "@/lib/bookRoute";
 import {
   attachWishersFromQueue,
   catalogTitleFromRec,
@@ -45,12 +46,14 @@ import {
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import { loadEnabledSources } from "@/lib/enabledSources";
+import { isAudioFormat } from "@/lib/formats";
 import { useNewestRead, useLoad, useLoadOn, useLatest } from "@/lib/hooks";
 import { useLiveRefresh } from "@/lib/live";
 import { openEdition, unfinishedOpenEdition } from "@/lib/openStores";
 import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
 import { mergePrices, type PriceAnswer } from "@/lib/storeSearch";
 import type { TitleDetail } from "@/lib/titleDetail";
+import { formatOfTitle, hasEdition, openingFormat, workIn } from "@/lib/versions";
 
 /** How far a book page's first read got. */
 type BookState = "loading" | "ready" | "missing" | "failed";
@@ -61,13 +64,21 @@ export interface BookPageData {
   state: BookState;
   /** The book as known so far; null until anything is. */
   detail: TitleDetail | null;
-  /** The library's record, when it holds the book. */
+  /** The library's record, when it holds the book, in every format. */
   work: WorkDetail | null;
+  /** What is known of the book, held or not, in every format. */
+  record: WorkDetail | null;
+  /** The format the page shows; null while no record says which there are. */
+  format: WorkFormat | null;
+  /** Shows another format, which the page's address then names. */
+  setFormat: (format: WorkFormat) => void;
   /**
    * Whether the library holds the kind of recording the page is about. False
    * with a `work` for a dramatised edition of a book held as a narration.
    */
   recordingHeld: boolean;
+  /** Whether the library holds that recording in the format shown, too. */
+  formatHeld: boolean;
   /** The work's id, held or not, when one is known. */
   workId: string | null;
   /** The work's series and people with their page ids, once read. */
@@ -107,8 +118,11 @@ export interface BookPageData {
   freeEdition: StoreEdition | null;
   /** Adds {@link BookPageData.freeEdition} to the library and downloads it. */
   addFree: () => Promise<void>;
-  /** Queues every held edition that is not acquired yet. */
-  acquire: () => Promise<void>;
+  /**
+   * Queues held editions that are not acquired yet: those given, else every
+   * one in the format shown.
+   */
+  acquire: (editions?: string[]) => Promise<void>;
   /** Takes over the patron's own state after a save. */
   setOwnState: (state: WorkState) => void;
 }
@@ -119,6 +133,8 @@ interface Found {
   title: CatalogTitle | null;
   /** The library's record of a held book. */
   work: WorkDetail | null;
+  /** What the library knows of a book it does not hold. */
+  known?: WorkDetail | null;
   /** Whether the address names a kind of recording the held book lacks. */
   otherRecording?: boolean;
 }
@@ -147,10 +163,10 @@ async function readWork(workId: string, seed: CatalogTitle | null): Promise<Foun
   }
   try {
     const { card } = await fetchWorkCard(workId);
-    return { title: freshen(seed, catalogTitleFromRec(card, null)), work: null };
+    return { title: freshen(seed, catalogTitleFromRec(card, null)), work: null, known };
   } catch (err) {
     if (!isMissing(err)) throw err;
-    if (seed) return { title: seed, work: null };
+    if (seed) return { title: seed, work: null, known };
     if (!known) throw err;
     // A work nobody holds and no store lists: what the library knows of it.
     const authors = known.authors.join(", ");
@@ -172,6 +188,7 @@ async function readWork(workId: string, seed: CatalogTitle | null): Promise<Foun
         catalog_work_id: known.id,
       },
       work: null,
+      known,
     };
   }
 }
@@ -217,7 +234,10 @@ async function readProduct(
     : title
       ? await heldCopy(title)
       : null;
-  return { title, work, otherRecording };
+  const listed = work ? null : title?.catalog_work_id?.trim();
+  // An extra: the formats and versions of a book the library does not hold.
+  const known = listed ? await fetchWork(listed).catch(() => null) : null;
+  return { title, work, known, otherRecording };
 }
 
 /**
@@ -356,13 +376,39 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   }, [found.title, wishes, queue, recording]);
 
   const work = found.work;
+  const known = found.known ?? null;
+  const record = work ?? known;
+  const [asked, setAsked] = useState(() => formatFromSearch(window.location.search));
+  const format = useMemo(
+    () =>
+      record
+        ? openingFormat(
+            record,
+            asked,
+            "store" in route ? { source: route.store, product_id: route.product } : null,
+          )
+        : null,
+    [record, asked, route],
+  );
+  // Whether the page is about another format than the stores' title.
+  const otherFormat = record !== null && format !== formatOfTitle(record, found.title);
+  const setFormat = (next: WorkFormat) => {
+    setAsked(next);
+    const { pathname, search, hash } = window.location;
+    // A reload, and Back from the next page, open the same format.
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${pathname}${searchWithFormat(search, next)}${hash}`,
+    );
+  };
   const commerce = seed?.commerce ?? false;
   const plain = useMemo(
-    () => bookDetail({ title, work, meta, recording, commerce }),
-    [title, work, meta, recording, commerce],
+    () => bookDetail({ title, work, known, format, meta, recording, commerce }),
+    [title, work, known, format, meta, recording, commerce],
   );
   const workId =
-    work?.id ??
+    record?.id ??
     (plain?.held_work_id?.trim() ||
       plain?.catalog_work_id?.trim() ||
       plain?.wish_work_id?.trim() ||
@@ -388,18 +434,22 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   // A store's book has a work, and so names, only once its record is read.
   const namesBusy = workId ? names?.work !== workId : !settled;
 
-  // A library record names no narrators; its people do.
+  // A record that says of no edition who reads it: the work's people do.
   const detail = useMemo(() => {
+    if (format && !isAudioFormat(format)) return plain;
     if (!plain || plain.narrators || !people?.narrators.length) return plain;
     return { ...plain, narrators: people.narrators.map((n) => n.name).join(", ") };
-  }, [plain, people]);
+  }, [plain, people, format]);
 
   // The public catalogs, asked once the book's own record is in and only
   // for what it lacks.
   const base = useMemo(
     () =>
-      settled ? bookDetail({ title: found.title, work, meta: null, recording, commerce }) : null,
-    [settled, found.title, work, recording, commerce],
+      // The catalogs are of the stores' own format.
+      settled && !otherFormat
+        ? bookDetail({ title: found.title, work, known, format, meta: null, recording, commerce })
+        : null,
+    [settled, otherFormat, found.title, work, known, format, recording, commerce],
   );
   const complete = Boolean(
     base &&
@@ -481,10 +531,12 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     };
   }, [priceKey, shownHints]);
 
-  const recordingHeld = work !== null && !found.otherRecording;
+  const recordingHeld = work !== null && (otherFormat || !found.otherRecording);
+  const formatHeld =
+    recordingHeld && (!otherFormat || workIn(work, format).editions.some(hasEdition));
   // Beside a held copy of another kind, only the store's own numbers.
   const freeEdition = recordingHeld
-    ? unfinishedOpenEdition(work, stores)
+    ? unfinishedOpenEdition(workIn(work, format), stores)
     : openEdition((found.otherRecording ? title : detail)?.store_editions ?? [], stores);
 
   /** Runs one change, with what to say when it fails. */
@@ -504,8 +556,9 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
   async function sendWish() {
     if (!detail || detail.wishlist_uuid) return;
     // Beside a held copy of another kind, only the store's own numbers:
-    // the page fills gaps from the copy, which would be wished instead.
-    const ids = found.otherRecording && title ? title : detail;
+    // the page fills gaps from the copy, which would be wished instead. A
+    // wish is for what the stores sell, whichever format the page shows.
+    const ids = (found.otherRecording || otherFormat) && title ? title : detail;
     await createWishlistItem({
       title: detail.title,
       authors: detail.authors ?? undefined,
@@ -536,7 +589,11 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
     state,
     detail,
     work,
+    record,
+    format,
+    setFormat,
     recordingHeld,
+    formatHeld,
     freeEdition,
     workId,
     names: people,
@@ -564,9 +621,9 @@ export function useBookPage(route: BookRoute, seed: BookSeed | null): BookPageDa
         await reload();
         announceBookChange("library");
       }, "Couldn't add this book to the library."),
-    acquire: () =>
+    acquire: (chosen) =>
       change(async () => {
-        const editions = work ? acquirableEditions(work) : [];
+        const editions = chosen ?? (work ? acquirableEditions(workIn(work, format)) : []);
         if (editions.length === 0) return;
         await triggerAcquire({ editions });
         await reload();

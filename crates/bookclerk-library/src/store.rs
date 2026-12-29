@@ -7964,6 +7964,7 @@ test_visible_mod! {
     mod edition_enrichment;
     mod edition_files;
     mod file_fingerprints;
+    mod transcript_words;
     mod transcripts;
     mod entity_pages;
     mod entity_reconcile;
@@ -7985,6 +7986,7 @@ test_visible_mod! {
     mod patron_activity_lists;
     mod plugin_fingerprints;
     mod plugin_library;
+    mod plugin_listings;
     mod patron_links;
     mod patron_places;
     mod patron_reviews;
@@ -8010,6 +8012,7 @@ test_visible_mod! {
     mod scan_state;
     mod series_books;
     mod series_siblings;
+    mod sign_in_throttle;
     mod storage_scan;
     mod store_entities;
     mod stats_request;

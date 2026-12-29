@@ -119,6 +119,13 @@ input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.media_address]
+crate = "bookclerk-plugin-manifest"
+boundary = "Cover, picture and sample addresses a plugin names, held to its approved hosts"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.setting_destination]
 crate = "bookclerk-plugin-manifest"
 boundary = "Operator-entered network setting values and the destination each grants"
@@ -746,6 +753,13 @@ artifacts = ["bookclerk"]
 [targets.output_languages]
 crate = "bookclerk-config"
 boundary = "The languages a library keeps from a delivery with several audio streams: the languages array of PUT /api/config/domains/core.output and the stored core.output document, and the output.languages setting"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.folder_rules]
+crate = "bookclerk-config"
+boundary = "Which folders an operator may let a plugin read or write: the resolved path against the protected folders, their holes and the files directory"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
@@ -1380,5 +1394,12 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-transcript"
 boundary = "A transcript file stored beside an audio file, as a storage destination hands it back (and, later, as a linked library sends it with the audio)"
 input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.transcript_words]
+crate = "bookclerk-transcript"
+boundary = "One stored segment of the words of a transcript and how often each is said, as the database plugin hands it back"
+input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

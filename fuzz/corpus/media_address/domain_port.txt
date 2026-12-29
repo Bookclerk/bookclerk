@@ -1,0 +1,2 @@
+d:api.example:8443
+https://api.example/a.jpg

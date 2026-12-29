@@ -1494,7 +1494,11 @@ Recording a store listing publishes these in the same batch as its rows:
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see
-  [Chapters](../server/playback.md#chapters)).
+  [Chapters](../server/playback.md#chapters));
+- `edition_updated` (`editionId`, `fields: ["transcript"]`) when the words of
+  an edition's [transcript](../server/media.md#words-of-a-transcript) are
+  stored, or removed because the transcript is gone. The words themselves
+  are in no event.
 
 ##### Holding events
 
@@ -2376,7 +2380,8 @@ Each `WantedTitle` has:
   The host remembers which wish it stands for. It must be the `storeRef`
   that `readPersonalState` answers for the same title.
 - `title`, `authors` (names, first author first) and an optional `https`
-  `coverUrl`.
+  `coverUrl`, on
+  [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
 - `identifiers`: those of the work and of its audiobook editions, best
   first. A wish names the first ISBN and the first ASIN.
 - `otherIdentifiers`: those of its print and ebook editions, which the
@@ -2461,8 +2466,8 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
-| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
-| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
+| `coverUrl` | The absolute `https` URL of the store's cover image, at least 500 pixels wide when the store offers sizes, in every answer: search rows and feeds too, not only details, since Discover shows a book from any of them as large as 500 pixels. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` or not on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
+| `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)). It must be on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts) |
 
 Every record names all three kinds. Each kind enum starts with
 `unspecified`, which is what a record that forgets the field sends, and
@@ -2680,7 +2685,9 @@ a rule:
   language that was asked, with the same language, control character and
   licence rules as a passage;
 - a picture is `{ imageUrl, sourceName, sourceUrl?, credit?, licence? }`:
-  an `https://` address the host downloads through the media downloader.
+  an `https://` address the host downloads through the media downloader,
+  on [a host the plugin may name](capabilities.md#covers-and-samples-on-other-hosts).
+  The host leaves out a picture on any other.
   `credit` names who made it, and `licence` is a short name such as
   `CC BY 2.0`, not an SPDX identifier;
 - `sourceName` and a picture's `licence` are at most
@@ -3233,6 +3240,7 @@ if (book) {
 | `downloads` | `list` | `request` |
 | `holdings` | `list` | |
 | `fingerprints` | `list`, `get` | |
+| `listings` | `list` | |
 
 As with [`env.ACTIVITY`](#what-patrons-do-envactivity), a part is missing
 when no access to it was approved, books are named by one id, and an event
@@ -3280,6 +3288,25 @@ the whole: a byte with the algorithm's number, then every 32-bit hash,
 big-endian. Together they hash to `digest`. One the library no longer
 stores is `not_found`.
 
+**Listings.** `listings.list` walks what each store says about each edition
+of the books its accounts here hold, as the store wrote it: `title`,
+`subtitle`, `authors`, `narrators`, `series`, `publisher`, `publishedAt`,
+`lengthMinutes`, `language`, `abridgement` and `mediaKind`. An edition two
+stores sell has a listing of each. `sourcePackage` is the published package
+the store's plugin comes from, and is absent for a plugin installed from a
+folder or a registry of your own. No account or patron is named.
+
+`identifiers` are only those the store itself gives. The library keeps one
+set of identifiers for an edition, whoever found them, so one that may come
+from another store or from a lookup by title is left out:
+
+- The store's own product id stays, as an ASIN, an ISBN or a
+  [source id](#source-ids).
+- The edition's ISBNs stay too, unless another store sells the edition as
+  well.
+- A store whose product ids are not among the edition's identifiers keeps
+  the ISBN only when the edition has exactly one.
+
 **Limits.** Pages hold at most 200 entries (the default), and a plugin can
 make 120 calls a minute on each computer, over all its sessions, then
 `rate_limited`. Finding books by words, asking
@@ -3289,8 +3316,8 @@ answer `unavailable` when it is not there yet.
 Python has the same parts with snake-case names
 (`env.LIBRARY.books.search("tide clock", for_patron=...)`). Native guests
 receive the `Library` capability as `Bindings.library`, with `search`,
-`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`
-and `fingerprint`.
+`get`, `names`, `downloads`, `request_download`, `holdings`, `fingerprints`,
+`fingerprint` and `listings`.
 
 ### Stores and recommendations (`env.DISCOVER`)
 

@@ -46,6 +46,32 @@ or **Dark** in the same menu; your choice follows you to your other devices.
 
 ## The Library
 
+### Pick a format
+
+When the library has titles in more than one format, a row of tabs beside the
+name sorts them: **All**, then **Audiobooks**, **Podcasts**, **eBooks**,
+**Comics** and **Print**, for the formats it has. Dramatized recordings are
+among the audiobooks. A book the library has both as an audiobook and as an
+eBook is in both tabs, and once in **All**.
+
+A tab narrows everything on the page: the shelves, the search, the count, and
+the series and people you can browse. The page's address keeps it.
+
+Small icons under each title show the formats the book comes in, the same
+icons as on the tabs. A shaded icon is a format the library has; an outlined
+one exists but isn't here.
+
+### The page follows your library
+
+The Library shows what your books have to offer, and changes as the library
+does. One that holds only eBooks has no narrators, lengths or **Continue
+listening**; one that holds only podcasts lists **Shows** and **Hosts**. The
+first book in another format brings the format tabs, and what goes with that
+format. The tabs stand beside the page's name while they fit there, and under
+it when they don't. On a phone, the tabs stay at the top as you scroll through
+your books. The formats make way for **Titles**, **Series** and the others
+meanwhile, and come back as soon as you scroll the other way.
+
 ### Choose how it looks
 
 Three buttons at the top right change how the Library shows its titles.
@@ -54,15 +80,21 @@ Bookclerk remembers your choice on every device you sign in on.
 - **Shelves**: rows of covers to pick from, with every book under them. The
   shelves are **Continue listening**, **Recently added**, **Not started**
   and, for people allowed to download books, **Waiting to be acquired**.
-  **See all** opens the whole of one.
+  **See all** opens the whole of one. Without anything to listen to, the
+  first and third are left out.
 - **Covers**: every book as a cover. The slider beside the count makes the
   covers larger or smaller in this browser.
-- **List**: one book a line, with its narrator, series, length, format,
-  store and status.
+- **List**: one book a line, with its narrator, series, length, formats,
+  store and status, as far as your books have them. Open a book to see its
+  versions. Where the list is wide enough for columns, you can press the
+  format icons for that too.
 
-**Titles**, **Series**, **Authors** and **Narrators** browse the library by
-each of those; a tile opens its
-[page](discover.md#series-author-and-narrator-pages).
+**Titles**, **Series**, **Authors** and **Narrators** browse the library, or
+the format you picked, by each of those; a tile opens its
+[page](discover.md#series-author-and-narrator-pages). Formats you read have no
+**Narrators**, comics have **Creators** in place of **Authors**, and podcasts
+have only **Shows** and **Hosts**. When the page has format tabs, these are a
+second row of tabs under them.
 
 ### Find a book
 
@@ -81,17 +113,20 @@ belong together (`author:"Ursula K. Le Guin"`), and a `-` before a word to
 leave its books out.
 
 **Listening**, **Not started** and **Finished** beside the search show your
-own books at that stage. **Filters** has every other way to narrow the
-Library: status, format, type, genre, author, narrator, series, publisher,
-store, library tags, collection, your own tags, your progress and how well
-books match your taste.
+own books at that stage; in a format you read, the first is **Reading**.
+**Filters** has every other way to narrow the Library: status, genre, author,
+narrator, series, publisher, store, library tags, collection, your own tags,
+your progress and how well books match your taste. The number beside a value
+counts the whole library's books, whichever tab is open. On a phone, the
+order and your progress are under **Filters** too while the page has format
+tabs.
 
 1. Press **Filters**, and open the part you want.
 2. Tick as many values as you like. Two values of one part show books with
    either; values of different parts show only books with both.
 3. Press **Clear all** to see everything again.
 
-The page's address keeps your search, filters and order, so you can reload
+The page's address keeps your format, search, filters and order, so you can reload
 or bookmark a view, or send it to someone else who uses the library.
 
 Genres are Bookclerk's own list, so every store's books share one menu. It
@@ -99,7 +134,7 @@ lists genres, audiences (such as _Teen_), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
-date, date added or duration, or **For you**: the books that match your taste
+date, date added or, for audiobooks, duration, or **For you**: the books that match your taste
 best first. A search or a filter shows its matches as one
 list, so **Shelves** puts the shelves away until you press **Back to
 shelves**.
@@ -113,6 +148,13 @@ Every book has a page of its own, for the books in your library and the ones
 the stores sell. Open one from the Library, Discover, the wishlist or a series
 page. The page has its own address, so you can keep a link to it, and your
 browser's **Back** returns you to where you were.
+
+A book that comes in several formats has one page for all of them. Buttons
+under its title switch between **Audiobook**, **eBook** and the others, each
+with its length and whether the library has it. The cover, details, versions
+and buttons follow the format you pick. The page opens in the format of the
+tab you came from. Without one, it opens in the format of the store's title
+you pressed, or else in one the library has.
 
 The top of the page has the cover, who wrote it and who reads it, and what you
 can do with the book:
@@ -130,6 +172,7 @@ can do with the book:
 
 Below that, the page has:
 
+- its [versions](#versions-and-editions), when there is more than one;
 - what it is about, its genres and its details; **What the stores say** lists
   each store's own words;
 - a button for each store that sells it, which opens the store in a new tab,
@@ -144,6 +187,18 @@ Below that, the page has:
 
 People who look after the library also see **Look after this book**, with the
 library's own tags, converting its files and lining up its chapters.
+
+### Versions and editions
+
+**Versions** are the recordings or texts of a book that really differ: another
+reader, a full cast, an abridged one, or another language. The library's own
+come first. One whose audio is here has its own **Play**, and one that is
+still to be downloaded has **Acquire**, for people allowed to download books.
+Versions in other languages that the library doesn't have stay folded until
+you press the button that names the languages.
+
+**Editions** are the same version published more than once. Open them to see
+each one's publisher, year and stores.
 
 ### Ratings and reviews
 

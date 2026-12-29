@@ -2513,8 +2513,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // holdings. A library-wide event consumer refreshes a work's row when
     // its editions or holdings change; `refreshed_at` is when that refresh
     // read the model, and a refresh never overwrites one that read later.
-    // `media_kinds` is the sorted, comma-joined set of the work's edition
-    // media kinds; `acquire_status` the furthest state any edition reached.
+    // `formats` is the comma-joined set of what the work's editions are read
+    // or listened to as (`WorkFormat`), `held_formats` those of them the
+    // library has, each as `format:acquire_status:acquirable_editions`;
+    // `acquire_status` the furthest state any edition reached.
     // `sort_series`, `length_minutes` and `purchased_at` are sort keys:
     // series then position (works with no series last), the longest held
     // edition's runtime (0 when unknown) and the newest purchase time
@@ -2536,7 +2538,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         series TEXT,
         series_position TEXT,
         cover_edition_id TEXT,
-        media_kinds TEXT NOT NULL,
+        formats TEXT NOT NULL,
+        held_formats TEXT NOT NULL,
         acquire_status TEXT NOT NULL CHECK (acquire_status IN ('not_acquired', 'queued', 'downloading', 'acquired', 'error')),
         edition_count INTEGER NOT NULL,
         holding_count INTEGER NOT NULL,
@@ -4005,6 +4008,46 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
     )",
     ),
+    // Sign-in attempts that missed, per account and step
+    // (`store::sign_in_throttle`, `docs/server/sign-in.md`), shared by every
+    // host of the library. `account` is `user:<id>`, or a numbered slot for
+    // a name nobody has or an integration's account. `client` is empty for
+    // the count all unknown clients share, else the keyed hash of a client
+    // the account knows. `failures` counts since the last lockout ended and
+    // `lockouts` how many ended before; `run` changes whenever `failures`
+    // starts over, `revision` with every write.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_counts (
+        account TEXT NOT NULL,
+        step TEXT NOT NULL,
+        client TEXT NOT NULL,
+        run TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        failures INTEGER NOT NULL CHECK (failures >= 0),
+        lockouts INTEGER NOT NULL CHECK (lockouts >= 0),
+        last_attempt_ms INTEGER NOT NULL,
+        locked_until_ms INTEGER,
+        PRIMARY KEY (account, step, client)
+    )",
+    ),
+    // Clients that completed a sign-in to an account, as keyed hashes.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_clients (
+        account TEXT NOT NULL,
+        client TEXT NOT NULL,
+        last_used_ms INTEGER NOT NULL,
+        PRIMARY KEY (account, client)
+    )",
+    ),
+    // The time step of the last authenticator code each user used, so no
+    // host takes that code or an earlier one again.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS sign_in_code_steps (
+        user_id INTEGER PRIMARY KEY NOT NULL,
+        last_step INTEGER NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )",
+    ),
     // What the `transcribe` job made of one stored audio file
     // (`docs/adr/transcripts.md`). A transcript is made of one copy of an
     // edition at a time: every audio file of the copy gets a row here, and
@@ -4057,6 +4100,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS edition_transcript_requests (
         edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         requested_at TEXT NOT NULL
+    )",
+    ),
+    // The words of an edition's transcript and how often each is said, for
+    // the search index every node keeps: the transcript files are only on
+    // the destination that holds the audio. `write_id` is the transcript's
+    // (`edition_file_transcripts.write_id`), and rows whose write is gone
+    // count for nothing. `data` is one segment of the words, in byte order
+    // over `seq` from 0 (`bookclerk_transcript::words`, at most 24 KiB).
+    // Segment 0 is written last, so words with one are whole.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_transcript_words (
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        write_id TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq >= 0),
+        data BLOB NOT NULL,
+        PRIMARY KEY (edition_id, write_id, seq)
     )",
     ),
 ];

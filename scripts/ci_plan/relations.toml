@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
@@ -55,6 +55,7 @@ paths = [
     "assets/brand/png/mark/bookclerk-mark-256.png",
     "crates/bookclerk-desktop/Cargo.toml",
     "crates/bookclerk-desktop/tauri.packaging.json",
+    "crates/bookclerk-desktop/tauri.packaging.macos.json",
     "packaging/desktop/**",
     "packaging/notices/**",
     "packaging/server/**",
@@ -618,8 +619,8 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-manifest"
-# The cron, setting destination and host file target oracles are shared
-# with the replay test through `#[path]`.
+# The cron, setting destination, media address and host file target oracles
+# are shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/egress_policy/**",
     "fuzz/corpus/plugin_manifest/**",
@@ -628,6 +629,8 @@ paths = [
     "fuzz/corpus/setting_destination/**",
     "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
+    "fuzz/corpus/media_address/**",
+    "fuzz/oracles/media_address.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",
 ]
@@ -644,6 +647,8 @@ paths = [
     "fuzz/oracles/destination_filter.rs",
     "fuzz/corpus/intake_settings/**",
     "fuzz/oracles/intake_settings.rs",
+    "fuzz/corpus/folder_rules/**",
+    "fuzz/oracles/folder_rules.rs",
     "fuzz/corpus/destination_id/**",
     "fuzz/oracles/destination_id.rs",
     "fuzz/corpus/cookie_write/**",
@@ -662,10 +667,12 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-transcript"
-# The transcript file oracle is shared with the replay test through `#[path]`.
+# The transcript oracles are shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/transcript_file/**",
     "fuzz/oracles/transcript_file.rs",
+    "fuzz/corpus/transcript_words/**",
+    "fuzz/oracles/transcript_words.rs",
 ]
 
 [[test_input]]

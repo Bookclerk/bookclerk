@@ -16,6 +16,7 @@ import {
   type TitleMeta,
   type TitleRequest,
   type WorkDetail,
+  type WorkFormat,
 } from "@/lib/api";
 import {
   attachWishlistCommerce,
@@ -31,6 +32,7 @@ import {
   titleDetailFromWork,
   type TitleDetail,
 } from "@/lib/titleDetail";
+import { formatOfTitle, hasEdition, workIn } from "@/lib/versions";
 
 /**
  * Merges the library's own record of a title into `detail`. The library
@@ -48,6 +50,8 @@ export function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleD
     ...detail,
     subtitle: detail.subtitle ?? work.subtitle,
     authors: detail.authors ?? work.authors,
+    narrators: detail.narrators ?? work.narrators,
+    publisher: detail.publisher ?? work.publisher,
     content_kind: detail.content_kind ?? work.content_kind,
     series: detail.series ?? work.series,
     series_index: detail.series_index ?? work.series_index,
@@ -240,7 +244,8 @@ export function isHeld(work: WorkDetail): boolean {
  * @returns The title, naming the held work.
  */
 export function titleOfWork(work: WorkDetail): CatalogTitle {
-  const held = titleDetailFromWork(work, workAcquireStatus(work));
+  const one = workIn(work, formatOfTitle(work, null));
+  const held = titleDetailFromWork(one, workAcquireStatus(one));
   const store_editions = held.store_editions ?? [];
   return {
     work_key: "",
@@ -480,12 +485,42 @@ function filled(first: TitleDetail, second: TitleDetail): TitleDetail {
   return out;
 }
 
+/**
+ * What a store's title says of the work whatever its format: without what
+ * holds only for the edition it sells. The cover stays, for a format that
+ * has none.
+ *
+ * @param title - The title.
+ * @returns The title of the work.
+ */
+function titleOfAnyFormat(title: CatalogTitle): CatalogTitle {
+  return {
+    ...title,
+    subtitle: null,
+    narrators: null,
+    asin: null,
+    isbn: null,
+    publisher: null,
+    length_minutes: null,
+    published_at: null,
+    language: null,
+    is_abridged: null,
+    store_editions: [],
+    sources: [],
+    purchase_hints: [],
+  };
+}
+
 /** What a book page has read of its book so far. */
 export interface BookRecords {
   /** The title it was opened with, or the stores' card. */
   title: CatalogTitle | null;
   /** The library's record, when it holds the book. */
   work: WorkDetail | null;
+  /** What the library knows of a book it does not hold. */
+  known?: WorkDetail | null;
+  /** The format the page shows; `null` while no record says which there are. */
+  format?: WorkFormat | null;
   /** The public catalogs' answer. */
   meta: TitleMeta | null;
   /** Whether the address names one recording at a store, whose own data then leads. */
@@ -502,8 +537,32 @@ export interface BookRecords {
  */
 export function bookDetail(records: BookRecords): TitleDetail | null {
   const { title, work, meta, recording, commerce } = records;
+  const format = records.format ?? null;
+  const record = work ?? records.known ?? null;
+  // The stores' title is of one edition, and says little of another format.
+  if (record && format !== null && format !== formatOfTitle(record, title)) {
+    const one = workIn(record, format);
+    const detail = titleDetailFromWork(one, workAcquireStatus(one));
+    if (!one.editions.some(hasEdition)) {
+      // Nothing to acquire, and so no state of acquiring it.
+      detail.acquire_status = undefined;
+      detail.acquirable_editions = null;
+    }
+    if (!work) detail.work_id = null;
+    detail.rating_overall = null;
+    detail.rating_performance = null;
+    detail.rating_story = null;
+    const both = title ? filled(detail, titleDetailFromCatalog(titleOfAnyFormat(title))) : detail;
+    return {
+      ...both,
+      format,
+      description: pickBetterDescription(both.description, meta?.description),
+      showCommerce: false,
+    };
+  }
   const listed = title ? titleDetailFromCatalog(title) : null;
-  const held = work ? titleDetailFromWork(work, workAcquireStatus(work)) : null;
+  const one = work ? workIn(work, format) : null;
+  const held = one ? titleDetailFromWork(one, workAcquireStatus(one)) : null;
   // The library's ratings are the patron's own, which the page shows apart.
   if (held) {
     held.rating_overall = null;
@@ -518,5 +577,5 @@ export function bookDetail(records: BookRecords): TitleDetail | null {
   }
   if (!detail) return null;
   if (meta) detail = mergePublicMeta(detail, meta);
-  return { ...detail, showCommerce: !held || commerce || recording };
+  return { ...detail, format, showCommerce: !held || commerce || recording };
 }

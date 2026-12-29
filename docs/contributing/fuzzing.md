@@ -35,6 +35,7 @@ boundary extends it.
 | `egress_bridge`              | The workerd egress gate (`bridge/egress.js`) every workerd guest's `fetch()` and `connect()` goes through, run in an embedded JavaScript engine against `EgressPolicy`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-workerd` bridge                                                                                                                                                                                                                                                                                                                                                                                  |
 | `plugin_manifest`            | `plugin.toml` parse, validation, derived egress and consent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-plugin-manifest`                                                                                                                                                                                                                                                                                                                                                                                 |
 | `setting_destination`        | Operator-entered values of network settings: the one destination each grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-manifest::derive_setting_destination`                                                                                                                                                                                                                                                                                                                                                     |
+| `media_address`              | The cover, picture and sample addresses a plugin's replies name, each held to the hosts that plugin was approved for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-manifest::MediaAddresses`                                                                                                                                                                                                                                                                                                                                                                 |
 | `cron_schedule`              | `[triggers] crons` parse and fire-time search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-manifest::CronSchedule`                                                                                                                                                                                                                                                                                                                                                                   |
 | `host_file_target`           | Where an operator points a requested host file instead (the consent form's "Read from" field), before the host judges the resolved path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-manifest::HostPath::parse_target`                                                                                                                                                                                                                                                                                                                                                         |
 | `genre_labels`               | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres`                                                                                                                                                                                                                                                                                                                                                    |
@@ -137,6 +138,7 @@ boundary extends it.
 | `cookie_write` | Whether a state-changing request may use a session cookie: its method, path and `Cookie`, `Origin`, `Referer` and `Host` headers | `bookclerk-config::CookieWrite::allowed` |
 | `output_copies`              | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-config::OutputCopy`, `validate_copies`                                                                                                                                                                                                                                                                                                                                                           |
 | `output_languages`           | The languages a library keeps from a delivery with several audio streams: the `languages` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) and the `output.languages` setting                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-config::OutputLanguage`, `validate_output_languages`, `parse_output_languages`                                                                                                                                                                                                                                                                                                                   |
+| `folder_rules` | Which folders an operator may let a plugin read or write (a storage plugin's root, a requested host file): the resolved path against the protected folders, their holes and the files directory | `bookclerk-config::FolderRules` |
 | `destination_id`             | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::DestinationId::new`                                                                                                                                                                                                                                                                                                                                                                      |
 | `cache_settings`             | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-config::parse_cache_setting`                                                                                                                                                                                                                                                                                                                                                                     |
 | `traceparent`                | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::trace_context::TraceParent::parse`                                                                                                                                                                                                                                                                                                                                                       |
@@ -191,6 +193,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
+| `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` or `/scan`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
 | `collections_request`        | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-library::config_documents::parse_collections_request`                                                                                                                                                                                                                                                                                                                                            |
@@ -338,6 +341,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   names exactly its port), and its scope agrees with an independent
   reading of the host. The shared oracle is
   `fuzz/oracles/setting_destination.rs`, replayed from
+  `bookclerk-plugin-manifest`.
+- **`media_address`**: leading `d:`, `t:` and `m:` lines are the naming
+  plugin's fetch, TCP and media hosts; the rest is the address. An accepted
+  address, read by hand rather than with a URL parser, is `https` with
+  nothing but a host name in its authority (no credentials, port, IP
+  literal or loopback name), an approved pattern covers that host label by
+  label, and checking it again gives it back unchanged. The shared oracle
+  is `fuzz/oracles/media_address.rs`, replayed from
   `bookclerk-plugin-manifest`.
 - **`egress_bridge`**: for a policy the host can emit (every pattern
   already normalized, every CIDR in its `network/prefix` form), each probe
@@ -522,6 +533,15 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   survives a JSON round trip and a round trip through its text form. The
   shared oracle is `fuzz/oracles/output_languages.rs`, replayed from
   `bookclerk-config`.
+- **`folder_rules`**: one rule or question per line, a letter and a path:
+  `s` a system folder, `h` a hole in one, `a` an always-protected folder,
+  `f` the files directory, anything else a path to judge. Reading is refused
+  exactly in an always-protected folder, or in a system folder outside every
+  hole. Handing a folder over is refused exactly for that too, except that a
+  files directory holding no system folder counts as a hole, and for a
+  folder that holds a protected one. The oracle compares lists of path
+  parts, and checks the folder each refusal names. The shared oracle is
+  `fuzz/oracles/folder_rules.rs`, replayed from `bookclerk-config`.
 - **`destination_id`**: the input is the id as received, read as UTF-8
   lossily. It is accepted exactly when it is 1 to 64 bytes, each a
   lowercase ASCII letter, a digit, `_` or `-`, checked byte by byte, so no
@@ -2067,7 +2087,7 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   key by key. It is accepted exactly when every key is a facet, written
   once, naming a list of strings: for a text facet at most 256 bytes once
   the white space around them is dropped (and empty only under `series`),
-  for `progress`, `status`, `media_kind`, `kind` and `match` one of the
+  for `progress`, `status`, `format` and `match` one of the
   names each has, and at most 40 in all once repeats are dropped, where each `,`,
   `;`, `|` and `>` inside a `genre` value counts as one more (a store's
   label can name several genres). The same text is read as a store
@@ -2150,8 +2170,25 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   it is embedded in are in order, apart and inside what was listened to,
   their pieces are never empty nor over 1,600 characters (the limit the
   oracle asks for), and together
-  they hold all of the text in order. The oracle is
+  they hold all of the text in order. The captions it is shown as are in
+  order, never overlap and are never of no length, each of one or two
+  lines, every word in exactly one of them, and the WebVTT file holds a
+  timing line and the text for each with no markup in it. The ebook it
+  is written as, with and without chapters, has every word in exactly
+  one paragraph and in order, no empty paragraph, no control character,
+  and no markup or entity that the text brought. The oracle is
   `fuzz/oracles/transcript_file.rs`, replayed from `bookclerk-transcript`.
+- **`transcript_words`**: reading never panics, and a refused segment
+  leaves no word behind. An accepted one holds words of 1 to 160 bytes,
+  each once, in byte order and said at least once; written again they
+  read back the same and are no longer than the input, unless that is so
+  near the size limit that they take a second segment, whose first word
+  is then spelled in full. The input read as ASCII text gives the counts
+  a plain split at everything but letters, digits, apostrophes and
+  hyphens gives, once initials and grouped digits are put together and
+  only the first 131,072 different words are kept. The oracle is
+  `fuzz/oracles/transcript_words.rs`, replayed from
+  `bookclerk-transcript`.
 - **`biography_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with the key `text` written once
   and no other, a string of 1 to 32,768 bytes once trimmed, its CRLF line
@@ -3224,6 +3261,24 @@ The tests and corpora live in `tools/catalog/` (see the
     seconds of what the hashes span; subjects in one spelling. A body
     yields one entry per offer it lists, a bad offer is refused in its
     place, and bodies built only from valid values are accepted whole.
+- **Edition claims** (`parseClaimRequest` in `edition-claim.ts`). It reads
+  what a plugin says its stores say, which is published to every library
+  once two agree.
+  - Test and corpus: `edition-claim.fuzz.test.ts`, `corpus/edition_claim/`.
+  - Oracle: an independent reading of the format's limits. Every accepted
+    claim has a source of a public form, one to eight identifiers that are
+    fixed points of normalization with the leading one first, and only known
+    facts within their bounds, and its stored text reads back the same. A
+    bad claim is refused in its place, and bodies built only from valid
+    values are accepted whole.
+- **Contributed manifests** (`parseClaimManifest` in `claim-files.ts`). It
+  reads `contributed/manifest.json`, which the claim fold writes and the
+  fold and every lookup read back from the bucket.
+  - Test and corpus: `claim-manifest.fuzz.test.ts`,
+    `corpus/claim_manifest/`.
+  - Oracle: an independent reading. Every file has a path of its set and
+    shard and a positive size, shards rise without repeats, and what is
+    accepted is written back to a manifest that reads the same.
 - **Uploaded prints** (`parsePrint` in `prints.ts`). It reads the bytes of
   a contributed fingerprint.
   - Test and corpus: `prints.fuzz.test.ts`, `corpus/prints/` (hex).
@@ -3268,10 +3323,11 @@ The tests and corpora live in `tools/catalog/` (see the
     with rising digests and 1 to 256 subjects, and postings whose hashes
     do not fall and stay inside the shard, of prints the layer has.
 - **Snappy pages** (`snappyDecode` in `snappy.ts`). It unpacks each page
-  of a published fingerprint file. The Parquet library's own decoder
-  trusts the lengths in a stream, and a damaged one keeps it looping for
-  seconds, so the fingerprint readers use this one, whose work is bounded
-  by the page's two sizes.
+  of a published Parquet file (fingerprints, the identifier index, names,
+  records and vectors). The Parquet library's own decoder trusts the
+  lengths in a stream, and a damaged one keeps it looping for seconds, so
+  every reader uses this one, whose work is bounded by the page's two
+  sizes (`parquet-pages.test.ts` holds each reader to it).
   - Test and corpus: `snappy.fuzz.test.ts`, `corpus/snappy/` (plain files
     the test compresses with the Parquet writer's compressor).
   - Oracle: the seeds decode to their plain bytes. A damaged stream is
@@ -3367,8 +3423,10 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
   - Oracle: an independent validator (version 1, a generation and at most
     eight model names of lowercase letters, digits and dashes, whole
-    dimensions from 16 to 4,096, and files named `ppp-fff.parquet` under
-    the model's folder with non-falling first keys and positive sizes)
+    dimensions from 16 to 4,096, a whole text format from 1 to 65,535 and
+    a revision of 32 hex digits where stated, and files named
+    `ppp-fff.parquet` under the model's folder with non-falling first keys
+    and positive sizes)
     accepts exactly the same documents and yields the same models and
     files.
 - **Embedding-job output** (`parseVectorLine` in `vector-pack.ts`). It
@@ -4463,6 +4521,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `fuzz/offer_answer/`. Oracle: one answer per offer, each the word the
   catalog sent when it is a known one and `refused` when it is not, so a
   malformed answer never asks for an upload.
+- **Claim answers** (`parseClaimAnswers` in `src/intake.ts`). Corpus
+  `fuzz/claim_answer/`. Oracle: one answer per claim, each the word the
+  catalog sent when it is a known one and `refused` when it is not.
 - **Sign-in answers** (`parseSession` in
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
@@ -4480,7 +4541,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
 against the Worker's code, pins the answers these tests replay and checks
 the guest's title normalization against the Worker's on mutated seeds of
 `corpus/names/`. `tools/catalog/plugin-contribution.test.ts` drives the
-guest's contributions against the Worker's intake.
+guest's contributions against the Worker's intake, and makes claims of
+altered store listings: whatever a store wrote, the Worker's parser must
+accept the claim and read the same facts.
 
 ### Audiobookshelf guest
 

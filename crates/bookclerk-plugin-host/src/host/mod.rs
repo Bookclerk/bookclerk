@@ -10,12 +10,13 @@ mod fetch_archive;
 mod fetch_drain;
 pub(crate) mod integration;
 pub(crate) mod lookup_account;
+mod named_media;
 mod plugin_backups;
 mod plugin_migration_apply;
 mod scan_pass;
 mod scratch_remove;
 mod sign_in_refresh;
-mod source;
+pub(crate) mod source;
 pub(crate) mod statement_trace;
 mod store_download;
 

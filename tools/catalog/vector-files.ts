@@ -19,6 +19,7 @@ import { parquetReadObjects, type AsyncBuffer, type FileMetaData } from "hyparqu
 import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { prefixRowGroups, type NameFile, type ReadBudget } from "./name-files.ts";
+import { BOUNDED } from "./snappy.ts";
 
 /** Bucket key of the vector manifest. */
 export const VECTOR_MANIFEST_KEY = "vectors/manifest.json";
@@ -41,6 +42,12 @@ export const MODEL_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A work's id as 32 lowercase hex digits. */
 const KEY_PATTERN = /^[0-9a-f]{32}$/;
 
+/** A model revision: 32 lowercase hex digits, as a library's plugin reports its own. */
+export const REVISION_PATTERN = /^[0-9a-f]{32}$/;
+
+/** Highest text format a manifest may state. */
+export const MAX_TEXT_FORMAT = 65_535;
+
 /** One work's vector as stored. */
 export interface VectorRow {
   /** The work's id as 32 lowercase hex digits. */
@@ -55,6 +62,19 @@ export interface VectorRow {
 export interface VectorModel {
   /** Dimensions of every vector, MIN_DIMS to MAX_DIMS. */
   readonly dims: number;
+  /**
+   * EMBED_TEXT_FORMAT (work-texts.ts) of the texts the vectors were made
+   * from; undefined when the manifest does not say. Vectors of two formats
+   * are not comparable.
+   */
+  readonly textFormat?: number;
+  /**
+   * Revision of the model pack the vectors stand for; undefined when the
+   * manifest does not say. It tells which build made them and is no test of
+   * whether they compare: a library's own revision also changes with the
+   * languages it has loaded, while the model's id names one vector space.
+   */
+  readonly revision?: string;
   /** The files, in key order. */
   readonly files: readonly NameFile[];
 }
@@ -195,6 +215,7 @@ export async function readVectorPrefix(
       file,
       metadata,
       utf8: false,
+      compressors: BOUNDED,
       rowStart: start,
       rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
     });
@@ -238,7 +259,8 @@ export function vectorFilePath(generation: string, model: string, index: number)
  *
  * @param value - Untrusted value.
  * @returns The manifest, or undefined when malformed: each model needs a
- *   name MODEL_PATTERN accepts, whole dimensions in range, and files under
+ *   name MODEL_PATTERN accepts, whole dimensions in range, a whole text
+ *   format and a REVISION_PATTERN revision where it states them, and files under
  *   `vectors/<generation>/<model>/` with string first keys that do not
  *   fall and positive sizes.
  */
@@ -253,8 +275,21 @@ export function parseVectorManifest(value: unknown): VectorManifest | undefined 
   const out: Record<string, VectorModel> = {};
   for (const [model, spec] of entries) {
     if (!MODEL_PATTERN.test(model) || typeof spec !== "object" || spec === null) return undefined;
-    const { dims, files } = spec as Record<string, unknown>;
+    const { dims, text_format, revision, files } = spec as Record<string, unknown>;
     if (typeof dims !== "number" || !Number.isInteger(dims) || dims < MIN_DIMS || dims > MAX_DIMS)
+      return undefined;
+    if (
+      text_format !== undefined &&
+      (typeof text_format !== "number" ||
+        !Number.isInteger(text_format) ||
+        text_format < 1 ||
+        text_format > MAX_TEXT_FORMAT)
+    )
+      return undefined;
+    if (
+      revision !== undefined &&
+      (typeof revision !== "string" || !REVISION_PATTERN.test(revision))
+    )
       return undefined;
     if (!Array.isArray(files)) return undefined;
     const folder = `vectors/${generation}/${model}/`;
@@ -274,7 +309,12 @@ export function parseVectorManifest(value: unknown): VectorManifest | undefined 
       previous = first;
       list.push({ path, first, size });
     }
-    out[model] = { dims, files: list };
+    out[model] = {
+      dims,
+      ...(text_format === undefined ? {} : { textFormat: text_format }),
+      ...(revision === undefined ? {} : { revision }),
+      files: list,
+    };
   }
   return { generation, models: out };
 }

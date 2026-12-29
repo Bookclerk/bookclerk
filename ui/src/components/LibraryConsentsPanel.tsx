@@ -515,13 +515,11 @@ function ConsentRow({
                 </label>
               ))
             )}
-            {hostValueReasons(bindings, requested.hostEnvReason, requested.hostFilesReason).map(
-              (line) => (
-                <p key={line} className="text-xs text-ink/70">
-                  Plugin&apos;s reason. {line}
-                </p>
-              ),
-            )}
+            {hostValueReasons(bindings, requested).map((line) => (
+              <p key={line} className="text-xs text-ink/70">
+                Plugin&apos;s reason. {line}
+              </p>
+            ))}
           </fieldset>
           {ownAgentHosts.length > 0 ? (
             <fieldset className="space-y-1" disabled={busy}>

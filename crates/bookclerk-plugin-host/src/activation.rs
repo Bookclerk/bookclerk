@@ -208,11 +208,38 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
         starter: Box<dyn GuestStarter<G>>,
         idle_timeout: Duration,
     ) -> Arc<Self> {
+        Self::with_guest(Some(guest), instance, starter, idle_timeout)
+    }
+
+    /// An activation that starts out asleep: nothing runs until the first
+    /// call. It sweeps itself for idleness like one from [`Self::start`].
+    ///
+    /// # Arguments
+    ///
+    /// * `instance` - deployment instance id, for logs.
+    /// * `starter` - spawns the guest on each wake.
+    /// * `idle_timeout` - idle time before the guest is stopped.
+    pub(crate) fn asleep(
+        instance: &str,
+        starter: Box<dyn GuestStarter<G>>,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
+        Self::with_guest(None, instance, starter, idle_timeout)
+    }
+
+    /// Builds the activation around `guest`, or around none, and begins the
+    /// idle sweep.
+    fn with_guest(
+        guest: Option<Arc<G>>,
+        instance: &str,
+        starter: Box<dyn GuestStarter<G>>,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
         let activation = Arc::new(Self {
             instance: instance.to_string(),
             starter: Arc::from(starter),
             idle_timeout,
-            guest: Arc::new(tokio::sync::Mutex::new(Some(guest))),
+            guest: Arc::new(tokio::sync::Mutex::new(guest)),
             activity: Arc::new(std::sync::Mutex::new(Activity {
                 in_flight: 0,
                 last_used: Instant::now(),

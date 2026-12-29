@@ -638,3 +638,18 @@ fn fuzz_corpus_setting_destination_holds_the_oracle() {
         setting_destination_oracle::check(&data);
     }
 }
+
+#[path = "../../../fuzz/oracles/media_address.rs"]
+// Test code: the oracle asserts with `expect`.
+#[allow(clippy::expect_used)]
+mod media_address_oracle;
+
+// Test code: an unreadable corpus file is a failed test.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_media_address_holds_the_oracle() {
+    for path in corpus_files("media_address") {
+        let data = std::fs::read(&path).expect("read");
+        media_address_oracle::check(&data);
+    }
+}

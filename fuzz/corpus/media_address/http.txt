@@ -1,0 +1,2 @@
+d:*
+http://img.example/a

@@ -128,10 +128,9 @@ show who has an account. A disabled account is told so only after its right
 password.
 
 A code already used to sign in, to reset a password or to approve a shared
-branch is refused; wait for the app to show the next one. Each host
-remembers used codes in memory, so for as long as a code is valid (about a
-minute) another host of the same library, or this one after a restart, still
-takes it.
+branch is refused; wait for the app to show the next one. The library
+database remembers used codes, so no other host of the same library takes it
+either.
 
 ### Too many failed sign-ins
 
@@ -175,7 +174,15 @@ the password.
   security audit log as `sign_in_locked`, with the account, the step and how
   long it lasts. Lockouts of names nobody has and of integration accounts
   are not.
-- Counts are kept in memory by each host. A restart clears them.
+- **Where counts are kept.** Per-account counts and the devices above are in
+  the library database, so every host of a library, such as its
+  [shared branches](branches.md#shared-branches), adds to the same count, and a
+  restart keeps it. Addresses are stored only as keyed hashes. If the
+  database can't count an attempt, the sign-in is refused. An attempt that a
+  fault kept from being checked is taken back, up to an hour later if the
+  database fails just then and the host keeps running. Per-client counts,
+  and those for confirming a password or a code while signed in, are in each
+  host's memory; a restart clears them.
 
 Set both numbers in `[daemon.auth]`.
 
@@ -1233,9 +1240,10 @@ The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
 `users`, `discover`, `playback`, `notifications` and `accounts`. Status,
 Library, Discover, Accounts, the patron and branch pages in Settings and the
-notification bell re-read their data when told.
+notification bell re-read their data when told. When a page opens, only
+what changed since it asked who is signed in is read a second time.
 
-- The socket carries topic names only.
+- The socket carries topic names and how far each has come, never data.
 - It needs an exact `Origin` match and a signed-in session, and is
   scoped to the caller's role.
 - While it is down, screens poll on their old timers, and the client

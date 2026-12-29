@@ -1,7 +1,9 @@
 //! What the `LIBRARY` and `DISCOVER` checks let through.
 
 use super::*;
-use crate::generated::{AudioFingerprint, BookRef, DownloadEntry, FingerprintedCopy, HoldingEntry};
+use crate::generated::{
+    AudioFingerprint, BookRef, DownloadEntry, EditionListing, FingerprintedCopy, HoldingEntry,
+};
 use crate::{PluginErrorCode, MAX_ACTIVITY_PAGE};
 
 /// `text` as an optional field.
@@ -220,6 +222,56 @@ fn a_fingerprinted_copy_has_its_files() {
 }
 
 #[test]
+fn a_listing_never_says_where_a_plugin_is_installed() {
+    let page = |package: Option<&str>| ListingPage {
+        listings: vec![EditionListing {
+            edition_id: "e1".into(),
+            title: "Tide".into(),
+            source_package: package.map(Into::into),
+            ..EditionListing::default()
+        }],
+        cursor: None,
+    };
+    for package in [
+        None,
+        Some("bookclerk/bookclerk-plugin-source-audible"),
+        Some("npm/@me/shop"),
+        Some("npm/shop"),
+        Some("cargo/shop"),
+        Some("pypi/shop"),
+    ] {
+        check_listing_page(&page(package), 1).expect("a public package");
+    }
+    for package in [
+        "",
+        "shop",
+        "npm/",
+        "cargo/me/shop",
+        "npm/a/b/c",
+        "path/file:",
+        "path:file:///home/me/shop",
+        "npm/https://registry.example#shop",
+        "cargo/C:\\shop",
+    ] {
+        assert_eq!(
+            code(check_listing_page(&page(Some(package)), 1)),
+            PluginErrorCode::Internal,
+            "{package}"
+        );
+    }
+    let mut untitled = page(None);
+    untitled.listings[0].title.clear();
+    let mut nameless = page(None);
+    nameless.listings[0].edition_id.clear();
+    for (bad, asked) in [(page(None), 0), (untitled, 1), (nameless, 1)] {
+        assert_eq!(
+            code(check_listing_page(&bad, asked)),
+            PluginErrorCode::Internal
+        );
+    }
+}
+
+#[test]
 fn a_fingerprint_ends_where_it_says() {
     let answer = |bytes: u32, size: u32| FingerprintBytes {
         bytes: vec![0; length(bytes)],
@@ -259,6 +311,7 @@ fn every_area_names_its_scope() {
             "library.downloads:read",
             "library.holdings:read",
             "library.fingerprints:read",
+            "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
         ]

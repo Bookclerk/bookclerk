@@ -25,7 +25,9 @@ use uuid::Uuid;
 
 use crate::api::{AppState, TrayHandoffHolder, TrayHandoffTicket};
 
-use bookclerkd_core::account_throttle::{AccountAttempt, SignInAccount, SignInStep};
+use bookclerkd_core::account_throttle::{
+    AccountAttempt, AccountRefusal, SignInAccount, SignInStep,
+};
 pub use bookclerkd_core::auth::*;
 use bookclerkd_core::embedded::WindowRequest;
 use bookclerkd_core::node_transport::LocalAddr;
@@ -1228,12 +1230,26 @@ async fn storage_of(library: &LibraryStore, files_dir: Option<&Path>) -> Storage
     path = "/api/auth/me",
     security(("operatorToken" = []), ("operatorSession" = []), ("portalSession" = [])),
     responses(
-        (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse),
+        (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse, headers(("bookclerk-live-marks" = Option<String>, description = "Where each topic of the caller's live socket stands, as `topic=mark` pairs between commas. The socket's first frame carries the same marks, so a page can tell what changed since this answer."))),
         (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false, "acquires_books": false, "plays_books": false})),
         (status = 503, description = "The session, or the user it belongs to, could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
     ),
 )]
 pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    // Read before the answer: the page's panels read after it, so what these
+    // marks say is never newer than what a panel shows.
+    let marks = bookclerkd_core::live::marks_header(&state, &headers).await;
+    let mut answer = me_answer(state, headers).await;
+    if let Some(marks) = marks.filter(|_| answer.status() == StatusCode::OK) {
+        answer
+            .headers_mut()
+            .insert(bookclerkd_core::live::MARKS_HEADER, marks);
+    }
+    answer
+}
+
+/// The answer of [`me`], without the live marks.
+async fn me_answer(state: Arc<AppState>, headers: HeaderMap) -> Response {
     let auth = state.auth_snapshot().await;
 
     if !auth.enabled {
@@ -2613,7 +2629,7 @@ pub async fn reset_user_password(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     // The misses were against the password that is gone.
-    auth.clear_account_lockouts(user_id).await;
+    auth.clear_recheck_lockout(user_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(user_id)
         .await
@@ -3033,7 +3049,7 @@ pub struct PasswordLoginRequest {
             ("account_disabled" = (summary = "The account is disabled.", value = json!({"error": "account_disabled", "message": "This account is disabled.", "status": 403}))),
             ("passkey_required" = (summary = "The server requires a passkey.", value = json!({"error": "passkey_required", "message": "This server requires a passkey or authenticator app. Sign in with a passkey.", "status": 403}))),
         )),
-        (status = 500, description = "The user or password hash could not be read, or the session could not be stored."),
+        (status = 500, description = "The user or password hash could not be read, the attempt could not be counted, or the session could not be stored."),
     ),
 )]
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
@@ -3112,11 +3128,15 @@ async fn password_login_counted(
         Some(user) => SignInAccount::User(user.id),
         None => SignInAccount::Unknown(&body.login),
     };
-    let attempt = match auth.begin_account_attempt(account, step, client_key).await {
+    let attempt = match auth
+        .begin_account_attempt(library, account, step, client_key)
+        .await
+    {
         Ok(attempt) => attempt,
-        Err(retry_after) => {
+        Err(AccountRefusal::Locked(retry_after)) => {
             return Ok(PasswordLoginResult::Refused(too_many_requests(retry_after)))
         }
+        Err(AccountRefusal::Unavailable) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
     let checked = async {
         let hash = match &user {
@@ -3128,7 +3148,7 @@ async fn password_login_counted(
     let right = match checked.await {
         Ok(right) => right,
         Err(_) => {
-            auth.withdraw_account_attempt(&attempt).await;
+            auth.withdraw_account_attempt(library, &attempt).await;
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
@@ -3136,7 +3156,7 @@ async fn password_login_counted(
         audit_account_lockout(library, account, step, &attempt).await;
         return Ok(PasswordLoginResult::Refused(invalid_login_or_password()));
     };
-    auth.account_attempt_succeeded(&attempt).await;
+    auth.account_attempt_succeeded(library, &attempt).await;
     if matches!(user.status, UserStatus::Disabled) {
         return Ok(PasswordLoginResult::PasswordRight(json_auth_error(
             StatusCode::FORBIDDEN,
@@ -3151,7 +3171,8 @@ async fn password_login_counted(
         return Ok(PasswordLoginResult::PasswordRight(early));
     }
     let res = issue_portal_session(state, library, &user, headers, "password_login").await?;
-    auth.remember_sign_in_client(account, client_key).await;
+    auth.remember_sign_in_client(library, account, client_key)
+        .await;
     Ok(PasswordLoginResult::PasswordRight(res))
 }
 
@@ -3307,7 +3328,7 @@ pub async fn set_password(
             LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
         })?;
     // A new password (including a provisioner's reset) lifts the account lockout.
-    auth.clear_account_lockouts(target_id).await;
+    auth.clear_recheck_lockout(target_id).await;
     let revoked = library
         .delete_portal_sessions_for_user(target_id)
         .await

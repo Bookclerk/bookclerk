@@ -16,19 +16,28 @@
 //! - [`check`] says when a stretch's text looks wrong and should be made
 //!   again;
 //! - [`mod@file`] is the transcript as it is stored beside the audio;
+//! - [`words`] counts the words of a stored transcript for the search
+//!   index;
 //! - [`passages`] says which windows of a stored transcript a
-//!   text-embedding model reads, and makes one vector of several.
+//!   text-embedding model reads, and makes one vector of several;
+//! - [`captions`] cuts a stored transcript into captions and writes them
+//!   as WebVTT;
+//! - [`ebook`] lays a copy's transcript out as chapters of paragraphs and
+//!   writes them as an EPUB file.
 //!
 //! Nothing here parses audio: the samples come from the confined media
 //! worker.
 
 pub mod audio;
+pub mod captions;
 pub mod check;
 pub mod cut;
+pub mod ebook;
 pub mod file;
 pub mod hints;
 pub mod passages;
 pub mod plan;
+pub mod words;
 
 /// Samples a second of the audio a speech model takes, one channel.
 pub const SPEECH_RATE: u32 = bookclerk_plugin_abi::AI_SPEECH_SAMPLE_RATE_HZ;

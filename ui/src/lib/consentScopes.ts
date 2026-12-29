@@ -93,6 +93,7 @@ const AREA_NAMES: Readonly<Record<string, string>> = {
   "library.downloads": "downloads",
   "library.holdings": "who holds which book",
   "library.fingerprints": "audio fingerprints",
+  "library.listings": "store listings",
   "activity.wishlist": "the wishlist",
   "activity.follows": "follows",
   "activity.progress": "reading progress",

@@ -58,7 +58,7 @@ fn work_kind(kind: WorkKind) -> bookclerk_plugin_abi::WorkKind {
 }
 
 /// A kind of medium in the plugin ABI's terms.
-fn media_kind(kind: MediaKind) -> bookclerk_plugin_abi::MediaKind {
+pub(super) fn media_kind(kind: MediaKind) -> bookclerk_plugin_abi::MediaKind {
     match kind {
         MediaKind::Audio => bookclerk_plugin_abi::MediaKind::Audio,
         MediaKind::Ebook => bookclerk_plugin_abi::MediaKind::Ebook,
@@ -450,7 +450,7 @@ impl LibraryStore {
             ActivityFollowKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
         };
         let page = self
-            .library_entities_page(browse, after.as_ref(), page.limit.into(), scope)
+            .library_entities_page(browse, after.as_ref(), page.limit.into(), scope, None)
             .await
             .map_err(|err| match err {
                 // The row a cursor names by its id alone is gone.

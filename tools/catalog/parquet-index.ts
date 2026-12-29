@@ -17,6 +17,7 @@ import {
 import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { compareBytes, KEY_BYTES } from "./identifiers.ts";
+import { BOUNDED } from "./snappy.ts";
 
 /** Rows per row group: the privacy group size and the bytes one lookup reads. */
 export const INDEX_ROW_GROUP = 1500;
@@ -218,7 +219,14 @@ export async function lookupPrefix(
   const [lo, hi] = prefixBounds(prefix);
   const found: IndexRow[] = [];
   for (const [rowStart, rowEnd] of overlappingRowGroups(metadata, lo, hi)) {
-    const rows = await parquetReadObjects({ file, metadata, rowStart, rowEnd, utf8: false });
+    const rows = await parquetReadObjects({
+      file,
+      metadata,
+      rowStart,
+      rowEnd,
+      utf8: false,
+      compressors: BOUNDED,
+    });
     for (const row of indexRows(rows)) if (keyPrefix(row.key) === prefix) found.push(row);
   }
   return found;
@@ -239,7 +247,14 @@ export async function lookupIndex(
 ): Promise<IndexRow[]> {
   const found: IndexRow[] = [];
   for (const [rowStart, rowEnd] of coveringRowGroups(metadata, key)) {
-    const rows = await parquetReadObjects({ file, metadata, rowStart, rowEnd, utf8: false });
+    const rows = await parquetReadObjects({
+      file,
+      metadata,
+      rowStart,
+      rowEnd,
+      utf8: false,
+      compressors: BOUNDED,
+    });
     for (const row of indexRows(rows)) if (compareBytes(row.key, key) === 0) found.push(row);
   }
   return found;

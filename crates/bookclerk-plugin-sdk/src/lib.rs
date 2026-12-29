@@ -66,6 +66,10 @@ pub mod tail;
 pub mod testkit;
 pub mod workerd;
 
+/// Resolves links as [`std::fs::canonicalize`] does, and also works in the
+/// Windows jail, where the standard function fails for every path. A native
+/// plugin that checks a path stays in its folder uses this one.
+pub use bookclerk_paths::canonicalize;
 pub use bookclerk_plugin_abi::genre_labels;
 pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
 #[cfg(feature = "db")]
@@ -201,11 +205,11 @@ pub use bookclerk_plugin_abi::{
     library::{LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE},
     AudioFingerprint, BookLookup, BookPage, BookSearch, BookSummary, Discover, DownloadAsk,
     DownloadAskOutcome, DownloadAsked, DownloadEntry, DownloadFilter, DownloadPage, DownloadQuery,
-    DownloadState, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library, LibraryBook,
-    LibraryEdition, LibraryName, NamePage, NameQuery, ShelfInfo, ShelfList, ShelfQuery, StoreBook,
-    StoreBookPage, StoreListing, StoreSearch, MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES,
-    MAX_STORE_BOOK_PAGE,
+    DownloadState, EditionListing, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, FingerprintedCopy, HoldingEntry, HoldingPage, HoldingQuery, Library,
+    LibraryBook, LibraryEdition, LibraryName, ListingPage, ListingQuery, NamePage, NameQuery,
+    ShelfInfo, ShelfList, ShelfQuery, StoreBook, StoreBookPage, StoreListing, StoreSearch,
+    MAX_FINGERPRINT_FILES, MAX_FINGERPRINT_READ_BYTES, MAX_STORE_BOOK_PAGE,
 };
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,

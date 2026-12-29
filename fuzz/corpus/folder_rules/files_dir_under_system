@@ -1,0 +1,12 @@
+s/var
+s/etc
+h/var/home
+a/var/lib/bookclerk/plugins
+a/var/lib/bookclerk/uploads
+f/var/lib/bookclerk
+?/var/lib/bookclerk/Audiobooks
+?/var/lib/bookclerk
+?/var/lib/bookclerk/plugins/x
+?/var/lib/bookclerk-other
+?/var/lib
+?/var/lib/docker

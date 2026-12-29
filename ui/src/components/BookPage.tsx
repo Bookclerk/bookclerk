@@ -11,6 +11,7 @@ import { Folded } from "@/components/BookReviewCards";
 import { BookSeries } from "@/components/BookSeries";
 import { BookOffers, BookStoreButtons } from "@/components/BookStores";
 import { BookTags } from "@/components/BookTags";
+import { BookVersions } from "@/components/BookVersions";
 import { ConvertBookPanel } from "@/components/ConvertBookPanel";
 import { LibraryTagsEditor } from "@/components/LibraryTagsEditor";
 import { PriceHistory } from "@/components/PriceHistory";
@@ -43,6 +44,7 @@ import { prepareDescriptionHtml } from "@/lib/safeHtml";
 import { useServerCan } from "@/lib/serverCan";
 import { storeBadgeSources } from "@/lib/storeBadges";
 import type { TitleDetail } from "@/lib/titleDetail";
+import { bookFormats, versionsOf, workIn } from "@/lib/versions";
 import { pageHeaderClass, pageWidthClass, proseClass } from "@/lib/utils";
 
 /** What the viewer may do with a book the library holds. */
@@ -149,7 +151,12 @@ function BookBody({
 } & Pick<BookPageProps, "role" | "library" | "onSearch">) {
   const openBook = useOpenBook();
   const serverCan = useServerCan();
-  const { work, names } = data;
+  const { names, record, format } = data;
+  // Everything but the librarian's tools is about the format shown.
+  const work = data.work ? workIn(data.work, format) : null;
+  const formats = record ? bookFormats(record) : [];
+  const versions = record && format ? versionsOf(record, format) : [];
+  const severalVersions = versions.length > 1 || (versions[0]?.editions.length ?? 0) > 1;
   const link = useNameLinks(names, data.namesBusy, onSearch);
   const state = useOwnState(work?.id ?? "", work?.state ?? null, data.setOwnState);
   const own = work && detail.can_edit_state ? state : null;
@@ -180,6 +187,10 @@ function BookBody({
       <BookHero
         detail={detail}
         work={work}
+        formats={formats}
+        format={format}
+        onFormat={data.setFormat}
+        versions={versions.length}
         {...link}
         rating={combineRatings(raters)}
         ratingsRead={sources !== null && (patrons.read !== null || !data.workId)}
@@ -201,11 +212,11 @@ function BookBody({
         }
         onAddFree={
           // Acquire downloads a recording the library already lists.
-          serverCan.acquire && data.freeEdition && !(data.recordingHeld && library.canAcquire)
+          serverCan.acquire && data.freeEdition && !(data.formatHeld && library.canAcquire)
             ? () => void data.addFree()
             : undefined
         }
-        freeHeld={data.recordingHeld}
+        freeHeld={data.formatHeld}
         onWish={data.recordingHeld || detail.wishlist_uuid ? undefined : () => void data.wish()}
         onUnwish={detail.wishlist_uuid ? () => void data.unwish() : undefined}
         busy={data.busy}
@@ -226,6 +237,21 @@ function BookBody({
                   <div className={proseClass} dangerouslySetInnerHTML={{ __html: description }} />
                 </Folded>
               </section>
+            ) : null}
+            {severalVersions && format ? (
+              <BookVersions
+                versions={versions}
+                format={format}
+                work={work}
+                canPlay={library.canListen && serverCan.play}
+                onAcquire={
+                  library.canAcquire && serverCan.acquire
+                    ? (editions) => void data.acquire(editions)
+                    : undefined
+                }
+                busy={data.busy}
+                onProblem={data.setProblem}
+              />
             ) : null}
             <BookStoreButtons
               // A store with a line under "Where to get it" is not named twice.
@@ -263,8 +289,8 @@ function BookBody({
               </h2>
               <BookFacts detail={detail} {...link} onSearch={onSearch} />
             </section>
-            {keeper && work ? (
-              <LibrarianTools work={work} onChanged={() => void data.reload()} />
+            {keeper && data.work ? (
+              <LibrarianTools work={data.work} onChanged={() => void data.reload()} />
             ) : null}
           </div>
           <div className="empty:hidden min-[125rem]:col-start-2 min-[125rem]:row-span-2 min-[125rem]:row-start-1">

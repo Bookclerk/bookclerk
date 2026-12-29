@@ -27,6 +27,7 @@ others go deeper.
 ## Run a server
 
 - [Run a server](server/README.md): the shelf for whoever runs Bookclerk
+- [Install, update and remove](server/install.md): packages for each system, updating, going back and uninstalling
 - [Running Bookclerk](server/operations.md): the daemon, systemd, Docker and logs
 - [Configuration](server/configuration.md): `config.toml`, environment variables and plugin settings
 - [Security checklist](server/security.md): keys, TLS, sign-in and isolation before you expose a server
@@ -125,6 +126,7 @@ Build and agent conventions for this repository live in
 - [Project licensing](adr/licensing.md): AGPL for the project, MIT OR Apache-2.0 for the plugin SDKs, a CLA and a trademark policy
 - [FDK AAC and the license exception](adr/fdk-aac-exception.md): why the AAC library stays, the added permission, and codecs only in the media worker
 - [Audio codecs in Rust](adr/rust-audio-decoders.md): every codec but the MP3 encoder is Rust, and FFmpeg, FDK AAC and libopus in C are only test references
+- [Responsive on small servers](adr/responsive-small-servers.md): background jobs give way to pages, reads are made once, and repeated work is paced by what it costs
 - [Event delivery model](adr/event-delivery-model.md): events fan out to every subscriber, jobs have one handler, subscriptions follow deployments
 - [Host event names](adr/host-event-names.md): one event states one fact, names fit every kind of book, and the host consumes its own events
 - [Plugin consent scopes](adr/plugin-consent-scopes.md): an Administrator approves what a plugin learns and sends scope by scope, and who an event is about is a scope of its own
@@ -135,7 +137,7 @@ Build and agent conventions for this repository live in
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
 - [Audio streams](adr/audio-streams.md): every audio stream of a file (languages, commentary, qualities) is recorded and kept, one row per stream
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
-- [Contributing audio fingerprints](adr/fingerprint-contribution.md): how the `catalog` plugin sends the fingerprints of store audiobooks to the global catalog, with a key the library makes
+- [Contributing audio fingerprints](adr/fingerprint-contribution.md): how the `catalog` plugin sends the fingerprints of store audiobooks, and what stores say about their editions, to the global catalog, with a key the library makes
 - [Audio fingerprints](adr/audio-fingerprints.md): an acoustic fingerprint of every stored audio file, computed in the background from the media worker's decoded samples
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
@@ -169,6 +171,7 @@ Build and agent conventions for this repository live in
 - [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
 - [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id, a work, a series or a co-author they share, never by name alone
+- [Work formats and shared pages](adr/work-formats.md): a format is worked out from a title's records, every page has one row of format tabs, and one card and one page show a book in all its formats
 - [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Store prices](adr/store-prices.md): every price a store quotes is kept in its own currency with its sale and credit terms, answers before the store is asked again, and becomes a price history

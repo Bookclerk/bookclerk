@@ -8,6 +8,7 @@
  * @module
  */
 import { ApiError, type QueueWisher, type WorkSummary } from "@/lib/api";
+import { liveFetch as fetch } from "@/lib/liveFetch";
 
 /** One audio file of an edition. */
 export interface PlaybackTrack {
@@ -15,6 +16,11 @@ export interface PlaybackTrack {
   index: number;
   /** Same-origin path to stream it from; only in a session's answer. */
   path?: string;
+  /**
+   * Same-origin path to its captions (WebVTT); only in a session's
+   * answer, and only when the track has a transcript of the whole file.
+   */
+  captions?: string;
   /** Media type the stream states, such as `audio/mp4`. */
   content_type: string;
   /** Average bitrate in kilobits per second, once probed. */
@@ -223,6 +229,20 @@ export async function fetchPlaybackManifest(
 ): Promise<PlaybackManifest> {
   const query = language ? `?language=${encodeURIComponent(language)}` : "";
   return answer(await send("GET", `/api/library/editions/${part(editionId)}/playback${query}`));
+}
+
+/**
+ * Reads a track's captions.
+ *
+ * @param path - The track's `captions` path from its session.
+ * @returns The WebVTT file.
+ * @throws ApiError when the track has no captions (`no_captions`) or its
+ *   session no longer streams.
+ */
+export async function fetchCaptions(path: string): Promise<string> {
+  const res = await send("GET", path);
+  if (res.ok) return res.text();
+  return answer(res);
 }
 
 /** Most languages a session body may list as preferred. */

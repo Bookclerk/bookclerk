@@ -14,14 +14,14 @@ use std::rc::Rc;
 
 use bookclerk_plugin_abi::library::{
     check_book_lookup, check_book_search, check_download_ask, check_download_query,
-    check_fingerprint_query, check_fingerprint_read, check_holding_query, check_name_query,
-    check_shelf_patron, check_shelf_query, check_store_search,
+    check_fingerprint_query, check_fingerprint_read, check_holding_query, check_listing_query,
+    check_name_query, check_shelf_patron, check_shelf_query, check_store_search,
 };
 use bookclerk_plugin_abi::{
     BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAsked, DownloadPage,
     DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, Library, LibraryBook, NamePage, NameQuery, PluginError, ShelfList,
-    ShelfQuery, StoreBookPage, StoreSearch,
+    HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery, NamePage,
+    NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ use crate::granted_activity::{
 };
 
 /// Paths the route serves.
-pub const LIBRARY_ROUTE_PATHS: [&str; 11] = [
+pub const LIBRARY_ROUTE_PATHS: [&str; 12] = [
     "/library/search",
     "/library/get",
     "/library/names",
@@ -43,6 +43,7 @@ pub const LIBRARY_ROUTE_PATHS: [&str; 11] = [
     "/discover/shelf",
     "/library/fingerprints",
     "/library/fingerprint",
+    "/library/listings",
 ];
 
 /// The host stubs behind `env.LIBRARY` and `env.DISCOVER`; the one the
@@ -108,6 +109,8 @@ pub enum LibraryCall {
     Fingerprints(FingerprintQuery),
     /// `Library.fingerprint`.
     Fingerprint(FingerprintRead),
+    /// `Library.listings`.
+    Listings(ListingQuery),
 }
 
 /// What the host answered one [`LibraryCall`] with.
@@ -134,6 +137,8 @@ pub enum LibraryReply {
     Fingerprints(FingerprintPage),
     /// Part of a fingerprint; its bytes are base64.
     Fingerprint(FingerprintBytes),
+    /// A page of store listings.
+    Listings(ListingPage),
 }
 
 /// One checked call to any of the `[bindings]` bindings.
@@ -219,6 +224,11 @@ pub fn parse_library_call(path: &str, body: &[u8]) -> Result<LibraryCall, Plugin
             check_fingerprint_read(&params)?;
             LibraryCall::Fingerprint(params)
         }
+        "/library/listings" => {
+            let params: ListingQuery = decode(path, body)?;
+            check_listing_query(&params)?;
+            LibraryCall::Listings(params)
+        }
         other => {
             return Err(PluginError::not_found(format!(
                 "unknown library operation {other:?}"
@@ -295,6 +305,7 @@ async fn run_library_call(
         LibraryCall::Fingerprint(params) => {
             LibraryReply::Fingerprint(library()?.fingerprint(params).await?)
         }
+        LibraryCall::Listings(params) => LibraryReply::Listings(library()?.listings(params).await?),
     })
 }
 
@@ -331,7 +342,7 @@ mod tests {
     use super::*;
 
     /// One well-formed body for each path.
-    const CALLS: [(&str, &str); 11] = [
+    const CALLS: [(&str, &str); 12] = [
         ("/library/search", r#"{"query":"tide","limit":5}"#),
         ("/library/get", r#"{"book":{"asin":"B000000001"}}"#),
         ("/library/names", r#"{"kind":"series"}"#),
@@ -349,6 +360,7 @@ mod tests {
             "/library/fingerprint",
             r#"{"digest":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","offset":131072}"#,
         ),
+        ("/library/listings", r#"{"limit":5}"#),
     ];
 
     #[test]
@@ -379,6 +391,7 @@ mod tests {
             ("/discover/shelf", r#"{"patronId":"7"}"#),
             ("/library/fingerprints", r#"{"workId":"w1","limit":201}"#),
             ("/library/fingerprint", r#"{"digest":"tide"}"#),
+            ("/library/listings", r#"{"limit":201}"#),
             ("/library/burn", "{}"),
         ] {
             assert!(
