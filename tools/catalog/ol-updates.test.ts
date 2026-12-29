@@ -431,6 +431,43 @@ describe("replaced generations", () => {
     assert.ok(store.objects.has(claimPath("ol-a")));
   });
 
+  it("are taken off the list without undoing what another import published meanwhile", async () => {
+    const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
+    const publish = (store: MemoryStore, generation: string, now: number): Promise<void> =>
+      publishStep(store, generation, sizes, undefined, undefined, undefined, now);
+    /** Publishes another generation while the replaced files are deleted. */
+    class Interleaved extends MemoryStore {
+      /** Deletes objects, then publishes. */
+      override async delete(keys: string[]): Promise<void> {
+        await super.delete(keys);
+        await publish(this, "ol-c", 3_000);
+      }
+    }
+    const store = new Interleaved();
+    await publish(store, "ol-a", 1_000);
+    await publish(store, "ol-b", 2_000);
+    await store.put("index/ol-a/x", Uint8Array.of(1));
+    while (!(await retireStep(store, 2_000 + RETIRE_SECONDS)));
+    assert.equal(live(store).generation, "ol-c");
+    assert.deepEqual(live(store).retired, [{ generation: "ol-b", at: 3_000 }]);
+    assert.equal(store.leases.size, 0);
+  });
+
+  it("wait while another import changes the manifest", async () => {
+    const sizes = Array.from({ length: 256 }, () => new Array<number>(INDEX_SHARDS / 256).fill(0));
+    const store = new MemoryStore();
+    await publishStep(store, "ol-a", sizes, undefined, undefined, undefined, 1_000);
+    await publishStep(store, "ol-b", sizes, undefined, undefined, undefined, 2_000);
+    await store.lease("leases/manifest", "another", 600);
+    const before = live(store);
+    await assert.rejects(publishStep(store, "ol-c", sizes), /another import/);
+    await assert.rejects(retireStep(store, 2_000 + RETIRE_SECONDS), /another import/);
+    assert.deepEqual(live(store), before);
+    await store.lease("leases/manifest", "another", 0);
+    assert.ok(await retireStep(store, 2_000 + RETIRE_SECONDS));
+    assert.equal(live(store).retired, undefined);
+  });
+
   it("names the attempts before one", () => {
     assert.deepEqual(earlierAttempts("ol-2026-12-31"), []);
     assert.deepEqual(earlierAttempts("ol-2026-12-31-try2"), ["ol-2026-12-31"]);

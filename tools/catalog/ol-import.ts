@@ -309,6 +309,12 @@ export interface Store {
    *   written (the writer retrying); false when other bytes are held.
    */
   putIfAbsent(key: string, bytes: Uint8Array): Promise<boolean>;
+  /**
+   * Takes or renews a lease, atomically; 0 seconds gives it up.
+   *
+   * @returns False when another holder's lease has not ended.
+   */
+  lease(key: string, holder: string, seconds: number): Promise<boolean>;
   /** Lists up to 1,000 keys under a prefix, from a cursor. */
   list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }>;
   /** Deletes up to 1,000 objects. */
@@ -323,6 +329,15 @@ export interface Store {
  * @returns The bytes.
  */
 export type Source = (offset: number, length: number) => Promise<Uint8Array>;
+
+/** The lease an import holds while it reads and rewrites the manifest. */
+const MANIFEST_LEASE = "leases/manifest";
+
+/**
+ * How long that lease lasts, in seconds: as long as a step may run, and less
+ * than a step's retries wait, so a run that died does not fail the next.
+ */
+const MANIFEST_LEASE_SECONDS = 600;
 
 /** What an import is asked to do. */
 export interface ImportParams {
@@ -1116,7 +1131,8 @@ export async function partitionStep(
  *   when left out.
  * @param now - The time, in seconds since the epoch.
  * @throws RangeError when there is not one size per shard.
- * @throws Error when the base is no longer live.
+ * @throws Error when the base is no longer live, or another run is changing
+ *   the manifest.
  */
 export async function publishStep(
   store: Store,
@@ -1131,6 +1147,26 @@ export async function publishStep(
   if (partitionSizes.length !== PARTITIONS || indexSizes.length !== INDEX_SHARDS)
     throw new RangeError("one size per index shard is needed");
   const files: GenerationFiles = { generation, indexSizes, names, records };
+  await withManifest(store, () => publishFiles(store, files, base, now));
+}
+
+/**
+ * Makes a generation live. The caller holds the manifest's lease.
+ *
+ * @param store - The bucket.
+ * @param files - The generation built.
+ * @param base - The generation the changes are relative to; undefined for a
+ *   full import.
+ * @param now - The time, in seconds since the epoch.
+ * @throws Error when the base is no longer live.
+ */
+async function publishFiles(
+  store: Store,
+  files: GenerationFiles,
+  base: string | undefined,
+  now: number,
+): Promise<void> {
+  const { generation } = files;
   const live = await liveFiles(store);
   let next: Manifest = files;
   const replaced: string[] = [];
@@ -1158,7 +1194,27 @@ export async function publishStep(
 }
 
 /**
- * Writes the manifest.
+ * Reads and rewrites the manifest with no other import doing so in between,
+ * so none writes back a manifest that another has replaced.
+ *
+ * @param store - The bucket.
+ * @param change - Reads the manifest and writes it.
+ * @throws Error when another run holds the lease; the step is retried.
+ */
+async function withManifest(store: Store, change: () => Promise<void>): Promise<void> {
+  const holder = crypto.randomUUID();
+  if (!(await store.lease(MANIFEST_LEASE, holder, MANIFEST_LEASE_SECONDS)))
+    throw new Error("another import is changing the manifest");
+  try {
+    await change();
+  } finally {
+    // A lease that could not be given up ends by itself.
+    await store.lease(MANIFEST_LEASE, holder, 0).catch(() => false);
+  }
+}
+
+/**
+ * Writes the manifest. The caller holds its lease (withManifest).
  *
  * @param store - The bucket.
  * @param manifest - What it says is live; its own retired list is not used.
@@ -1202,6 +1258,7 @@ export function earlierAttempts(generation: string): string[] {
  * @param store - The bucket.
  * @param now - The time, in seconds since the epoch.
  * @returns True when nothing is left to delete.
+ * @throws Error when another run is changing the manifest.
  */
 export async function retireStep(
   store: Store,
@@ -1213,11 +1270,15 @@ export async function retireStep(
   for (const { generation } of due)
     for (const set of ["index", "names", "records", "import"])
       if (await deleteSome(store, `${set}/${generation}/`)) return false;
-  await writeManifest(
-    store,
-    live,
-    (live.retired ?? []).filter((old) => !due.includes(old)),
-  );
+  // Deleting took a while, so what is live is read again under the lease.
+  await withManifest(store, async () => {
+    const current = await liveFiles(store);
+    if (current === undefined) return;
+    const left = (current.retired ?? []).filter(
+      (old) => !due.some(({ generation, at }) => old.generation === generation && old.at === at),
+    );
+    await writeManifest(store, current, left);
+  });
   return true;
 }
 

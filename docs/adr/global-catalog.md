@@ -926,6 +926,10 @@ failed attempts. Until then, going back is a matter of writing the old
 manifest again. Only listed generations are deleted, and a manifest that
 lists a live one is refused.
 
+B2 has no conditional writes, so an import holds a lease in the
+`CatalogClaims` object while it reads and rewrites the manifest. Two
+imports that end together therefore never undo each other's publication.
+
 ### Wikidata import
 
 A second import reads Wikidata's weekly JSON dump (CC0, about 130

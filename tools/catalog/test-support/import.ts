@@ -31,6 +31,17 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  /** Who holds each lease. */
+  readonly leases = new Map<string, string>();
+
+  /** Takes a lease, or gives it up. */
+  async lease(key: string, holder: string, seconds: number): Promise<boolean> {
+    if ((this.leases.get(key) ?? holder) !== holder) return false;
+    if (seconds > 0) this.leases.set(key, holder);
+    else this.leases.delete(key);
+    return true;
+  }
+
   /** Lists up to two keys a page, a short page, to exercise paging. */
   async list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }> {
     const all = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();

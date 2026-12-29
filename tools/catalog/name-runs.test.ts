@@ -131,6 +131,7 @@ function memoryStore(): {
       },
       put: async (key: string, bytes: Uint8Array) => void objects.set(key, bytes),
       putIfAbsent: async () => true,
+      lease: async () => true,
       list: async () => ({ keys: [] }),
       delete: async () => undefined,
     },
@@ -301,6 +302,7 @@ describe("name import plan", () => {
       get: async (key: string) => objects.get(key),
       put: async (key: string, bytes: Uint8Array) => void objects.set(key, bytes),
       putIfAbsent: async () => true,
+      lease: async () => true,
       list: async () => ({ keys: [] }),
       delete: async () => undefined,
     };
