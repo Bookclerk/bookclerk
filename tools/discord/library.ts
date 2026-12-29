@@ -389,9 +389,10 @@ export class LibrarySocket extends DurableObject<Env> {
     if (token === undefined || token === "") return "later";
     // A library that missed our answer sends the post again, perhaps long
     // after Discord forgot the nonce that would have stopped a repeat.
-    const posted = (await this.ctx.storage.get<readonly string[]>(POSTED)) ?? [];
+    const posted = async (): Promise<readonly string[]> =>
+      (await this.ctx.storage.get<readonly string[]>(POSTED)) ?? [];
     const post = `${frame.guild}.${frame.id}`;
-    if (posted.includes(post)) return undefined;
+    if ((await posted()).includes(post)) return undefined;
     if (!(await allowed(this.env.LIMIT_POSTS, id))) return "later";
     const routing = this.#routing();
     const pairing = await routing.pairing(frame.guild);
@@ -408,7 +409,8 @@ export class LibrarySocket extends DurableObject<Env> {
     );
     switch (outcome) {
       case "ok":
-        await this.ctx.storage.put(POSTED, [...posted, post].slice(-MAX_POSTED));
+        // Read again: other posts of the round may have ended meanwhile.
+        await this.ctx.storage.put(POSTED, [...(await posted()), post].slice(-MAX_POSTED));
         return undefined;
       case "gone":
         await routing.dropPairing(frame.guild, id, pairing.channel);

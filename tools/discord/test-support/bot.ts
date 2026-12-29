@@ -229,7 +229,9 @@ export interface DiscordCall {
  * @param answer - What it answers each call with.
  * @returns The calls it gets.
  */
-export function fakeDiscord(answer: () => Response = () => new Response("{}")): DiscordCall[] {
+export function fakeDiscord(
+  answer: () => Response | Promise<Response> = () => new Response("{}"),
+): DiscordCall[] {
   const calls: DiscordCall[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit): Promise<Response> => {
     calls.push({

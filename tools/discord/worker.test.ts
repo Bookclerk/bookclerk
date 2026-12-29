@@ -680,6 +680,23 @@ describe("a paired server", () => {
     assert.equal(discord.length, 2);
   });
 
+  it("remembers every post of a round, although they are on their way together", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    const guilds = [ID.guild, "300000000000000002", "300000000000000003"];
+    for (const guild of guilds) await pair(routing, guild, library.id, ID.channel);
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((done) => {
+      answer = done;
+    });
+    discord = fakeDiscord(() => answered.then(() => new Response("{}")));
+    for (const guild of guilds) library.send({ ...ADDED, guild, id: `r${guild}` });
+    await vi.waitFor(() => assert.equal(discord.length, guilds.length));
+    answer();
+    for (const _ of guilds) assert.equal((await library.next())["type"], "done");
+    for (const guild of guilds) await library.request({ ...ADDED, guild, id: `r${guild}` });
+    assert.equal(discord.length, guilds.length);
+  });
+
   it("stops trying a channel that refuses it, and unpairs one that is gone", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await pair(routing, ID.guild, library.id, ID.channel);
