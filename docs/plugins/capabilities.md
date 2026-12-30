@@ -860,7 +860,9 @@ verified Bookclerk platform artifacts**. The manifest id being `sqlite` or
 The host saves a covering grant on first spawn when their manifest stays
 within the installer envelope:
 
-- only the `config` and `work_fs` bindings;
+- only the `config` and `work_fs` bindings, and
+  [the graphics card](#a-graphics-card), which Bookclerk's own model
+  plugins get without a question;
 - no network, except for `media_download`, which may ask for
   [any public website](#network-rules) and nothing more: no TCP target,
   no address range and no `User-Agent` of its own.

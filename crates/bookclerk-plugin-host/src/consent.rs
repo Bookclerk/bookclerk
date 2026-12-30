@@ -3983,7 +3983,9 @@ pub fn grant_revision(grant: &PluginGrant) -> String {
 }
 
 /// True when `grant` stays inside the platform installer envelope: only
-/// `config` / `work_fs` bindings, and no network beyond what the host's own
+/// `config` / `work_fs` bindings and the graphics card (a platform plugin
+/// is one of Bookclerk's own, which get the card without a question:
+/// [`gpu_allowed`]), and no network beyond what the host's own
 /// table allows the platform plugin the grant names
 /// ([`bookclerk_plugin_catalog::PlatformNetwork`]). That is the request a
 /// Bookclerk platform plugin may receive without the operator being asked.
@@ -4003,7 +4005,7 @@ fn is_safe_platform_request(grant: &PluginGrant) -> bool {
         && grant
             .bindings
             .iter()
-            .all(|b| b == "config" || b == "work_fs")
+            .all(|b| b == "config" || b == "work_fs" || b == GPU_BINDING)
 }
 
 /// True when the grant's network mode and domains fit what the host allows
@@ -5990,6 +5992,14 @@ mode = "deny"
         let mut named = public(media);
         named.domains.insert("intranet.example.com".into());
         assert!(!is_platform_envelope(&named));
+        // A platform plugin is one of Bookclerk's own, which get the card
+        // without a question, so asking for it stays inside the envelope;
+        // any other binding still does not.
+        let mut card = public(media);
+        card.bindings.insert(GPU_BINDING.to_string());
+        assert!(is_platform_envelope(&card));
+        card.bindings.insert("kv:cache".to_string());
+        assert!(!is_platform_envelope(&card));
     }
 
     #[test]
