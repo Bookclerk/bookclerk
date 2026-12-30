@@ -381,10 +381,20 @@ async fn turning_it_off_forgets_the_person_and_keeps_the_totals_under_every_prof
         let at = notice(&store, ada, &["wk_1"]).await;
         visit(&store, ada, &at).await;
         let after = Utc::now() + Duration::seconds(1);
-        store
-            .record_engagement_conversion("wk_1", Some(ada), ConversionKind::Wishlist, after)
-            .await
-            .unwrap();
+        let subject = DiscoverSubject::User(ada);
+        for moves in [true, false] {
+            let seeded = store.taste_input_fence(&subject).await.unwrap();
+            store
+                .record_engagement_conversion("wk_1", Some(ada), ConversionKind::Wishlist, after)
+                .await
+                .unwrap();
+            let now = store.taste_input_fence(&subject).await.unwrap();
+            assert_eq!(
+                now.subject != seeded.subject,
+                moves,
+                "{name}: a visit something followed is no seed any more"
+            );
+        }
         let before = totals(&store).await;
         let fence = store
             .taste_input_fence(&DiscoverSubject::User(ada))

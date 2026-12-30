@@ -345,16 +345,16 @@ impl LibraryStore {
             vec![batch::int(i64::from(settings.visits))],
         ));
         statements.extend([
-                batch::exec(
-                    "UPDATE engagement_settings SET visits = ?, opens = ?, updated_at = ? \
-                     WHERE id = 1",
-                    values.to_vec(),
-                ),
-                batch::exec(
-                    "INSERT OR IGNORE INTO engagement_settings (id, visits, opens, updated_at) \
-                     VALUES (1, ?, ?, ?)",
-                    values.to_vec(),
-                ),
+            batch::exec(
+                "UPDATE engagement_settings SET visits = ?, opens = ?, updated_at = ? \
+                 WHERE id = 1",
+                values.to_vec(),
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO engagement_settings (id, visits, opens, updated_at) \
+                 VALUES (1, ?, ?, ?)",
+                values.to_vec(),
+            ),
         ]);
         self.execute_host_batch(batch::request(
             &format!("engagement-settings-{}", uuid::Uuid::new_v4()),
@@ -850,43 +850,58 @@ impl LibraryStore {
         at: &str,
     ) -> Result<bool> {
         let batch_id = uuid::Uuid::new_v4().to_string();
+        let recorded = "EXISTS (SELECT 1 FROM engagement_conversions WHERE user_id = ? \
+             AND work_id = ? AND kind = ? AND batch_id = ?)";
+        let this = vec![
+            batch::int(row.user_id),
+            batch::text(work_id),
+            batch::text(kind.as_str()),
+            batch::text(&batch_id),
+        ];
+        let mut statements = vec![
+            // The exposure is read again here: a patron who turned
+            // recording off meanwhile has none. An administrator
+            // who did leaves it, so the switches are asked too.
+            batch::exec(
+                &format!(
+                    "INSERT OR IGNORE INTO engagement_conversions \
+                     (user_id, work_id, kind, exposure_id, batch_id, created_at) \
+                     SELECT user_id, ?, ?, id, ?, ? FROM engagement_exposures \
+                     WHERE id = ? AND {RECORDS_VISITS}"
+                ),
+                vec![
+                    batch::text(work_id),
+                    batch::text(kind.as_str()),
+                    batch::text(&batch_id),
+                    batch::text(at),
+                    batch::text(&row.id),
+                    batch::int(row.user_id),
+                ],
+            ),
+            count(
+                attribution,
+                surface,
+                kind.column(),
+                recorded,
+                this.clone(),
+            ),
+        ];
+        // A converted visit is no seed any more, so a taste that counts it
+        // is old.
+        let mut counted = this;
+        counted.push(batch::int(row.user_id));
+        statements.extend(taste_input_bump_when(
+            TasteInputKey::Subject(&DiscoverSubject::User(row.user_id).key()),
+            &format!(
+                "{recorded} AND EXISTS \
+                 (SELECT 1 FROM engagement_consents WHERE user_id = ? AND taste = 1)"
+            ),
+            counted,
+        ));
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("engagement-conversion-{batch_id}"),
-                vec![
-                    // The exposure is read again here: a patron who turned
-                    // recording off meanwhile has none. An administrator
-                    // who did leaves it, so the switches are asked too.
-                    batch::exec(
-                        &format!(
-                            "INSERT OR IGNORE INTO engagement_conversions \
-                             (user_id, work_id, kind, exposure_id, batch_id, created_at) \
-                             SELECT user_id, ?, ?, id, ?, ? FROM engagement_exposures \
-                             WHERE id = ? AND {RECORDS_VISITS}"
-                        ),
-                        vec![
-                            batch::text(work_id),
-                            batch::text(kind.as_str()),
-                            batch::text(&batch_id),
-                            batch::text(at),
-                            batch::text(&row.id),
-                            batch::int(row.user_id),
-                        ],
-                    ),
-                    count(
-                        attribution,
-                        surface,
-                        kind.column(),
-                        "EXISTS (SELECT 1 FROM engagement_conversions WHERE user_id = ? \
-                         AND work_id = ? AND kind = ? AND batch_id = ?)",
-                        vec![
-                            batch::int(row.user_id),
-                            batch::text(work_id),
-                            batch::text(kind.as_str()),
-                            batch::text(&batch_id),
-                        ],
-                    ),
-                ],
+                statements,
             ))
             .await?;
         Ok(batch::rows_affected(&reply, 0) == 1)
