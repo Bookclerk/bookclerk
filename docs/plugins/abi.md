@@ -1549,11 +1549,11 @@ is a plugin that wished for the patron through
 [`env.ACTIVITY`](#what-patrons-do-envactivity).
 
 - `follow_added`, `follow_updated` and `follow_removed` when someone
-  follows a series, author or narrator, changes how they follow it, or
+  follows a series or a person, changes how they follow it, or
   stops.
 
 Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
-`entityKind` (`series`, `author` or `narrator`), `entityId`, `name`,
+`entityKind` (`series` or `person`), `entityId`, `name`,
 `origin` and `originPlugin`.
 
 ##### Reading events
@@ -3458,13 +3458,17 @@ one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
 An edition has a `coverUrl` when its store gave a public `https` address for
-its cover; the image itself stays with the store. `books.names` lists the `series`, `author` or `narrator` names of the
-library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
-Two people or two series can share a name.
+its cover; the image itself stays with the store. `books.names` lists the
+`series`, `author` or `narrator` names of the library's books, whose `id` a
+[follow](#what-patrons-do-envactivity) takes: as a `series` for a series, and
+as a `person` for an author or a narrator, since following someone covers all
+they do. Two people or two series can share a name.
 
 **One patron's view.** With `forPatron`, a lookup answers only what that
-patron may see, and a book they may not see is `not_found`. Without it, it
-answers the whole library. Always pass it when the answer goes to a patron.
+patron may see, and a book they may not see is `not_found`. A person or
+series hidden from them by name is in no answer's names, even when a book of
+theirs is, so a page of names can be short or empty and still have a next
+one. Without it, a lookup answers the whole library. Always pass it when the answer goes to a patron.
 
 **Downloads.** `downloads.list` answers editions as `queued`, `downloading`,
 `acquired` or `failed`, narrowed by `state` and `workId`. `downloads.request`

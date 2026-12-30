@@ -1304,7 +1304,7 @@ export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
  *
  * Ordinal-ordered `ActivityFollowKind` wire names (index = Cap'n Proto ordinal).
  */
-export const ACTIVITY_FOLLOW_KINDS = ["series", "author", "narrator"] as const;
+export const ACTIVITY_FOLLOW_KINDS = ["series", "person"] as const;
 
 /** Union of `ACTIVITY_FOLLOW_KINDS` wire names. */
 export type ActivityFollowKind = (typeof ACTIVITY_FOLLOW_KINDS)[number];
@@ -1389,6 +1389,16 @@ export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"
 
 /** Union of `PERSONAL_WRITE_STATUSS` wire names. */
 export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
+
+/**
+ * What a name of the library's books is the name of.
+ *
+ * Ordinal-ordered `LibraryNameKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const LIBRARY_NAME_KINDS = ["series", "author", "narrator"] as const;
+
+/** Union of `LIBRARY_NAME_KINDS` wire names. */
+export type LibraryNameKind = (typeof LIBRARY_NAME_KINDS)[number];
 
 /**
  * How far the download of an edition is. A download just asked for shows once

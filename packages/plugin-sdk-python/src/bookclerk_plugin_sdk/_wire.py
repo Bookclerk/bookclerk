@@ -10325,14 +10325,14 @@ _library_edition_codec = _Codec(2, 7, _write_library_edition, _read_library_edit
 
 
 def _write_library_name(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    s.set_u16(0, _ord(A.LIBRARY_NAME_KINDS, v["kind"], "LibraryNameKind"))
     s.set_text(0, v["id"])
     s.set_text(1, v["name"])
 
 
 def _read_library_name(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+        "kind": _from_ord(A.LIBRARY_NAME_KINDS, s.get_u16(0), "LibraryNameKind"),
         "id": s.get_text(0),
         "name": s.get_text(1),
     }
@@ -10409,7 +10409,7 @@ _library_book_reply_codec = _Codec(1, 1, _write_library_book_reply, _read_librar
 
 
 def _write_name_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    s.set_u16(0, _ord(A.LIBRARY_NAME_KINDS, v["kind"], "LibraryNameKind"))
     if v.get("forPatron") is not None:
         s.set_text(0, v["forPatron"])
     if v.get("cursor") is not None:
@@ -10420,7 +10420,7 @@ def _write_name_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_name_query(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+        "kind": _from_ord(A.LIBRARY_NAME_KINDS, s.get_u16(0), "LibraryNameKind"),
     }
     for_patron = s.get_text(0)
     if not (for_patron == ""):

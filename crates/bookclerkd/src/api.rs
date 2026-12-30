@@ -2023,9 +2023,11 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/",
                 "/discover",
                 "/library",
-                // Series, author and narrator pages; the id is the
-                // library's own series or contributor id.
+                // Series and person pages; the id is the library's own
+                // series or contributor id. The web app moves the two
+                // addresses a person had by role to their one page.
                 "/series/{id}",
+                "/people/{id}",
                 "/authors/{id}",
                 "/narrators/{id}",
                 // A book's page: a library work by its id, a title only the

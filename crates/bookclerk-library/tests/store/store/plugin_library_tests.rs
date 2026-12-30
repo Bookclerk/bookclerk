@@ -4,7 +4,7 @@
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    ActivityFollowKind, BookSummary, DownloadFilter, DownloadState, PluginErrorCode,
+    BookSummary, DownloadFilter, DownloadState, LibraryNameKind, PluginErrorCode,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -15,7 +15,7 @@ use sea_orm::{
 use crate::entities::{edition_acquisitions, holdings, works};
 use crate::models::{AcquireStatus, UserRole};
 use crate::test_support::{sqlite::memory, Profile};
-use crate::{LibraryStore, NewBook, WorkScope};
+use crate::{facet_key, EntityBrowseCursor, LibraryStore, NewBook, WorkFacet, WorkScope};
 
 /// The plugin the tests look up as.
 const PLUGIN: &str = "local:discord";
@@ -257,9 +257,9 @@ async fn a_book_is_answered_in_full_under_every_profile() {
         assert_eq!(
             names,
             [
-                (ActivityFollowKind::Series, "The Expanse"),
-                (ActivityFollowKind::Author, "Ann Author"),
-                (ActivityFollowKind::Narrator, "Ned Narrator"),
+                (LibraryNameKind::Series, "The Expanse"),
+                (LibraryNameKind::Author, "Ann Author"),
+                (LibraryNameKind::Narrator, "Ned Narrator"),
             ],
             "{name}"
         );
@@ -281,9 +281,9 @@ async fn names_are_listed_once_under_every_profile() {
         let shelf = Shelf::new(profile, 1).await;
         let name = profile.name();
         for (kind, expected) in [
-            (ActivityFollowKind::Series, "The Expanse"),
-            (ActivityFollowKind::Author, "Ann Author"),
-            (ActivityFollowKind::Narrator, "Ned Narrator"),
+            (LibraryNameKind::Series, "The Expanse"),
+            (LibraryNameKind::Author, "Ann Author"),
+            (LibraryNameKind::Narrator, "Ned Narrator"),
         ] {
             let (mut ids, mut cursor) = (Vec::new(), None::<String>);
             loop {
@@ -341,7 +341,7 @@ async fn a_lookup_for_a_patron_shows_only_what_they_may_see_under_every_profile(
         assert!(
             shelf
                 .store
-                .plugin_names(ActivityFollowKind::Series, page(None, 10), scope.as_ref())
+                .plugin_names(LibraryNameKind::Series, page(None, 10), scope.as_ref())
                 .await
                 .unwrap()
                 .names
@@ -351,6 +351,108 @@ async fn a_lookup_for_a_patron_shows_only_what_they_may_see_under_every_profile(
         assert_eq!(shelf.store.plugin_view(None).await.unwrap(), None);
         let unknown = shelf.store.plugin_view(Some(9_999)).await.unwrap_err();
         assert_eq!(unknown.code, PluginErrorCode::NotFound, "{name}");
+    }
+}
+
+/// A rule about one role hides the person in the other as well: their books
+/// stay, and nothing names them.
+#[tokio::test]
+async fn a_person_hidden_in_one_role_is_named_in_neither_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let name = profile.name();
+        for (facet, person, gone, kept) in [
+            (
+                WorkFacet::Narrator,
+                "Ann Author",
+                LibraryNameKind::Author,
+                LibraryNameKind::Narrator,
+            ),
+            (
+                WorkFacet::Author,
+                "Ned Narrator",
+                LibraryNameKind::Narrator,
+                LibraryNameKind::Author,
+            ),
+        ] {
+            let scope = WorkScope {
+                exclude: vec![(facet, facet_key(person))],
+                ..WorkScope::default()
+            };
+            assert_eq!(shelf.books(10, Some(&scope)).await.len(), 3, "{name}");
+            for (kind, listed) in [(gone, false), (kept, true), (LibraryNameKind::Series, true)] {
+                let read = shelf
+                    .store
+                    .plugin_names(kind, page(None, 10), Some(&scope))
+                    .await
+                    .unwrap();
+                assert_eq!(!read.names.is_empty(), listed, "{name}: {kind:?}");
+                assert!(read.names.iter().all(|named| named.name != person));
+            }
+            let book = shelf
+                .store
+                .plugin_book_detail(BookName::Work(&shelf.works[0]), PLUGIN, Some(&scope))
+                .await
+                .unwrap();
+            let kinds: Vec<_> = book.names.iter().map(|named| named.kind).collect();
+            assert_eq!(kinds, [LibraryNameKind::Series, kept], "{name}");
+        }
+    }
+}
+
+/// A page that ends at somebody the scope hides does not spell their name in
+/// its cursor, which still leads to the next one.
+#[tokio::test]
+async fn a_cursor_does_not_tell_a_hidden_name_under_every_profile() {
+    for profile in Profile::ALL {
+        let shelf = Shelf::new(profile, 1).await;
+        let mut book = NewBook::minimal("B0BOOK0009", "acct", "us", "Omega");
+        book.authors = Some("Zed Writer".into());
+        let record = shelf.store.upsert_book(&book).await.unwrap();
+        shelf
+            .store
+            .mark_holdings_seen(
+                "audible",
+                "acct",
+                "scan",
+                &["B0BOOK0009".to_owned()],
+                crate::Reporter::Library,
+            )
+            .await
+            .unwrap();
+        let work = shelf
+            .store
+            .work_of_holding(&record.holding_id)
+            .await
+            .unwrap();
+        shelf
+            .store
+            .refresh_library_works(&[work.unwrap()])
+            .await
+            .unwrap();
+        let scope = WorkScope {
+            exclude: vec![(WorkFacet::Narrator, facet_key("Ann Author"))],
+            ..WorkScope::default()
+        };
+        let (mut names, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let read = shelf
+                .store
+                .plugin_names(
+                    LibraryNameKind::Author,
+                    page(cursor.as_deref(), 1),
+                    Some(&scope),
+                )
+                .await
+                .unwrap();
+            let hidden = read.names.is_empty();
+            names.extend(read.names.into_iter().map(|named| named.name));
+            let Some(next) = read.cursor else { break };
+            let told = EntityBrowseCursor::decode(&next).unwrap();
+            assert_eq!(told.name_key.is_none(), hidden, "{profile:?}");
+            cursor = Some(next);
+        }
+        assert_eq!(names, ["Zed Writer"], "{profile:?}");
     }
 }
 

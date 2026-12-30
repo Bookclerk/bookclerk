@@ -91,7 +91,7 @@ Bookclerk remembers your choice on every device you sign in on.
 
 **Titles**, **Series**, **Authors** and **Narrators** browse the library, or
 the format you picked, by each of those; a tile opens its
-[page](discover.md#series-author-and-narrator-pages). Formats you read have no
+[page](discover.md#series-and-person-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
 have only **Shows** and **Hosts**. When the page has format tabs, these are a
 second row of tabs under them.

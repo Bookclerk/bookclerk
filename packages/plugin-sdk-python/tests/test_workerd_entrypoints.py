@@ -1280,7 +1280,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                     seen.append("no ACTIVITY")
                     return {}
                 seen.append((env.ACTIVITY.wishlist, env.ACTIVITY.follows is not None))
-                seen.append(await env.ACTIVITY.follows.add("7", "author", "p1"))
+                seen.append(await env.ACTIVITY.follows.add("7", "person", "p1"))
                 seen.append(await env.ACTIVITY.progress.set_position("7", book, 5))
                 seen.append(await env.ACTIVITY.ratings.list(work_id="w1"))
                 seen.append(await env.PATRONS.linked("known"))
@@ -1315,7 +1315,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "no ACTIVITY",
             ],
         )
-        follow = {"kind": "addFollow", "value": {"kind": "author", "id": "p1"}}
+        follow = {"kind": "addFollow", "value": {"kind": "person", "id": "p1"}}
         position = {"kind": "setPosition", "value": {"book": {"asin": "B0X"}, "positionMs": 5}}
         self.assertEqual(
             stub.calls,

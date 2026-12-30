@@ -1,5 +1,5 @@
-//! SeaORM entity for the `patron_follows` table: a series, author or
-//! narrator one person follows.
+//! SeaORM entity for the `patron_follows` table: a series or person
+//! one person follows.
 
 use sea_orm::entity::prelude::*;
 
@@ -14,7 +14,7 @@ pub struct Model {
     /// The portal identity a series follow wishes as; `None` for the
     /// operator.
     pub identity_id: Option<i64>,
-    /// `series`, `author` or `narrator` (`crate::FollowKind`).
+    /// `series` or `person` (`crate::FollowKind`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub entity_kind: String,
     /// The `series` or `contributors` id followed, as it was when followed;

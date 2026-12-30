@@ -621,7 +621,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_user_title_state_work ON user_title_state(work_id)",
     ),
-    // A series, author or narrator one person follows
+    // A series or person one person follows
     // (docs/internals/discovery.md#follows), keyed by their Discover
     // subject (`operator`, `user:<id>`, `portal:<id>`); `identity_id` is the
     // portal identity a series follow wishes as. `notify` sends them a
@@ -634,7 +634,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS patron_follows (
         subject_key TEXT NOT NULL,
         identity_id INTEGER,
-        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('series', 'author', 'narrator')),
+        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('series', 'person')),
         entity_id TEXT NOT NULL,
         notify INTEGER NOT NULL DEFAULT 1,
         wish_track TEXT,

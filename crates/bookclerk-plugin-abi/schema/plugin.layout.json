@@ -13740,7 +13740,7 @@
           "discriminantValue": null,
           "type": {
             "kind": "enum",
-            "name": "ActivityFollowKind"
+            "name": "LibraryNameKind"
           },
           "offset": 0
         },
@@ -17157,7 +17157,7 @@
           "discriminantValue": null,
           "type": {
             "kind": "enum",
-            "name": "ActivityFollowKind"
+            "name": "LibraryNameKind"
           },
           "offset": 0
         },
@@ -29280,8 +29280,7 @@
       "file": "plugin.capnp",
       "enumerants": [
         "series",
-        "author",
-        "narrator"
+        "person"
       ]
     },
     "ActivityKind": {
@@ -29580,6 +29579,15 @@
         "atomicBatch",
         "nestedSavepoint",
         "consistentSnapshot"
+      ]
+    },
+    "LibraryNameKind": {
+      "name": "LibraryNameKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "series",
+        "author",
+        "narrator"
       ]
     },
     "LinkCodeKind": {

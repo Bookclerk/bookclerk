@@ -8,7 +8,7 @@ import type { WorkEntities } from "@/lib/api";
 import { namedEntity } from "@/lib/entityNames";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLatest } from "@/lib/hooks";
-import type { EntityRoute } from "@/lib/routes";
+import { entityRoute, type EntityRoute } from "@/lib/routes";
 
 /** What a linked name or genre on a book's page is. */
 export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
@@ -38,7 +38,7 @@ export function entityRouteFor(
 ): EntityRoute | null {
   if (!names || kind === "genres") return null;
   const found = namedEntity(names[kind], value);
-  return found ? { kind, id: found.id } : null;
+  return found ? entityRoute(kind, found.id) : null;
 }
 
 /** A name pressed before it is known whether it has a page. */

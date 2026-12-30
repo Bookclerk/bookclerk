@@ -6203,7 +6203,7 @@ struct AiRunReply {
 enum ActivityKind {
   # A wish for a book (`activity.wishlist`).
   wish @0;
-  # A followed series, author or narrator (`activity.follows`).
+  # A followed series or person (`activity.follows`).
   follow @1;
   # How far a patron is in an edition (`activity.progress`).
   progress @2;
@@ -6219,10 +6219,8 @@ enum ActivityKind {
 enum ActivityFollowKind {
   # A series.
   series @0;
-  # A person, as an author.
-  author @1;
-  # A person, as a narrator.
-  narrator @2;
+  # A person, for everything they write, host or read.
+  person @1;
 }
 
 # Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
@@ -6260,7 +6258,7 @@ struct WishAdd {
 
 # One followed series or person.
 struct ActivityFollowRef {
-  # What it is followed as.
+  # Whether it is a series or a person.
   kind @0 :ActivityFollowKind;
   # The library's series or person id, as events carry it.
   id @1 :Text;
@@ -6345,7 +6343,7 @@ struct ActivityChange {
     addWish @0 :WishAdd;
     # Stop wishing for a book (`activity.wishlist:write`).
     removeWish @1 :BookRef;
-    # Follow a series, author or narrator (`activity.follows:write`).
+    # Follow a series or a person (`activity.follows:write`).
     addFollow @2 :ActivityFollowRef;
     # Stop following one (`activity.follows:write`).
     removeFollow @3 :ActivityFollowRef;
@@ -7859,11 +7857,22 @@ struct LibraryEdition {
   coverUrl @8 :Text $optional;
 }
 
+# What a name of the library's books is the name of.
+enum LibraryNameKind {
+  # A series.
+  series @0;
+  # A person credited as an author, or as a podcast's host.
+  author @1;
+  # A person credited as a narrator.
+  narrator @2;
+}
+
 # A series, author or narrator.
 struct LibraryName {
   # What it is.
-  kind @0 :ActivityFollowKind;
-  # The library's id for it, as `ActivityFollowRef` takes it.
+  kind @0 :LibraryNameKind;
+  # The library's id for it, as `ActivityFollowRef` takes it. A person has one
+  # id, whether they are named as an author or as a narrator.
   id @1 :Text;
   # Its name.
   name @2 :Text;
@@ -7906,7 +7915,7 @@ struct LibraryBookReply {
 # Params of `Library.names`.
 struct NameQuery {
   # Series, authors or narrators.
-  kind @0 :ActivityFollowKind;
+  kind @0 :LibraryNameKind;
   # Only what this patron may see; a patron that is disabled or does not
   # exist is refused. Absent means everything in the library.
   forPatron @1 :Text $optional;
