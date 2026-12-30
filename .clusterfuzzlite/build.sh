@@ -1,7 +1,8 @@
 #!/bin/bash -eu
 # Builds the cargo-fuzz targets and packages each one's checked-in seed corpus:
-# every target, or the ones of shard i/n when CFL_EXTRA_FUZZ_SHARD=i/n is set
-# (ClusterFuzzLite passes only CFL_EXTRA_* variables into this container).
+# every target, the ones of shard i/n when CFL_EXTRA_FUZZ_SHARD=i/n is set, or
+# the ones CFL_EXTRA_FUZZ_TARGETS names (ClusterFuzzLite passes only
+# CFL_EXTRA_* variables into this container).
 # Invoked by ClusterFuzzLite inside the image from .clusterfuzzlite/Dockerfile;
 # $SRC, $OUT and the sanitizer flags come from the base image.
 
@@ -25,6 +26,9 @@ echo "building with $jobs parallel jobs ($cpus CPUs, $((mem_kib / 1024)) MiB of 
 # to the shard's targets (docs/contributing/fuzzing.md#build-disk-use).
 if [ -n "${CFL_EXTRA_FUZZ_SHARD:-}" ]; then
   python3 ../scripts/fuzz_shard.py --manifest Cargo.toml --shard "$CFL_EXTRA_FUZZ_SHARD"
+elif [ -n "${CFL_EXTRA_FUZZ_TARGETS:-}" ]; then
+  # Only what the pull request can change (docs/contributing/fuzzing.md#build-time).
+  python3 ../scripts/fuzz_shard.py --manifest Cargo.toml --targets "$CFL_EXTRA_FUZZ_TARGETS"
 fi
 targets=$(cargo fuzz list)
 

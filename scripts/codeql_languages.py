@@ -65,6 +65,8 @@ RUST_INPUTS: tuple[str, ...] = (
     "*.c",
     "*.cc",
     "*.h",
+    # The SDK bundle bookclerk-workerd's build script embeds.
+    "packages/plugin-sdk/embed/*.js",
     ".github/workflows/codeql.yml",
     "scripts/codeql_languages.py",
     "scripts/codeql_reuse.py",

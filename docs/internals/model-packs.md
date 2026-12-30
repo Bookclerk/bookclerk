@@ -314,6 +314,9 @@ ghcr.io/bookclerk/models/<model id>@sha256:<manifest digest>
 - The artifact has one layer per file, named by its
   `org.opencontainers.image.title` annotation, `model.json` first. A
   layer's digest is the file's SHA-256, the same one `model.json` lists.
+- `org.opencontainers.image.description` says what the model is for and
+  where it was built from. It is the text the
+  [package page](../contributing/packaging.md#package-descriptions) shows.
 - The manifest carries no time stamp, so a pack has one digest however
   often it is built. It is also tagged `sha256-<first 12 characters of
   the digest>`.

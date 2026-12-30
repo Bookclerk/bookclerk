@@ -23,8 +23,9 @@ runs. ``install`` patches ClusterFuzzLite's filestore and fails closed when
 the image no longer has the method it replaces.
 
 Usage (inside the run-fuzzers image, as the pull-request action's
-entrypoint): ``python3 scripts/cflite_artifacts.py``. It reads the same
-environment as the image's own entrypoint and exits with its code.
+entrypoint): ``python3 scripts/cflite_artifacts.py``. It starts every built
+target once (``check_builds``), then reads the same environment as the
+image's own entrypoint and exits with its code.
 ``scripts/fuzz-crash-triage.py run`` calls ``install`` for scheduled runs.
 """
 
@@ -33,8 +34,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
+import tempfile
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 # Where the run-fuzzers image keeps ClusterFuzzLite's Python sources.
@@ -49,6 +54,15 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 # Used when the runner does not set `GITHUB_API_URL`.
 DEFAULT_API_URL = "https://api.github.com"
+
+# The workspace folder ClusterFuzzLite puts the built targets in.
+BUILD_FOLDER = "build-out"
+
+# How long a target may take to start and run a few inputs, in seconds.
+START_TIMEOUT_SECONDS = 120
+
+# What the address sanitizer's runtime prints first for `help=1`.
+ASAN_HELP = "Available flags for AddressSanitizer"
 
 
 def listing_url(api_url: str, owner: str, repo: str) -> str:
@@ -183,17 +197,101 @@ def install_in_image() -> None:
     install(gha, filestore, github_api)
 
 
+#: The program the sanitizer runs to name the functions in a stack trace.
+SYMBOLIZER = "llvm-symbolizer"
+
+
+def fuzzers(folder: Path) -> list[Path]:
+    """Lists the built targets.
+
+    Args:
+        folder: ClusterFuzzLite's output folder.
+
+    Returns:
+        Its executables, by name. A target's seeds, dictionary and options
+        have an extension, and a target's name has none. The base image
+        copies ``SYMBOLIZER`` there too, which is no target.
+    """
+    return sorted(
+        p for p in folder.iterdir() if p.name != SYMBOLIZER and p.is_file() and not p.suffix and os.access(p, os.X_OK)
+    )
+
+
+def start_error(target: Path, sanitizer: str) -> str | None:
+    """Starts a target for a few inputs, to tell a broken build from a crash.
+
+    Args:
+        target: The built target.
+        sanitizer: The sanitizer it should be built with.
+
+    Returns:
+        What is wrong: it does not start, fails on trivial inputs, hangs or,
+        for the address sanitizer, runs without it. ``None`` when it works.
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            done = subprocess.run(
+                [str(target.resolve()), "-runs=4", f"-artifact_prefix={scratch}/"],
+                cwd=scratch,
+                env={**os.environ, "ASAN_OPTIONS": "help=1"},
+                capture_output=True,
+                timeout=START_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return f"still running after {START_TIMEOUT_SECONDS} s"
+        except OSError as err:
+            return f"does not start: {err}"
+    output = (done.stdout + done.stderr).decode("utf-8", "replace")
+    if done.returncode != 0:
+        return f"exit code {done.returncode}\n{output[-4000:]}"
+    if sanitizer == "address" and ASAN_HELP not in output:
+        return "built without AddressSanitizer"
+    return None
+
+
+def check_builds(folder: Path, sanitizer: str) -> bool:
+    """Starts every built target once, in place of ClusterFuzzLite's check.
+
+    The stock check also disassembles each binary to count sanitizer calls,
+    which took 50 minutes for 105 targets
+    (docs/contributing/fuzzing.md#build-time).
+
+    Args:
+        folder: ClusterFuzzLite's output folder.
+        sanitizer: The sanitizer the targets should be built with.
+
+    Returns:
+        Whether there is a target and all of them work.
+    """
+    targets = fuzzers(folder)
+    if not targets:
+        print(f"::error::no fuzz target in {folder}", flush=True)
+        return False
+    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        errors = list(pool.map(lambda target: start_error(target, sanitizer), targets))
+    for target, error in zip(targets, errors, strict=True):
+        if error is not None:
+            print(f"::error::fuzz target {target.name}: {error}", flush=True)
+    broken = sum(error is not None for error in errors)
+    print(f"started {len(targets)} fuzz targets, {broken} broken", flush=True)
+    return broken == 0
+
+
 def main() -> int:
     """Runs the image's own ``run_fuzzers`` entrypoint with bounded lookups.
 
     Returns:
         The entrypoint's exit code, or 1 when the lookup could not be
-        installed.
+        installed or a target is broken.
     """
     try:
         install_in_image()
     except (ImportError, RuntimeError) as err:
         print(f"::error::{err}", flush=True)
+        return 1
+    built = Path(os.environ["GITHUB_WORKSPACE"]) / BUILD_FOLDER
+    if not check_builds(built, os.environ.get("SANITIZER", "")):
         return 1
     import run_fuzzers_entrypoint  # type: ignore[import-not-found]  # noqa: PLC0415
 

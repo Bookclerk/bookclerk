@@ -33,6 +33,8 @@ const FRAGMENTS = [
   "podcasts/",
   "r-0a1-",
   "i-0b-",
+  "f-05-",
+  "f-3f-aaaaaaaaaaaaaaaa.txt",
   ".parquet",
   '"size": 0',
   '"first": "~"',
@@ -70,10 +72,10 @@ function kindOf(path: unknown): { part: string; shard: string } | undefined {
   const [part = "", ...rest] = parts;
   const shard = rest.length === 2 ? (rest[0] ?? "") : "";
   if (dot < 0 || !isHex(rest.at(-1), 16)) return undefined;
-  const digits = { r: 3, i: 2, n: 0, s: 0, state: 0 }[part];
+  const digits = { r: 3, i: 2, f: 2, n: 0, s: 0, state: 0 }[part];
   if (digits === undefined || rest.length !== (digits === 0 ? 1 : 2)) return undefined;
   if (digits > 0 && !isHex(shard, digits)) return undefined;
-  if (name.slice(dot) !== (part === "state" ? ".txt" : ".parquet")) return undefined;
+  if (name.slice(dot) !== (["state", "f"].includes(part) ? ".txt" : ".parquet")) return undefined;
   return { part, shard };
 }
 
@@ -125,8 +127,16 @@ function valid(value: unknown): boolean {
   if (kindOf(o["state"])?.part !== "state") return false;
   const sets = ["records", "index", "names", "sounds"].map((name) => o[name]);
   if (!sets.every((list, i) => filesOf(list, "rins".charAt(i)))) return false;
+  const feeds = o["feeds"];
+  if (!Array.isArray(feeds) || feeds.length !== 64) return false;
+  const inOrder = (path: unknown, i: number): boolean => {
+    const kind = kindOf(path);
+    return kind?.part === "f" && parseInt(kind.shard, 16) === i;
+  };
+  if (!(feeds as unknown[]).every(inOrder)) return false;
   const live = new Set([
     o["state"],
+    ...(feeds as unknown[]),
     ...sets.flatMap((l) => (l as { path: string }[]).map((f) => f.path)),
   ]);
   const retired = o["retired"];

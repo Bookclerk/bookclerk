@@ -1,0 +1,1 @@
+</feed.xml>; rel="alternate self", <http://hub.example.net>;title="a, b; c";REL="hub", <https://second.example.net/>; rel=hub

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>A Novel, Read Aloud</title>
+    <podcast:guid>917393E3-1b1e-5cef-ace4-edaa54e1f810</podcast:guid>
+    <podcast:medium>audiobook</podcast:medium>
+    <podcast:locked owner="not-kept@example.com">yes</podcast:locked>
+    <podcast:person href="https://example.com/ana" img="https://example.com/ana.jpg">Ana Reader</podcast:person>
+    <podcast:person role="Guest" group="Cast">Bo &amp; Co</podcast:person>
+    <podcast:location rel="creator" geo="geo:30.2711286,-97.7436995" osm="R113314" country="us">Austin</podcast:location>
+    <podcast:location geo="geo:0,0">Somewhere</podcast:location>
+    <podcast:license>CC-BY-4.0</podcast:license>
+    <podcast:funding url="https://example.com/give">Support the show</podcast:funding>
+    <podcast:funding url="javascript:alert(1)">Not kept</podcast:funding>
+    <podcast:txt purpose="verify">not kept</podcast:txt>
+    <podcast:txt purpose="ai-content">false</podcast:txt>
+    <podcast:trailer pubdate="Thu, 01 Apr 2021 08:00:00 EST" url="https://example.com/t.mp3" season="2">Season 2</podcast:trailer>
+    <podcast:podroll>
+      <podcast:remoteItem feedGuid="29cdca4a-32d8-56ba-b48b-09a011c5daa9" feedUrl="https://feeds.example.com/other.rss" title="Another"/>
+      <podcast:remoteItem feedGuid="none"/>
+    </podcast:podroll>
+    <podcast:publisher><podcast:remoteItem medium="publisher" feedGuid="003af0a0-6a45-55cf-b765-68e3d349551a"/></podcast:publisher>
+    <podcast:liveItem status="live"><title>Not an episode</title><podcast:person>Not kept</podcast:person></podcast:liveItem>
+    <item>
+      <title>Chapter 3</title>
+      <guid>c3</guid>
+      <podcast:season name="The First Book">1</podcast:season>
+      <podcast:episode display="Ch.3">3</podcast:episode>
+      <podcast:person role="narrator">Cy Voice</podcast:person>
+      <podcast:transcript url="https://example.com/c3.vtt?token=1" type="text/vtt"/>
+      <podcast:transcript url="https://example.com/c3.srt" type="application/x-subrip" language="en_US" rel="captions"/>
+      <podcast:chapters url="https://example.com/c3.json" type="application/json+chapters"/>
+      <podcast:soundbite startTime="73.0" duration="60.25">The storm</podcast:soundbite>
+      <podcast:soundbite startTime="x" duration="60"/>
+      <podcast:value type="lightning"><podcast:valueRecipient name="not kept"/></podcast:value>
+      <enclosure url="https://cdn.example.com/c3.mp3" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>
