@@ -12,6 +12,7 @@ import { EPISODE_SETS_KEY, episodeSetsBytes, parseEpisodeSets } from "./episode-
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, { ContainerProxy, EPISODE_CRON, type Env } from "./worker.ts";
+import { CONTEXT } from "./test-support/context.ts";
 
 /** The day of the live build in the seed manifest. */
 const DAY = "2026-12-29";
@@ -115,11 +116,19 @@ describe("episode search daily check", () => {
       },
     };
     for (const setting of [undefined, "", "wikidata,podcast-index"])
-      await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env);
+      await worker.scheduled(
+        run,
+        { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env,
+        CONTEXT,
+      );
     assert.deepEqual(days, []);
-    await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env);
+    await worker.scheduled(
+      run,
+      { ...env, SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env,
+      CONTEXT,
+    );
     assert.deepEqual(days, ["2026-12-30"]);
     // Without the binding (local runs) the cron does nothing.
-    await worker.scheduled(run, { SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env);
+    await worker.scheduled(run, { SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env, CONTEXT);
   });
 });
