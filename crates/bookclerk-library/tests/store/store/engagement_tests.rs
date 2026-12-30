@@ -599,7 +599,7 @@ async fn an_open_image_counts_once_and_only_while_allowed_under_every_profile() 
         let image = OpenedImage {
             campaign: at.campaign().into(),
             run: at.run().into(),
-            nonce: [3; 16],
+            nonce: rand::random(),
             expires_at: 0,
         };
         let allow = |opens| {
@@ -628,7 +628,7 @@ async fn an_open_image_counts_once_and_only_while_allowed_under_every_profile() 
         assert!(store.record_open_image_fetched(&image).await.unwrap());
         assert!(!store.record_open_image_fetched(&image).await.unwrap());
         let unknown = OpenedImage {
-            nonce: [4; 16],
+            nonce: rand::random(),
             ..image.clone()
         };
         assert!(!store.record_open_image_fetched(&unknown).await.unwrap());
@@ -641,10 +641,10 @@ async fn an_open_image_counts_once_and_only_while_allowed_under_every_profile() 
         // Another message to the same patron is about no more patrons, and
         // one who says no is not counted among them, whatever they choose
         // about visits.
-        let more = [(ada, [5; 16]), (patron(&store, "Bo", ALL).await, [6; 16])];
-        for (user, nonce) in more {
+        let bo = patron(&store, "Bo", ALL).await;
+        for user in [ada, bo] {
             store
-                .record_open_image(user, &at, &nonce, now + Duration::days(30), now)
+                .record_open_image(user, &at, &rand::random(), now + Duration::days(30), now)
                 .await
                 .unwrap();
         }
@@ -662,7 +662,7 @@ async fn an_open_image_counts_once_and_only_while_allowed_under_every_profile() 
         // Their message was on its way while they said no.
         let kept = kept_open_records(&store).await;
         store
-            .record_open_image(ada, &at, &[7; 16], now + Duration::days(30), now)
+            .record_open_image(ada, &at, &rand::random(), now + Duration::days(30), now)
             .await
             .unwrap();
         assert_eq!(kept_open_records(&store).await, kept, "{name}");
@@ -687,7 +687,7 @@ async fn records_and_totals_are_deleted_when_due_under_every_profile() {
             .await
             .unwrap();
         store
-            .record_open_image(ada, &at, &[1; 16], Utc::now(), Utc::now())
+            .record_open_image(ada, &at, &rand::random(), Utc::now(), Utc::now())
             .await
             .unwrap();
         assert_eq!(store.prune_engagement(Utc::now()).await.unwrap(), 0);

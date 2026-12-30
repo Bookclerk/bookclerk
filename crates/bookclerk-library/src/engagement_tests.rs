@@ -142,8 +142,9 @@ fn only_the_librarys_own_book_messages_are_attributed() {
 
 #[test]
 fn an_open_token_opens_only_whole_and_in_time() {
-    let key = OpenImageKey::from_bytes([7; 32]);
-    let token = mint_open_token(&key, &sample(), [9; 16], 1_000).unwrap();
+    let key = OpenImageKey::from_bytes(rand::random());
+    let nonce = rand::random();
+    let token = mint_open_token(&key, &sample(), nonce, 1_000).unwrap();
     assert!(token.len() <= MAX_OPEN_TOKEN_CHARS);
     let opened = open_message_token(&key, &token, 999).unwrap();
     assert_eq!(
@@ -151,12 +152,12 @@ fn an_open_token_opens_only_whole_and_in_time() {
         OpenedImage {
             campaign: "follow_new_title".into(),
             run: "2026-w52".into(),
-            nonce: [9; 16],
+            nonce,
             expires_at: 1_000,
         }
     );
     assert_eq!(open_message_token(&key, &token, 1_000), None);
-    let other = OpenImageKey::from_bytes([8; 32]);
+    let other = OpenImageKey::from_bytes(rand::random());
     assert_eq!(open_message_token(&other, &token, 0), None);
     for at in 0..token.len() {
         let mut bad = token.clone().into_bytes();

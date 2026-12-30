@@ -410,14 +410,15 @@ async fn the_open_image_is_the_same_for_every_token_and_counts_once() {
     };
     let (member, _) = user(&library, "member-ext").await;
     library.set_engagement_consent(member, ALL).await.unwrap();
-    for nonce in [[1; 16], [2; 16]] {
+    let (first, second): ([u8; 16], [u8; 16]) = rand::random();
+    for nonce in [first, second] {
         library
             .record_open_image(member, &at, &nonce, expires_at, now)
             .await
             .unwrap();
     }
     let opens = || async { library.engagement_totals(1).await.unwrap()[0].opens };
-    let good = format!("/m/{}.gif", token([1; 16], expires_at));
+    let good = format!("/m/{}.gif", token(first, expires_at));
     let mut pictures = Vec::new();
     for (method, uri, counted) in [
         ("HEAD", good.clone(), 0),
@@ -425,7 +426,7 @@ async fn the_open_image_is_the_same_for_every_token_and_counts_once() {
         ("GET", good.trim_end_matches(".gif").to_owned(), 0),
         (
             "GET",
-            format!("/m/{}.gif", token([2; 16], now - chrono::Duration::days(1))),
+            format!("/m/{}.gif", token(second, now - chrono::Duration::days(1))),
             0,
         ),
         ("GET", good.clone(), 1),
