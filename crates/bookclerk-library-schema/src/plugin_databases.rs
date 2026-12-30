@@ -21,7 +21,8 @@ pub struct PluginDatabaseRecord {
     pub adapter_plugin_key: String,
     /// Diagnostic adapter family (`sqlite`, `postgres`, or custom).
     pub backend_kind: String,
-    /// Backend-native unit: file path or database name.
+    /// Backend-native unit: a database name, or for SQLite the file's path
+    /// relative to the files dir (an absolute path in rows of older builds).
     pub unit_ref: String,
     /// RFC 3339 provisioning time.
     pub created_at: String,

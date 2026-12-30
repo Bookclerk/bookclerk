@@ -34,7 +34,7 @@ import time
 from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 
 from .limits import (
     LimitExceeded,
@@ -234,6 +234,8 @@ __all__ = [
     "syslog_timestamp",
     "value_text",
     "NotifyBinding",
+    "NotifyReport",
+    "NotifySendResult",
     "pack_embedding_vectors",
     "unpack_embedding_vectors",
     "pack_speech_samples",
@@ -2561,8 +2563,49 @@ def transport_ai(stub: Any) -> AiBinding:
     return AiBinding(stub)
 
 
+class NotifyReport(TypedDict):
+    """One report a notifier makes through :meth:`NotifyBinding.report`.
+
+    Attributes:
+        eventId: The service's id for this report; the host applies each id
+            once per instance.
+        kind: What happened; must be listed in ``[notifier].delivery_reports``.
+        message: The ``providerId`` or ``messageId`` the send answered.
+        recipient: Recipient key the report is about; leave out for the whole
+            message.
+        code: Short machine code (``5.1.1``), never the service's own text.
+        occurredAtMs: When the service says it happened, in Unix milliseconds.
+    """
+
+    eventId: str
+    kind: abi.NotifyReportKind
+    message: str
+    recipient: NotRequired[str]
+    code: NotRequired[str]
+    occurredAtMs: NotRequired[int]
+
+
+class NotifySendResult(TypedDict, total=False):
+    """What a notifier's ``send`` answers: any part of a ``NotifySent``.
+
+    Attributes:
+        providerId: The service's id for the message, when it gives one.
+        messageId: The id the plugin itself gave the message, the same on
+            every attempt.
+        state: How far the message got; ``accepted`` when left out.
+            ``deferred`` and ``rejected`` are for ``recipients`` only: raise an
+            error when the whole message was put off or refused.
+        recipients: What happened to each recipient of a message with several.
+    """
+
+    providerId: str
+    messageId: str
+    state: abi.NotifySendState
+    recipients: list[abi.NotifyRecipientResult]
+
+
 class NotifyBinding:
-    """``NOTIFY`` binding, present when ``plugin.toml`` declares ``[[notifications.types]]``.
+    """``NOTIFY`` binding for ``[[notifications.types]]`` or ``[notifier].delivery_reports``.
 
     The host routes each raise by the administrators' rules and each
     patron's preferences; the plugin never learns where it went. The adapter
@@ -2633,6 +2676,48 @@ class NotifyBinding:
             raise_params["alertKey"] = alert_key
         reply = await _settle(self._stub, "raise", raise_params) or {}
         return {"notificationId": str(_get(reply, "notificationId", ""))}
+
+    async def report(self, reports: list[NotifyReport]) -> abi.NotifyReported:
+        """Report what became of messages this instance sent (``env.NOTIFY.report``).
+
+        Call it from a ``[[webhooks]]`` handler that has verified the
+        service's signature. The host applies each ``eventId`` once and in
+        any order.
+
+        Args:
+            reports: 1 to ``MAX_NOTIFY_REPORTS`` reports; ``occurredAtMs`` may
+                be left out.
+
+        Returns:
+            How many were ``recorded`` or ``ignored``, and the ``unmatched``
+            event ids that name no message of this instance (offer those again
+            later: a report can outrun the ``send`` it is about).
+
+        Raises:
+            PluginError: ``invalid_params`` for a malformed report,
+                ``forbidden`` for a kind the manifest does not declare,
+                ``rate_limited`` past the plugin's report budget.
+        """
+        if not reports:
+            raise PluginError("invalid_params", "report requires at least one report")
+        rows: list[dict[str, Any]] = []
+        for report in reports:
+            row: dict[str, Any] = {
+                "eventId": _get(report, "eventId"),
+                "kind": _get(report, "kind"),
+                "message": _get(report, "message"),
+                "occurredAtMs": int(_get(report, "occurredAtMs") or 0),
+            }
+            for optional in ("recipient", "code"):
+                if value := _get(report, optional):
+                    row[optional] = value
+            rows.append(row)
+        reply = await _settle(self._stub, "report", rows) or {}
+        return {
+            "recorded": int(_get(reply, "recorded", 0)),
+            "ignored": int(_get(reply, "ignored", 0)),
+            "unmatched": [str(event) for event in (_get(reply, "unmatched") or [])],
+        }
 
 
 def transport_notify(stub: Any) -> NotifyBinding:
@@ -5619,14 +5704,16 @@ class NotifierEntrypoint(NamedEntrypoint):
         """Liveness / readiness probe (``HealthOk``)."""
         return {"ok": True, "detail": ""}
 
-    async def send(self, _params: abi.NotifySendParams) -> abi.NotifySent | None:
+    async def send(self, _params: abi.NotifySendParams) -> NotifySendResult | None:
         """Deliver one message to one destination (``NotifySent``).
 
         Raise ``rate_limited`` (with ``retryAfterMs`` in the details when the
         service says when) or ``unavailable`` for a failure worth retrying; any
         other error fails this destination. Never log the message when
         ``sensitive`` is set, nor ``addressJson``. ``None`` means the service
-        gave no message id.
+        took the message and gave no message id. ``state`` is ``delivered``
+        only when the recipient's own service is known to have it, and
+        ``ambiguous`` when it may have gone out but the answer was lost.
         """
         raise _unsupported("send")
 

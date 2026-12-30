@@ -26,7 +26,7 @@ from .export import Groups
 from .files import read_lines, write_json
 from .scoring import shared, spread, unit
 from .settings import Environment, Recipe, SettingsError
-from .testsets import not_trained_on
+from .testsets import ANCHOR_BOOKS, not_trained_on
 from .texts import body, book_text
 
 if TYPE_CHECKING:
@@ -260,7 +260,7 @@ def tune(environment: Environment, recipe: Recipe, start: str, name: str) -> str
             pairs[row["kind"]].append(row)
     catalog = [
         row["text"]
-        for row in read_lines(environment.file("data", "train.jsonl"), 20_000)
+        for row in read_lines(environment.file("data", "train.jsonl"), ANCHOR_BOOKS)
         if kept_out.allows(row)
     ]
 

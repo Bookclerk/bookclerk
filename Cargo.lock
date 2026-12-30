@@ -2513,6 +2513,7 @@ dependencies = [
  "chrono",
  "directories",
  "dunce",
+ "ed25519-dalek",
  "flate2",
  "fs4 1.1.1",
  "futures",

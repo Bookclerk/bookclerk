@@ -2167,6 +2167,24 @@ export interface NotificationRaiserRaiseResults {
 }
 
 /**
+ * Params envelope of `NotificationRaiser.report`.
+ *
+ * @internal
+ */
+export interface NotificationRaiserReportParams {
+  params: T.NotifyReportParams;
+}
+
+/**
+ * Results envelope of `NotificationRaiser.report`.
+ *
+ * @internal
+ */
+export interface NotificationRaiserReportResults {
+  result: T.NotifyReportReply;
+}
+
+/**
  * Params envelope of `AiModels.health`.
  *
  * @internal
@@ -12190,13 +12208,13 @@ export const NotifyDestinationCodec: StructCodec<T.NotifyDestination> = {
 };
 
 /**
- * Wire codec for `NotifySendParams` (0 data words, 2 pointers).
+ * Wire codec for `NotifySendParams` (0 data words, 3 pointers).
  *
  * @internal
  */
 export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     if (v.message != null) {
       NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
@@ -12204,35 +12222,80 @@ export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
     }
+    s.setTextList(2, v.recipients ?? []);
   },
   read(s, caps) {
     return {
       message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps),
+      recipients: s.getTextList(2),
     };
   },
 };
 
 /**
- * Wire codec for `NotifySent` (0 data words, 2 pointers).
+ * Wire codec for `NotifyRecipientResult` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const NotifyRecipientResultCodec: StructCodec<T.NotifyRecipientResult> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.recipient ?? "");
+    s.setText(1, v.label ?? "");
+    s.setUint16(0, ord(A.NOTIFY_SEND_STATES, v.state ?? A.NOTIFY_SEND_STATES[0]!, "NotifySendState"));
+    if (v.code !== undefined) {
+      s.setText(2, v.code ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.NotifyRecipientResult = {
+      recipient: s.getText(0),
+      label: s.getText(1),
+      state: fromOrd(A.NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState"),
+    };
+    const codeValue = s.getText(2);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `NotifySent` (1 data words, 4 pointers).
  *
  * @internal
  */
 export const NotifySentCodec: StructCodec<T.NotifySent> = {
-  dataWords: 0,
-  pointerCount: 2,
+  dataWords: 1,
+  pointerCount: 4,
   write(s, v, caps) {
-    void caps;
     if (v.providerId !== undefined) {
       s.setText(0, v.providerId ?? "");
     }
     if (v.place !== undefined) {
       s.setText(1, v.place ?? "");
     }
+    s.setUint16(0, ord(A.NOTIFY_SEND_STATES, v.state ?? A.NOTIFY_SEND_STATES[0]!, "NotifySendState"));
+    if (v.messageId !== undefined) {
+      s.setText(2, v.messageId ?? "");
+    }
+    {
+      const list = v.recipients ?? [];
+      const items = s.initStructList(3, list.length, 1, 3);
+      for (let i = 0; i < items.length; i++) {
+        NotifyRecipientResultCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
-    void caps;
     const out: T.NotifySent = {
+      state: fromOrd(A.NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState"),
+      recipients: s.getStructList(3, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps)),
     };
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
@@ -12242,7 +12305,139 @@ export const NotifySentCodec: StructCodec<T.NotifySent> = {
     if (!(placeValue === "")) {
       out.place = placeValue;
     }
+    const messageIdValue = s.getText(2);
+    if (!(messageIdValue === "")) {
+      out.messageId = messageIdValue;
+    }
     return out;
+  },
+};
+
+/**
+ * Wire codec for `NotifyDeliveryReport` (2 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const NotifyDeliveryReportCodec: StructCodec<T.NotifyDeliveryReport> = {
+  dataWords: 2,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.eventId ?? "");
+    s.setUint16(0, ord(A.NOTIFY_REPORT_KINDS, v.kind ?? A.NOTIFY_REPORT_KINDS[0]!, "NotifyReportKind"));
+    s.setText(1, v.message ?? "");
+    if (v.recipient !== undefined) {
+      s.setText(2, v.recipient ?? "");
+    }
+    if (v.code !== undefined) {
+      s.setText(3, v.code ?? "");
+    }
+    s.setUint64(1, BigInt(v.occurredAtMs ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.NotifyDeliveryReport = {
+      eventId: s.getText(0),
+      kind: fromOrd(A.NOTIFY_REPORT_KINDS, s.getUint16(0), "NotifyReportKind"),
+      message: s.getText(1),
+      occurredAtMs: Number(s.getUint64(1)),
+    };
+    const recipientValue = s.getText(2);
+    if (!(recipientValue === "")) {
+      out.recipient = recipientValue;
+    }
+    const codeValue = s.getText(3);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `NotifyReportParams` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const NotifyReportParamsCodec: StructCodec<T.NotifyReportParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.reports ?? [];
+      const items = s.initStructList(0, list.length, 2, 4);
+      for (let i = 0; i < items.length; i++) {
+        NotifyDeliveryReportCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      reports: s.getStructList(0, 2, 4).map((item) => NotifyDeliveryReportCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `NotifyReported` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const NotifyReportedCodec: StructCodec<T.NotifyReported> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.recorded ?? 0);
+    s.setUint32(1, v.ignored ?? 0);
+    s.setTextList(0, v.unmatched ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      recorded: s.getUint32(0),
+      ignored: s.getUint32(1),
+      unmatched: s.getTextList(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `NotifyReportReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const NotifyReportReplyCodec: StructCodec<T.NotifyReportReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          NotifyReportedCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("NotifyReportReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: NotifyReportedCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("NotifyReportReply", disc);
+    }
   },
 };
 
@@ -12259,7 +12454,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -12276,7 +12471,7 @@ export const NotifySendReplyCodec: StructCodec<T.NotifySendReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 2), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -25453,12 +25648,12 @@ export const NotifierSendParamsCodec: StructCodec<NotifierSendParams> = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      NotifySendParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      NotifySendParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 2), caps),
+      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 3), caps),
     };
   },
 };
@@ -25599,6 +25794,46 @@ export const NotificationRaiserRaiseResultsCodec: StructCodec<NotificationRaiser
   read(s, caps) {
     return {
       result: NotifyRaiseReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `NotificationRaiser.report` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const NotificationRaiserReportParamsCodec: StructCodec<NotificationRaiserReportParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      NotifyReportParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: NotifyReportParamsCodec.read(s.getStruct(0, 0, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `NotificationRaiser.report` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const NotificationRaiserReportResultsCodec: StructCodec<NotificationRaiserReportResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      NotifyReportReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: NotifyReportReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

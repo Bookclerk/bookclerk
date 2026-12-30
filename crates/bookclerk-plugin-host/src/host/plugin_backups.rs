@@ -12,7 +12,9 @@ use bookclerk_library::{
 };
 use sea_orm::DatabaseConnection;
 
-use super::database::{backup_adapter_id, plugin_binding_unit_ref, ExternalDatabase};
+use super::database::{
+    backup_adapter_id, plugin_binding_unit_ref, portable_unit_ref, ExternalDatabase,
+};
 use crate::{PluginError, Result};
 
 /// Exports every registered plugin-owned database binding as SeaORM sessions.
@@ -187,12 +189,12 @@ pub async fn restore_plugin_backup_units(
                 Ok(Some(record)) if record.adapter_plugin_key == ext.adapter_plugin_key() => {
                     (record.unit_ref, false)
                 }
-                _ => (
-                    plugin_binding_unit_ref(config, kind, plugin_id, binding),
-                    false,
-                ),
+                _ => (plugin_binding_unit_ref(kind, plugin_id, binding), false),
             },
         };
+        // The restored registry may name the files dir of the library the
+        // backup was taken from; the unit replaced is this install's own.
+        let unit_ref = portable_unit_ref(kind, &unit_ref);
         let (db, caps) = ext
             .open_binding_seaorm(config, plugin_id, binding, &unit_ref, true)
             .await

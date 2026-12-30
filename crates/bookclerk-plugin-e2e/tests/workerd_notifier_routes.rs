@@ -236,6 +236,7 @@ async fn the_discord_notifier_takes_a_patrons_webhook_without_a_channel_of_its_o
     let reply = tokio::time::timeout(
         ng_harness::RPC_TIMEOUT,
         notifier.notify_send(NotifySendParams {
+            recipients: Vec::new(),
             message: NotificationMessage {
                 notification_id: "n-1".into(),
                 notification_type: "test".into(),
@@ -290,6 +291,7 @@ async fn a_stalled_notifier_is_cut_off_and_its_send_retried() {
     let reply = tokio::time::timeout(
         SEND_LIMIT + SLACK,
         notifier.notify_send(NotifySendParams {
+            recipients: Vec::new(),
             message: NotificationMessage {
                 notification_id: "n-1".into(),
                 notification_type: "test".into(),

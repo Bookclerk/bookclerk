@@ -10,9 +10,9 @@
 <div class="wrap">
 <article class="doc">
 <h1>Privacy</h1>
-<p class="doc-meta">Last changed 25 December 2026</p>
+<p class="doc-meta">Last changed 29 December 2026</p>
 
-<p>Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}} or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.</p>
+<p>Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}}, use our Discord bot or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.</p>
 
 <h2 id="summary">The short version</h2>
 <ul>
@@ -20,7 +20,8 @@
   <li>We count visits with Cloudflare Web Analytics, which uses no cookies and does not identify you.</li>
   {{#demo}}<li>The live demo uses cookies only to keep your own private copy running, sends us problem reports so we can fix its bugs, and deletes that copy when you leave.</li>
   {{/demo}}<li>The Bookclerk app sends us nothing unless you turn on problem reports or weekly usage check-ins.</li>
-  <li>This website{{#demo}}, the demo{{/demo}} and the report collector run on Cloudflare; problem reports are stored with Backblaze.</li>
+  <li>The Discord bot keeps only which Discord account or server belongs to which library, and <code class="inline">/forget</code> ends your links and deletes them.</li>
+  <li>This website{{#demo}}, the demo{{/demo}}, the report collector and the Discord bot run on Cloudflare; problem reports are stored with Backblaze.</li>
 </ul>
 
 <h2 id="website">This website</h2>
@@ -78,13 +79,27 @@
 <p>With check-ins turned on, problem reports carry the same ID, and the collector swaps it for the same monthly scrambled form before storing the report. That lets us see how many copies a problem affects. With check-ins off, reports carry no ID at all.</p>
 <p>You can turn check-ins off at any time, and <code class="inline">bookclerk diagnostics reset-id</code> gives your copy a new ID.</p>
 
+<h2 id="discord">The Discord bot</h2>
+<p>Bookclerk's Discord bot connects a Discord account or server to someone's own Bookclerk library. It runs on Cloudflare, and nothing about you reaches it unless you use one of its commands, or someone who runs a server or a library connects it. It does not read chat messages.</p>
+<p>What we keep:</p>
+<ul>
+  <li><strong>For a linked account:</strong> your Discord user ID, which library you linked, when, and which one is your default. We do not keep your Discord name.</li>
+  <li><strong>For a paired server:</strong> the Discord server's ID, the ID of the channel the bot posts in and which library it belongs to.</li>
+  <li><strong>For a library:</strong> the name its owner gave it, a random ID, a scrambled (hashed) form of its key, and when it registered and last connected.</li>
+  <li><strong>For a linking code:</strong> a scrambled form of the code. A code works for 10 minutes and is deleted within a day. So is a link or pairing that the library never confirmed.</li>
+</ul>
+<p>What only passes through: what you type to a command, together with your Discord user ID, goes to the library you linked, and its answer goes to Discord. When you link, your Discord name goes to that library too, so its owner sees whose link it is. We do not store or log what you searched for or which books came back. While the bot waits for the answer, at most 20 seconds, it keeps a note of who asked and where the answer goes. The people who run that library can see what you ask it. To stop abuse, Cloudflare counts how many commands each user sends in a minute. The bot does not keep that count.</p>
+<p>How long: until you delete it. <code class="inline">/unlink</code> ends one link, <code class="inline">/forget</code> ends all of yours, and <code class="inline">/unpair</code> ends a server's pairing. The bot deletes the entry at once and tells the library. If that library is offline, a note with your Discord user ID or the server's ID stays until it connects again or is deleted. The library also keeps its own list of links, which its owner controls. A library that has not connected for 180 days is deleted with its links and pairings. Cloudflare keeps restore points of all the bot's storage for up to 30 days, so deleted entries and notes can remain in those until then.</p>
+<p>Discord handles everything you do in Discord under the <a href="https://discord.com/privacy">Discord privacy policy</a>. Bookclerk is not affiliated with Discord. We do not sell what the bot keeps, use it for advertising or use it to train AI models.</p>
+
 <h2 id="dashboard">The diagnostics dashboard</h2>
 <p>The diagnostics dashboard is only for members of the Bookclerk organization on GitHub. Signing in with GitHub tells us your GitHub user name and ID and whether you are a member. We keep that with your session for 8 hours, and keep a log of sign-ins, of which reports were opened and of the triage changes members made for 90 days. We do not keep your GitHub token.</p>
 
 <h2 id="others">Who else handles your information</h2>
 <ul>
-  <li><strong>Cloudflare</strong> hosts this website{{#demo}}, the demo{{/demo}} and the report collector, runs the visit counter{{#demo}} and the demo's bot check{{/demo}}, and processes requests in many countries. See the <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare privacy policy</a>.</li>
+  <li><strong>Cloudflare</strong> hosts this website{{#demo}}, the demo{{/demo}}, the report collector and the Discord bot, runs the visit counter{{#demo}} and the demo's bot check{{/demo}}, and processes requests in many countries. See the <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare privacy policy</a>.</li>
   <li><strong>Backblaze</strong> stores problem reports.</li>
+  <li><strong>Discord</strong> delivers what you type to the bot and shows its answers.</li>
   <li><strong>GitHub</strong> handles sign-in to the dashboard and hosts our code and public issues, and runs the job that groups problem reports. See the <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>.</li>
   <li>The <strong>stores</strong> you sign in to in the app{{#demo}} or the demo{{/demo}} see that sign-in under their own privacy policies. Bookclerk is not affiliated with them.</li>
 </ul>

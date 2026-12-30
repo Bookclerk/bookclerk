@@ -90,10 +90,13 @@ def left_out(environment: Environment) -> LeftOut:
     test = list(read_lines(LISTS / "genre-test.jsonl"))
     development = list(read_lines(LISTS / "genre-dev.jsonl"))
     novels = list(read_lines(LISTS / "translated-titles.jsonl"))
+    unseen = list(read_lines(LISTS / "unseen-works.jsonl"))
     names = (LISTS / "genre-test-authors.txt").read_text(encoding="utf-8").split()
     names += [author for book in development for author in book["authors"]]
     authors = {printed_id("P", open_library_key(name)) for name in names}
     works = {printed_id("W", open_library_key(book["work"])) for book in test + development}
+    authors.update(author for row in unseen for author in row["authors"])
+    works.update(work for row in unseen for work in row["works"])
 
     items = {novel["item"] for novel in novels}
     writers = {author for novel in novels for author in novel["authors"]}
@@ -155,6 +158,10 @@ def find_owned_authors(environment: Environment) -> str:
     write_json(environment.file(*OWNED_AUTHORS), sorted(found))
     return f"{len(names)} names, {len(found)} people left out"
 
+
+#: Books from the start of ``train.jsonl`` that the last step holds the model
+#: steady on, whatever number the first stage trained on.
+ANCHOR_BOOKS = 20_000
 
 #: Files in ``data/`` that scores are taken on while a model is made. Each is
 #: drawn on its own, so a book of one can be a training row of another goal.

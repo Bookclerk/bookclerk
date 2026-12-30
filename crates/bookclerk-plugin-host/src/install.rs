@@ -808,31 +808,35 @@ pub async fn earlier_version_grant(
 }
 
 /// The grant a new approval records on `version`: what its manifest requests,
-/// without the scopes the operator refuses.
+/// with the operator's earlier answers kept
+/// ([`reapprove_grant`](crate::reapprove_grant)) and without the scopes they
+/// refuse now.
 ///
 /// # Arguments
 ///
 /// * `version` - The installed version.
-/// * `earlier` - The approval this one follows ([`earlier_version_grant`]);
-///   an optional scope it refused is refused again. `None` starts afresh.
+/// * `earlier` - The approval this one follows ([`earlier_version_grant`]).
+///   Destinations it denied, a network it turned off and optional scopes it
+///   refused stay that way, and destinations it added stay. `None` takes the
+///   request as is.
 /// * `refused` - Scopes to refuse now.
 ///
 /// # Errors
 ///
-/// Returns an error when the recorded manifest or key does not parse, or a
-/// scope to refuse is one the plugin does not ask for or cannot run without.
+/// Returns an error when the recorded manifest or key does not parse, a kept
+/// addition is no longer valid, or a scope to refuse is one the plugin does
+/// not ask for or cannot run without.
 pub fn approve_version_request(
     version: &PluginVersion,
     earlier: Option<&PluginGrant>,
     refused: &BTreeSet<bookclerk_plugin_manifest::Scope>,
 ) -> Result<PluginGrant> {
     let request = version_consent_request(version)?;
-    let mut refused = refused.clone();
-    if let Some(earlier) = earlier {
-        let kept = crate::consent::reasked_scopes(earlier, &request);
-        refused.extend(request.scopes.difference(&kept).cloned());
-    }
-    crate::consent::refuse_scopes(request.clone(), &request, &refused)
+    let grant = match earlier {
+        Some(earlier) => crate::consent::reapprove_grant(earlier, &request)?,
+        None => request.clone(),
+    };
+    crate::consent::refuse_scopes(grant, &request, refused)
 }
 
 /// True when `grant` still covers everything `version` requests, so an

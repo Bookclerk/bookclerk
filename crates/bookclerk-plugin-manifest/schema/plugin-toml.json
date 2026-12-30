@@ -124,6 +124,12 @@
           "type": "boolean",
           "description": "Whether the plugin implements checkDeliverability, so the instance's settings offer the operator a deliverability check. Defaults to false."
         },
+        "delivery_reports": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "What the plugin can report about a message after its service accepted it, through env.NOTIFY.report. Declaring any grants the NOTIFY binding. Defaults to none: the message stays accepted, never delivered.",
+          "items": { "type": "string", "enum": ["delivered", "delayed", "bounced", "complaint"] }
+        },
         "formats": {
           "type": "array",
           "minItems": 1,

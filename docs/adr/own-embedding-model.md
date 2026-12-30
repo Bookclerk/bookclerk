@@ -113,6 +113,9 @@ Scored through the plugin's own code from the published 8-bit pack, on
   puts the model 2 to 5 points under Bekko, outside the 2 points allowed
   above. The same-genre test is clean
   ([Books that were seen](../internals/embedding-training.md#books-that-were-seen)).
+- **It finds translations worse than Bekko among many books**, which was
+  measured after the model had shipped
+  ([Translations among many books](#translations-among-many-books)).
 - **A description finds the right series more often than the right
   volume.** For every model tried, about a third of misses are another
   volume of the same series. Search separates volumes by title, number and
@@ -136,3 +139,24 @@ Scored through the plugin's own code from the published 8-bit pack, on
 - **The check against "the published model"** in the pack builder now
   compares the 8-bit pack with the project's own 32-bit graph. Bekko's
   pack is no longer built.
+
+### Translations among many books
+
+Added on 2026-12-29. A larger test on 1,578 works the model never saw asks for
+a description in another language among 102,154 other unseen books. With
+titles, `bookclerk-a8m-1` puts the same work first for 55.2%, and Bekko for
+65.3%. Without titles it is 52.7% against 54.4%, and among the 1,578 partners
+alone 68.1% against 68.5%. On 1,844 unseen books in series it is 83.5% against
+84.2%, so there is no gain on series. With a title in the text, the model
+prefers books in the text's own language; among books in one language the two
+models are level
+([the full results](../internals/embedding-training.md#other-languages-in-a-large-catalog)).
+
+- **The model stays, and nothing is embedded again.** What it was chosen for
+  holds: genre, search phrases, and finding the right series from a
+  description. Suggestions leave out languages the reader does not listen in
+  before they are scored. Library search and More like this can place a
+  translation too low in a library with several languages.
+- **The bar for the next model gains this test**: with titles, among 100,000
+  other books in many languages, at most 2 points under Bekko.
+  `bookclerk-a8m-1` does not pass it.

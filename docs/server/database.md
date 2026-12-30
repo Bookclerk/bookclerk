@@ -787,6 +787,11 @@ binding.
 - The active adapter provisions each one: a SQLite file or a PostgreSQL
   **database**. It is recorded in the
   host's `plugin_databases` registry.
+- A SQLite file is
+  `$BOOKCLERK_FILES_DIR/plugin-databases/<plugin>/<BINDING>.db`, and the
+  registry keeps its path from the files directory on. You can move or copy
+  the whole directory: each library opens the files in its own. An older
+  library's registry holds full paths; they are read the same way.
 - On PostgreSQL they open with the library's own role, not one role per
   plugin (see [The PostgreSQL role](#the-postgresql-role)).
 - These SQL bindings don't replace `[[kv_namespaces]]`.
@@ -1512,8 +1517,8 @@ library holds as works, expressions and editions:
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
   join records into one person or series) and `entity_merges` (rows merged
-  into another, and works joined into another: an address that names the retired id opens the survivor). A
-  name alone never joins two records: see
+  into another, and works joined into another: an address that names the retired id opens the survivor).
+  For when two records are one, see
   [Series and contributor identity](../adr/entity-identity.md), and
   [Library data model](../adr/library-data-model.md) for works;
 - `resolution_overrides` (an Administrator's pins and splits; a pin is
@@ -1884,9 +1889,10 @@ listings of the same book can find it. The matching key ignores a trailing
 edition marker in the title (`First Family - Abridged` keys as
 `First Family`). A title's series and contributors are the rows its
 store ids name, else the rows of the same name already on its work, else
-new rows; a name alone never reaches another work's row. After a scan that
+new rows. About half a minute after new names were stored, after a scan that
 brought titles, and hourly, the library looks for rows that turned out to be
-one: people of one name in one store's series or with one co-author, series of
+one: people of one name (when a store lists two of that name, only those in
+one store's series, with one co-author, or in a role it lists one in), series of
 one name by one author, and books two stores title differently at one place in
 a series (see
 [Series and contributor identity](../adr/entity-identity.md)). Series

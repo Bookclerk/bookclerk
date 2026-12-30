@@ -299,5 +299,6 @@ fn a_restore_puts_back_the_library_and_its_plugin_databases() {
         assert!(!output.status.success(), "{from} was restored");
         assert_eq!(days(), "77", "{from}");
         assert_eq!(note(), "after", "{from}");
+        assert_eq!(unpacked(&files), Vec::<String>::new(), "{from}");
     }
 }

@@ -1,6 +1,6 @@
 # ADR: Notifications are routed by the host and sent by plugins
 
-- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the Discord webhook provider, the job, sign-in and new-book notifications, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11); amended again 2026-11-29: it is a TypeScript workerd guest once more, now that the host runs TLS for workerd sockets (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5). Amended 2026-12-26: offers name the lowest role they are open to, and the host raises new-book notices for channels and patrons (see [Amendment](#amendment-2026-12-26-new-books-roles-and-patrons-own-webhooks)).
+- **Status:** Accepted; partly built (routing, delivery log, inbox, web API, the generic webhook provider, the Discord webhook provider, the job, sign-in and new-book notifications, the SMTP email provider, and account mail's emailed invites, verified email, self-service password reset, recovery codes, and recovery by administrator approval or delay; no other providers yet). Amended 2026-11-23: the SMTP provider is a native Rust guest (decision 11); amended again 2026-11-29: it is a TypeScript workerd guest once more, now that the host runs TLS for workerd sockets (decision 11). Amended 2026-11-23: account mail's send job mints each link's token when it sends, so no link is stored, sealed or erased; only the token's hash is kept (decision 5). Amended 2026-12-26: offers name the lowest role they are open to, and the host raises new-book notices for channels and patrons (see [Amendment](#amendment-2026-12-26-new-books-roles-and-patrons-own-webhooks)). Amended 2026-12-26: a send is accepted, not delivered, unless the service says so, and notifiers can report what became of a message later (decision 12).
 - **Date:** 2026-11-20
 - **Related:** [Event delivery model](event-delivery-model.md),
   [First-party identity](first-party-identity.md),
@@ -188,6 +188,32 @@ third-party binary.
     instead of TLS over raw sockets, so an upgrade asks the operator to
     approve those three hosts again.
 
+12. **Accepted is not delivered.** *(Added 2026-12-26.)* A relay's `250`
+    or an API's `202` only says that it took the message. So:
+    - `send` answers `accepted` unless the recipient's own service
+      confirmed the message (`delivered`), or `ambiguous` when the answer
+      was lost after the message was handed over. A message to several
+      addresses is answered per recipient. The log and every page show
+      what is known and never more.
+    - An ambiguous send is resent once for channels and account mail,
+      where a missed message is worse than a second copy, and never for a
+      patron's own notifications.
+    - A notifier may declare `delivery_reports` and pass on what its
+      service says later through `NOTIFY.report`. The host matches a
+      report only among the instance's own messages, applies each event
+      once, and lets it only move a message forward (delayed, delivered,
+      bounced, complaint), so replays and reordering are harmless.
+      Webhooks reuse `[[webhooks]]`: the host checks signatures before a
+      plugin sees a request.
+    - The host owns what follows. A permanent bounce or a complaint pauses
+      a patron's own address until they resume it. A channel stays on.
+      Account mail is never suppressed, because it is how people get back
+      in; the address's problem is shown where it can be corrected.
+    - SMTP can ask the server for failure notices (RFC 3461). They are
+      separate mail to a mailbox the operator reads. Bookclerk has no
+      inbound SMTP, reads no mailbox and parses no bounce mail, and does
+      not deliver straight to recipients' servers.
+
 ## Consequences
 
 - `plugin.capnp` gains the `notifier` entrypoint, its structs and limits,
@@ -198,7 +224,8 @@ third-party binary.
   and recovery requests go through the SQL-v1 contract.
 - New untrusted-input boundaries, each with a fuzz target, seed corpus
   and replay test: notifier replies (`notifier_reply`), destination
-  address documents (`notify_destination`), plugin raises
+  address documents (`notify_destination`), delivery reports
+  (`notify_report`), plugin raises
   (`notify_raise`), and the new web API bodies.
 - Notifiers sleep behind the on-demand proxy like other plugins: a
   `notify.send` job wakes one, and a Telegram link code is polled only

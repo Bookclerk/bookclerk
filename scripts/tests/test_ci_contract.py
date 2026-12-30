@@ -1866,6 +1866,43 @@ class DiagnosticsDashboardSecretTests(unittest.TestCase):
                 self.assertNotIn(name, text, path.name)
 
 
+class DiscordBotSecretTests(unittest.TestCase):
+    """The Discord application's credentials stay in the bot's deploy.
+
+    Discord's developer terms forbid embedding them in an open source
+    project, and count the application's id and public key among them.
+    """
+
+    DEPLOY = REPO / ".github" / "workflows" / "discord-deploy.yml"
+
+    def test_only_the_bot_deploy_receives_them(self) -> None:
+        workflows = REPO / ".github" / "workflows"
+        for path in [*workflows.glob("*.yml"), *workflows.glob("*.yaml")]:
+            if path != self.DEPLOY:
+                self.assertNotIn("DISCORD_BOT_", path.read_text(encoding="utf-8"), path.name)
+
+    def test_the_deploy_takes_them_from_secrets_and_prints_none(self) -> None:
+        text = self.DEPLOY.read_text(encoding="utf-8")
+        secrets = {
+            name: f"${{{{ secrets.{name} }}}}"
+            for name in ("DISCORD_BOT_ID", "DISCORD_BOT_KEY", "DISCORD_BOT_TOKEN")
+        }
+        given = 0
+        for step in yaml.safe_load(text)["jobs"]["deploy"]["steps"]:
+            env = {k: v for k, v in step.get("env", {}).items() if "DISCORD" in f"{k}{v}"}
+            if env:
+                self.assertEqual(env, secrets, step.get("name"))
+                given += 1
+            for value in (step.get("run", ""), str(step.get("with", {}))):
+                self.assertNotRegex(value, r"\b(secrets|vars)(\.|\[\W*)DISCORD_", step.get("name"))
+        # The settings check, the application check, the deploy and the setup.
+        self.assertEqual(given, 4)
+
+    def test_the_worker_configuration_names_no_value(self) -> None:
+        config = tomllib.loads((REPO / "tools/discord/wrangler.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("vars", config)
+
+
 class CiTrustTests(unittest.TestCase):
     """What a job may touch follows from what it runs.
 

@@ -419,6 +419,8 @@ export type {
   AiTextEmbeddingsResponse,
   NotifyBinding,
   NotifyRaise,
+  NotifyReport,
+  NotifySendResult,
   PublishEvent,
   QueueBinding,
   QueueSendBatchEntry,

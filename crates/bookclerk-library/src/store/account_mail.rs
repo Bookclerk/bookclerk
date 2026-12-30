@@ -11,11 +11,15 @@
 //! stored, and a retry mints a new token that voids the last, so no link
 //! is ever written to the database, a job payload or a log.
 
-use bookclerk_plugin_abi::notifications::sanitize_reason;
+use std::collections::{BTreeMap, BTreeSet};
+
+use bookclerk_plugin_abi::notifications::{sanitize_reason, SentMessage, SentResult, WholeState};
+use bookclerk_plugin_abi::{NotificationAudience, NotifySendState};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-use super::notifications::fenced;
+use super::notifications::{before_cursor, fenced, split_page, NotifyCursor, NotifyPage};
+use super::notify_reports::{sent_id_writes, Attempt, NO_ANSWER};
 use super::LibraryStore;
 use crate::entities::{
     sign_in_counts,
@@ -26,9 +30,9 @@ use crate::models::{
     EnqueueJobSpec, EnqueueOutcome, JobFence, JobKind, JobPayload, JobState, JobTrigger,
 };
 use crate::notifications::{
-    AccountMail, AccountMailKind, AccountMailRequest, AccountMailSettings, DeliveryState,
-    FailedAttempt, MintedToken, PasswordResetFactor, PasswordResetToken, RedeemedReset,
-    VerifyEmailToken, ACCOUNT_MAIL_RETENTION_DAYS, EMAIL_VERIFICATION_HOURS, INVITE_DAYS,
+    resends_ambiguous, AccountMail, AccountMailEntry, AccountMailKind, AccountMailRequest, AccountMailSettings,
+    DeliveryState, FailedAttempt, FailureEffect, MintedToken, PasswordResetFactor,
+    PasswordResetToken, RedeemedReset, SentEffect, VerifyEmailToken, ACCOUNT_MAIL_RETENTION_DAYS, EMAIL_VERIFICATION_HOURS, INVITE_DAYS,
     PASSWORD_RESET_MINUTES,
 };
 use crate::store_support::batch;
@@ -60,6 +64,10 @@ fn mail(row: account_mail::Model) -> Result<AccountMail> {
         plugin_instance_id: row.plugin_instance_id,
         attempts: row.attempts,
         requested_by: row.requested_by,
+        reason: row.reason,
+        report: super::notify_reports::report(row.report, row.report_code, row.reported_at)?,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
     })
 }
 
@@ -405,6 +413,94 @@ impl LibraryStore {
             .transpose()
     }
 
+    /// One page of account mail with who each is for, newest first.
+    ///
+    /// # Arguments
+    ///
+    /// * `before` - Where the page starts (the previous page's last row).
+    /// * `limit` - Page size, clamped to `1..=`[`super::notifications::MAX_NOTIFY_PAGE`].
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails or a stored value is malformed.
+    pub async fn account_mail_log(
+        &self,
+        before: Option<&NotifyCursor>,
+        limit: u64,
+    ) -> Result<NotifyPage<AccountMailEntry>> {
+        let read = |after: Option<&NotifyCursor>, rows: u64| {
+            let mut query = account_mail::Entity::find()
+                .order_by_desc(account_mail::Column::CreatedAt)
+                .order_by_desc(account_mail::Column::Id)
+                .limit(rows);
+            if let Some(cursor) = after {
+                query = query.filter(before_cursor(
+                    account_mail::Column::CreatedAt,
+                    account_mail::Column::Id,
+                    cursor,
+                ));
+            }
+            query
+        };
+        let window = self.page_window(limit);
+        let rows = read(before, window.read)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let (rows, mut more) = split_page(rows, window.size);
+        if window.needs_probe(rows.len(), more) {
+            if let Some(last) = rows.last() {
+                let next = NotifyCursor {
+                    created_at: last.created_at.clone(),
+                    id: last.id.clone(),
+                };
+                more = read(Some(&next), 1)
+                    .one(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)?
+                    .is_some();
+            }
+        }
+        let ids: Vec<i64> = rows
+            .iter()
+            .map(|row| row.user_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let width = usize::try_from(self.result_row_cap())
+            .unwrap_or(usize::MAX)
+            .min(self.wide_lookup_chunk())
+            .max(1);
+        let mut names: BTreeMap<i64, String> = BTreeMap::new();
+        for chunk in ids.chunks(width) {
+            let found = users::Entity::find()
+                .filter(users::Column::Id.is_in(chunk.to_vec()))
+                .all(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            for user in found {
+                let name = [user.display_name, user.login_name, user.email]
+                    .into_iter()
+                    .flatten()
+                    .find(|name| !name.trim().is_empty());
+                if let Some(name) = name {
+                    names.insert(user.id, name);
+                }
+            }
+        }
+        let items = rows
+            .into_iter()
+            .map(|row| {
+                let mail = mail(row)?;
+                Ok(AccountMailEntry {
+                    user_name: names.get(&mail.user_id).cloned(),
+                    mail,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(NotifyPage { items, more })
+    }
+
     /// When the newest message of `kind` for `user_id` was queued, for
     /// throttling patrons who ask again.
     ///
@@ -462,16 +558,25 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("account-mail-orphans-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    "UPDATE account_mail SET state = 'dropped', \
-                     reason = 'the send job ended without a result', updated_at = ? \
-                     WHERE state = 'pending' AND job_id IS NOT NULL AND job_id NOT IN \
-                     (SELECT id FROM jobs WHERE state IN ('pending', 'running'))",
-                    vec![batch::text(&super::now_str())],
-                )],
+                vec![
+                    batch::exec(
+                        "UPDATE account_mail SET state = 'ambiguous', updated_at = ? \
+                         WHERE state = 'pending' AND ambiguous_attempts > 0 \
+                         AND job_id IS NOT NULL AND job_id NOT IN \
+                         (SELECT id FROM jobs WHERE state IN ('pending', 'running'))",
+                        vec![batch::text(&super::now_str())],
+                    ),
+                    batch::exec(
+                        "UPDATE account_mail SET state = 'dropped', \
+                         reason = 'the send job ended without a result', updated_at = ? \
+                         WHERE state = 'pending' AND job_id IS NOT NULL AND job_id NOT IN \
+                         (SELECT id FROM jobs WHERE state IN ('pending', 'running'))",
+                        vec![batch::text(&super::now_str())],
+                    ),
+                ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0))
+        Ok(batch::rows_affected(&reply, 1))
     }
 
     /// Drops a pending message that has no job id when a send job for it
@@ -505,59 +610,154 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("account-mail-unlinked-{mail_id}-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    "UPDATE account_mail SET state = 'dropped', \
-                     reason = 'the send job ended without a result', updated_at = ? \
-                     WHERE id = ? AND state = 'pending' AND job_id IS NULL",
-                    vec![batch::text(&super::now_str()), batch::text(mail_id)],
-                )],
+                vec![
+                    batch::exec(
+                        "UPDATE account_mail SET state = 'ambiguous', updated_at = ? \
+                         WHERE id = ? AND state = 'pending' AND job_id IS NULL \
+                         AND ambiguous_attempts > 0",
+                        vec![batch::text(&super::now_str()), batch::text(mail_id)],
+                    ),
+                    batch::exec(
+                        "UPDATE account_mail SET state = 'dropped', \
+                         reason = 'the send job ended without a result', updated_at = ? \
+                         WHERE id = ? AND state = 'pending' AND job_id IS NULL",
+                        vec![batch::text(&super::now_str()), batch::text(mail_id)],
+                    ),
+                ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok(batch::rows_affected(&reply, 0) + batch::rows_affected(&reply, 1) == 1)
     }
 
-    /// Records a delivered message. A delivered test marks the instance
-    /// tested, when it is still the account-mail instance.
+    /// Records a message the notifier handed over. A test that was accepted
+    /// or delivered marks the instance tested, when it is still the
+    /// account-mail instance. One that ended with no answer is sent once
+    /// more ([`resends_ambiguous`]) and then stays ambiguous. A notifier that
+    /// names recipients is read by the first, since account mail has one.
     ///
     /// # Returns
     ///
-    /// `false` when the message was no longer pending.
+    /// What it came to; `None` when the message was no longer pending.
     ///
     /// # Arguments
     ///
+    /// * `sent` - The notifier's checked answer.
     /// * `fence` - The send job's claim; nothing is written once it lost
     ///   the job.
     ///
     /// # Errors
     ///
-    /// An error when the batch fails.
-    pub async fn record_account_mail_delivered(
+    /// An error when a read or the batch fails.
+    pub async fn record_account_mail_sent(
         &self,
         id: &str,
+        sent: &SentMessage,
         fence: Option<&JobFence>,
-    ) -> Result<bool> {
+    ) -> Result<Option<SentEffect>> {
+        let Some(row) = account_mail::Entity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        let (state, code) = match &sent.result {
+            SentResult::Whole(WholeState::Accepted) => (NotifySendState::Accepted, None),
+            SentResult::Whole(WholeState::Delivered) => (NotifySendState::Delivered, None),
+            SentResult::Whole(WholeState::Ambiguous) => (NotifySendState::Ambiguous, None),
+            SentResult::Recipients(recipients) => recipients
+                .first()
+                .map_or((NotifySendState::Ambiguous, None), |r| {
+                    (r.state, r.code.as_deref())
+                }),
+        };
+        let ambiguous = state == NotifySendState::Ambiguous;
+        let answers = row.ambiguous_attempts + i64::from(ambiguous);
+        let coded = |text: &str| match code {
+            Some(code) => format!("{text} ({code})"),
+            None => text.to_string(),
+        };
+        let (ends, reason) = match state {
+            NotifySendState::Accepted => (Some(DeliveryState::Accepted), None),
+            NotifySendState::Delivered => (Some(DeliveryState::Delivered), None),
+            NotifySendState::Ambiguous => (
+                (!resends_ambiguous(NotificationAudience::Account, answers))
+                    .then_some(DeliveryState::Ambiguous),
+                Some(NO_ANSWER.to_string()),
+            ),
+            NotifySendState::Deferred => (None, Some(coded("the service put the message off"))),
+            NotifySendState::Rejected => {
+                let reason = coded("the service refused the message");
+                let ended = self
+                    .record_account_mail_ended(
+                        id,
+                        DeliveryState::Failed,
+                        &reason,
+                        FailedAttempt::New,
+                        fence,
+                    )
+                    .await?;
+                return Ok(ended.then_some(SentEffect::Failed(FailureEffect::Counted)));
+            }
+        };
         let now = super::now_str();
+        let mut statements = Vec::new();
+        if matches!(
+            ends,
+            Some(DeliveryState::Accepted | DeliveryState::Delivered)
+        ) {
+            statements.push(fenced(
+                "UPDATE account_mail_settings SET tested_at = ?, updated_at = ? \
+                 WHERE id = 1 AND plugin_instance_id IN (SELECT plugin_instance_id \
+                 FROM account_mail WHERE id = ? AND kind = 'test' AND state = 'pending')",
+                vec![batch::text(&now), batch::text(&now), batch::text(id)],
+                fence,
+            ));
+        }
+        // Kept whether or not a report has settled the message meanwhile, and
+        // for each attempt: one with a new link has a new message id.
+        statements.extend(sent_id_writes(
+            &row.plugin_instance_id,
+            &Attempt {
+                owner: id,
+                number: row.attempts + 1,
+                recipients: None,
+            },
+            sent,
+            &now,
+            fence,
+        ));
+        let write = statements.len();
+        statements.push(fenced(
+            "UPDATE account_mail SET state = ?, attempts = attempts + 1, \
+             ambiguous_attempts = ambiguous_attempts + ?, provider_id = ?, message_id = ?, \
+             reason = ?, updated_at = ? WHERE id = ? AND state = 'pending'",
+            vec![
+                batch::text(ends.unwrap_or(DeliveryState::Pending).as_str()),
+                batch::int(i64::from(ambiguous)),
+                batch::text_opt(sent.provider_id.as_deref().or(row.provider_id.as_deref())),
+                batch::text_opt(sent.message_id.as_deref().or(row.message_id.as_deref())),
+                batch::text_opt(reason.as_deref()),
+                batch::text(&now),
+                batch::text(id),
+            ],
+            fence,
+        ));
         let reply = self
             .execute_host_batch(batch::request(
-                &format!("account-mail-delivered-{id}-{}", uuid::Uuid::new_v4()),
-                vec![
-                    fenced(
-                        "UPDATE account_mail_settings SET tested_at = ?, updated_at = ? \
-                         WHERE id = 1 AND plugin_instance_id IN (SELECT plugin_instance_id \
-                         FROM account_mail WHERE id = ? AND kind = 'test' AND state = 'pending')",
-                        vec![batch::text(&now), batch::text(&now), batch::text(id)],
-                        fence,
-                    ),
-                    fenced(
-                        "UPDATE account_mail SET state = 'delivered', attempts = attempts + 1, \
-                         reason = NULL, updated_at = ? WHERE id = ? AND state = 'pending'",
-                        vec![batch::text(&now), batch::text(id)],
-                        fence,
-                    ),
-                ],
+                &format!("account-mail-sent-{id}-{}", uuid::Uuid::new_v4()),
+                statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 1) == 1)
+        if batch::rows_affected(&reply, write) != 1 {
+            return Ok(None);
+        }
+        Ok(Some(match ends {
+            Some(state) => SentEffect::Ended(state),
+            None => SentEffect::Retry {
+                attempts: row.attempts + 1,
+            },
+        }))
     }
 
     /// Records a send attempt the notifier asked to retry.
@@ -602,7 +802,9 @@ impl LibraryStore {
     }
 
     /// Records a message that failed for good, or that was not sent
-    /// (`state` [`DeliveryState::Dropped`]).
+    /// (`state` [`DeliveryState::Dropped`]). One an earlier attempt may have
+    /// got through (it ended with no answer) ends as
+    /// [`DeliveryState::Ambiguous`] instead, with the same reason.
     ///
     /// # Returns
     ///
@@ -627,7 +829,10 @@ impl LibraryStore {
     ) -> Result<bool> {
         match state {
             DeliveryState::Failed | DeliveryState::Dropped => {}
-            DeliveryState::Pending | DeliveryState::Delivered => {
+            DeliveryState::Pending
+            | DeliveryState::Accepted
+            | DeliveryState::Delivered
+            | DeliveryState::Ambiguous => {
                 return Err(LibraryError::Invalid(format!(
                     "an account-mail send does not end as {}",
                     state.as_str()
@@ -638,24 +843,32 @@ impl LibraryStore {
             FailedAttempt::New => 1,
             FailedAttempt::AlreadyCounted => 0,
         };
+        let end = |state: DeliveryState, extra: &str| {
+            fenced(
+                &format!(
+                    "UPDATE account_mail SET state = ?, attempts = attempts + ?, reason = ?, \
+                     updated_at = ? WHERE id = ? AND state = 'pending'{extra}"
+                ),
+                vec![
+                    batch::text(state.as_str()),
+                    batch::int(spent),
+                    batch::text(&sanitize_reason(reason)),
+                    batch::text(&super::now_str()),
+                    batch::text(id),
+                ],
+                fence,
+            )
+        };
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("account-mail-ended-{id}-{}", uuid::Uuid::new_v4()),
-                vec![fenced(
-                    "UPDATE account_mail SET state = ?, attempts = attempts + ?, reason = ?, \
-                     updated_at = ? WHERE id = ? AND state = 'pending'",
-                    vec![
-                        batch::text(state.as_str()),
-                        batch::int(spent),
-                        batch::text(&sanitize_reason(reason)),
-                        batch::text(&super::now_str()),
-                        batch::text(id),
-                    ],
-                    fence,
-                )],
+                vec![
+                    end(DeliveryState::Ambiguous, " AND ambiguous_attempts > 0"),
+                    end(state, ""),
+                ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok(batch::rows_affected(&reply, 0) + batch::rows_affected(&reply, 1) == 1)
     }
 
     /// Mints the claim ticket an invite carries: a new ticket for the

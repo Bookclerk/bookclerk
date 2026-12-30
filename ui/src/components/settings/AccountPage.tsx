@@ -47,6 +47,7 @@ import {
   type OidcProvider,
 } from "@/lib/api";
 import { assertPasskey, createPasskey, passkeysSupported } from "@/lib/webauthn";
+import { emailProblemWords } from "@/lib/deliveries";
 import { isOptionalEmailValid } from "@/lib/email";
 import { announceOnReturn } from "@/lib/sessionSync";
 import { minutesUntil } from "@/lib/settingsPages";
@@ -623,6 +624,7 @@ export function AccountPage({
             <Row
               label="Email"
               id="email"
+              sub={emailProblemWords(user.email_problem)}
               value={
                 storedEmail
                   ? `${storedEmail}, ${user.email_verified ? "verified" : "not verified"}`

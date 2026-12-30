@@ -52,6 +52,8 @@ import type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -114,6 +116,8 @@ export type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -655,7 +659,8 @@ export interface Bindings {
   sockets?: Sockets | null;
   /**
    * `NOTIFY`: raises the notification types the plugin declares in
-   * `[[notifications.types]]`; null when it declares none.
+   * `[[notifications.types]]` and takes a notifier's delivery reports; null
+   * when it declares neither types nor `[notifier].delivery_reports`.
    * Null when the guest does not export this capability.
    */
   notify?: NotificationRaiser | null;
@@ -2586,9 +2591,9 @@ export interface Notifier {
 
 /**
  * `NOTIFY` binding: raises a notification type the plugin declared in
- * `[[notifications.types]]`. The host router applies the administrators'
- * routing and each patron's preferences; the raising plugin never learns
- * where the notification went.
+ * `[[notifications.types]]`, and takes a notifier's delivery reports. The
+ * host router applies the administrators' routing and each patron's
+ * preferences; the raising plugin never learns where the notification went.
  */
 export interface NotificationRaiser {
   /**
@@ -2598,6 +2603,16 @@ export interface NotificationRaiser {
    * @returns {@link NotifyRaiseReply}
    */
   raise(params: NotifyRaiseParams): Promise<NotifyRaiseReply>;
+  /**
+   * Report what became of messages this instance sent, as its service told
+   * it later (a signed webhook, a status poll). Only a notifier that declares
+   * `[notifier].delivery_reports` may call it, only for the kinds it lists,
+   * and only about its own instance's messages.
+   *
+   * @param params - Reports, oldest first.
+   * @returns {@link NotifyReportReply}
+   */
+  report(params: NotifyReportParams): Promise<NotifyReportReply>;
 }
 
 /**
@@ -5923,12 +5938,43 @@ export interface NotifySendParams {
   message: NotificationMessage;
   /** Where to send it. */
   destination: NotifyDestination;
+  /**
+   * Recipient keys this attempt is for: the ones an earlier `NotifySent`
+   * said were deferred or left unanswered. Empty sends to every recipient.
+   * A plugin that never answers recipients never gets any.
+   */
+  recipients: string[];
+}
+
+/** What happened to one recipient of a message with several. */
+export interface NotifyRecipientResult {
+  /**
+   * The plugin's own stable key for the recipient, at most
+   * `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+   * address itself: it is stored in the delivery log.
+   */
+  recipient: string;
+  /**
+   * Masked name for administrators (`a***@example.com`); at most
+   * `maxNotificationTitleBytes`.
+   */
+  label: string;
+  /** How far this recipient's copy got. */
+  state: NotifySendState;
+  /**
+   * Short machine code of the answer (`550 5.1.1`), at most
+   * `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never
+   * the service's own text.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
 }
 
 /** Success payload of `Notifier.send`. */
 export interface NotifySent {
   /**
-   * The service's id for the delivered message, when it gives one.
+   * The service's id for the message, when it gives one. Delivery reports
+   * name the message by it or by `messageId`.
    * Omitted when absent (wire zero value).
    */
   providerId?: string;
@@ -5940,7 +5986,77 @@ export interface NotifySent {
    * Omitted when absent (wire zero value).
    */
   place?: string;
+  /**
+   * How far the message got. Ignored when `recipients` is not empty.
+   * `deferred` and `rejected` are not valid here.
+   */
+  state: NotifySendState;
+  /**
+   * The id the plugin itself gave the message (an email's `Message-ID`), the
+   * same on every attempt with one `notificationId`. It correlates copies and
+   * reports; it does not stop a service from delivering twice.
+   * Omitted when absent (wire zero value).
+   */
+  messageId?: string;
+  /**
+   * One entry per recipient tried, at most `maxNotifyRecipients`; empty when
+   * the destination is a single recipient the plugin does not name.
+   */
+  recipients: NotifyRecipientResult[];
 }
+
+/** One report about one message. */
+export interface NotifyDeliveryReport {
+  /**
+   * The service's id for this report, at most `maxNotificationFieldBytes`;
+   * the host applies each id once per instance.
+   */
+  eventId: string;
+  /** What happened. */
+  kind: NotifyReportKind;
+  /** The `providerId` or `messageId` the send answered. */
+  message: string;
+  /**
+   * The recipient key it is about; absent for the whole message.
+   * Omitted when absent (wire zero value).
+   */
+  recipient?: string;
+  /**
+   * Short machine code, as `NotifyRecipientResult.code`.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * When the service says it happened, in Unix milliseconds; zero when it
+   * does not say. The host never stores a time in the future.
+   */
+  occurredAtMs: number;
+}
+
+/** Params of `NotificationRaiser.report`. */
+export interface NotifyReportParams {
+  /** 1 to `maxNotifyReports` reports. */
+  reports: NotifyDeliveryReport[];
+}
+
+/** Success payload of `NotificationRaiser.report`. */
+export interface NotifyReported {
+  /** Reports that changed the delivery log. */
+  recorded: number;
+  /** Reports that changed nothing: repeats, or older news than the log has. */
+  ignored: number;
+  /**
+   * `eventId`s that name no message this instance sent. A report can outrun
+   * the `send` it is about, so offer these again later (leave the webhook
+   * delivery unacknowledged) before giving up.
+   */
+  unmatched: string[];
+}
+
+/** Result union of `NotificationRaiser.report`. */
+export type NotifyReportReply =
+  | { kind: "ok"; value: NotifyReported } // The reports were read.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Result union of `Notifier.send`. */
 export type NotifySendReply =

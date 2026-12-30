@@ -420,6 +420,12 @@ required = true
 - `deliverability_check`: whether the plugin answers
   `checkDeliverability`, which puts **Does the mail arrive** on the
   instance's page in Settings. Defaults to false.
+- `delivery_reports`: what the plugin can say about a message after its
+  service accepted it, from `delivered`, `delayed`, `bounced` and
+  `complaint`. Declaring any grants `env.NOTIFY`, whose `report` takes only
+  the kinds listed. Defaults to none, and then the admin pages say
+  "accepted" and never "delivered" later on. See
+  [Delivery reports](abi.md#delivery-reports).
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;

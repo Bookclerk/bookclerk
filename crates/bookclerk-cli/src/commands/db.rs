@@ -582,6 +582,9 @@ fn resolve_for_use(
                 ".unpack-{}",
                 chrono::Utc::now().format("%Y%m%dT%H%M%S%.fZ")
             ));
+            // Before anything is unpacked, so a damaged archive leaves no
+            // partial copy of the library behind either.
+            let cleanup = UnpackCleanup(Some(unpack_root.clone()));
             extract_backup_archive(&archive, &unpack_root)?;
             let repo = BackupRepository::open_root(&unpack_root)?;
             let manifests = repo.list_manifests();
@@ -589,12 +592,7 @@ fn resolve_for_use(
                 .last()
                 .map(|m| m.id.clone())
                 .ok_or_else(|| anyhow::anyhow!("backup archive contains no recovery point"))?;
-            Ok((
-                unpack_root.clone(),
-                id,
-                true,
-                UnpackCleanup(Some(unpack_root)),
-            ))
+            Ok((unpack_root, id, true, cleanup))
         }
     }
 }

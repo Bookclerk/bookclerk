@@ -439,8 +439,9 @@ pub async fn run_uninstall(
 /// `plugins approve` for an installed plugin. Returns false when `id` names
 /// no installed plugin.
 ///
-/// The version's grant becomes its package's request, minus the scopes the
-/// operator refuses now or refused before (`approval.reset` forgets those).
+/// The version's grant becomes its package's request with the operator's
+/// earlier network answers and refused scopes kept (`approval.reset` forgets
+/// those), minus the scopes they refuse now.
 ///
 /// # Errors
 ///
@@ -465,7 +466,8 @@ pub async fn run_approve(
     };
     let grant = approve_version_request(&version, earlier.as_ref(), &approval.refuse_scopes)?;
     let summary = consent_summary(&grant);
-    for line in &summary {
+    let kept = super::plugins::kept_operator_lines(&grant);
+    for line in summary.iter().chain(&kept) {
         println!("{line}");
     }
     if !approval.yes {
@@ -500,6 +502,7 @@ pub async fn run_approve(
         "approved": true,
         "grant": grant,
         "summary": summary,
+        "kept": kept,
     });
     emit(format, &payload, || {
         println!(

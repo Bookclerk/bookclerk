@@ -17633,6 +17633,46 @@
         }
       ]
     },
+    "NotificationRaiser.report$Params": {
+      "name": "NotificationRaiser.report$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "NotifyReportParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "NotificationRaiser.report$Results": {
+      "name": "NotificationRaiser.report$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "NotifyReportReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "Notifier.checkDeliverability$Params": {
       "name": "Notifier.checkDeliverability$Params",
       "file": "plugin.capnp",
@@ -17965,6 +18005,71 @@
         }
       ]
     },
+    "NotifyDeliveryReport": {
+      "name": "NotifyDeliveryReport",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "eventId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "kind",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "NotifyReportKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "message",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "recipient",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "code",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "occurredAtMs",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "NotifyDestination": {
       "name": "NotifyDestination",
       "file": "plugin.capnp",
@@ -18130,11 +18235,151 @@
         }
       ]
     },
+    "NotifyRecipientResult": {
+      "name": "NotifyRecipientResult",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "recipient",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "label",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "state",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "NotifySendState"
+          },
+          "offset": 0
+        },
+        {
+          "name": "code",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "NotifyReportParams": {
+      "name": "NotifyReportParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "reports",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "NotifyDeliveryReport"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "NotifyReportReply": {
+      "name": "NotifyReportReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "NotifyReported"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "NotifyReported": {
+      "name": "NotifyReported",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "recorded",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "ignored",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "unmatched",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
     "NotifySendParams": {
       "name": "NotifySendParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -18157,6 +18402,18 @@
             "name": "NotifyDestination"
           },
           "offset": 1
+        },
+        {
+          "name": "recipients",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
         }
       ]
     },
@@ -18193,8 +18450,8 @@
     "NotifySent": {
       "name": "NotifySent",
       "file": "plugin.capnp",
-      "dataWords": 0,
-      "pointerCount": 2,
+      "dataWords": 1,
+      "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -18215,6 +18472,38 @@
             "kind": "text"
           },
           "offset": 1
+        },
+        {
+          "name": "state",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "NotifySendState"
+          },
+          "offset": 0
+        },
+        {
+          "name": "messageId",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "recipients",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "NotifyRecipientResult"
+            }
+          },
+          "offset": 3
         }
       ]
     },
@@ -29491,6 +29780,27 @@
         "personal"
       ]
     },
+    "NotifyReportKind": {
+      "name": "NotifyReportKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "delivered",
+        "delayed",
+        "bounced",
+        "complaint"
+      ]
+    },
+    "NotifySendState": {
+      "name": "NotifySendState",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "accepted",
+        "delivered",
+        "ambiguous",
+        "deferred",
+        "rejected"
+      ]
+    },
     "ObjectChangeKind": {
       "name": "ObjectChangeKind",
       "file": "plugin.capnp",
@@ -30572,6 +30882,12 @@
           "ordinal": 0,
           "params": "NotificationRaiser.raise$Params",
           "results": "NotificationRaiser.raise$Results"
+        },
+        {
+          "name": "report",
+          "ordinal": 1,
+          "params": "NotificationRaiser.report$Params",
+          "results": "NotificationRaiser.report$Results"
         }
       ]
     },
@@ -31506,6 +31822,26 @@
       "name": "maxNotifierAddressBytes",
       "file": "plugin.capnp",
       "value": 4096
+    },
+    "maxNotifyCodeBytes": {
+      "name": "maxNotifyCodeBytes",
+      "file": "plugin.capnp",
+      "value": 32
+    },
+    "maxNotifyRecipientKeyBytes": {
+      "name": "maxNotifyRecipientKeyBytes",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxNotifyRecipients": {
+      "name": "maxNotifyRecipients",
+      "file": "plugin.capnp",
+      "value": 50
+    },
+    "maxNotifyReports": {
+      "name": "maxNotifyReports",
+      "file": "plugin.capnp",
+      "value": 100
     },
     "maxObservabilityBatchBytes": {
       "name": "maxObservabilityBatchBytes",

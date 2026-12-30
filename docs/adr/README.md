@@ -180,9 +180,9 @@ a later change supersedes one, its **Status** says so.
 - [Diagnostics MCP server](diagnostics-mcp.md): agents a member approves
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.
-- [Series and contributor identity](entity-identity.md): a series or a
-  person joins another record only through a store id, a work, a series or
-  a co-author they share, never by name alone.
+- [Series and contributor identity](entity-identity.md): when two
+  series or people are one: by a store id, a work, a series or a co-author
+  they share, and people also by their name.
 - [Work formats and shared pages](work-formats.md): a format is worked out
   from a title's records, every page has one row of format tabs, and one
   card and one page show a book in all its formats.
