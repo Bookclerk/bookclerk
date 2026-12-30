@@ -388,6 +388,16 @@ counting a second language that came inside the same audiobook file.
 
 ### Prices and order
 
+A book's page lists what each store asks under **Where to get it**. On a
+sale the usual price is crossed out beside it, with the day the sale ends
+when the store says. A store that takes credits says so there too, such as
+**or 1 credit**.
+
+**Price history** below it draws what the book cost at each store since your
+library first saw it, and names the lowest price. Point at the chart, or
+press the left and right arrow keys, to read a day. It appears once a price
+has changed or two weeks have passed.
+
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.
 

@@ -15090,7 +15090,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node.",
+        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node. Destinations and\nscopes the operator turned down in the plugin's earlier approval stay out,\nand destinations they added stay in, unless `reset` is set.",
         "operationId": "approve_plugin_version",
         "parameters": [
           {
@@ -15113,7 +15113,7 @@
           }
         ],
         "requestBody": {
-          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "description": "What to leave out; no body approves everything but what the earlier approval denied or refused.",
           "content": {
             "application/json": {
               "schema": {
@@ -15132,7 +15132,7 @@
                   },
                   "reset": {
                     "type": "boolean",
-                    "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+                    "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
                     "example": false
                   }
                 },
@@ -39966,6 +39966,206 @@
                   "type": "string"
                 },
                 "example": "purchase-hints batch task cancelled"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/price-history": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Returns what one title cost at each store since the library first saw a\nprice for it.",
+        "description": "Reads only prices the library kept, so no store is asked. Prices are the\nones the caller pays: a member's where they have an account at the store.",
+        "operationId": "discover_price_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseHintsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One history per store; none when the caller may not see prices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, isbn, or candidate_product_id is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `title` at line 1 column 2"
               }
             }
           },
@@ -101523,7 +101723,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
             "example": false
           }
         },
@@ -102144,6 +102344,70 @@
           }
         }
       },
+      "PriceHistory": {
+        "type": "object",
+        "description": "What a title cost at the stores since the library first saw a price.",
+        "required": [
+          "stores"
+        ],
+        "properties": {
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorePriceHistory"
+            },
+            "description": "One history per store, in the order the library lists its stores. A\nstore no price is known from is left out."
+          }
+        }
+      },
+      "PricePeriod": {
+        "type": "object",
+        "description": "A stretch of time in which a store's price stayed the same.",
+        "required": [
+          "from",
+          "until",
+          "price_cents",
+          "price_label"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store was first seen asking this.",
+            "example": "2026-11-24T09:00:00Z"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was last seen asking this. Between this and the next period's\n`from` nobody looked.",
+            "example": "2026-12-01T21:00:00Z"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price in minor units of the currency; `0` is free.",
+            "example": 499
+          },
+          "price_label": {
+            "type": "string",
+            "description": "The price as text.",
+            "example": "$4.99"
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The usual price while this was a sale, in minor units.",
+            "example": 1999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The usual price as text.",
+            "example": "$19.99",
+            "nullable": true
+          }
+        }
+      },
       "ProfileChanged": {
         "type": "object",
         "description": "JSON body after `PATCH /api/auth/profile`.",
@@ -102610,6 +102874,46 @@
             "description": "Human-readable member price from the storefront.",
             "example": "$14.99",
             "nullable": true
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+            "example": 2999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The store's text for the usual price.",
+            "example": "$29.99",
+            "nullable": true
+          },
+          "sale_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the sale ends, when the store says.",
+            "example": "2027-01-02T23:59:59Z",
+            "nullable": true
+          },
+          "credit_price": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the title costs in the store's credits, when it states that.",
+            "example": 1,
+            "nullable": true
+          },
+          "credits_accepted": {
+            "type": "boolean",
+            "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+            "example": true,
+            "nullable": true
+          },
+          "priced_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store quoted these prices.",
+            "example": "2026-12-27T17:30:00Z",
+            "nullable": true
           }
         }
       },
@@ -102796,6 +103100,46 @@
                 "type": "string",
                 "description": "Human-readable member price from the storefront.",
                 "example": "$14.99",
+                "nullable": true
+              },
+              "regular_price_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+                "example": 2999,
+                "nullable": true
+              },
+              "regular_price_label": {
+                "type": "string",
+                "description": "The store's text for the usual price.",
+                "example": "$29.99",
+                "nullable": true
+              },
+              "sale_ends_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the sale ends, when the store says.",
+                "example": "2027-01-02T23:59:59Z",
+                "nullable": true
+              },
+              "credit_price": {
+                "type": "integer",
+                "format": "int64",
+                "description": "What the title costs in the store's credits, when it states that.",
+                "example": 1,
+                "nullable": true
+              },
+              "credits_accepted": {
+                "type": "boolean",
+                "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+                "example": true,
+                "nullable": true
+              },
+              "priced_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the store quoted these prices.",
+                "example": "2026-12-27T17:30:00Z",
                 "nullable": true
               }
             },
@@ -108911,6 +109255,46 @@
             "example": [
               "Science Fiction & Fantasy > Fantasy > Epic"
             ]
+          }
+        }
+      },
+      "StorePriceHistory": {
+        "type": "object",
+        "description": "What one store asked for a title over time.",
+        "required": [
+          "source",
+          "product_id",
+          "member",
+          "currency",
+          "periods"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Storefront id.",
+            "example": "libro"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "The store's product the prices are for.",
+            "example": "9780441478125"
+          },
+          "member": {
+            "type": "boolean",
+            "description": "Whether these are the prices the caller pays with their account at the\nstore: a member's, and everyone's while the store had no member price.",
+            "example": false
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code of every price here.",
+            "example": "USD"
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricePeriod"
+            },
+            "description": "The prices, oldest first, each for the time nothing changed."
           }
         }
       },

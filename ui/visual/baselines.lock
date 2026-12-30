@@ -92,6 +92,10 @@ desktop/app--book-page-no-storage--dark.png 8caef4196f74fdb96a6403d82f43d8369c44
 
 desktop/app--book-page-no-storage--light.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
 
+desktop/app--book-page-store--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+desktop/app--book-page-store--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
 desktop/app--book-page-tools--dark.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
 
 desktop/app--book-page-tools--light.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
@@ -575,6 +579,14 @@ desktop/app--wishlist--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 desktop/app--wishlist--sideways--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 desktop/app--wishlist--wide--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+
+desktop/book-pricehistory--three-stores--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+desktop/book-pricehistory--three-stores--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+desktop/book-pricehistory--yen--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+desktop/book-pricehistory--yen--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
 
 desktop/collector--agent-consent--dark.png 3429c8c8a1adaa73c6f969096b3a20df550da903
 
@@ -1223,6 +1235,14 @@ phone/app--book-page-no-storage--full--dark.png 3b63cc3e6877c318fca308fafe42743d
 phone/app--book-page-no-storage--full--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
 phone/app--book-page-no-storage--light.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
+
+phone/app--book-page-store--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/app--book-page-store--full--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/app--book-page-store--full--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/app--book-page-store--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
 
 phone/app--book-page-tools--dark.png 8caef4196f74fdb96a6403d82f43d8369c4465ac
 
@@ -1935,6 +1955,14 @@ phone/app--wishlist--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 phone/app--wishlist--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--wishlist--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+
+phone/book-pricehistory--three-stores--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/book-pricehistory--three-stores--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/book-pricehistory--yen--dark.png 3674e23f61407003348795bc8ecdb4ebda8077b9
+
+phone/book-pricehistory--yen--light.png 3674e23f61407003348795bc8ecdb4ebda8077b9
 
 phone/collector--agent-consent--dark.png 3429c8c8a1adaa73c6f969096b3a20df550da903
 

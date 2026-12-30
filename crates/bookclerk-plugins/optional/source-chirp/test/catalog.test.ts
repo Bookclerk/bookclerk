@@ -15,7 +15,7 @@ import type {
   SearchCatalogParams,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import type { CatalogAudiobook } from "../src/client.ts";
+import type { CatalogAudiobook, ProductPricing } from "../src/client.ts";
 import { GRAPHQL_URL, installFake, json, type FakeChirp } from "./fake-chirp.ts";
 import { PluginError } from "./sdk.ts";
 
@@ -130,6 +130,56 @@ test("a page of titles is priced in one aliased query", async () => {
   assert.equal(answers[1]?.hint?.productId, "2");
   assert.equal(answers[1]?.hint?.priceLabel, undefined);
   assert.equal(fake.seen.length, 1);
+});
+
+test("a deal is priced at its sale price, below what Chirp usually charges", async () => {
+  // What Chirp answered for a deal on 2026-12-27.
+  fake = installFake(() => ({
+    data: {
+      a0: {
+        id: "1",
+        currentProduct: {
+          id: "p1",
+          discountPrice: "$1.99",
+          salePriceCents: 199,
+          discountedPriceCents: 1399,
+          isFreeListing: false,
+          timeLeftInDays: 14,
+        },
+      },
+    },
+  }));
+  const before = Date.now();
+  const [answer] = await purchaseAnswers(client(), [priced("1")]);
+  assert.equal(answer?.hint?.priceCents, 199n);
+  assert.equal(answer?.hint?.priceLabel, "$1.99");
+  assert.equal(answer?.hint?.regularPriceCents, 1399n);
+  assert.equal(answer?.hint?.regularPriceLabel, "$13.99");
+  const ends = Date.parse(answer?.hint?.saleEndsAt ?? "");
+  assert.ok(ends > before + 13 * 86_400_000 && ends < before + 16 * 86_400_000);
+});
+
+test("pricing without a deal, or with odd numbers, names no sale", () => {
+  const priceOf = (over: Partial<ProductPricing>): PurchaseHint => {
+    const hint: PurchaseHint = { productId: "1" };
+    applyPricing(hint, { discountPrice: "", isFreeListing: false, ...over }, 0);
+    return hint;
+  };
+  const usual = priceOf({ discountPrice: "$7.99", salePriceCents: 799, discountedPriceCents: 799 });
+  assert.deepEqual([usual.priceCents, usual.regularPriceCents], [799n, undefined]);
+  // Without a label, the cents are what there is.
+  assert.equal(priceOf({ salePriceCents: 299, discountedPriceCents: 899 }).priceLabel, "$2.99");
+  assert.equal(priceOf({ discountedPriceCents: 899 }).priceCents, 899n);
+  assert.equal(priceOf({}).priceCents, undefined);
+  // Free for now, and free always.
+  const free = priceOf({ discountPrice: "FREE", discountedPriceCents: 1199, timeLeftInDays: 0 });
+  assert.deepEqual([free.priceCents, free.priceLabel], [0n, "FREE"]);
+  assert.deepEqual([free.regularPriceCents, free.saleEndsAt], [1199n, "1970-01-01T23:59:59Z"]);
+  assert.equal(priceOf({ isFreeListing: true, salePriceCents: 5 }).priceLabel, "FREE");
+  for (const timeLeftInDays of [-1, 1e9]) {
+    const odd = priceOf({ salePriceCents: 1, discountedPriceCents: 2, timeLeftInDays });
+    assert.equal(odd.saleEndsAt, undefined);
+  }
 });
 
 test("many titles are split across queries", async () => {

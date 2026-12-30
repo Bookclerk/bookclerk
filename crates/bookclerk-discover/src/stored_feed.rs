@@ -1150,6 +1150,7 @@ mod tests {
             price_cents: Some(1999),
             price_label: None,
             currency: Some("USD".into()),
+            terms: bookclerk_library::OfferTerms::default(),
             observed_at: now - chrono::Duration::hours(age_hours),
         };
         let mut priced = both.clone();

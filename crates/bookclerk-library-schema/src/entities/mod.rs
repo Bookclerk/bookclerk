@@ -113,6 +113,7 @@ pub mod listening_progress;
 pub mod listening_settings;
 pub mod listening_slots;
 pub mod listing_offers;
+pub mod listing_price_history;
 pub mod listing_relations;
 pub mod metadata_claims;
 pub mod node_credentials;

@@ -30,9 +30,9 @@ use std::time::Duration;
 
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
-    CandidateRef, CandidateStore, DiscoverSubject, GlobalQueueEntry, LibraryStore, ListingOffer,
-    OfferAudience, RequestStatus, SeedScope, StoreCallHit, StoreCallKind, TasteBase,
-    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
+    CandidateRef, CandidateStore, DiscoverSubject, GlobalQueueEntry, LibraryStore, OfferAudience,
+    RequestStatus, SeedScope, StoreCallHit, StoreCallKind, TasteBase, TasteInputDigest,
+    TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -1611,34 +1611,21 @@ async fn price_candidates(
     for (&i, answer) in unpriced.iter().zip(answers) {
         let Some(hint) = answer else { continue };
         let listing_id = candidates[i].listing_id.clone();
-        let member = ListingOffer {
-            audience: OfferAudience::Member,
-            price_cents: hint.member_price_cents,
-            price_label: hint.member_price_label.clone(),
-            currency: hint.currency.clone(),
-            observed_at: now,
-        };
-        if !member.is_empty() {
-            offers.push((listing_id.clone(), member));
-        }
+        let quoted = crate::stored_prices::offers_of_hint(&hint, now);
         // The list price: what someone without an account there pays.
-        let non_member = ListingOffer {
-            audience: OfferAudience::NonMember,
-            price_cents: hint.list_price_cents.or(hint.price_cents),
-            price_label: hint.list_price_label.or(hint.price_label),
-            currency: hint.currency,
-            observed_at: now,
-        };
-        if non_member.is_empty() {
-            continue;
+        if let Some(non_member) = quoted
+            .iter()
+            .find(|offer| offer.audience == OfferAudience::NonMember)
+            .filter(|offer| offer.price_cents.is_some() || offer.price_label.is_some())
+        {
+            for p in candidates.iter_mut().filter(|p| p.listing_id == listing_id) {
+                p.candidate.price_cents = non_member.price_cents;
+                p.candidate.price_label.clone_from(&non_member.price_label);
+                p.candidate.currency.clone_from(&non_member.currency);
+                priced += 1;
+            }
         }
-        for p in candidates.iter_mut().filter(|p| p.listing_id == listing_id) {
-            p.candidate.price_cents = non_member.price_cents;
-            p.candidate.price_label.clone_from(&non_member.price_label);
-            p.candidate.currency.clone_from(&non_member.currency);
-            priced += 1;
-        }
-        offers.push((listing_id, non_member));
+        offers.extend(quoted.into_iter().map(|offer| (listing_id.clone(), offer)));
     }
     if let Err(err) = library.record_listing_offers(&offers).await {
         tracing::debug!(store = %id, error = %err, "candidate price write failed");

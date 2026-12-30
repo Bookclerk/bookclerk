@@ -929,6 +929,12 @@ ABRIDGEMENTS: tuple[str, ...] = ("unknown", "unabridged", "abridged")
 Ordinal-ordered ``Abridgement`` wire names (index = Cap'n Proto ordinal).
 """
 
+CREDIT_SALES: tuple[str, ...] = ("unknown", "accepted", "refused")
+"""Whether a store sells an edition for its membership credits.
+
+Ordinal-ordered ``CreditSale`` wire names (index = Cap'n Proto ordinal).
+"""
+
 EXPLICITNESSS: tuple[str, ...] = ("unknown", "clean", "explicit")
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
@@ -1380,6 +1386,7 @@ __all__ = [
     "CATALOG_FIELDS",
     "PRICE_LOOKUPS",
     "ABRIDGEMENTS",
+    "CREDIT_SALES",
     "EXPLICITNESSS",
     "FEED_KINDS",
     "OFFERED_CODECS",

@@ -31,7 +31,13 @@ import {
   setsDue,
   type EpisodeState,
 } from "./episode-job.ts";
-import { searchEpisodes, searchPodcasts, SetCache, type FoundEpisodes } from "./episode-search.ts";
+import {
+  nearPodcasts,
+  searchEpisodes,
+  searchPodcasts,
+  SetCache,
+  type FoundEpisodes,
+} from "./episode-search.ts";
 import { buildEpisodeSet } from "./episode-set-build.ts";
 import {
   EPISODE_SETS_KEY,
@@ -286,6 +292,41 @@ describe("a search over episodes", () => {
     assert.equal(reads, 4);
   });
 
+  it("finds the shows nearest to a vector, past a damaged row, or says it compared none", async () => {
+    const shows = [
+      row(1, 0, { title: "Whale Hour", near: { 1: 1 } }),
+      row(2, 0, { title: "Tea Hour", near: { 1: 1, 2: 0.3 } }),
+    ];
+    const set = await publish(SHOWS_SET, [found([...shows, ...FILLER])]);
+    const read = memoryRanges(objects);
+    /** The nearest, with what the bucket answers changed. */
+    const near = (most: number, change: (path: string, bytes: Uint8Array) => Uint8Array) =>
+      nearPodcasts(
+        { revision: MADE.revision, vector: vectorOf({ 1: 1 }) },
+        most,
+        set,
+        async (path, offset, length) =>
+          change(path, Uint8Array.from(await read(path, offset, length))),
+        new SetCache(),
+      );
+    const both = await near(5, (_, bytes) => bytes);
+    assert.deepEqual(
+      both?.map(({ show }) => show),
+      [1, 2],
+    );
+    const damaged = await near(1, (_, bytes) => {
+      const at = Buffer.from(bytes).indexOf("Whale Hour");
+      // The title's length is 20 bytes into a row, its text after the vector.
+      return at < 0 ? bytes : bytes.with(at - (32 + set.search.dims) + 20, 255);
+    });
+    assert.deepEqual(damaged, both.slice(1));
+    // Without centers nothing was compared, which is not the same as nothing alike.
+    const none = await near(5, (path, bytes) =>
+      path.includes("centers") ? bytes.fill(255) : bytes,
+    );
+    assert.equal(none, undefined);
+  });
+
   it("answers no episode twice", async () => {
     await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
     await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);
@@ -414,6 +455,9 @@ describe("building a set", () => {
       new SetCache(),
     );
     assert.deepEqual(await nothing, { podcasts: [], meaning: false });
+    const none = { revision: MADE.revision, vector: vectorOf({ 0: 1 }) };
+    const like = nearPodcasts(none, 5, shows as EpisodeSet, memoryRanges(objects), new SetCache());
+    assert.deepEqual(await like, []);
     const unnamed = found([row(1, 1)], [], {} as typeof MADE);
     await assert.rejects(build([unnamed]), /which model/);
   });

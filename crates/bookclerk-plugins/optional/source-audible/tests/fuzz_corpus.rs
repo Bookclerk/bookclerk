@@ -1,5 +1,5 @@
 //! Replays the checked-in `audible_decrypt`, `audible_library_item`,
-//! `audible_sign_in` and `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
+//! `audible_price`, `audible_sign_in` and `widevine_device` fuzz corpora in PR CI (no libFuzzer required), through the same oracles as the
 //! fuzz targets.
 
 // Test code: a broken invariant panics.
@@ -12,6 +12,9 @@ mod oracle;
 
 #[path = "../../../../../fuzz/oracles/audible_library_item.rs"]
 mod library_item;
+
+#[path = "../../../../../fuzz/oracles/audible_price.rs"]
+mod audible_price;
 
 #[path = "../../../../../fuzz/oracles/audible_sign_in.rs"]
 mod sign_in;
@@ -63,6 +66,26 @@ fn fuzz_corpus_audible_library_item_holds_its_invariants() {
         ids += library_item::check(&bytes);
     }
     assert!(ids > 0, "no seed carried an author's id");
+}
+
+#[test]
+fn fuzz_corpus_audible_price_holds_its_invariants() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../fuzz/corpus/audible_price")
+        .canonicalize()
+        .expect("canonicalize fuzz corpus");
+    let mut priced = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let path = entry.expect("entry").path();
+        let bytes = std::fs::read(&path).expect("read");
+        if audible_price::check(&bytes) {
+            priced.push(path.file_name().unwrap().to_str().unwrap().to_string());
+        }
+    }
+    // The checks on accepted prices ran, on each shape a price has.
+    for name in ["list_yen", "member_and_credit", "public_sale"] {
+        assert!(priced.iter().any(|seed| seed == name), "no price in {name}");
+    }
 }
 
 #[test]

@@ -198,6 +198,24 @@ async fn seed(db: &impl ConnectionTrait) {
                 at(0),
                 (now() + Duration::minutes(10)).to_rfc3339()
             ),
+            // Prices: one last seen past the window goes, a later one stays.
+            format!("INSERT INTO works (id, kind, title, created_at, updated_at) VALUES \
+                 ('pw', 'book', 'T', '{t}', '{t}')"),
+            format!("INSERT INTO expressions (id, work_id, kind, abridgement, created_at, \
+                 updated_at) VALUES ('px', 'pw', 'narration', 'unknown', '{t}', '{t}')"),
+            format!("INSERT INTO editions (id, expression_id, media_kind, title, created_at, \
+                 updated_at) VALUES ('pe', 'px', 'audio', 'T', '{t}', '{t}')"),
+            format!("INSERT INTO store_listings (id, plugin_key, marketplace, product_id, \
+                 edition_id, title, observed_at, created_at, updated_at) VALUES \
+                 ('pl', 'libro', 'us', '1', 'pe', 'T', '{t}', '{t}', '{t}')"),
+            format!(
+                "INSERT INTO listing_price_history (listing_id, audience, first_seen_at, \
+                 last_seen_at, price_cents) VALUES \
+                 ('pl', 'non_member', '{t}', '{}', 999), ('pl', 'non_member', '{}', '{}', 499)",
+                at(-731),
+                at(-729),
+                at(-729)
+            ),
             // A quiet sign-in count goes, unless its lockout still runs.
             format!(
                 "INSERT INTO sign_in_counts (account, step, client, run, revision, failures, lockouts, \
@@ -236,7 +254,7 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         }
         assert_eq!(
             removed,
-            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
             "{name}"
         );
         let grants: Vec<String> = crate::test_support::uncapped(

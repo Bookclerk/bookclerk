@@ -480,8 +480,15 @@ the whole synopsis (never shortened), publisher, date, length, language,
 cover, product URL, ratings and abridgement. What it costs is stored in
 `listing_offers`, one row per listing and audience: `non_member` (what
 someone without an account at the store pays) and `member`, each with the
-price, the store's label, the currency and when it was quoted. An older
-quote never overwrites a newer one.
+price, the store's label, the currency and when it was quoted. The
+`non_member` row also holds the usual price while a sale lowers it, when the
+sale ends, and what the store says about credits. An older quote never
+overwrites a newer one.
+
+Each quote also goes into `listing_price_history`: one row per listing,
+audience and stretch of time in which nothing changed, with when it was
+first and last seen. A stretch last seen more than two years ago is removed
+by the record retention pass ([Store prices](../adr/store-prices.md)).
 
 A listing a store reported in the last day keeps its resolution and text,
 and a new answer only refreshes its offers, so members whose tastes overlap
@@ -3972,6 +3979,15 @@ by title for at most five seconds, so a slow search never costs a known
 title its price; Audible prices each query in its own marketplace. A store gets
 **10 seconds**; one still working then counts as timed out.
 
+**Stored prices answer first.** Before any store is asked, the batch reads
+the [pool's](#shared-listing-pool) prices of its cards' recordings, in the
+card's marketplace. One quoted in the last 6 hours answers for its store
+(the last hour when one book is asked about), and that store is not asked.
+An older one, up to a day, is shown only for a store that has not answered
+when the reply goes out. A price whose sale has ended counts as none. For a
+card that names a product at the store, only that product's price counts.
+`priced_at` on each hint says when the store quoted it.
+
 A page does not wait for the slowest store. Once some store has given a
 price, the reply goes out after at most 2.5 seconds
 (`StoreWait::FirstPrices`). The slower stores' lookups go on, and their
@@ -4011,12 +4027,21 @@ one `purchase_hints` call, so a refresh after a wish asks the store only
 about titles it has not priced. The answers are stored as the listings'
 offers: the list price as `non_member`, a member price as `member`. The
 card shows the non-member price as the store's list price and the live
-lookup refreshes it on screen when the card scrolls into view (a live
-lookup does not write the pool). Member prices are
+lookup refreshes it on screen when the card scrolls into view. A live
+lookup writes its prices to the pool too, after the reply, for the products
+the pool lists. Member prices are
 applied only for stores the viewer has an account with, decided server-side
 as before. A store paused for rate limiting is not asked, a 429 here pauses
 its live lookups too, and a failure or timeout leaves the rest unpriced until
 a card asks.
+
+A book's page also draws what it cost over time, from
+`POST /api/discover/price-history` (`price_history` in
+`bookclerk-discover`). It takes the same body as a price lookup, reads the
+stored history and asks no store. Per store it answers one listing: the one
+the card names there, else the cheapest of the same recording. It gives the
+prices the viewer pays, so a member's only where they have an account. The
+chart appears once a price has changed or two weeks have passed.
 
 Stores are paused in two ways. A store that answers **429** returns
 `rate_limited` with its `Retry-After`, and its price lookups are left alone
