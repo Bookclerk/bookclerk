@@ -32,6 +32,7 @@ import {
 } from "./vector-files.ts";
 import {
   BLOCK,
+  blockFile,
   FooterCache,
   indexPath,
   lookupRecords,
@@ -827,6 +828,22 @@ describe("worker", () => {
     for (const found of got.values()) assert.equal(found.records.length, RECORD_LAYOUT.rowGroup);
     // The footers, then the rows. One after another it was 27 waits.
     assert.ok(waits <= 4, `${waits} waits`);
+  });
+
+  it("parses a footer once for the reads of one request, and once more for another's", async () => {
+    const bytes = new Uint8Array(
+      writeIndexFile([{ key: new Uint8Array(16).fill(1), scheme: 1, cid: new Uint8Array(16) }], 1),
+    );
+    const footers = new FooterCache();
+    const request = (): (() => Promise<unknown>) => {
+      const read = async (_: string, index: number): Promise<Uint8Array> =>
+        bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+      return () => footers.get("a", blockFile("a", bytes.length, read));
+    };
+    const [one, other] = [request(), request()];
+    const [first, second, third] = await Promise.all([one(), one(), other()]);
+    assert.equal(first, second);
+    assert.notEqual(first, third);
   });
 
   it("keeps the footers used last, within the capacity", async () => {

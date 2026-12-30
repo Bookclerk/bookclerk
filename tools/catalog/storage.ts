@@ -212,8 +212,13 @@ export function indexPath(generation: string, shard: number): string {
 /** Reads one block of a file: bytes [index * BLOCK, min(size, (index + 1) * BLOCK)). */
 export type BlockReader = (path: string, index: number, size: number) => Promise<Uint8Array>;
 
+/** The files blockFile made, by the reader they are read with, then by key and size. */
+const blockFiles = new WeakMap<BlockReader, Map<string, AsyncBuffer>>();
+
 /**
- * A file read by blocks, as hyparquet wants it.
+ * A file read by blocks, as hyparquet wants it. One reader has one such
+ * object a file, by which FooterCache knows that two reads belong to the
+ * same request.
  *
  * @param path - Object key.
  * @param size - File size in bytes.
@@ -221,7 +226,12 @@ export type BlockReader = (path: string, index: number, size: number) => Promise
  * @returns The file.
  */
 export function blockFile(path: string, size: number, readBlock: BlockReader): AsyncBuffer {
-  return {
+  const files = blockFiles.get(readBlock) ?? new Map<string, AsyncBuffer>();
+  blockFiles.set(readBlock, files);
+  const name = `${size} ${path}`;
+  const known = files.get(name);
+  if (known !== undefined) return known;
+  const file: AsyncBuffer = {
     byteLength: size,
     async slice(start: number, end: number = size): Promise<ArrayBuffer> {
       const from = Math.max(0, start);
@@ -241,6 +251,8 @@ export function blockFile(path: string, size: number, readBlock: BlockReader): A
       return out.buffer;
     },
   };
+  files.set(name, file);
+  return file;
 }
 
 /** Keeps work going after the answer is sent, as `ExecutionContext.waitUntil` does. */
@@ -249,9 +261,9 @@ export type Defer = (work: Promise<unknown>) => void;
 /**
  * A block reader backed by the catalog bucket and Cloudflare's cache.
  * Files under a generation never change, so blocks are cached for a year.
- * Reads of one block at the same time share one bucket read, which is why
- * a reader serves one request only: a Worker may not wait for another
- * request's read.
+ * Reads of one block share one bucket read until the cache holds it, which
+ * is why a reader serves one request only: a Worker may not wait for
+ * another request's read.
  *
  * @param bucket - The catalog bucket.
  * @param cache - The cache to keep blocks in (`caches.default`).
@@ -267,25 +279,35 @@ export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer)
     index: number,
     size: number,
   ): Promise<Uint8Array> => {
-    const hit = await cache.match(url);
-    if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
-    const offset = index * BLOCK;
-    const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
-    if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
-    const kept = cache.put(
-      url,
-      new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
-    );
-    if (defer === undefined) await kept;
-    // An answer does not fail because its block could not be kept.
-    else defer(kept.catch(() => undefined));
-    return bytes;
+    let keeping = false;
+    try {
+      const hit = await cache.match(url);
+      if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+      const offset = index * BLOCK;
+      const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+      if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
+      const kept = cache.put(
+        url,
+        new Response(bytes, {
+          headers: { "cache-control": "public, max-age=31536000, immutable" },
+        }),
+      );
+      if (defer === undefined) await kept;
+      else {
+        keeping = true;
+        // An answer does not fail because its block could not be kept.
+        defer(kept.catch(() => undefined).finally(() => running.delete(url)));
+      }
+      return bytes;
+    } finally {
+      if (!keeping) running.delete(url);
+    }
   };
   return (path, index, size) => {
     const url = `https://catalog-blocks.invalid/${path}?block=${index}`;
     const shared = running.get(url);
     if (shared !== undefined) return shared;
-    const started = read(url, path, index, size).finally(() => running.delete(url));
+    const started = read(url, path, index, size);
     running.set(url, started);
     return started;
   };
@@ -332,6 +354,11 @@ export class FooterCache {
   readonly #entries = new Map<string, { metadata: FileMetaData; chunks: number }>();
   /** Column chunks the kept footers describe. */
   #chunks = 0;
+  /**
+   * Footers being parsed, by the file they are read from. A file belongs to
+   * one request (blockFile), and no request may wait for another's read.
+   */
+  readonly #parsing = new WeakMap<AsyncBuffer, Promise<FileMetaData>>();
 
   /** Most column chunks the kept footers describe. */
   readonly capacity: number;
@@ -361,8 +388,24 @@ export class FooterCache {
       this.#entries.set(path, cached);
       return cached.metadata;
     }
+    const shared = this.#parsing.get(file);
+    if (shared !== undefined) return shared;
+    const parsed = this.#parse(path, file, fetch).finally(() => this.#parsing.delete(file));
+    this.#parsing.set(file, parsed);
+    return parsed;
+  }
+
+  /**
+   * Parses a footer and keeps it.
+   *
+   * @param path - Object key.
+   * @param file - The file.
+   * @param fetch - Bytes read from the file's end at first.
+   * @returns The footer.
+   */
+  async #parse(path: string, file: AsyncBuffer, fetch: number): Promise<FileMetaData> {
     const metadata = await readIndexFooter(file, fetch);
-    // Another read of the same footer may have ended meanwhile.
+    // Another request's read of the same footer may have ended meanwhile.
     if (this.#entries.has(path)) return metadata;
     const chunks = metadata.row_groups.reduce((sum, group) => sum + group.columns.length, 0);
     this.#entries.set(path, { metadata, chunks });
