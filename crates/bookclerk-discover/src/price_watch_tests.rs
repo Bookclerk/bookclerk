@@ -170,13 +170,13 @@ async fn a_store_is_asked_about_no_more_than_its_budget_in_a_day() {
 #[tokio::test]
 async fn a_store_another_node_is_asking_is_left_to_it() {
     let library = library().await;
-    let (registry, calls) = one_store("watch-shared", Answer::Priced);
+    let (registry, calls) = one_store("watch-leased", Answer::Priced);
     let key = registry
-        .get("watch-shared")
+        .get("watch-leased")
         .unwrap()
         .plugin_key()
         .to_string();
-    let cards = [card("watch-shared", "a")];
+    let cards = [card("watch-leased", "a")];
     let now = Utc::now();
     let name = format!("price_watch.{key}");
     let other = acquire_lease(&library, &name, "another-node", STORE_LEASE)
