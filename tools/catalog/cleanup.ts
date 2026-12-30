@@ -12,6 +12,7 @@
 // the inbox keep files no manifest names, and their own folds clean up.
 
 import type { CatalogBucket } from "./bucket.ts";
+import { ENTITY_MANIFEST_KEY, parseEntityManifest } from "./entity-files.ts";
 import { LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest } from "./librivox-records.ts";
 import { parseSearchManifest, SEARCH_MANIFEST_KEY } from "./search-files.ts";
 import { generations, MANIFEST_KEY, parseManifest } from "./storage.ts";
@@ -86,6 +87,7 @@ const SETS: Readonly<Record<string, Source>> = {
   records: BASE,
   import: BASE,
   wikidata: single(FACTS_MANIFEST_KEY, parseFactManifest),
+  entities: single(ENTITY_MANIFEST_KEY, parseEntityManifest),
   librivox: single(LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest),
   search: single(SEARCH_MANIFEST_KEY, parseSearchManifest),
   vectors: {

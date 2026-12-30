@@ -67,18 +67,17 @@ enabled = true
 invocation_logs = false
 
 # Turns a search's words into a vector (docs/adr/global-catalog.md#search).
-# A deploy fails when a binding names a Worker that does not exist, and
-# nothing deploys that one yet, so the binding is left out until it is;
-# without it a search compares words only.
-# [[services]]
-# binding = "SEARCH_WORDS"
-# service = "bookclerk-search-words"
-# entrypoint = "SearchWords"
+# search-words-deploy.yml deploys the Worker it names, which has to exist
+# before this one deploys; without the binding a search compares words only.
+[[services]]
+binding = "SEARCH_WORDS"
+service = "bookclerk-search-words"
+entrypoint = "SearchWords"
 
 # Turns new episodes' texts into vectors in the hourly podcast run
 # (episode-embed.ts), and the texts of works an import changed
-# (docs/adr/global-catalog.md#embedding-changes); left out for the same
-# reason. Until it is bound, the changes wait in the bucket.
+# (docs/adr/global-catalog.md#embedding-changes); left out for now.
+# Until it is bound, the changes wait in the bucket.
 # [[services]]
 # binding = "TEXT_VECTORS"
 # service = "bookclerk-search-words"
@@ -102,7 +101,7 @@ simple = { limit = 1200, period = 60 }
 
 # TOKEN_SECRET is a secret (wrangler secret put), never in this file.
 
-# The Open Library import (import-workflow.ts). The last cron below looks
+# The Open Library import (import-workflow.ts). A cron below looks
 # for a new dump every day at 05:41 UTC and starts it, when
 # SCHEDULED_IMPORTS names `openlibrary`. By hand:
 # `wrangler workflows trigger bookclerk-catalog-ol-import '{"generation":
@@ -154,9 +153,11 @@ class_name = "TextEmbedding"
 # SCHEDULED_IMPORTS names `podcast-feeds`. The sixth looks at 03:20 UTC for
 # a new Podcast Index export, when SCHEDULED_IMPORTS names `podcast-index`.
 # The seventh builds the podcasts' search sets at 04:40 UTC, with
-# `podcast-feeds` too.
+# `podcast-feeds` too. The last looks at 07:11 UTC whether Wikidata has to be
+# joined to newer Open Library files, with `wikidata`, and whether LibriVox's
+# weekly import (librivox-import.ts) is due, with `librivox`.
 [triggers]
-crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "5 * * * *", "20 3 * * *", "40 4 * * *", "41 5 * * *", "23 3 * * *"]
+crons = ["0 4 2 1,5,9 *", "17 * * * *", "2-52/10 * * * *", "47 * * * *", "5 * * * *", "20 3 * * *", "40 4 * * *", "41 5 * * *", "23 3 * * *", "11 7 * * *"]
 
 [[containers]]
 class_name = "WikidataImport"
@@ -172,6 +173,20 @@ rollout_active_grace_period = 604_800
 [[durable_objects.bindings]]
 name = "WIKIDATA_IMPORT"
 class_name = "WikidataImport"
+
+# The weekly LibriVox import (librivox-import.ts): the same image, whose object
+# starts scripts/librivox-job.ts in it.
+[[containers]]
+class_name = "LibrivoxImport"
+image = "./Dockerfile"
+image_build_context = "."
+instance_type = "standard-2"
+max_instances = 1
+rollout_active_grace_period = 86_400
+
+[[durable_objects.bindings]]
+name = "LIBRIVOX_IMPORT"
+class_name = "LibrivoxImport"
 
 # The weekly Podcast Index import (podcast-import.ts): the same image, whose
 # object starts scripts/podcast-job.ts in it. The unpacked export takes 5.2 GB
@@ -223,3 +238,7 @@ new_sqlite_classes = ["EpisodeSearch"]
 [[migrations]]
 tag = "v5-podcast-notices"
 new_sqlite_classes = ["PodcastNotices"]
+
+[[migrations]]
+tag = "v6-librivox-import"
+new_sqlite_classes = ["LibrivoxImport"]

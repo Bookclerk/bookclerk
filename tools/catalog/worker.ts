@@ -115,7 +115,7 @@ import {
 } from "./podcast-similar.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
-import { importEnabled } from "./import-switch.ts";
+import { importEnabled, type ImportSource } from "./import-switch.ts";
 import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {
@@ -148,6 +148,7 @@ import { lookupPrints, matchClip } from "./fingerprint-match.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { EpisodeSearch } from "./episode-import.ts";
+import type { LibrivoxImport } from "./librivox-import.ts";
 import type { PodcastImport } from "./podcast-import.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
 import {
@@ -260,6 +261,13 @@ export const OPEN_LIBRARY_CRON = "41 5 * * *";
 /** wrangler.toml's cron that looks for files nothing uses any more (cleanup.ts). */
 export const CLEANUP_CRON = "23 3 * * *";
 
+/**
+ * The cron that joins Wikidata to newer catalog files and imports LibriVox,
+ * when either is due; after OPEN_LIBRARY_CRON, and long before the full
+ * Wikidata pass of the next day could start.
+ */
+export const JOIN_CRON = "11 7 * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -294,6 +302,8 @@ export interface Env extends BucketEnv {
   readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /** The LibriVox import's object; likewise. */
+  readonly LIBRIVOX_IMPORT?: DurableObjectNamespace<LibrivoxImport>;
   /** The Podcast Index import's object, bound where the import is deployed. */
   readonly PODCAST_IMPORT?: DurableObjectNamespace<PodcastImport>;
   /** The daily build of the episode search, bound where Containers are deployed. */
@@ -1967,6 +1977,10 @@ export default {
       await scheduleOpenLibrary(env, undefined, fetch, embedded);
       return;
     }
+    if (controller.cron === JOIN_CRON) {
+      await scheduleJoins(env, controller.scheduledTime);
+      return;
+    }
     if (env.WIKIDATA_IMPORT === undefined) return;
     if (!importEnabled(env.SCHEDULED_IMPORTS, "wikidata")) {
       console.log(JSON.stringify({ import: "wikidata", started: false }));
@@ -1978,6 +1992,35 @@ export default {
     );
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Starts the runs that join Wikidata and LibriVox to the live catalog, those
+ * that are due and turned on. One that cannot be looked at does not hold up
+ * the other.
+ *
+ * @param env - The Worker's bindings.
+ * @param now - The time, milliseconds since the epoch.
+ * @throws Error when either could not be looked at, once both were tried.
+ */
+export async function scheduleJoins(
+  env: Pick<Env, "SCHEDULED_IMPORTS" | "WIKIDATA_IMPORT" | "LIBRIVOX_IMPORT">,
+  now: number,
+): Promise<void> {
+  const looks: [ImportSource, () => Promise<string | undefined>][] = [
+    ["wikidata", async () => env.WIKIDATA_IMPORT?.getByName("wikidata").rejoin(now)],
+    ["librivox", async () => env.LIBRIVOX_IMPORT?.getByName("librivox").check(now)],
+  ];
+  const errors: unknown[] = [];
+  for (const [source, look] of looks) {
+    try {
+      const outcome = importEnabled(env.SCHEDULED_IMPORTS, source) ? await look() : "off";
+      console.log(JSON.stringify({ import: source, join: outcome }));
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+}
 
 /**
  * Runs a book read over the live files.
@@ -2084,6 +2127,7 @@ export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { TextEmbedding } from "./embed-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
+export { LibrivoxImport } from "./librivox-import.ts";
 export { PodcastImport } from "./podcast-import.ts";
 export { PodcastNotices } from "./podcast-notices.ts";
 export { WikidataImport } from "./wikidata-import.ts";

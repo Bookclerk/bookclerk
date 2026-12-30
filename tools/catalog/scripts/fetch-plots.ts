@@ -19,11 +19,11 @@
 // the job packs the facts with those.
 
 import { createReadStream, createWriteStream } from "node:fs";
-import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import { bioFact, parseArticleReply, plotFact, plotUrl, titleOk } from "../wikipedia-plot.ts";
+import { linesOf } from "./lines.ts";
 
 /** Wikidata's class of human beings. */
 const HUMAN = "Q5";
@@ -141,11 +141,7 @@ async function read(title: string): Promise<ReturnType<typeof plotFact> | null |
 }
 
 const titles = new Set<string>();
-for await (const line of createInterface({
-  input: createReadStream(booksPath),
-  crlfDelay: Infinity,
-})) {
-  if (line.trim() === "") continue;
+for await (const line of linesOf(createReadStream(booksPath))) {
   const entity = JSON.parse(line) as WikidataEntity;
   if (bios && !entity.instanceOf.includes(HUMAN)) continue;
   const title = entity.wikipedia;

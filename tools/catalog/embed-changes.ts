@@ -263,9 +263,9 @@ export async function embedRange(
   const prefix = range.toString(16).padStart(2, "0");
   const footers = new FooterCache(64);
   // Each block is read once, so none is put in the cache.
-  const readBlock: BlockReader = async (path, index, size) => {
+  const readBlock: BlockReader = async (path, index, size, count) => {
     const offset = index * BLOCK;
-    const bytes = await store.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+    const bytes = await store.get(path, { offset, length: Math.min(count * BLOCK, size - offset) });
     if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
     return bytes;
   };

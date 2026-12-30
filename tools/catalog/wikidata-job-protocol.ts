@@ -8,10 +8,18 @@
 // files are missing. The job processes untrusted dump bytes, so the
 // object treats its replies as untrusted too: statuses are parsed by
 // parseJobStatus, the manifest by parseFactManifest, and each file must
-// be one of the manifest's keys with the listed size. The Podcast Index
+// be one of the manifest's keys with the listed size. A full pass also
+// leaves the entities it kept (entity-files.ts), so that a later run can join
+// them to a newer catalog without the dump. The Podcast Index
 // job (podcast-job.ts) is polled and ticked by the same code; its own step
 // is podcastTick.
 
+import {
+  ENTITY_MANIFEST_KEY,
+  parseEntityManifest,
+  type EntityFile,
+  type EntityManifest,
+} from "./entity-files.ts";
 import {
   FACTS_GENERATION_PATTERN,
   FACTS_MANIFEST_KEY,
@@ -27,8 +35,8 @@ export const COPY_BATCH = 16;
 
 /** A start the object posts to the job. */
 export interface JobStart {
-  /** The dump URL, under DUMP_ORIGIN. */
-  readonly url: string;
+  /** The dump URL, under DUMP_ORIGIN; absent to join what the last full pass kept. */
+  readonly url?: string;
   /** The facts generation to write. */
   readonly generation: string;
 }
@@ -47,7 +55,7 @@ const MAX_ERROR = 2000;
  *
  * @param text - The body.
  * @returns The start, or undefined unless it is exactly {url, generation}
- *   with an https URL under DUMP_ORIGIN of at most 512 characters and a
+ *   or {generation}, with an https URL under DUMP_ORIGIN of at most 512 characters and a
  *   generation FACTS_GENERATION_PATTERN accepts.
  */
 export function parseJobStart(text: string): JobStart | undefined {
@@ -60,11 +68,12 @@ export function parseJobStart(text: string): JobStart | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const fields = value as Record<string, unknown>;
   const { url, generation } = fields;
+  if (typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
+    return undefined;
+  if (Object.keys(fields).length === 1) return { generation };
   if (Object.keys(fields).length !== 2) return undefined;
   if (typeof url !== "string" || url.length > 512 || !url.startsWith(DUMP_ORIGIN)) return undefined;
   if (url.includes("..") || /[\s#?]/.test(url)) return undefined;
-  if (typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
-    return undefined;
   return { url, generation };
 }
 
@@ -87,12 +96,20 @@ export function parseJobStatus(value: unknown): JobStatus | undefined {
   return undefined;
 }
 
+/** What a Wikidata run keeps while it copies. */
+export interface WikidataCopy {
+  /** The facts packed. */
+  readonly manifest: FactManifest;
+  /** The entities kept, after a full pass. */
+  readonly entities?: EntityManifest;
+}
+
 /**
  * Where the object is with one run.
  *
  * @typeParam Copy - What a run keeps while it copies, besides how far it is.
  */
-export type ImportState<Copy = { readonly manifest: FactManifest }> =
+export type ImportState<Copy = WikidataCopy> =
   | { readonly phase: "running"; readonly generation: string }
   | ({
       readonly phase: "copying";
@@ -211,8 +228,33 @@ export async function pollJob(
 }
 
 /**
+ * Copies the next batch of a job's files into the bucket.
+ *
+ * @param all - The files its manifests list.
+ * @param next - How many were copied before.
+ * @param deps - The job and the bucket.
+ * @returns How many are copied now, or why the run has failed.
+ */
+export async function copyFiles(
+  all: readonly EntityFile[],
+  next: number,
+  deps: TickDeps,
+): Promise<number | { readonly error: string }> {
+  const end = Math.min(next + COPY_BATCH, all.length);
+  for (const { path, size } of all.slice(next, end)) {
+    if (size > MAX_FILE_BYTES) return { error: `${path} is larger than any facts file` };
+    const response = await deps.get(`/out/${path}`);
+    if (!response.ok) return { error: `the job did not serve ${path}` };
+    const bytes = await readBounded(response, size);
+    if (bytes?.length !== size) return { error: `${path} is not its listed size` };
+    await deps.put(path, bytes);
+  }
+  return end;
+}
+
+/**
  * One step of a run: polls a running job, or copies the next batch of
- * files, or publishes the manifest.
+ * files, or publishes the manifests.
  *
  * @param state - Where the run is.
  * @param deps - The job and the bucket.
@@ -234,34 +276,28 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
       );
       if (manifest === undefined || manifest.generation !== generation)
         return fail("the job wrote a malformed manifest");
-      return { phase: "copying", generation, manifest, next: 0 };
+      // Only a full pass keeps entities; joining kept ones again leaves none.
+      const kept = await deps.get(`/out/${ENTITY_MANIFEST_KEY}`);
+      if (kept.status === 404) {
+        await kept.body?.cancel();
+        return { phase: "copying", generation, manifest, next: 0 };
+      }
+      const entities = parseEntityManifest(await jsonOf(kept));
+      if (entities === undefined || entities.generation !== generation)
+        return fail("the job wrote a malformed manifest of the kept entities");
+      return { phase: "copying", generation, manifest, entities, next: 0 };
     }
     case "copying": {
-      const { manifest } = state;
-      // The identifier-keyed files, then the record files.
-      const all = [...manifest.files, ...manifest.records];
-      const end = Math.min(state.next + COPY_BATCH, all.length);
-      for (let i = state.next; i < end; i++) {
-        const file = all[i];
-        if (file === undefined) continue;
-        if (file.size > MAX_FILE_BYTES) return fail(`${file.path} is larger than any facts file`);
-        const response = await deps.get(`/out/${file.path}`);
-        if (!response.ok) return fail(`the job did not serve ${file.path}`);
-        const bytes = await readBounded(response, file.size);
-        if (bytes?.length !== file.size) return fail(`${file.path} is not its listed size`);
-        await deps.put(file.path, bytes);
-      }
-      if (end < all.length) return { ...state, next: end };
-      await deps.put(
-        FACTS_MANIFEST_KEY,
-        new TextEncoder().encode(
-          JSON.stringify(
-            { version: 1, generation, files: manifest.files, records: manifest.records },
-            null,
-            2,
-          ),
-        ),
-      );
+      const { manifest, entities } = state;
+      // The kept entities, the identifier-keyed files, then the record files.
+      const all = [...(entities?.files ?? []), ...manifest.files, ...manifest.records];
+      const copied = await copyFiles(all, state.next, deps);
+      if (typeof copied !== "number") return fail(copied.error);
+      if (copied < all.length) return { ...state, next: copied };
+      const publish = (key: string, value: EntityManifest | FactManifest): Promise<void> =>
+        deps.put(key, new TextEncoder().encode(JSON.stringify({ version: 1, ...value }, null, 2)));
+      if (entities !== undefined) await publish(ENTITY_MANIFEST_KEY, entities);
+      await publish(FACTS_MANIFEST_KEY, manifest);
       return { phase: "published", generation, files: all.length };
     }
   }
@@ -297,7 +333,7 @@ export interface RunHost<Copy> {
 }
 
 /** What a tick of the Wikidata import needs. */
-export type TickHost = TickDeps & RunHost<{ readonly manifest: FactManifest }>;
+export type TickHost = TickDeps & RunHost<WikidataCopy>;
 
 /** A run that has ended, published or failed. */
 export type EndedState = Extract<ImportState<unknown>, { phase: "published" | "failed" }>;

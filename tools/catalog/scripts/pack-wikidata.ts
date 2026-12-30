@@ -23,7 +23,6 @@
 
 import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 
 import type { Identifier } from "../identifiers.ts";
 import { openLibraryEditionId } from "../ids.ts";
@@ -46,7 +45,8 @@ import {
   translationEntries,
   Translations,
 } from "../translations.ts";
-import { folderSource, liveSource, type CatalogSource } from "./catalog-source.ts";
+import { openCatalog, type CatalogSource } from "./catalog-source.ts";
+import { linesOf } from "./lines.ts";
 import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
@@ -76,8 +76,8 @@ if (!FACTS_GENERATION_PATTERN.test(generation))
  * @yields Each entity.
  */
 async function* entities(path: string): AsyncGenerator<WikidataEntity> {
-  for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity }))
-    if (line.trim() !== "") yield JSON.parse(line) as WikidataEntity;
+  for await (const line of linesOf(createReadStream(path)))
+    yield JSON.parse(line) as WikidataEntity;
 }
 
 const linked = new Map<string, WikidataEntity>();
@@ -97,11 +97,7 @@ async function factsOf(
 ): Promise<Map<string, PlotFact>> {
   const found = new Map<string, PlotFact>();
   if (path === undefined || path === "" || !existsSync(path)) return found;
-  for await (const line of createInterface({
-    input: createReadStream(path),
-    crlfDelay: Infinity,
-  })) {
-    if (line.trim() === "") continue;
+  for await (const line of linesOf(createReadStream(path))) {
     const { title, plot } = JSON.parse(line) as { title?: unknown; plot?: unknown };
     const fact = parse(plot);
     if (typeof title === "string" && fact !== undefined) found.set(title, fact);
@@ -153,22 +149,7 @@ async function catalogJoins(
   };
 }
 
-/**
- * Opens the catalog named on the command line.
- *
- * @returns The generation, or undefined when none was named.
- * @throws Error when a folder comes without its generation, or a URL's
- *   catalog cannot be read.
- */
-async function openCatalog(): Promise<CatalogSource | undefined> {
-  if (catalog === undefined || catalog === "") return undefined;
-  if (/^https?:\/\//.test(catalog)) return liveSource(catalog);
-  if (catalogGeneration === undefined || catalogGeneration === "")
-    throw new Error("a catalog folder needs its generation");
-  return folderSource(catalog, catalogGeneration);
-}
-
-const source = await openCatalog();
+const source = await openCatalog(catalog, catalogGeneration);
 const { joins, complete } =
   source === undefined ? { joins: {}, complete: {} } : await catalogJoins(source);
 
@@ -233,7 +214,17 @@ rmSync(runFolder, { recursive: true });
 mkdirSync(join(outFolder, dirname(FACTS_MANIFEST_KEY)), { recursive: true });
 writeFileSync(
   join(outFolder, FACTS_MANIFEST_KEY),
-  JSON.stringify({ version: 1, generation, files, records }, null, 2) + "\n",
+  JSON.stringify(
+    {
+      version: 1,
+      generation,
+      ...(source === undefined ? {} : { joined: source.version }),
+      files,
+      records,
+    },
+    null,
+    2,
+  ) + "\n",
 );
 console.log(
   `${count} entities, ${plots.size} plots, ${bios.size} bios, ${files.length} facts files, ${records.length} record files`,

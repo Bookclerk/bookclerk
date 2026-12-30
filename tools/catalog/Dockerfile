@@ -1,5 +1,6 @@
 # The import jobs' Containers: scripts/wikidata-job.ts, and
-# scripts/podcast-job.ts when its object starts it
+# scripts/podcast-job.ts and scripts/librivox-job.ts when their objects start
+# them
 # (docs/adr/global-catalog.md#wikidata-import). Built from tools/catalog:
 # only the scripts and the modules they import, and the runtime
 # dependencies.

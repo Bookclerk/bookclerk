@@ -88,8 +88,8 @@ const manifest: Manifest = {
 };
 const ctx: McpContext = {
   manifest,
-  readBlock: async (path, i) =>
-    (files.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + 1) * BLOCK),
+  readBlock: async (path, i, _size, count) =>
+    (files.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + count) * BLOCK),
   footers: new FooterCache(),
 };
 
@@ -271,8 +271,8 @@ describe("MCP answers", () => {
     });
     const denseCtx: McpContext = {
       manifest: { ...manifest, records: list },
-      readBlock: async (path, i) =>
-        (dense.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + 1) * BLOCK),
+      readBlock: async (path, i, _size, count) =>
+        (dense.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + count) * BLOCK),
       footers: new FooterCache(),
     };
     const first = formatId({ kind: "person", bytes: people[0] ?? new Uint8Array() });

@@ -5,6 +5,7 @@
 export const IMPORT_SOURCES = [
   "openlibrary",
   "wikidata",
+  "librivox",
   "podcast-index",
   "podcast-feeds",
   "vectors",
