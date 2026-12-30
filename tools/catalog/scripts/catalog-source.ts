@@ -13,6 +13,7 @@ import {
   generations,
   indexPath,
   MANIFEST_KEY,
+  manifestVersion,
   parseManifest,
   type GenerationFiles,
   type Manifest,
@@ -25,6 +26,8 @@ export type CatalogSet = "index" | "records";
 export interface CatalogSource {
   /** The generation's name. */
   readonly generation: string;
+  /** Which files answer (manifestVersion). */
+  readonly version: string;
   /**
    * The rows of every file of a set, files in name order, with the changes
    * since the base applied (changes.ts). One file of the base and one of
@@ -73,6 +76,7 @@ async function rowsOf(bytes: Uint8Array): Promise<Record<string, unknown>[]> {
 export function folderSource(folder: string, generation: string): CatalogSource {
   return {
     generation,
+    version: generation,
     async *rows(set) {
       const files = join(folder, set, generation);
       const names = readdirSync(files).filter((name) => name.endsWith(".parquet"));
@@ -91,7 +95,7 @@ export function folderSource(folder: string, generation: string): CatalogSource 
  * @throws Error when the file does not exist, is larger than MAX_FILE or
  *   every attempt failed.
  */
-async function download(url: string, firstWait: number): Promise<Uint8Array> {
+export async function download(url: string, firstWait = FIRST_WAIT): Promise<Uint8Array> {
   for (let attempt = 1; ; attempt++) {
     let failure: string;
     try {
@@ -148,6 +152,7 @@ export async function liveSource(origin: string, firstWait = FIRST_WAIT): Promis
   const live = generations(manifest);
   return {
     generation: manifest.generation,
+    version: manifestVersion(manifest),
     async *rows(set) {
       if (set === "index")
         for (const { generation, indexSizes } of live)
@@ -158,6 +163,27 @@ export async function liveSource(origin: string, firstWait = FIRST_WAIT): Promis
       else yield* overlaidRows(recordRows(manifest), recordRows(changes));
     },
   };
+}
+
+/**
+ * Opens the catalog a script was named on its command line.
+ *
+ * @param catalog - A folder laid out like the bucket, an http URL that serves
+ *   the bucket's keys as paths, or nothing.
+ * @param generation - A folder's generation.
+ * @returns The catalog, or undefined when none was named.
+ * @throws Error when a folder comes without its generation, or a URL's
+ *   catalog cannot be read.
+ */
+export async function openCatalog(
+  catalog: string | undefined,
+  generation: string | undefined,
+): Promise<CatalogSource | undefined> {
+  if (catalog === undefined || catalog === "") return undefined;
+  if (/^https?:\/\//.test(catalog)) return liveSource(catalog);
+  if (generation === undefined || generation === "")
+    throw new Error("a catalog folder needs its generation");
+  return folderSource(catalog, generation);
 }
 
 /** One row of a file, by column. */

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "generation": "w",
+  "files": [
+    { "path": "entities/w/books-000.jsonl.gz", "size": 33554432 },
+    { "path": "entities/w/books-001.jsonl.gz", "size": 1 },
+    { "path": "entities/w/linked-000.jsonl.gz", "size": 5 },
+    { "path": "entities/w/linked-001.jsonl.gz", "size": 6 },
+    { "path": "entities/w/linked-002.jsonl.gz", "size": 7 },
+    { "path": "entities/w/plots-000.jsonl.gz", "size": 8 },
+    { "path": "entities/w/bios-000.jsonl.gz", "size": 9 }
+  ]
+}

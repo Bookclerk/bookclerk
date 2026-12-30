@@ -3866,7 +3866,16 @@ The tests and corpora live in `tools/catalog/` (see the
     lowercase letters, digits and dashes, at most 100,000 files named
     `ppp-fff.parquet` under `wikidata/<generation>/` with first keys of at
     most 64 characters that do not fall in UTF-8 byte order, and positive
-    sizes) accepts exactly the same documents and yields the same files.
+    sizes, and one or two such generations joined with a plus sign as
+    `joined`) accepts exactly the same documents and yields the same files.
+- **Manifests of the kept Wikidata entities** (`parseEntityManifest` in
+  `entity-files.ts`). It reads `entities/manifest.json`, which the same job
+  writes and later jobs and the Worker read.
+  - Test and corpus: `entity-manifest.fuzz.test.ts`,
+    `corpus/entity_manifest/`.
+  - Oracle: the list of files rebuilt from how many each of the four outputs
+    has must be the document's, with whole sizes from 1 byte to 32 MiB; it
+    accepts exactly the same documents.
 - **Wikidata facts entries** (`factAnswers` in `wikidata-facts.ts`). It
   reads each entry's key, kind and facts JSON from the facts files the
   Wikidata import job writes.
@@ -3878,8 +3887,9 @@ The tests and corpora live in `tools/catalog/` (see the
 - **Wikidata import job statuses** (`parseJobStatus` in
   `wikidata-job-protocol.ts`). The `WikidataImport` object reads each
   `/status` reply of the job, which runs over untrusted dump bytes in its
-  Container; the manifest it then reads goes through `parseFactManifest`,
-  fuzzed above.
+  Container; the manifests it then reads go through `parseFactManifest` and
+  `parseEntityManifest`, fuzzed above. The `LibrivoxImport` object reads its
+  job the same way, with `parseLibrivoxManifest`.
   - Test and corpus: `wikidata-job-status.fuzz.test.ts`,
     `corpus/wikidata_job_status/`.
   - Oracle: an independent check (state `idle`, or `running` / `done` /
@@ -3892,8 +3902,8 @@ The tests and corpora live in `tools/catalog/` (see the
   gets.
   - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
   - Oracle: an independent reading of the URL (the exact host, then
-    `manifest.json` or a folder, a generation and a file name of the index
-    or the records) gives exactly the same key, and none for any other
+    `manifest.json` or a folder, a generation and a file name of the index,
+    the records or the kept Wikidata entities) gives exactly the same key, and none for any other
     text or method.
 - **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
   `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
@@ -3937,8 +3947,8 @@ The tests and corpora live in `tools/catalog/` (see the
   gets.
   - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
   - Oracle: an independent reading of the URL (the exact host, then
-    `manifest.json` or a folder, a generation and a file name of the index
-    or the records) gives exactly the same key, and none for any other
+    `manifest.json` or a folder, a generation and a file name of the index,
+    the records or the kept Wikidata entities) gives exactly the same key, and none for any other
     text or method.
 - **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
   `Content-Range` header of each range of the dump the import fetches, and

@@ -62,7 +62,15 @@ export interface FactManifest {
    * for a generation packed before there were any.
    */
   readonly records: readonly NameFile[];
+  /**
+   * The catalog files the facts were joined to (storage.ts manifestVersion);
+   * absent when they were joined to none or before this was written down.
+   */
+  readonly joined?: string;
 }
+
+/** What manifestVersion gives: a generation, or two with a plus sign between. */
+const JOINED = /^[a-z0-9-]{1,40}(?:\+[a-z0-9-]{1,40})?$/;
 
 /** One identifier's facts as the facts route answers them. */
 export interface FactAnswer {
@@ -571,17 +579,25 @@ const utf8 = new TextEncoder();
  *   files under `wikidata/<generation>/` named `ppp-fff.parquet`, with
  *   string first keys of at most 64 characters that do not fall and
  *   positive whole sizes; `records`, when present, is such a list under
- *   `wikidata/<generation>/records/`.
+ *   `wikidata/<generation>/records/`, and `joined`, when present, names one
+ *   or two generations.
  */
 export function parseFactManifest(value: unknown): FactManifest | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { version, generation, files, records } = value as Record<string, unknown>;
+  const { version, generation, files, records, joined } = value as Record<string, unknown>;
   if (version !== 1 || typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
     return undefined;
   const byIdentifier = parseFactFiles(files, `wikidata/${generation}/`);
   const byId = parseFactFiles(records ?? [], `wikidata/${generation}/records/`);
   if (byIdentifier === undefined || byId === undefined) return undefined;
-  return { generation, files: byIdentifier, records: byId };
+  if (joined !== undefined && (typeof joined !== "string" || !JOINED.test(joined)))
+    return undefined;
+  return {
+    generation,
+    files: byIdentifier,
+    records: byId,
+    ...(joined === undefined ? {} : { joined }),
+  };
 }
 
 /**

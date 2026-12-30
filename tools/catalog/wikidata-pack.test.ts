@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, it } from "vitest";
 
 import { CATALOG_ORIGIN, serveCatalogFile } from "./catalog-outbound.ts";
@@ -26,9 +27,12 @@ import {
   type CatalogSource,
 } from "./scripts/catalog-source.ts";
 import { idsByIdentifier } from "./scripts/pack-support.ts";
+import { fetchEntities, keepEntities } from "./scripts/kept-entities.ts";
+import { librivoxSteps } from "./scripts/librivox-steps.ts";
 import { wikidataSteps } from "./scripts/wikidata-steps.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
+import { FACTS_MANIFEST_KEY, parseFactManifest } from "./wikidata-facts.ts";
 
 /** Runs a program to its end. */
 const exec = promisify(execFile);
@@ -38,6 +42,9 @@ const GENERATION = "ol-2026-12-31";
 
 /** The translated edition's ISBN: the only thing Wikidata's item shares with the catalog. */
 const ISBN: Identifier = { scheme: "isbn", value: "9782070612758" };
+
+/** One page of LibriVox's feed, with one book. */
+const PAGE = readFileSync(join(import.meta.dirname, "corpus/librivox_page/chapters.json"));
 
 let folder = "";
 let server: Server;
@@ -224,6 +231,8 @@ describe("Wikidata pack", () => {
     assert.match(live, /1 ISBNs, 1 in the catalog, 1 editions, 1 read/);
     assert.match(live, /1 works claimed as translations, 1 linked to 1 originals/);
     assert.deepEqual(filesOf("live"), filesOf("local"));
+    const manifest = readFileSync(join(folder, "live", FACTS_MANIFEST_KEY), "utf8");
+    assert.equal(parseFactManifest(JSON.parse(manifest))?.joined, GENERATION);
     // Without a catalog the item, known only by ISBN, reaches no record.
     await pack("alone");
     assert.notDeepEqual(filesOf("alone"), filesOf("local"));
@@ -275,6 +284,91 @@ describe("live catalog source", () => {
   });
 });
 
+describe("kept entities", () => {
+  it("come back byte for byte, in whatever pieces", async () => {
+    const from = join(folder, "filtered");
+    // Cut in the middle of a line and of a character; one without articles.
+    const books = `${JSON.stringify({ label: "Amélie — ".repeat(40) })}\n`.repeat(5);
+    write("filtered/books.jsonl", books);
+    write("filtered/linked.jsonl", "");
+    write("filtered/bios.jsonl", "x".repeat(200));
+    keepEntities(from, join(folder, "catalog"), "wd-1", 100);
+    await fetchEntities(origin, join(folder, "back"), 1);
+    const back = (name: string): string => readFileSync(join(folder, "back", name), "utf8");
+    assert.equal(back("books.jsonl"), books);
+    assert.equal(back("linked.jsonl"), "");
+    assert.equal(back("plots.jsonl"), "");
+    assert.equal(back("bios.jsonl"), "x".repeat(200));
+    write("catalog/entities/wd-1/bios-001.jsonl.gz", "other");
+    await assert.rejects(fetchEntities(origin, join(folder, "back"), 1), /not its listed size/);
+    write("catalog/entities/manifest.json", "{}");
+    await assert.rejects(fetchEntities(origin, join(folder, "back"), 1), /malformed/);
+    assert.throws(() => {
+      keepEntities(folder, join(folder, "none"), "NO");
+    }, /would not be read back|missing/);
+    assert.throws(() => {
+      keepEntities(join(folder, "nowhere"), join(folder, "none"), "wd-1");
+    }, /books.jsonl is missing/);
+  });
+});
+
+describe("LibriVox job steps", () => {
+  it("reads the feed, brings the entities and packs with the live catalog", async () => {
+    const run = async (failing?: string): Promise<{ failed: unknown; calls: string[][] }> => {
+      const calls: string[][] = [];
+      const step = async (name: string, ...args: string[]): Promise<void> => {
+        calls.push([name, ...args]);
+        if (name === failing) throw new Error(name);
+      };
+      const failed = await librivoxSteps(
+        (script, args) => step(script, ...args),
+        (to) => step("load", to),
+        "/work",
+        "lv-1",
+      );
+      return { failed, calls };
+    };
+    const all = [
+      ["fetch-librivox.ts", "/work/pages"],
+      ["load", "/work/filtered"],
+      [
+        "pack-librivox.ts",
+        "/work/pages",
+        "/work/out",
+        "lv-1",
+        CATALOG_ORIGIN,
+        "",
+        "/work/filtered",
+      ],
+    ];
+    assert.deepEqual(await run(), { failed: undefined, calls: all });
+    assert.deepEqual(await run("fetch-librivox.ts"), { failed: "feed", calls: all.slice(0, 1) });
+    assert.equal((await run("load")).failed, "entities");
+    assert.equal((await run("pack-librivox.ts")).failed, "pack");
+  });
+
+  it("packs from the live catalog what it packs from a folder", async () => {
+    write("pages/page-000000.json.gz", new Uint8Array(gzipSync(PAGE)).buffer);
+    write("pages/complete.json", "{}");
+    const packed = async (out: string, ...catalog: string[]): Promise<string> => {
+      const script = join(import.meta.dirname, "scripts/pack-librivox.ts");
+      const { stdout } = await exec(process.execPath, [
+        script,
+        join(folder, "pages"),
+        join(folder, out),
+        "lv-1",
+        ...catalog,
+        folder,
+      ]);
+      return stdout;
+    };
+    const local = await packed("lv-local", join(folder, "catalog"), GENERATION);
+    assert.match(local, /"books":1/);
+    assert.equal(await packed("lv-live", origin, ""), local);
+    assert.deepEqual(filesOf("lv-live"), filesOf("lv-local"));
+  });
+});
+
 describe("identifier lookups of a pack", () => {
   it("counts an edition once that the changes hold again", async () => {
     const key = await indexKey(ISBN);
@@ -289,6 +383,7 @@ describe("identifier lookups of a pack", () => {
     // The base's index with four editions, then the changes' with all five.
     const source: CatalogSource = {
       generation: GENERATION,
+      version: GENERATION,
       async *rows() {
         yield* [...ids.slice(0, 4), ...ids].map(row);
       },
@@ -309,15 +404,39 @@ describe("Wikidata job steps", () => {
    * @param failing - Scripts that fail.
    * @returns The outcome and the calls.
    */
-  async function steps(...failing: string[]): Promise<{ failed: unknown; calls: string[][] }> {
+  function steps(...failing: string[]): Promise<{ failed: unknown; calls: string[][] }> {
+    return stepsOver("https://dumps.wikimedia.org/x.gz", ...failing);
+  }
+
+  /**
+   * Likewise, for a given dump or none.
+   *
+   * @param url - The dump.
+   * @param failing - Scripts, `keep` or `load`, that fail.
+   * @returns The outcome and the calls.
+   */
+  async function stepsOver(
+    url: string | undefined,
+    ...failing: string[]
+  ): Promise<{ failed: unknown; calls: string[][] }> {
     const calls: string[][] = [];
     const failed = await wikidataSteps(
       async (script, args) => {
         calls.push([script, ...args]);
         if (failing.includes(script)) throw new Error(script);
       },
+      {
+        keep: (...args) => {
+          calls.push(["keep", ...args]);
+          if (failing.includes("keep")) throw new Error("keep");
+        },
+        load: async (to) => {
+          calls.push(["load", to]);
+          if (failing.includes("load")) throw new Error("load");
+        },
+      },
       "/work",
-      "https://dumps.wikimedia.org/x.gz",
+      url,
       "wd-1",
     );
     return { failed, calls };
@@ -332,11 +451,17 @@ describe("Wikidata job steps", () => {
       ["filter-wikidata.ts", "https://dumps.wikimedia.org/x.gz", "/work/filtered"],
       ["fetch-plots.ts", books, plots],
       ["fetch-plots.ts", linked, bios, "bios"],
+      ["keep", "/work/filtered", "/work/out", "wd-1"],
       ["pack-wikidata.ts", books, linked, "/work/out", "wd-1", plots, CATALOG_ORIGIN, "", bios],
     ];
     assert.deepEqual(await steps(), { failed: undefined, calls: all });
     // Articles are extra; the facts are packed without them.
     assert.deepEqual(await steps("fetch-plots.ts"), { failed: undefined, calls: all });
+    // Without a dump, only what was kept is packed again.
+    assert.deepEqual(await stepsOver(undefined), {
+      failed: undefined,
+      calls: [["load", "/work/filtered"], all.at(-1)],
+    });
   });
 
   it("names the step that failed", async () => {
@@ -344,5 +469,7 @@ describe("Wikidata job steps", () => {
     assert.equal(filter.failed, "filter");
     assert.equal(filter.calls.length, 1);
     assert.equal((await steps("pack-wikidata.ts")).failed, "pack");
+    assert.equal((await steps("keep")).failed, "entities");
+    assert.equal((await stepsOver(undefined, "load")).failed, "entities");
   });
 });

@@ -46,7 +46,7 @@ import {
   translationEntries,
   Translations,
 } from "../translations.ts";
-import { folderSource, liveSource, type CatalogSource } from "./catalog-source.ts";
+import { openCatalog, type CatalogSource } from "./catalog-source.ts";
 import { editionSummaries, idsByIdentifier, Packing, workEditions } from "./pack-support.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
@@ -153,22 +153,7 @@ async function catalogJoins(
   };
 }
 
-/**
- * Opens the catalog named on the command line.
- *
- * @returns The generation, or undefined when none was named.
- * @throws Error when a folder comes without its generation, or a URL's
- *   catalog cannot be read.
- */
-async function openCatalog(): Promise<CatalogSource | undefined> {
-  if (catalog === undefined || catalog === "") return undefined;
-  if (/^https?:\/\//.test(catalog)) return liveSource(catalog);
-  if (catalogGeneration === undefined || catalogGeneration === "")
-    throw new Error("a catalog folder needs its generation");
-  return folderSource(catalog, catalogGeneration);
-}
-
-const source = await openCatalog();
+const source = await openCatalog(catalog, catalogGeneration);
 const { joins, complete } =
   source === undefined ? { joins: {}, complete: {} } : await catalogJoins(source);
 
@@ -233,7 +218,17 @@ rmSync(runFolder, { recursive: true });
 mkdirSync(join(outFolder, dirname(FACTS_MANIFEST_KEY)), { recursive: true });
 writeFileSync(
   join(outFolder, FACTS_MANIFEST_KEY),
-  JSON.stringify({ version: 1, generation, files, records }, null, 2) + "\n",
+  JSON.stringify(
+    {
+      version: 1,
+      generation,
+      ...(source === undefined ? {} : { joined: source.version }),
+      files,
+      records,
+    },
+    null,
+    2,
+  ) + "\n",
 );
 console.log(
   `${count} entities, ${plots.size} plots, ${bios.size} bios, ${files.length} facts files, ${records.length} record files`,

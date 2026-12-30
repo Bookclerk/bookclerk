@@ -128,7 +128,9 @@ describe("Wikidata import object", () => {
       (path) =>
         path === "/status"
           ? Response.json({ state: "done", generation: "wd-1" })
-          : Response.json(manifest),
+          : path === `/out/${FACTS_MANIFEST_KEY}`
+            ? Response.json(manifest)
+            : new Response("no", { status: 404 }),
       { phase: "running", generation: "wd-1" },
     );
     o.storage.set("errors", 2);
