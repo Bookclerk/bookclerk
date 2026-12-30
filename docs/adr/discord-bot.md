@@ -105,7 +105,10 @@ learn it, and posting it in a server must be the patron's own choice.
     credential with redaction each time a plugin opens a socket with one. A library the Worker no longer knows registers again.
 15. **It works without a server.** The commands can also be installed to a
     person's own Discord account and used in a direct message. Connecting a
-    server stays a server command.
+    server stays a server command. Answers for one person disappear after a
+    while everywhere but in their direct messages with the bot, where nobody
+    else reads along. There they stay, like any other message. The bot reads
+    commands only, never plain messages.
 16. **It serves book clubs without a library.** In a club's server most
     members run no library, and those who do belong to different ones. The
     club commands therefore answer every member, need no pairing, and take

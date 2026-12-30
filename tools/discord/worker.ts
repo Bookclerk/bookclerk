@@ -11,7 +11,7 @@
 // - DELETE /v1/libraries: a library deletes itself and everything of its own.
 // - GET /v1/connect: a library's WebSocket (frames.ts, library.ts).
 
-import type { FirstAnswer } from "./answers.ts";
+import { kept, type FirstAnswer } from "./answers.ts";
 import { onButton, onCommand } from "./bot.ts";
 import { onSuggest } from "./club.ts";
 import { Clubs } from "./clubs.ts";
@@ -159,11 +159,12 @@ async function interact(
     ctx.waitUntil(work);
   };
   const context = { env, routing, clubs: new Clubs(database), later };
+  const { direct } = interaction.origin;
   switch (interaction.kind) {
     case "command":
-      return json(await onCommand(context, interaction.origin, interaction.command));
+      return json(kept(direct, await onCommand(context, interaction.origin, interaction.command)));
     case "button":
-      return json(await onButton(context, interaction.origin, interaction.button));
+      return json(kept(direct, await onButton(context, interaction.origin, interaction.button)));
     case "suggest":
       return json(await onSuggest(context, interaction.origin, interaction.suggest));
   }

@@ -69,6 +69,21 @@ export function say(content: string): FirstAnswer {
 }
 
 /**
+ * An answer as it is shown where it was asked for. Private answers disappear
+ * after a while, which hides them from others in a channel. In a direct
+ * message with the bot nobody else reads along, so there they stay.
+ *
+ * @param direct - Whether it was asked for in a direct message with the bot.
+ * @param answer - The answer.
+ * @returns The answer to send.
+ */
+export function kept(direct: boolean, answer: FirstAnswer): FirstAnswer {
+  const { data } = answer;
+  if (!direct || data === undefined || !("flags" in data)) return answer;
+  return { ...answer, data: { ...data, flags: data.flags & ~EPHEMERAL } };
+}
+
+/**
  * Replaces the message a button was on.
  *
  * @param content - Safe text.

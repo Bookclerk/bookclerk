@@ -20,6 +20,12 @@ export const CODE_LENGTH = 8;
 /** Permission bits that let a member pair a server: Administrator, Manage Server. */
 const MANAGE = 0x8n | 0x20n;
 
+/**
+ * Discord's name for a direct message with the bot, as opposed to one between
+ * people in which someone uses it.
+ */
+const BOT_DM = 1;
+
 /** Permission bit of an administrator, who may do everything. */
 const ADMINISTRATOR = 0x8n;
 
@@ -216,6 +222,8 @@ export interface Origin {
   readonly token: string;
   /** Who did it. */
   readonly user: DiscordUser;
+  /** Whether it was sent in this person's own direct messages with the bot. */
+  readonly direct: boolean;
   /** The server channel, absent in a direct message. */
   readonly server?: ServerChannel;
 }
@@ -314,7 +322,9 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
   if (typeof token !== "string" || !/^[A-Za-z0-9._=-]{1,1024}$/.test(token)) return undefined;
   if (guild === undefined || guild === null) {
     const user = parseUser(json["user"]);
-    return user === undefined ? undefined : { application, token, user };
+    return user === undefined
+      ? undefined
+      : { application, token, user, direct: json["context"] === BOT_DM };
   }
   const channel = json["channel_id"];
   if (!isSnowflake(guild) || !isSnowflake(channel) || !isObject(member)) return undefined;
@@ -330,7 +340,7 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
   const owners = json["authorizing_integration_owners"];
   const installed = isObject(owners) && owners[SERVER_INSTALLED] === guild;
   const server = { guild, channel, canManage, canPost, canPoll, installed };
-  return { application, token, user, server };
+  return { application, token, user, direct: false, server };
 }
 
 /**

@@ -326,7 +326,7 @@ describe("interaction", () => {
     if (typeof token !== "string" || token.length === 0 || token.length > 1024) return undefined;
     if (![...token].every((ch) => `${B64}.=`.includes(ch))) return undefined;
     const from = { application, token, user: { id, name: name.substring(0, 64) } };
-    if (guild === undefined) return from;
+    if (guild === undefined) return { ...from, direct: at(json, "context") === 1 };
     const channel = at(json, "channel_id");
     const permissions = at(at(json, "member"), "permissions");
     if (!discordId(guild) || !discordId(channel) || typeof permissions !== "string")
@@ -345,7 +345,11 @@ describe("interaction", () => {
       canPoll = has(8n) || has(2n ** 49n);
     }
     const installed = at(at(json, "authorizing_integration_owners"), "0") === guild;
-    return { ...from, server: { guild, channel, canManage, canPost, canPoll, installed } };
+    return {
+      ...from,
+      direct: false,
+      server: { guild, channel, canManage, canPost, canPoll, installed },
+    };
   }
 
   it("reads exactly who did what and where", () => {
@@ -353,6 +357,7 @@ describe("interaction", () => {
       ...JSON_PARTS,
       '"type":3,',
       '"type":4,',
+      '"context":1,',
       '"focused":true,',
       '"name":"nominate",',
       '"name":"vote",',

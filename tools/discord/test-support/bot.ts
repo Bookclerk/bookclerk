@@ -149,6 +149,8 @@ export interface From {
   readonly guild?: string;
   /** Whether only this person added the bot, and not the server. */
   readonly personal?: boolean;
+  /** Whether it is sent in a direct message with the bot. */
+  readonly direct?: boolean;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -198,7 +200,8 @@ export async function interact(
     token: "interaction-token",
     data,
     ...(from.permissions === undefined
-      ? { user }
+      ? // Else a direct message with somebody else.
+        { user, context: from.direct === true ? 1 : 2 }
       : {
           guild_id: guild,
           channel_id: ID.channel,

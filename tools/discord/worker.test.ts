@@ -408,6 +408,17 @@ describe("linking", () => {
 });
 
 describe("asking a library", () => {
+  it("keeps its answers in a direct message with the bot, and nowhere else", async () => {
+    await linked();
+    const flags = async (from: { direct?: boolean; permissions?: string }) => [
+      (await type("search", { query: "dune" }, from)).data?.flags,
+      (await type("libraries", {}, from)).data?.flags,
+    ];
+    assert.deepEqual(await flags({ direct: true }), [0, 4]);
+    assert.deepEqual(await flags({ direct: false }), [64, 64 | 4]);
+    assert.deepEqual(await flags({ permissions: "0" }), [64, 64 | 4]);
+  });
+
   it("shows what the library found, as plain text", async () => {
     const library = await linked();
     const first = await type("search", { query: "dune" });

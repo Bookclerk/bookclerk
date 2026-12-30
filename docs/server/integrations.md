@@ -286,6 +286,9 @@ Each patron links their own Discord account:
 
 `/search` then finds books and `/recommend` shows recommendations, both as
 that patron would see them in Bookclerk. The answers are shown to them only.
+In a direct message with the bot they stay in the conversation; anywhere else
+Discord removes them after a while. The bot answers commands, not plain
+messages.
 Someone who uses two libraries links both and picks a default.
 
 Under the books of `/recommend` with a theme, a menu shows how one of them
