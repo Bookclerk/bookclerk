@@ -1203,7 +1203,12 @@ it from the manifest.
 
 The release job runs at one of two scopes:
 
-- **`affected`**: `cargo build --release -p <affected shipped>`.
+- **`affected`**: `cargo build --release -p <affected shipped>`. When the
+  [small-VPS envelope](#small-vps-envelope) is selected too, this step runs
+  the envelope's `install-platform --release` instead. That set holds every
+  shipped package, and Cargo resolves features over the packages one command
+  names, so building two different sets would compile and link the hosts
+  twice.
 - **`full`**: `build-app --release --platform` plus helper layout
   assertions. It runs when a packaging input changes (`bookclerk-dev`, the
   workerd pins, the platform manifests) or on the full suite.
@@ -1312,9 +1317,9 @@ the seed, the search rebuilds, the works page index and the works HTTP
 handlers. It runs in the release job, after the release build step when both
 are selected, so the hosts are compiled once per run.
 
-1. On the `ubuntu-latest` VM, `install-platform --release` builds what the
-   release step did not (all of it when only the envelope is selected), and
-   the seed is compiled. The seed is a load generator, not a shipped binary,
+1. On the `ubuntu-latest` VM, `install-platform --release` finds the
+   release step's binaries current (or builds them when only the envelope is
+   selected), and the seed is compiled. The seed is a load generator, not a shipped binary,
    so it's compiled without LTO and with 16 codegen units
    (`ENVELOPE_SEED_PROFILE` in `scripts/ci_plan/execute.py`): about 98 s
    instead of 173 s after a source change, measured locally. Its

@@ -1354,6 +1354,26 @@ def _main_test_commands(
     return [Command(label, [*NEXTEST_RUN, *mode, *partition, *scope, *_nextest_filter(custom)], env=env)]
 
 
+def _envelope_platform_build(ctx: Context) -> Command:
+    """The release build of the platform the small-VPS envelope measures.
+
+    The ``release`` check runs it too when both are selected, so the
+    envelope's own run finds every binary current.
+
+    Args:
+        ctx: Where the job runs.
+
+    Returns:
+        The ``install-platform --release`` command into the envelope's files
+        directory.
+    """
+    return Command(
+        "release platform (hosts, helpers, sqlite guest)",
+        ["cargo", "install-platform", "--release"],
+        env={"BOOKCLERK_FILES_DIR": str(ctx.files_dir / "envelope")},
+    )
+
+
 def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", commit: str = "") -> list[Command]:
     """Commands for ``check`` (prerequisites excluded).
 
@@ -1853,6 +1873,12 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
                 cmds.append(Command(f"helper present: {name}", ["<assert-exec>", str(rel / f"{name}{exe}")]))
             cmds.append(Command("workerd.version present", ["<assert-file>", str(rel / "workerd.version")]))
             return cmds
+        if plan.selected("envelope"):
+            # The envelope measures the platform package set, which holds every
+            # shipped package. Cargo unifies features over the packages one
+            # command names, so building only the affected ones first would
+            # compile and link the hosts twice in this job.
+            return [_envelope_platform_build(ctx)]
         return [Command("release build (affected)", ["cargo", "build", "--release", *_pkg_args(params["packages"])])]
     if check == "confinement":
         env: dict[str, str] = {"BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT": "1"}
@@ -2008,11 +2034,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         release = ctx.workspace / "target" / "release"
         env = {"BOOKCLERK_FILES_DIR": files}
         return [
-            Command(
-                "release platform (hosts, helpers, sqlite guest)",
-                ["cargo", "install-platform", "--release"],
-                env=env,
-            ),
+            _envelope_platform_build(ctx),
             Command(
                 "compile envelope seed",
                 [
