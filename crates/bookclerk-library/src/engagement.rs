@@ -301,17 +301,15 @@ impl Attribution {
 
 /// The page folders whose links may be decorated, with the word a placement
 /// names each by.
-const ATTRIBUTABLE: [(&str, &str); 4] = [
+const ATTRIBUTABLE: [(&str, &str); 3] = [
     ("/books/", "book"),
     ("/series/", "series"),
-    ("/authors/", "author"),
-    ("/narrators/", "narrator"),
+    ("/people/", "person"),
 ];
 
 /// Whether `path` is a page a decorated link may lead to: a book, a series,
-/// an author or a narrator, by an id a URL needs no escape for (or a
-/// store and an id). Sign-in,
-/// recovery, invite, unsubscribe and every other page are not, so their
+/// a person, by an id a URL needs no escape for (or a store and an id).
+/// Sign-in, recovery, invite, unsubscribe and every other page are not, so their
 /// links are never decorated.
 ///
 /// # Arguments

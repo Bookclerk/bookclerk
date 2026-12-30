@@ -1094,17 +1094,13 @@ async fn notify_new_titles(
         text.push_str(&format!("\nand {} more", titles.len() - MAX_TITLES_NAMED));
     }
     let text = clipped(text, notification_cap(MAX_NOTIFICATION_TEXT_BYTES));
-    let link_path = match kind {
-        FollowKind::Series => format!("/series/{}", followed.entity.id),
-        FollowKind::Person => format!("/people/{}", followed.entity.id),
-    };
     let notification = NewNotification {
         notification_type: FOLLOW_NEW_TITLE_NOTIFICATION_TYPE.into(),
         audience: NotificationAudience::Patron,
         severity: NotificationSeverity::Info,
         title,
         text,
-        link_path: Some(link_path),
+        link_path: Some(kind.page_path(&followed.entity.id)),
         fields: Vec::new(),
         group_key: Some(format!("follow:{}:{}", kind.as_str(), followed.entity.id)),
         alert_action: NotificationAlertAction::None,

@@ -34,8 +34,8 @@ they like. So a request for a link proves nothing about a person.
    run: the ISO week for messages that follow an event) and `utm_content`
    (the place in the message). Everything else in the address stays. There
    is no redirect. The parameters name no patron: everyone a run went to has
-   the same `utm_id`. Only pages about a book, a series, an author or a
-   narrator are decorated, so no sign-in, invite, recovery, verification or
+   the same `utm_id`. Only pages about a book, a series or a
+   person are decorated, so no sign-in, invite, recovery, verification or
    unsubscribe address ever is, and only in mail to the patron's own email
    address.
 2. **Off until the patron turns it on.** A patron allows visits, their use

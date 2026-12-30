@@ -19,8 +19,8 @@
 //!   every parameter that is not one of the five, in order; reads back as
 //!   the attribution; and changes nothing the second time. The link is also
 //!   read as a landing path ([`is_attributable`]): one is accepted exactly
-//!   when it is a book's, series', author's or narrator's page, decided
-//!   here part by part.
+//!   when it is a book's, series' or person's page, decided here part by
+//!   part.
 
 use base64::Engine as _;
 use bookclerk_library::engagement::{
@@ -166,7 +166,7 @@ fn is_page(path: &str) -> bool {
     path.len() <= 512
         && (3..=4).contains(&parts.len())
         && parts[0].is_empty()
-        && ["books", "series", "authors", "narrators"].contains(&parts[1])
+        && ["books", "series", "people"].contains(&parts[1])
         && parts[2..]
             .iter()
             .all(|part| plain(part, 512) && ![".", ".."].contains(part))

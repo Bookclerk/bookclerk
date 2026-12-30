@@ -4,6 +4,7 @@ use bookclerk_plugin_abi::{NotificationAlertAction, NotificationSeverity};
 use chrono::TimeZone as _;
 
 use super::*;
+use crate::FollowKind;
 
 /// An attribution every test can use.
 fn sample() -> Attribution {
@@ -81,8 +82,7 @@ fn only_pages_about_books_and_people_are_decorated() {
         "/books/wk_1",
         "/books/audible/B002V0QK4C",
         "/series/se_1",
-        "/authors/ct_1",
-        "/narrators/ct_1",
+        "/people/ct_1",
     ] {
         assert!(is_attributable(path), "{path}");
     }
@@ -101,9 +101,24 @@ fn only_pages_about_books_and_people_are_decorated() {
         "/reset/abc",
         "/unsubscribe/abc",
         "/settings",
+        "/authors/ct_1",
         "//evil.example/books/a",
     ] {
         assert!(!is_attributable(path), "{path}");
+    }
+}
+
+/// A follow's notice links to a page whose link may be decorated, whatever
+/// is followed.
+#[test]
+fn every_followed_page_is_decorated() {
+    let at = Utc.with_ymd_and_hms(2026, 12, 26, 9, 0, 0).unwrap();
+    for (kind, placement) in FollowKind::ALL.iter().zip(["series-x_1", "person-x_1"]) {
+        assert_eq!(
+            attribution_of(&notice(&kind.page_path("x_1")), at),
+            Attribution::new("follow_new_title", "2026-w52", placement),
+            "{kind:?}"
+        );
     }
 }
 
