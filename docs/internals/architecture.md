@@ -54,7 +54,7 @@ Bookclerk uses four first-class plugin roles (in-process and/or external):
 
 | Kind | Trait / host | Examples |
 | --- | --- | --- |
-| **Source** | `ContentSource` | `audible`, `libro`, `chirp`, `graphicaudio`, `librivox` |
+| **Source** | `ContentSource` | `audible`, `libro`, `chirp`, `graphicaudio`, `librivox`, `podcasts` |
 | **Output / destination** | storage backends under `[output.*]` | `local`, `s3`, `r2`, `b2` |
 | **Database** | SeaORM connection under `[database]` | `sqlite` (default), `postgres` |
 | **Integration** | `Integration` | `audiobookshelf`, SPA portal claim helpers |

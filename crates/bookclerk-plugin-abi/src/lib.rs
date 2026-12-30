@@ -85,6 +85,7 @@ pub mod db_stream;
 pub mod db_stream_pipe;
 pub use bookclerk_plugin_abi_sql::db_value;
 pub mod entity_listing;
+pub mod episode_page;
 pub use bookclerk_plugin_abi_wire::error;
 pub mod event_read;
 mod features;
@@ -293,6 +294,10 @@ pub use entity_listing::{
     decode_entity_listing_bytes, encode_entity_listing_bytes, validate_entity_listing,
     EntityListingError, ProfileField, MAX_ENTITY_DESCRIPTION_BYTES, MAX_ENTITY_NAME_BYTES,
     MAX_ENTITY_PAGE, MAX_ENTITY_URL_BYTES,
+};
+pub use episode_page::{
+    decode_episode_page_bytes, encode_episode_page_bytes, validate_episode_page, web_address_ok,
+    EpisodePageError, EpisodeRecord, MAX_EPISODE_PAGE, MAX_SHOW_ADDRESS_BYTES,
 };
 pub use reply_size::ReplySizeMeter;
 

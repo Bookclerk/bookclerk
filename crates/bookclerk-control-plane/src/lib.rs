@@ -60,6 +60,7 @@ mod cron_fires;
 mod deployments;
 mod destination_filters;
 mod download_requests;
+mod followed_shows;
 mod library_key;
 mod library_links;
 mod observability;
@@ -228,6 +229,9 @@ pub use enrollment::{
     RedeemProof, RedeemRequest, AUTHORIZED_LINK_CREATED_BY, BRANCH_ENROLLMENT_NAMESPACE,
     BRANCH_ENROLLMENT_SCHEMA_VERSION, DEFAULT_LINK_TTL, ENROLLMENT_TOKEN_PREFIX,
     MAX_LINK_LABEL_BYTES, MAX_LINK_TTL, MIN_LINK_TTL, NODE_PUBLIC_KEY_LEN,
+};
+pub use followed_shows::{
+    parse_add_show, parse_show_follow, AddShowAsk, AddShowBody, ShowFollowBody,
 };
 pub use identity::{
     current_process_incarnation, encode_node_identity_file, install_node_identity, list_node_ids,

@@ -3420,6 +3420,24 @@
             "kind": "bool"
           },
           "offset": 11
+        },
+        {
+          "name": "episodeListing",
+          "codeOrder": 16,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 12
+        },
+        {
+          "name": "showAddresses",
+          "codeOrder": 17,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 13
         }
       ]
     },
@@ -4807,6 +4825,46 @@
           "type": {
             "kind": "struct",
             "name": "CatalogHitsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listEpisodes$Params": {
+      "name": "ContentSource.listEpisodes$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListEpisodesParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listEpisodes$Results": {
+      "name": "ContentSource.listEpisodes$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EpisodePageReply"
           },
           "offset": 0
         }
@@ -8888,6 +8946,207 @@
         }
       ]
     },
+    "Episode": {
+      "name": "Episode",
+      "file": "plugin.capnp",
+      "dataWords": 3,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "record",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ScanBook"
+          },
+          "offset": 0
+        },
+        {
+          "name": "kind",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "EpisodeKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "season",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "number",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        },
+        {
+          "name": "durationMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "url",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "EpisodePage": {
+      "name": "EpisodePage",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "show",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ScanBook"
+          },
+          "offset": 0
+        },
+        {
+          "name": "episodes",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Episode"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "nextCursor",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "token",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "unchanged",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        },
+        {
+          "name": "nextCheckMs",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "ended",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 1
+        },
+        {
+          "name": "movedTo",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "website",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        },
+        {
+          "name": "personal",
+          "codeOrder": 9,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "EpisodePageReply": {
+      "name": "EpisodePageReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "EpisodePage"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "EventAck": {
       "name": "EventAck",
       "file": "plugin.capnp",
@@ -10533,7 +10792,7 @@
       "name": "FetchTitleParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 7,
+      "pointerCount": 9,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -10614,6 +10873,24 @@
             }
           },
           "offset": 6
+        },
+        {
+          "name": "showAddress",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 7
+        },
+        {
+          "name": "showId",
+          "codeOrder": 9,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 8
         }
       ]
     },
@@ -13878,6 +14155,61 @@
         {
           "name": "limit",
           "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ListEpisodesParams": {
+      "name": "ListEpisodesParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "showId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "address",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "token",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "limit",
+          "codeOrder": 4,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -29474,6 +29806,15 @@
         "observabilityDestination"
       ]
     },
+    "EpisodeKind": {
+      "name": "EpisodeKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "full",
+        "trailer",
+        "bonus"
+      ]
+    },
     "Explicitness": {
       "name": "Explicitness",
       "file": "plugin.capnp",
@@ -30323,6 +30664,12 @@
           "ordinal": 24,
           "params": "ContentSource.listWantedTitles$Params",
           "results": "ContentSource.listWantedTitles$Results"
+        },
+        {
+          "name": "listEpisodes",
+          "ordinal": 25,
+          "params": "ContentSource.listEpisodes$Params",
+          "results": "ContentSource.listEpisodes$Results"
         }
       ]
     },
@@ -31525,6 +31872,11 @@
       "file": "plugin.capnp",
       "value": 32
     },
+    "maxEpisodePage": {
+      "name": "maxEpisodePage",
+      "file": "plugin.capnp",
+      "value": 200
+    },
     "maxEventCursorBytes": {
       "name": "maxEventCursorBytes",
       "file": "plugin.capnp",
@@ -31984,6 +32336,11 @@
       "name": "maxSearchTextBytes",
       "file": "plugin.capnp",
       "value": 256
+    },
+    "maxShowAddressBytes": {
+      "name": "maxShowAddressBytes",
+      "file": "plugin.capnp",
+      "value": 2048
     },
     "maxSignInFieldOptions": {
       "name": "maxSignInFieldOptions",

@@ -230,9 +230,10 @@ async fn sweep_one(
                 !desired.iter().any(|id| id == pinned)
                     || !deployed_on_trusted_node(store, pinned).await?
             }
-            // A store sync reads and writes the library database, so a
-            // branch with its own never claims it.
-            (JobKind::PersonalSync, Some(pinned)) => {
+            // A store sync and a reading of followed shows read and write
+            // the library database, so a branch with its own never claims
+            // them.
+            (JobKind::PersonalSync | JobKind::ShowRefresh, Some(pinned)) => {
                 !deployed_on_database_node(store, pinned).await?
             }
             _ => false,

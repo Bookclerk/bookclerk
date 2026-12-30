@@ -365,9 +365,10 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::PersonalSync {
         return claimant == Claimant::Local;
     }
-    // An edition match reads the library's held editions and writes what
-    // the providers answered.
-    if job.kind == JobKind::EditionMatch {
+    // A reading of followed shows writes their episodes in the library
+    // database and unseals their addresses. An edition match reads the
+    // library's held editions and writes what the providers answered.
+    if matches!(job.kind, JobKind::ShowRefresh | JobKind::EditionMatch) {
         return claimant == Claimant::Local;
     }
     claimant == Claimant::Local
@@ -383,20 +384,28 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
 /// branch shares, whose missing copy is made from the library's own stored
 /// one. A remote node's plan lists account holdings only
 /// ([`super::job_titles`]), so it would find nothing and finish the job; it
-/// stays for a node that holds the library database.
+/// stays for a node that holds the library database. False too when every
+/// title it names is an episode of a followed show, which only such a node
+/// can fetch ([`super::uploads::is_followed_episode`]).
 ///
 /// # Errors
 ///
 /// Returns an error when a read fails.
 pub(super) async fn remote_has_titles(store: &LibraryStore, job: &JobRecord) -> Result<bool> {
-    // One that names an account is planned from that account's holdings.
-    if job.kind != JobKind::Acquire || job_named_account(job).is_some() {
+    if job.kind != JobKind::Acquire {
         return Ok(true);
     }
-    match job.payload.title.as_deref().filter(|t| !t.is_empty()) {
-        Some(title) => Ok(!store.acquire_titles_named(None, title).await?.is_empty()),
-        None => Ok(true),
+    let Some(title) = job.payload.title.as_deref().filter(|t| !t.is_empty()) else {
+        return Ok(true);
+    };
+    let account = job_named_account(job);
+    let titles = store.acquire_titles_named(account, title).await?;
+    // One that names an account is planned from that account's holdings, and
+    // finishes at once when it no longer has any.
+    if titles.is_empty() {
+        return Ok(account.is_some());
     }
+    Ok(!titles.iter().all(super::uploads::is_followed_episode))
 }
 
 /// The store accounts a scan or acquire touches: its items.

@@ -110,10 +110,12 @@ flowchart LR
     Chirp
     GA["GraphicAudio"]
     LibriVox
+    Podcasts
     ExtSource["external source plugins*"]
   end
   Libro & Chirp & GA & ExtSource --> Scan["scan"]
   LibriVox -- "Add to library" --> DB
+  Podcasts -- "Follow a show" --> DB
   Scan --> DB[("library.db")]
   DB --> Acquire["acquire (+ pack)"]
   subgraph Destinations

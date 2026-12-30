@@ -597,7 +597,8 @@ async fn staged_first_party_plugins_describe() {
         // titles are free to take also needs no sign-in, but does search.
         let catalog_only = session.has_entrypoint(Entrypoint::Storefront)
             && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None
-            && !desc.catalog.open_titles;
+            && !desc.catalog.open_titles
+            && !desc.catalog.show_addresses;
         if catalog_only {
             let listed = match tokio::time::timeout(
                 STAGED_RPC_TIMEOUT,
@@ -641,6 +642,29 @@ async fn staged_first_party_plugins_describe() {
             assert!(
                 err.to_string().to_ascii_lowercase().contains("unsupported"),
                 "{} refused search with {err}, not unsupported",
+                plugin.manifest.id
+            );
+        } else if desc.catalog.show_addresses {
+            // A store that finds shows by address needs one: it must refuse
+            // a reading that names no show instead of failing or answering.
+            let ask = bookclerk_plugin_abi::ListEpisodesParams {
+                limit: 1,
+                ..Default::default()
+            };
+            let refused = tokio::time::timeout(
+                STAGED_RPC_TIMEOUT,
+                session.storefront(move |stub| async move { stub.list_episodes(ask).await }),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{} list_episodes timed out after {STAGED_RPC_TIMEOUT:?}",
+                    plugin.manifest.id
+                )
+            });
+            assert!(
+                refused.is_err(),
+                "{} listed the episodes of a show with no address",
                 plugin.manifest.id
             );
         } else if session.has_entrypoint(Entrypoint::Storefront) {

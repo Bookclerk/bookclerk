@@ -38,10 +38,10 @@ use crate::entities::{
     edition_file_fingerprint_segments, edition_file_fingerprints, edition_file_streams,
     edition_file_transcripts, edition_files, edition_identifiers, edition_progress,
     edition_transcript_requests, edition_transcript_words, editions, embeddings, encrypted_secrets,
-    entity_catalog_ids, entity_merges, event_deliveries, event_outbox_stats, expressions, holdings,
-    ignored_titles, ingest_batches, ingest_members, intake_items, job_secret_handoffs,
-    job_temp_paths, jobs, library_identity, library_links, link_copy_files, link_imports,
-    link_requests, listening_history_reads, listening_progress, listening_settings,
+    entity_catalog_ids, entity_merges, event_deliveries, event_outbox_stats, expressions,
+    followed_shows, holdings, ignored_titles, ingest_batches, ingest_members, intake_items,
+    job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links, link_copy_files,
+    link_imports, link_requests, listening_history_reads, listening_progress, listening_settings,
     listening_slots, listing_offers, listing_price_history, metadata_claims, node_credentials,
     node_enrollment_links, node_upload_sessions, nodes, notification_works, notifications,
     notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
@@ -57,11 +57,11 @@ use crate::entities::{
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
     remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
     saved_filters, security_audit_events, series, series_entries, series_identifiers,
-    sign_in_clients, sign_in_code_steps, sign_in_counts, store_listings, store_personal_baseline,
-    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
-    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    show_episodes, show_follows, sign_in_clients, sign_in_code_steps, sign_in_counts,
+    store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles,
+    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
+    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
+    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::entities::{notify_delivery_recipients, notify_report_events, notify_sent_ids};
 use crate::error::{LibraryError, Result};
@@ -382,6 +382,10 @@ macro_rules! copied_entities {
         $each!(store_personal_baseline);
         $each!(store_wanted_titles);
         $each!(patron_follows);
+        // Their addresses come with `encrypted_secrets`.
+        $each!(followed_shows);
+        $each!(show_follows);
+        $each!(show_episodes);
         $each!(person_links);
         $each!(person_records);
         // What waits to cross a link: the outbox keeps its ids, which the

@@ -2001,3 +2001,84 @@ async fn a_title_no_account_holds_is_acquired_by_the_library_only() {
         .expect("the library's own worker runs it");
     assert_eq!(local.job.id, id);
 }
+
+/// An episode of a followed show stays with the library, whether or not the
+/// job names the library's account: its address never goes to another node.
+/// The same store's episode in a patron's own account is handed out.
+#[tokio::test]
+async fn a_followed_episode_is_acquired_by_the_library_only() {
+    let (_dir, owner_db, host_db) = sqlite_stores().await;
+    let riley = user(&owner_db, UserRole::Owner, "Riley").await;
+    add_node(&owner_db, HOST, "branch", Some(riley)).await;
+    let library_account = super::open_titles::library_account_id("test");
+    let mut held = Vec::new();
+    for account in [library_account.as_str(), "riley-acct"] {
+        add_account(&owner_db, PLUGIN, account, true).await;
+        let book = owner_db
+            .scope(PLUGIN, "test")
+            .upsert_book(&crate::store::NewBook {
+                product_id: format!("ep-{account}"),
+                plugin_key: PLUGIN.into(),
+                source: "test".into(),
+                account_id: account.to_string(),
+                asin: None,
+                isbn: None,
+                marketplace: "us".into(),
+                title: format!("An episode of {account}"),
+                authors: None,
+                narrators: None,
+                series: Some("A show".into()),
+                series_index: None,
+                series_asin: Some(format!("show-{account}")),
+                purchased_at: None,
+                publisher: None,
+                length_minutes: None,
+                is_abridged: false,
+                content_kind: "episode".into(),
+                categories: None,
+                subtitle: None,
+                published_at: None,
+            })
+            .await
+            .unwrap();
+        held.push(book.holding_id);
+    }
+    let acquire = |account: Option<&str>, title: &str| EnqueueJobSpec {
+        kind: JobKind::Acquire,
+        payload: JobPayload {
+            account: account.map(str::to_owned),
+            title: Some(title.to_owned()),
+            ..Default::default()
+        },
+        priority: 0,
+        max_attempts: 3,
+        max_pending: 256,
+        run_after: None,
+    };
+    for account in [None, Some(library_account.as_str())] {
+        let outcome = owner_db
+            .enqueue_job(acquire(account, &held[0]))
+            .await
+            .unwrap();
+        let EnqueueOutcome::Created { id } = outcome else {
+            panic!("expected a new job: {outcome:?}");
+        };
+        assert!(claim(&host_db, HOST, Claimant::Remote).await.is_none());
+        let job = owner_db.get_job(&id).await.unwrap().unwrap();
+        assert!(super::job_titles(&owner_db, HOST, &job)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty());
+    }
+    owner_db.enqueue_job(acquire(None, &held[1])).await.unwrap();
+    let theirs = claim(&host_db, HOST, Claimant::Remote)
+        .await
+        .expect("a patron's own episode is handed out");
+    assert_eq!(theirs.job.payload.title.as_deref(), Some(held[1].as_str()));
+    finish(&host_db, &theirs).await;
+    let local = claim(&owner_db, "node-owner", Claimant::Local)
+        .await
+        .expect("the library's own worker runs the others");
+    assert_eq!(local.job.payload.title.as_deref(), Some(held[0].as_str()));
+}

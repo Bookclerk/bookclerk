@@ -67,6 +67,7 @@ import type {
   ObservabilityEncoding,
   MetricsTemporality,
   FinishedState,
+  EpisodeKind,
   PersonalWriteStatus,
   LibraryNameKind,
   DownloadState,
@@ -133,6 +134,7 @@ export type {
   ObservabilityEncoding,
   MetricsTemporality,
   FinishedState,
+  EpisodeKind,
   PersonalWriteStatus,
   LibraryNameKind,
   DownloadState,
@@ -2306,6 +2308,17 @@ export interface ContentSource {
    * @returns {@link WantedTitlesReply}
    */
   listWantedTitles(params: ListWantedTitlesParams): Promise<WantedTitlesReply>;
+  /**
+   * One page of a show's episodes, newest first, with what the show says of
+   * itself and when to look again. The host calls it once per show for the
+   * whole library, whenever the show's next check is due. Asked only of a
+   * store that declares `CatalogCapabilities.episodeListing`; the SDK default
+   * answers `unsupported`. It must not download an episode.
+   *
+   * @param params - Show, its address, token and page.
+   * @returns {@link EpisodePageReply}
+   */
+  listEpisodes(params: ListEpisodesParams): Promise<EpisodePageReply>;
 }
 
 /**
@@ -3026,6 +3039,21 @@ export interface CatalogCapabilities {
    * sent `recordsOnly`.
    */
   storeRecords: boolean;
+  /**
+   * True when `listEpisodes` answers: the store lists the episodes of a show
+   * by the show's product id, newest first, and says when to look again. The
+   * host asks only stores that declare it, for the shows a patron follows.
+   * It holds the episodes as free titles, so it honours this only for a
+   * store with no sign-in (`portalAuthMode = none`).
+   */
+  episodeListing: boolean;
+  /**
+   * True when the store finds a show by an address a patron gives (a podcast
+   * feed) rather than in a catalog of its own. The host then keeps each
+   * show's address sealed and sends it with every `listEpisodes` and
+   * `fetchTitle` call for the show. Only valid with `episodeListing`.
+   */
+  showAddresses: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -3935,6 +3963,19 @@ export interface FetchTitleParams {
    * bodies at the given offsets (`FetchedStream.startOffset`).
    */
   resume: FetchResume[];
+  /**
+   * For an episode of a show the host follows by its address
+   * (`CatalogCapabilities.showAddresses`): that address, kept like a
+   * password, since a member's feed carries its key in it. Empty otherwise.
+   * Omitted when absent (wire zero value).
+   */
+  showAddress?: string;
+  /**
+   * For an episode of a show the host follows: the show's product id. Empty
+   * otherwise.
+   * Omitted when absent (wire zero value).
+   */
+  showId?: string;
 }
 
 /** How far an earlier attempt got with one file (`FetchTitleParams.resume`). */
@@ -8155,6 +8196,126 @@ export interface WantedTitles {
 export type WantedTitlesReply =
   | { kind: "ok"; value: WantedTitles } // Success: titles and paging.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `ContentSource.listEpisodes`. */
+export interface ListEpisodesParams {
+  /**
+   * The show's product id, as an earlier `EpisodePage.show` gave it; empty
+   * when a patron names a new show by its address.
+   */
+  showId: string;
+  /**
+   * The show's address, for a store that declares
+   * `CatalogCapabilities.showAddresses`; empty for any other. Treat it like
+   * a password: never log it or put it in an error. At most
+   * `maxShowAddressBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  address?: string;
+  /**
+   * Opaque token from the last read's `EpisodePage.token`; empty asks for
+   * every episode. At most `maxScanCursorBytes`.
+   */
+  token: string;
+  /**
+   * Opaque position from the previous page's `nextCursor`; empty on the first
+   * page. At most `maxScanCursorBytes`.
+   */
+  cursor: string;
+  /**
+   * Most episodes the host wants on the page, 1 to `maxEpisodePage`; the host
+   * always sends an explicit value.
+   */
+  limit: number;
+}
+
+/** One episode of a show. */
+export interface Episode {
+  /**
+   * The episode's record. `productId` is the store's own id for it, the same
+   * on every read and free of the show's address; `parentProductId` is the
+   * show's; `accountId` is empty. `lengthMinutes` is the length rounded up.
+   */
+  record: ScanBook;
+  /** What the episode is to its show. */
+  kind: EpisodeKind;
+  /** The season it belongs to, from 1; 0 when the show does not say. */
+  season: number;
+  /**
+   * Its number, within the season when there is one, from 1; 0 when the show
+   * does not say.
+   */
+  number: number;
+  /** Its exact length in milliseconds; 0 when unknown. */
+  durationMs: number;
+  /**
+   * An `https` or `http` page about the episode, when the show links one
+   * that is not itself a secret. At most `maxShowAddressBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  url?: string;
+}
+
+/** Success payload of `ContentSource.listEpisodes`: one page of a show. */
+export interface EpisodePage {
+  /**
+   * The show's own record: `workKind` is `podcast`, `productId` its id at the
+   * store and `parentProductId` empty. On every first page that is not
+   * `unchanged`; an empty `productId` everywhere else.
+   */
+  show: ScanBook;
+  /**
+   * The page's episodes, newest first; at most `maxEpisodePage`. With a
+   * `token` sent, a store may leave out episodes that have not changed since.
+   */
+  episodes: Episode[];
+  /**
+   * Opaque position of the next page; empty on the last. At most
+   * `maxScanCursorBytes`; never the cursor this page answered.
+   */
+  nextCursor: string;
+  /**
+   * On the last page: the opaque token for the show's next read (what tells
+   * an unchanged feed from a changed one). At most `maxScanCursorBytes`.
+   */
+  token: string;
+  /**
+   * True when nothing changed since the `token` sent: no show and no
+   * episodes follow.
+   */
+  unchanged: boolean;
+  /**
+   * How long the host should wait before it looks again, in milliseconds
+   * from now, by the show's own habits and wishes; 0 leaves it to the host.
+   * The host keeps it between 15 minutes and 31 days.
+   */
+  nextCheckMs: number;
+  /** True when the show says it has ended and publishes nothing more. */
+  ended: boolean;
+  /**
+   * The show's new address, when it has moved for good; the host sends that
+   * one from then on. At most `maxShowAddressBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  movedTo?: string;
+  /**
+   * The show's own web page, `https` or `http`. At most
+   * `maxShowAddressBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  website?: string;
+  /**
+   * True when the show asks directories not to list it, or its address looks
+   * like one person's own (it carries a name, password or key, or belongs to
+   * a membership service).
+   */
+  personal: boolean;
+}
+
+/** Result union of `ContentSource.listEpisodes`. */
+export type EpisodePageReply =
+  | { kind: "ok"; value: EpisodePage } // Success: one page of the show.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string. `not_found` means the address answers with no show.
 
 /** One title's change in `ContentSource.writePersonalState`. */
 export interface PersonalStateChange {

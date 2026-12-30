@@ -1988,6 +1988,12 @@ pub enum JobKind {
     /// Pinned by [`JobPayload::plugin_instance_id`] to the account's
     /// storefront; it runs only on a node that holds the library database.
     PersonalSync,
+    /// Read the followed shows of one store that are due for new episodes
+    /// (`show_refresh`), and start the downloads their followers want
+    /// (`docs/adr/followed-shows.md`). Pinned by
+    /// [`JobPayload::plugin_instance_id`] to the store's instance; it runs
+    /// only on a node that holds the library database.
+    ShowRefresh,
     /// Match held editions with the metadata providers (`edition_match`):
     /// find the Audible ASIN of the ones without one, then fill the details
     /// they lack, a turn at a time. It covers the editions of the ingest
@@ -2002,7 +2008,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -2030,6 +2036,7 @@ impl JobKind {
         Self::PassageLookup,
         Self::PersonLookup,
         Self::PersonalSync,
+        Self::ShowRefresh,
         Self::EditionMatch,
         Self::Invalid,
     ];
@@ -2062,7 +2069,8 @@ impl JobKind {
             | Self::EditionLookup
             | Self::EditionMatch
             | Self::PassageLookup
-            | Self::PersonLookup => true,
+            | Self::PersonLookup
+            | Self::ShowRefresh => true,
             Self::Scan
             | Self::Acquire
             | Self::PluginCopy
@@ -2106,6 +2114,7 @@ impl JobKind {
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
             Self::PersonalSync => "personal_sync",
+            Self::ShowRefresh => "show_refresh",
             Self::EditionMatch => "edition_match",
             Self::Invalid => "invalid",
         }
@@ -2142,6 +2151,7 @@ impl JobKind {
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
             "personal_sync" => Some(Self::PersonalSync),
+            "show_refresh" => Some(Self::ShowRefresh),
             "edition_match" => Some(Self::EditionMatch),
             "invalid" => Some(Self::Invalid),
             _ => None,
@@ -2366,6 +2376,12 @@ impl JobKind {
                 payload.title.as_deref().unwrap_or("-"),
                 payload.plugin_id.as_deref().unwrap_or("-")
             ),
+            // One queued or running reading per store, whichever instance
+            // runs it: shows that come due while one waits are read by it.
+            Self::ShowRefresh => format!(
+                "show_refresh:store={}",
+                payload.plugin_id.as_deref().unwrap_or("-")
+            ),
             // One queued or running match per ingest batch, and one of the
             // whole library. A batch's books do not wait behind the
             // library's.
@@ -2555,8 +2571,8 @@ pub struct JobPayload {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
     /// Destination plugin id for [`JobKind::PluginCopy`]; the storefront's
-    /// plugin key for [`JobKind::CatalogFill`] and
-    /// [`JobKind::PersonalSync`], which keys their dedup.
+    /// plugin key for [`JobKind::CatalogFill`], [`JobKind::PersonalSync`]
+    /// and [`JobKind::ShowRefresh`], which keys their dedup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     /// Source object key for [`JobKind::PluginCopy`].

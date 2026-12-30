@@ -256,6 +256,9 @@ async fn job_accounts(
 /// ([`LibraryStore::acquire_titles_page`]), so no read loads the whole
 /// library at once.
 ///
+/// Episodes of a followed show are left out: a remote node cannot fetch
+/// them ([`is_followed_episode`]).
+///
 /// # Errors
 ///
 /// Returns an error when a read fails.
@@ -278,6 +281,9 @@ pub async fn job_titles(
     }
     let selector = job.payload.account.as_deref().filter(|a| !a.is_empty());
     let wanted = |title: &AcquireTitle| {
+        if is_followed_episode(title) {
+            return false;
+        }
         let account = (title.plugin_key.clone(), title.account_id.clone());
         keys.contains(&title.plugin_key)
             && accounts
@@ -306,6 +312,15 @@ pub async fn job_titles(
         }
     }
     Ok(Some(titles))
+}
+
+/// True for an episode of a show the library follows. The store finds its
+/// audio by the show's address, which is sealed in the library's database and
+/// never handed to another node, so only a node with that database fetches
+/// it.
+pub(super) fn is_followed_episode(title: &AcquireTitle) -> bool {
+    title.content_kind == "episode"
+        && title.account_id == super::open_titles::library_account_id(&title.source)
 }
 
 /// True when the acquire `job` still has a title whose audio is not

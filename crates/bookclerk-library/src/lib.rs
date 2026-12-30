@@ -462,8 +462,10 @@ pub use store::{
 };
 pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
-    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
-    SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,
+    parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, EpisodeDownloads,
+    EpisodeOrigin, FollowedShow, GoalBody, NewShow, SharedGoalBody, ShowEpisode, ShowFollow,
+    ShowFollowChoice, ShowProblem, ShowRead, StatsAsk, StatsPeriod, StatsSettingsBody,
+    StoredEpisode, MAX_EPISODE_RECORD_BYTES, MAX_FOLLOWED_SHOWS, MAX_SHARED_GOAL_HOURS,
 };
 pub use store::{
     parse_taste_axis_request, parse_taste_matches_request, parse_taste_radar_request,

@@ -132,6 +132,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::CatalogFill => {
                 crate::catalog_fill::run_catalog_fill(&self.state, &cmd.payload, Some(&ctx)).await
             }
+            JobKind::ShowRefresh => {
+                crate::shows::run_show_refresh(&self.state, &cmd.payload, Some(&ctx)).await
+            }
             JobKind::FollowCheck => crate::follows::run_follow_check(&self.state, Some(&ctx)).await,
             JobKind::DiscoverEmbed => {
                 crate::embedding::run_discover_embed(&self.state, &cmd.payload, Some(&ctx)).await

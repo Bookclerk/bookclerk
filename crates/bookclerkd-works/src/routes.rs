@@ -102,6 +102,11 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::follows::delete_follow
         ))
         .routes(routes!(crate::follows::wish_series))
+        .routes(routes!(crate::shows::list_shows, crate::shows::add_show))
+        .routes(routes!(
+            crate::shows::put_show_follow,
+            crate::shows::delete_show_follow
+        ))
         .routes(routes!(crate::entity_pages::get_person_page))
         .routes(routes!(crate::similar_entities::get_similar_people))
         .routes(routes!(crate::entity_pages::get_work_entities))

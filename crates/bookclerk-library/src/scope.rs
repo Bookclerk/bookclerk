@@ -343,6 +343,21 @@ impl SourceScope {
             .await
     }
 
+    /// The show one of this plugin's episodes belongs to, with the show's
+    /// address (see [`LibraryStore::origin_of_episode`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryStore::origin_of_episode`].
+    pub async fn origin_of_episode(
+        &self,
+        product_id: &str,
+    ) -> Result<Option<crate::EpisodeOrigin>> {
+        self.store
+            .origin_of_episode(&self.plugin_key, product_id)
+            .await
+    }
+
     // ── Secrets (provider locked to plugin id) ───────────────────────────────
 
     /// Seal and store a `source_auth` credential for `account_id`.

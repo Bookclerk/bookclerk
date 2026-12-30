@@ -231,6 +231,8 @@ import type {
   ReadPersonalStateResult,
   WritePersonalStateParams,
   WritePersonalStateResult,
+  ListEpisodesParams,
+  EpisodePage,
   ListWantedTitlesParams,
   WantedTitles,
   QualityOffersResult,
@@ -3072,6 +3074,7 @@ const STOREFRONT_METHODS = Object.freeze([
   "readPersonalState",
   "writePersonalState",
   "listWantedTitles",
+  "listEpisodes",
   "diagnose",
   "health",
 ]);
@@ -3469,6 +3472,22 @@ export class StorefrontEntrypoint<
    */
   listWantedTitles(_params: ListWantedTitlesParams): Promise<WantedTitles> {
     return Promise.reject(unsupported("listWantedTitles"));
+  }
+  /**
+   * One page of a show's episodes, newest first, with what the show says of
+   * itself and when to look again, for a store whose `describe()` declares
+   * `catalog.episodeListing`. The host calls it once per followed show for
+   * the whole library, whenever the show's next check is due. Answer
+   * `unchanged` when nothing changed since `token`, and never download an
+   * episode. `address` is a secret: keep it out of logs and errors. The
+   * default rejects as unsupported.
+   *
+   * @param _params - The show, its address, the last token and the page.
+   * @returns The show, its episodes, the next cursor, the token and the time
+   *   to look again.
+   */
+  listEpisodes(_params: ListEpisodesParams): Promise<EpisodePage> {
+    return Promise.reject(unsupported("listEpisodes"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

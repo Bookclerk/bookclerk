@@ -925,6 +925,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.show_request]
+crate = "bookclerk-control-plane"
+boundary = "A user's request to follow a show, from POST /api/shows (its address, which may be a member's own key) and PUT /api/shows/{id}/follow"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.take_title_request]
 crate = "bookclerk-control-plane"
 boundary = "A user's request to add a free title from an open store, from POST /api/store-books/take"
@@ -1386,6 +1393,13 @@ artifacts = ["bookclerk"]
 [targets.guest_read_relay]
 crate = "bookclerk-library-schema"
 boundary = "A plugin binding read relayed frame by frame, each adapter frame checked against the receipt-wrapped request"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.episode_page]
+crate = "bookclerk-plugin-abi"
+boundary = "A storefront's listEpisodes reply: what a show says of itself, a page of its episodes, its new address and when to read it again, taken from a feed anyone may have written"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

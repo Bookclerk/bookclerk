@@ -10,29 +10,29 @@ use crate::generated::{
     AuthenticateUserParams, BookLookup, BookPage, BookSearch, CatalogDetailParams, CatalogHit,
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
     DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
-    EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook, ListContributorParams,
-    ListDealsParams, ListSeriesParams, ListWantedTitlesParams, ListeningProgress,
-    ListeningSessionsParams, ListeningSessionsResult, ListingPage, ListingQuery,
-    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
-    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataPerson,
-    MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage, NameQuery,
-    NotifyRaiseParams, NotifyRaised, NotifyReportParams, NotifyReported, NotifySendParams,
-    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
-    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
-    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
-    WritePersonalStateResult,
+    EpisodePage, EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList,
+    FeedPage, FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
+    ListContributorParams, ListDealsParams, ListEpisodesParams, ListSeriesParams,
+    ListWantedTitlesParams, ListeningProgress, ListeningSessionsParams, ListeningSessionsResult,
+    ListingPage, ListingQuery, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
+    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage,
+    NameQuery, NotifyRaiseParams, NotifyRaised, NotifyReportParams, NotifyReported,
+    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
+    ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery,
+    ObservabilityRows, OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage,
+    PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
+    ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest,
+    SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo,
+    SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage, StoreSearch, WantedTitles,
+    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest, WebhookRequest,
+    WebhookResponse, WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -1118,6 +1118,19 @@ pub trait ContentSource {
     /// The default answers `unsupported`.
     async fn list_wanted_titles(&self, _params: ListWantedTitlesParams) -> Result<WantedTitles> {
         Err(PluginError::unsupported("listWantedTitles"))
+    }
+
+    /// One page of a show's episodes, newest first, with what the show says
+    /// of itself and when to look again. The host calls it once per followed
+    /// show, whenever its next check is due, and only when the guest
+    /// declares `CatalogCapabilities.episode_listing`. It must not download
+    /// an episode.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_episodes(&self, _params: ListEpisodesParams) -> Result<EpisodePage> {
+        Err(PluginError::unsupported("listEpisodes"))
     }
 
     /// The audio quality `params.account_id` would download for each title

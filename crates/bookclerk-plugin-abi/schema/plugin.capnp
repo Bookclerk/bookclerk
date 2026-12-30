@@ -76,6 +76,11 @@ const maxWantedTitleBytes :UInt32 = 2048;
 const maxWantedTitleAuthors :UInt32 = 16;
 # Maximum bytes of one author's name on a `WantedTitle`.
 const maxWantedTitleAuthorBytes :UInt32 = 256;
+# Maximum episodes on one page of `ContentSource.listEpisodes`.
+const maxEpisodePage :UInt32 = 200;
+# Maximum bytes of a show's address (`ListEpisodesParams.address`,
+# `EpisodePage.movedTo`, `FetchTitleParams.showAddress`) and of a page link.
+const maxShowAddressBytes :UInt32 = 2048;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
 # `QualityOffersResult.refreshedCredentials`,
@@ -2301,6 +2306,14 @@ interface ContentSource {
   listWantedTitles @24 (
       params :ListWantedTitlesParams  # Account, credential, page.
   ) -> (result :WantedTitlesReply);
+  # One page of a show's episodes, newest first, with what the show says of
+  # itself and when to look again. The host calls it once per show for the
+  # whole library, whenever the show's next check is due. Asked only of a
+  # store that declares `CatalogCapabilities.episodeListing`; the SDK default
+  # answers `unsupported`. It must not download an episode.
+  listEpisodes @25 (
+      params :ListEpisodesParams  # Show, its address, token and page.
+  ) -> (result :EpisodePageReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2883,6 +2896,17 @@ struct CatalogCapabilities {
   # the store only for the records. A store that leaves it false is never
   # sent `recordsOnly`.
   storeRecords @15 :Bool;
+  # True when `listEpisodes` answers: the store lists the episodes of a show
+  # by the show's product id, newest first, and says when to look again. The
+  # host asks only stores that declare it, for the shows a patron follows.
+  # It holds the episodes as free titles, so it honours this only for a
+  # store with no sign-in (`portalAuthMode = none`).
+  episodeListing @16 :Bool;
+  # True when the store finds a show by an address a patron gives (a podcast
+  # feed) rather than in a catalog of its own. The host then keeps each
+  # show's address sealed and sends it with every `listEpisodes` and
+  # `fetchTitle` call for the show. Only valid with `episodeListing`.
+  showAddresses @17 :Bool;
 }
 
 # How `readPersonalState` and `writePersonalState` name titles.
@@ -3823,6 +3847,13 @@ struct FetchTitleParams {
   # file key. Empty on a fresh start. The guest may begin those files'
   # bodies at the given offsets (`FetchedStream.startOffset`).
   resume @7 :List(FetchResume);
+  # For an episode of a show the host follows by its address
+  # (`CatalogCapabilities.showAddresses`): that address, kept like a
+  # password, since a member's feed carries its key in it. Empty otherwise.
+  showAddress @8 :Text $optional;
+  # For an episode of a show the host follows: the show's product id. Empty
+  # otherwise.
+  showId @9 :Text $optional;
 }
 
 # How far an earlier attempt got with one file (`FetchTitleParams.resume`).
@@ -7690,6 +7721,104 @@ struct WantedTitlesReply {
     # Success: titles and paging.
     ok @0 :WantedTitles;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `ContentSource.listEpisodes`.
+struct ListEpisodesParams {
+  # The show's product id, as an earlier `EpisodePage.show` gave it; empty
+  # when a patron names a new show by its address.
+  showId @0 :Text;
+  # The show's address, for a store that declares
+  # `CatalogCapabilities.showAddresses`; empty for any other. Treat it like
+  # a password: never log it or put it in an error. At most
+  # `maxShowAddressBytes`.
+  address @1 :Text $optional;
+  # Opaque token from the last read's `EpisodePage.token`; empty asks for
+  # every episode. At most `maxScanCursorBytes`.
+  token @2 :Text;
+  # Opaque position from the previous page's `nextCursor`; empty on the first
+  # page. At most `maxScanCursorBytes`.
+  cursor @3 :Text;
+  # Most episodes the host wants on the page, 1 to `maxEpisodePage`; the host
+  # always sends an explicit value.
+  limit @4 :UInt32;
+}
+
+# What an episode is to its show.
+enum EpisodeKind {
+  # An ordinary episode, or the show does not say.
+  full @0;
+  # Announces the show, a season or an episode.
+  trailer @1;
+  # Extra material beside the ordinary episodes.
+  bonus @2;
+}
+
+# One episode of a show.
+struct Episode {
+  # The episode's record. `productId` is the store's own id for it, the same
+  # on every read and free of the show's address; `parentProductId` is the
+  # show's; `accountId` is empty. `lengthMinutes` is the length rounded up.
+  record @0 :ScanBook;
+  # What the episode is to its show.
+  kind @1 :EpisodeKind;
+  # The season it belongs to, from 1; 0 when the show does not say.
+  season @2 :UInt32;
+  # Its number, within the season when there is one, from 1; 0 when the show
+  # does not say.
+  number @3 :UInt32;
+  # Its exact length in milliseconds; 0 when unknown.
+  durationMs @4 :UInt64;
+  # An `https` or `http` page about the episode, when the show links one
+  # that is not itself a secret. At most `maxShowAddressBytes`.
+  url @5 :Text $optional;
+}
+
+# Success payload of `ContentSource.listEpisodes`: one page of a show.
+struct EpisodePage {
+  # The show's own record: `workKind` is `podcast`, `productId` its id at the
+  # store and `parentProductId` empty. On every first page that is not
+  # `unchanged`; an empty `productId` everywhere else.
+  show @0 :ScanBook;
+  # The page's episodes, newest first; at most `maxEpisodePage`. With a
+  # `token` sent, a store may leave out episodes that have not changed since.
+  episodes @1 :List(Episode);
+  # Opaque position of the next page; empty on the last. At most
+  # `maxScanCursorBytes`; never the cursor this page answered.
+  nextCursor @2 :Text;
+  # On the last page: the opaque token for the show's next read (what tells
+  # an unchanged feed from a changed one). At most `maxScanCursorBytes`.
+  token @3 :Text;
+  # True when nothing changed since the `token` sent: no show and no
+  # episodes follow.
+  unchanged @4 :Bool;
+  # How long the host should wait before it looks again, in milliseconds
+  # from now, by the show's own habits and wishes; 0 leaves it to the host.
+  # The host keeps it between 15 minutes and 31 days.
+  nextCheckMs @5 :UInt64;
+  # True when the show says it has ended and publishes nothing more.
+  ended @6 :Bool;
+  # The show's new address, when it has moved for good; the host sends that
+  # one from then on. At most `maxShowAddressBytes`.
+  movedTo @7 :Text $optional;
+  # The show's own web page, `https` or `http`. At most
+  # `maxShowAddressBytes`.
+  website @8 :Text $optional;
+  # True when the show asks directories not to list it, or its address looks
+  # like one person's own (it carries a name, password or key, or belongs to
+  # a membership service).
+  personal @9 :Bool;
+}
+
+# Result union of `ContentSource.listEpisodes`.
+struct EpisodePageReply {
+  union {
+    # Success: one page of the show.
+    ok @0 :EpisodePage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string. `not_found`
+    # means the address answers with no show.
     err @1 :PluginError;
   }
 }

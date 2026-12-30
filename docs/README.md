@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Libro.fm, Chirp, GraphicAudio, LibriVox and others
+- [Stores](guide/stores.md): Libro.fm, Chirp, GraphicAudio, LibriVox, podcasts and others
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
@@ -176,6 +176,7 @@ Build and agent conventions for this repository live in
 - [Series and contributor identity](adr/entity-identity.md): when two series or people are one: by a store id, a work, a series or a co-author they share, and people also by their name
 - [Work formats and shared pages](adr/work-formats.md): a format is worked out from a title's records, every page has one row of format tabs, and one card and one page show a book in all its formats
 - [One page per person](adr/person-pages.md): someone who writes, reads and hosts has one page and one follow, and every work on it says what they did
+- [Followed shows](adr/followed-shows.md): a store lists a show's episodes, the library reads each show once, an episode becomes a title when it is downloaded, and every address is kept sealed
 - [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Store prices](adr/store-prices.md): every price a store quotes is kept in its own currency with its sale and credit terms, answers before the store is asked again, and becomes a price history

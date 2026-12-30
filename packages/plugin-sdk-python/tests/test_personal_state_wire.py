@@ -105,6 +105,57 @@ class PersonalStateWireTests(unittest.TestCase):
         }
         self.assertEqual(_round_trip(wire._wanted_titles_reply_codec, reply), reply)
 
+    def test_an_episode_page_round_trips(self) -> None:
+        listed = {
+            "accountId": "",
+            "workKind": "podcast",
+            "expressionKind": "narration",
+            "mediaKind": "audio",
+            "identifiers": [],
+            "credits": [],
+            "seriesEntries": [],
+            "abridgement": "unabridged",
+            "genres": [],
+            "explicitness": "unknown",
+            "entitlement": "free",
+            "access": "available",
+        }
+        reply = {
+            "kind": "ok",
+            "value": {
+                "show": {**listed, "productId": "show", "title": "The Example Hour"},
+                "episodes": [
+                    {
+                        "record": {
+                            **listed,
+                            "productId": "e7",
+                            "title": "Seven",
+                            "parentProductId": "show",
+                        },
+                        "kind": "bonus",
+                        "season": 2,
+                        "number": 7,
+                        "durationMs": 61_000,
+                        "url": "https://example.org/7",
+                    }
+                ],
+                "nextCursor": "200",
+                "token": "t2",
+                "nextCheckMs": 3_600_000,
+                "ended": False,
+                "unchanged": False,
+                "personal": False,
+                "movedTo": "https://example.org/new",
+            },
+        }
+        decoded = _round_trip(wire._episode_page_reply_codec, reply)["value"]
+        self.assertEqual(decoded["show"]["workKind"], "podcast")
+        episode = decoded["episodes"][0]
+        self.assertEqual(episode["record"]["parentProductId"], "show")
+        self.assertEqual((episode["kind"], episode["season"], episode["number"]), ("bonus", 2, 7))
+        self.assertEqual(decoded["nextCheckMs"], 3_600_000)
+        self.assertEqual(decoded["movedTo"], "https://example.org/new")
+
     def test_a_write_round_trips(self) -> None:
         params = {
             "accountId": "a1",

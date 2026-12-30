@@ -72,6 +72,15 @@ export const MAX_WANTED_TITLE_AUTHORS = 16 as const;
 /** Maximum bytes of one author's name on a `WantedTitle`. */
 export const MAX_WANTED_TITLE_AUTHOR_BYTES = 256 as const;
 
+/** Maximum episodes on one page of `ContentSource.listEpisodes`. */
+export const MAX_EPISODE_PAGE = 200 as const;
+
+/**
+ * Maximum bytes of a show's address (`ListEpisodesParams.address`,
+ * `EpisodePage.movedTo`, `FetchTitleParams.showAddress`) and of a page link.
+ */
+export const MAX_SHOW_ADDRESS_BYTES = 2048 as const;
+
 /**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -1379,6 +1388,16 @@ export const FINISHED_STATES = ["unknown", "unfinished", "finished"] as const;
 
 /** Union of `FINISHED_STATES` wire names. */
 export type FinishedState = (typeof FINISHED_STATES)[number];
+
+/**
+ * What an episode is to its show.
+ *
+ * Ordinal-ordered `EpisodeKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const EPISODE_KINDS = ["full", "trailer", "bonus"] as const;
+
+/** Union of `EPISODE_KINDS` wire names. */
+export type EpisodeKind = (typeof EPISODE_KINDS)[number];
 
 /**
  * What happened to one change of `ContentSource.writePersonalState`.

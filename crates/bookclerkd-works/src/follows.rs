@@ -61,7 +61,7 @@ const CHECK_PAGE: u64 = 200;
 const MAX_TRACK_WISHES: usize = 100;
 
 /// Most titles one notification names; the rest are counted.
-const MAX_TITLES_NAMED: usize = 5;
+pub(crate) const MAX_TITLES_NAMED: usize = 5;
 
 /// How long a follow of a person linked to other libraries waits for a
 /// new title before naming it, so a notice another of their libraries

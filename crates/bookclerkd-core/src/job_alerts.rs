@@ -218,6 +218,7 @@ fn work_name(kind: JobKind) -> Option<&'static str> {
         JobKind::IntakeDrain => "Looking up new wishes",
         JobKind::CatalogFill => "Filling in series and people",
         JobKind::FollowCheck => "Checking followed series and people",
+        JobKind::ShowRefresh => "Looking for new episodes",
         JobKind::DiscoverEmbed => "Reading what the books are about",
         JobKind::CacheSweep => "Clearing out old pictures",
         JobKind::SearchIndexRebuild => "Rebuilding the search index",
