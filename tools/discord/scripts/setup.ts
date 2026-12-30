@@ -71,6 +71,32 @@ export function parseApplication(text: string): Application | undefined {
   return { id, key };
 }
 
+/** The website, which the application's description links to. */
+const SITE = "https://bookclerk.app";
+
+/** What the description says when nobody wrote one. */
+const DESCRIPTION = "Your Bookclerk audiobook library in Discord, and a book club for your server.";
+
+/** Longest description that is changed, in UTF-16 code units. */
+const MAX_DESCRIPTION = 400;
+
+/**
+ * The application's description with a link to the website. Words written on
+ * Discord's page stay as they are.
+ *
+ * @param text - Body of `GET /applications/@me`, which
+ *   {@link parseApplication} accepted.
+ * @returns The new description, or undefined when it needs no change or has
+ *   no room for the link.
+ */
+export function describe(text: string): string | undefined {
+  const json: unknown = JSON.parse(text);
+  const had = isObject(json) && typeof json["description"] === "string" ? json["description"] : "";
+  if (had.includes(SITE)) return undefined;
+  const linked = `${had.trim() === "" ? DESCRIPTION : had.trimEnd()}\n\n${SITE}`;
+  return linked.length > MAX_DESCRIPTION ? undefined : linked;
+}
+
 /**
  * Reads the three values from the environment.
  *
@@ -142,9 +168,10 @@ async function call(
  *
  * @param credentials - The values.
  * @param fetchFn - Sends the request.
+ * @returns Discord's reply about the application.
  * @throws {Error} When they are not, or Discord refuses the token.
  */
-export async function check(credentials: Credentials, fetchFn: FetchFn): Promise<void> {
+export async function check(credentials: Credentials, fetchFn: FetchFn): Promise<string> {
   const text = await call(credentials.token, fetchFn, "GET", "/applications/@me");
   const application = parseApplication(text);
   if (application === undefined) throw new Error("Discord's reply names no application");
@@ -152,10 +179,12 @@ export async function check(credentials: Credentials, fetchFn: FetchFn): Promise
     throw new Error("DISCORD_BOT_ID is not the application DISCORD_BOT_TOKEN belongs to");
   if (application.key !== credentials.key)
     throw new Error("DISCORD_BOT_KEY is not the public key of DISCORD_BOT_TOKEN's application");
+  return text;
 }
 
 /**
- * Sets how the bot can be added, registers the commands, which name those
+ * Sets how the bot can be added, links its description to the website,
+ * registers the commands, which name those
  * ways, and points Discord at the Worker. The address goes last: Discord calls it with good and bad signatures before it accepts it,
  * and from then on the bot answers people.
  *
@@ -170,9 +199,10 @@ export async function apply(
   fetchFn: FetchFn,
 ): Promise<void> {
   if (!ORIGIN.test(origin)) throw new Error("The Worker's address is not an https origin");
-  await check(credentials, fetchFn);
+  const description = describe(await check(credentials, fetchFn));
   const { id, token } = credentials;
   await call(token, fetchFn, "PATCH", "/applications/@me", {
+    ...(description === undefined ? {} : { description }),
     integration_types_config: {
       "0": {
         oauth2_install_params: {

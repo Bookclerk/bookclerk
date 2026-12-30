@@ -243,10 +243,6 @@ search the library and see their recommendations in Discord, and a server can
 hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 `crates/bookclerk-plugins/optional/integration-discord/`.
 
-> [!NOTE]
-> The bot is not running yet. Until it is, the plugin reports "not
-> connected to the bot".
-
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `library_name` | `Bookclerk library` | What people on Discord see your library called, at most 80 characters |

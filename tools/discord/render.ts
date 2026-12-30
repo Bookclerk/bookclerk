@@ -17,6 +17,21 @@ export const EPHEMERAL = 64;
 /** Message flag: Discord adds no link previews. */
 export const SUPPRESS_EMBEDS = 4;
 
+/** The website. */
+const SITE = "https://bookclerk.app";
+
+/**
+ * A last line in small print that links to the website. The angle brackets
+ * keep Discord from adding a preview, also under a message with cards.
+ *
+ * @param before - What it says before the link.
+ * @param after - What it says after it.
+ * @returns The line, with the break before it.
+ */
+function smallPrint(before: string, after: string): string {
+  return `\n-# ${before}[Bookclerk](<${SITE}>)${after}`;
+}
+
 /** A button under a message. */
 interface ButtonComponent {
   /** Component type: button. */
@@ -348,7 +363,8 @@ export function librariesMessage(libraries: readonly ListedLibrary[]): Message {
 /** The bot's fixed sentences. */
 export const TEXT = {
   noLink:
-    "Your Discord account is not linked to a library. In Bookclerk, open Connected services, choose Link Discord, and type the code here with `/link`.",
+    "Your Discord account is not linked to a library. In Bookclerk, open Connected services, choose Link Discord, and type the code here with `/link`." +
+    smallPrint("No library yet? ", " is one for audiobooks that you run yourself."),
   badCode:
     "That code is not valid or has run out. Codes work once, for 10 minutes. Get a new one in Bookclerk.",
   serverCode: "That code pairs a server. Use it with `/pair` in the channel for new books.",
@@ -376,18 +392,19 @@ export const TEXT = {
   silent: "That library did not answer. Try again later.",
   busy: "That library is busy. Try again in a moment.",
   unknown: "The bot does not know that command. It may have changed; try `/help`.",
-  help: [
-    "Bookclerk brings your audiobook library to Discord.",
-    "`/link` links your account with a code from Bookclerk",
-    "`/search` finds books in your library",
-    "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
-    "`/libraries` and `/default` list your libraries and choose one",
-    "`/taste` chooses whether your taste helps clubs choose books",
-    "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
-    "`/pair` and `/unpair` choose where a server's new books are posted",
-    "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
-    "`/vote` and `/pick` settle it, `/picks` shows earlier ones",
-  ].join("\n"),
+  help:
+    [
+      "Bookclerk brings your audiobook library to Discord.",
+      "`/link` links your account with a code from Bookclerk",
+      "`/search` finds books in your library",
+      "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
+      "`/libraries` and `/default` list your libraries and choose one",
+      "`/taste` chooses whether your taste helps clubs choose books",
+      "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
+      "`/pair` and `/unpair` choose where a server's new books are posted",
+      "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
+      "`/vote` and `/pick` settle it, `/picks` shows earlier ones",
+    ].join("\n") + smallPrint("", " is a free audiobook library that you run yourself."),
 } as const;
 
 /**
@@ -809,9 +826,11 @@ export function themeMessage(
     custom_id: `nominate:${book.work}`,
   }));
   const heading = `Books for **${plain(theme, 100)}**`;
+  // Most people in a club have no library and first meet it here.
+  const from = smallPrint("From ", ", the audiobook library you run yourself.");
   const lines = books.map(({ book }, at) => `${String(at + 1)}. ${named(book)}`);
   return {
-    ...message(show.cards ? heading : listText(heading, lines)),
+    ...message((show.cards ? heading : listText(heading, lines, MAX_CONTENT - from.length)) + from),
     // As for new books: hiding link previews would hide the cards.
     ...(show.cards ? { flags: 0, embeds: cards } : {}),
     components: [

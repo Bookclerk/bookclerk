@@ -384,7 +384,9 @@ describe("recommending for a theme", () => {
 
   it("shows five books to someone with no linked library, each to nominate", async () => {
     const { content, titles: found, buttons } = await shown();
-    assert.equal(content, String.raw`Books for **light\@houses**`);
+    const [first, last] = (content ?? "").split("\n");
+    assert.equal(first, String.raw`Books for **light\@houses**`);
+    assert.match(last ?? "", /^-# From \[Bookclerk\]\(<https:\/\/bookclerk\.app>\)/);
     assert.deepEqual(found, ["1. Lamp", "2. Keeper", "3. Storm", "4. Tide", "5. Rock"]);
     assert.equal(buttons[1], `nominate:${work(1)}`);
     assert.deepEqual(asked, ["search light@houses 25", "books 6"]);
@@ -485,7 +487,7 @@ describe("recommending for a theme", () => {
   it("names the books in the text where the bot may not post cards", async () => {
     const { content, titles: found, buttons } = await shown({ ...MEMBER, bot: "3072" });
     assert.deepEqual(found, []);
-    assert.match(content, /\n5\. \*\*Rock\*\* by A\\\. Writer$/);
+    assert.match(content, /\n5\. \*\*Rock\*\* by A\\\. Writer\n-# From [^\n]*$/);
     assert.equal(buttons.length, 5);
   });
 });

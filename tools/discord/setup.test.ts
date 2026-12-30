@@ -5,7 +5,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { COMMANDS } from "./commands.ts";
-import { main, apply, check, type FetchFn, readCredentials, run } from "./scripts/setup.ts";
+import {
+  main,
+  apply,
+  check,
+  describe as describeApp,
+  type FetchFn,
+  readCredentials,
+  run,
+} from "./scripts/setup.ts";
 
 /** The application's values, as the environment holds them. */
 const ENV = {
@@ -92,6 +100,8 @@ describe("setup", () => {
       ["GET", "PATCH", "PUT", "PATCH"],
     );
     assert.deepEqual(sent[1]?.body, {
+      description:
+        "Your Bookclerk audiobook library in Discord, and a book club for your server.\n\nhttps://bookclerk.app",
       integration_types_config: {
         "0": {
           oauth2_install_params: {
@@ -111,6 +121,14 @@ describe("setup", () => {
     assert.deepEqual(sent[3]?.body, {
       interactions_endpoint_url: "https://discord.example.org/v1/interactions",
     });
+  });
+
+  it("adds the website to a description and keeps its words", () => {
+    const after = (description: unknown) => describeApp(JSON.stringify({ description }));
+    assert.equal(after("Our bot. "), "Our bot.\n\nhttps://bookclerk.app");
+    assert.match(after(null) ?? "", /^Your Bookclerk/);
+    assert.equal(after("See https://bookclerk.app/docs"), undefined);
+    assert.equal(after("x".repeat(390)), undefined);
   });
 
   it("stops at the first refusal and repeats nothing Discord said", async () => {

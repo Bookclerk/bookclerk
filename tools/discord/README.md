@@ -29,7 +29,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
 | `render.ts` | Every message the bot writes, and the escaping of outside text |
 | `discord.ts` | The calls to Discord's API |
-| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord |
+| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
 
 ## Routes
 
