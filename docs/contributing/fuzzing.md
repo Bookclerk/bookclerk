@@ -2834,9 +2834,9 @@ the records come from Bookclerk's own importer.
   daily batch run, and an unreadable file fails the job.
   - Test and corpus: `scripts/tests/test_fuzz_affected.py`, over the
     repository's own manifest, lockfile and targets.
-  - Oracle: for random sets of changed files, no target is left out that
-    links a changed crate according to the crates' own manifests, which the
-    chooser doesn't read (it follows the lockfile).
+  - Oracle: for a change to each crate and random sets of changed files, no
+    target is left out that links a changed crate according to the crates'
+    own manifests, which the chooser doesn't read (it follows the lockfile).
 
 ### CodeQL language chooser (Python)
 

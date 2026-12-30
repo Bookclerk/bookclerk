@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import os
 import random
@@ -41,11 +42,13 @@ def picked(*changed: str, packages: tuple[str, ...] = ()) -> set[str]:
     return fa.affected(changed, TARGETS, LOCK, DIRS, EMBEDS, packages)
 
 
-def oracle(changed: list[str]) -> set[str]:
-    """Which targets must be kept, from the manifests instead of the lockfile.
+@functools.cache
+def linked() -> dict[str, set[str]]:
+    """Each target's workspace crates, from the manifests instead of the lockfile.
 
-    Follows each crate's own ``path`` dependencies, so it misses changes that
-    only the lockfile shows, but not a crate a target links.
+    A target uses a crate whose name is a word of its source, or of a Rust file
+    that source names in quotes, and whatever the crate's own manifest depends
+    on, transitively.
     """
     links: dict[str, set[str]] = {}
     for name, folder in DIRS.items():
@@ -58,13 +61,32 @@ def oracle(changed: list[str]) -> set[str]:
             for dep, spec in table.get(kind, {}).items()
             if not (isinstance(spec, dict) and spec.get("optional"))
         } & DIRS.keys()
+    crates: dict[str, set[str]] = {}
+    for entry in MANIFEST["bin"]:
+        sources = [ROOT / "fuzz" / entry["path"]]
+        for file in sources:
+            for quoted in re.findall(r'"([^"\n]+\.rs)"', file.read_text(encoding="utf-8")):
+                named = (file.parent / quoted).resolve()
+                if named.is_file() and named not in sources:
+                    sources.append(named)
+        words = {word for file in sources for word in re.findall(r"\w+", file.read_text(encoding="utf-8"))}
+        used = {n for n in DIRS if n.replace("-", "_") in words}
+        while more := {d for n in used for d in links[n]} - used:
+            used |= more
+        crates[entry["name"]] = used
+    return crates
+
+
+def oracle(changed: list[str]) -> set[str]:
+    """Which targets must be kept, by ``linked`` and the target's own files.
+
+    It misses changes that only the lockfile shows, but not a crate a target
+    links.
+    """
     must: set[str] = set()
     for entry in MANIFEST["bin"]:
-        source = _read(f"fuzz/{entry['path']}") or ""
-        used = {n for n in DIRS if re.search(rf"\\b{n.replace('-', '_')}::", source)}
-        while (more := {d for n in used for d in links[n]} - used):
-            used |= more
-        folders = [f"{DIRS[n]}/" for n in used] + [f"fuzz/corpus/{entry['name']}/", f"fuzz/{entry['path']}"]
+        folders = [f"{DIRS[n]}/" for n in linked()[entry["name"]]]
+        folders += [f"fuzz/corpus/{entry['name']}/", f"fuzz/{entry['path']}"]
         if any(path.startswith(folder) for path in changed for folder in folders):
             must.add(entry["name"])
     return must
@@ -126,10 +148,17 @@ class TreeTests(unittest.TestCase):
         self.assertLessEqual({n for n, t in TARGETS.items() if "bookclerk-workerd" in t.crates}, embedded)
 
     def test_no_linked_target_is_left_out(self) -> None:
-        """Random changes, against an oracle that reads the crates' manifests."""
+        """Every crate and random changes, against an oracle that reads the crates' manifests."""
         files = [p for p in subprocess.run(
             ["git", "ls-files", "crates", "fuzz"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.splitlines() if not p.endswith("Cargo.lock")]
+        self.assertIn("mp4_parse", oracle(["crates/bookclerk-mp4/src/lib.rs"]))
+        self.assertIn("library_search_query", oracle(["crates/bookclerk-config/src/lib.rs"]))
+        self.assertGreater(len(oracle(["crates/bookclerk-plugin-abi/src/lib.rs"])), len(TARGETS) // 2)
+        for name, folder in DIRS.items():
+            with self.subTest(crate=name):
+                changed = [f"{folder}/src/lib.rs"]
+                self.assertLessEqual(oracle(changed), picked(*changed))
         rng = random.Random(20261229)
         for _ in range(60):
             changed = rng.sample(files, rng.randint(1, 4))
