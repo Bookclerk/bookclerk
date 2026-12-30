@@ -361,10 +361,11 @@ pub(crate) async fn add_show(
     if address.names_a_person() {
         return Err(refused(StatusCode::BAD_REQUEST, PERSONAL));
     }
-    let page = first_page(&*store, &address).await?;
-    if page.personal {
-        return Err(refused(StatusCode::BAD_REQUEST, PERSONAL));
-    }
+    let query = EpisodeQuery {
+        address: Some(address.clone()),
+        ..EpisodeQuery::default()
+    };
+    let page = first_page(&*store, &query, &address.site()).await?;
     if scope
         .as_ref()
         .is_some_and(|scope| !admits_show(scope, store.id(), &page.show))
@@ -400,7 +401,8 @@ pub(crate) async fn add_show(
 ///
 /// A field left out keeps its value; a new follow notifies and downloads
 /// new episodes. Turning downloads on brings the newest three. A new follow
-/// needs what adding a show needs.
+/// needs what adding a show needs, and reads a show nobody follows once
+/// before the answer, since that one was not kept up to date.
 #[utoipa::path(
     put,
     path = "/api/shows/{id}/follow",
@@ -408,11 +410,11 @@ pub(crate) async fn add_show(
     request_body = ShowFollowBody,
     responses(
         (status = 200, description = "The follow as it is now.", body = ShowJson),
-        (status = 400, description = "The body is malformed, or the caller follows too many shows.", body = ErrorMessage, example = json!({"error": "invalid input: a person follows at most 1000 shows"})),
+        (status = 400, description = "The body is malformed, the caller follows too many shows, or the feed has become one person's own.", body = ErrorMessage, example = json!({"error": "invalid input: a person follows at most 1000 shows"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The caller may not bring titles into the library.", body = ErrorMessage, example = json!({"error": "this library's administrator hasn't allowed you to add shows"})),
-        (status = 404, description = "The library has no such show, or it is outside the caller's scope.", body = ErrorMessage, example = json!({"error": "no such show"})),
-        (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read or written"})),
+        (status = 404, description = "The library has no such show, it is outside the caller's scope, or it is no longer at its address.", body = ErrorMessage, example = json!({"error": "no such show"})),
+        (status = 503, description = "The site of a show nobody follows did not answer; try again later.", body = ErrorMessage, example = json!({"error": "feeds.example.org did not answer; try again later"})),
     ),
 )]
 pub(crate) async fn put_show_follow(
@@ -450,6 +452,11 @@ pub(crate) async fn put_show_follow(
     if old.is_none() || starts_downloads {
         may_add(&state, &headers).await?;
     }
+    let show = if old.is_none() {
+        wake_show(&state, &library, show, ROUTE).await?
+    } else {
+        show
+    };
     let (follow, before) = library
         .set_show_follow(&subject, identity_id, &show.id, choice)
         .await
@@ -487,28 +494,91 @@ pub(crate) async fn delete_show_follow(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Reads the first page of the show at `address` while the caller waits.
+/// Brings a show nobody follows up to date before somebody does: it was not
+/// read since its last follower left, so its newest episodes are not the ones
+/// the library has, and what came out meanwhile is no news to a new one.
+///
+/// # Returns
+///
+/// The show as it is now; as it was when somebody follows it, when it was
+/// never read whole, or when its store does not run here.
 ///
 /// # Errors
 ///
-/// 404 when there is no show, 400 when it asks who is reading, 503 when the
-/// site does not answer.
-async fn first_page(
-    store: &dyn ContentSource,
-    address: &ShowAddress,
-) -> Result<EpisodePage, WorksError> {
+/// As [`first_page`], and 500 for the library.
+async fn wake_show(
+    state: &AppState,
+    library: &LibraryStore,
+    show: FollowedShow,
+    route: &'static str,
+) -> Result<FollowedShow, WorksError> {
+    if !is_dormant(library, &show)
+        .await
+        .map_err(library_failed(route))?
+    {
+        return Ok(show);
+    }
+    let Some(store) = show_stores(state)
+        .await
+        .into_iter()
+        .find(|store| store.plugin_key() == show.plugin_key)
+    else {
+        return Ok(show);
+    };
+    let address = library
+        .show_address(&show)
+        .await
+        .map_err(library_failed(route))?
+        .and_then(|address| ShowAddress::parse(&address));
+    if address.is_none() && store.show_support() == ShowSupport::ByAddress {
+        return Ok(show);
+    }
     let query = EpisodeQuery {
-        address: Some(address.clone()),
+        show_id: show.product_id.clone(),
+        address,
         ..EpisodeQuery::default()
     };
-    let site = address.site();
+    let page = first_page(&*store, &query, &show.site).await?;
+    keep_first_page(library, show, &page)
+        .await
+        .map_err(library_failed(route))
+}
+
+/// Whether `show` was read whole once and nobody follows it now.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn is_dormant(
+    library: &LibraryStore,
+    show: &FollowedShow,
+) -> bookclerk_library::Result<bool> {
+    Ok(show.checked_at.is_some() && library.show_followers(&show.id).await?.is_empty())
+}
+
+/// Reads the first page of a show while the caller waits.
+///
+/// # Arguments
+///
+/// * `site` - The name of its site, for the answer.
+///
+/// # Errors
+///
+/// 404 when there is no show, 400 when it is one person's own or asks who is
+/// reading, 503 when the site does not answer.
+async fn first_page(
+    store: &dyn ContentSource,
+    query: &EpisodeQuery,
+    site: &str,
+) -> Result<EpisodePage, WorksError> {
     let silent = || {
         refused(
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{site} did not answer; try again later"),
         )
     };
-    match tokio::time::timeout(FIRST_READ_TIMEOUT, store.list_episodes(&query)).await {
+    match tokio::time::timeout(FIRST_READ_TIMEOUT, store.list_episodes(query)).await {
+        Ok(Ok(page)) if page.personal => Err(refused(StatusCode::BAD_REQUEST, PERSONAL)),
         Ok(Ok(page)) => Ok(page),
         Ok(Err(EpisodeListError::NotFound(_))) => Err(refused(
             StatusCode::NOT_FOUND,
@@ -566,10 +636,15 @@ async fn record_show(
             library.refresh_library_works(&[work]).await?;
         }
     }
-    let known = library
+    // One somebody follows is up to its own checks: what is new since the
+    // last is the job's to find, for them.
+    let kept_up = match library
         .followed_show_of(store.plugin_key(), &page.show.product_id)
         .await?
-        .is_some_and(|show| show.checked_at.is_some());
+    {
+        Some(show) => show.checked_at.is_some() && !is_dormant(library, &show).await?,
+        None => false,
+    };
     let show = library
         .add_followed_show(
             &NewShow {
@@ -583,14 +658,31 @@ async fn record_show(
             Utc::now(),
         )
         .await?;
-    // One read before is up to its own checks: what is new since then is
-    // the job's to find, for the people who follow it already.
-    if known {
+    if kept_up {
         return Ok(show);
     }
+    keep_first_page(library, show, page).await
+}
+
+/// Keeps the episodes on the first page of `show`, and its next check when
+/// that page is the whole of it.
+///
+/// # Returns
+///
+/// The show as it is now.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn keep_first_page(
+    library: &LibraryStore,
+    show: FollowedShow,
+    page: &EpisodePage,
+) -> bookclerk_library::Result<FollowedShow> {
     let episodes = stored_episodes(&page.episodes);
     library.save_show_episodes(&show.id, &episodes).await?;
     if page.next_cursor.is_empty() {
+        let title = clipped(one_line(&page.show.title), MAX_TITLE_BYTES);
         library
             .finish_show_read(&show.id, &read_of(page, Some(&title), show.ended))
             .await?;

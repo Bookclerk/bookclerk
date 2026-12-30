@@ -82,6 +82,10 @@ is unknown and dated no earlier than the newest one the library had, so a feed
 that adds old episodes to its end, or gives all of them new ids, does not
 start a hundred downloads. One reading downloads and announces at most ten.
 
+A show nobody follows is not read, so the first to follow it again starts as
+with a new show: it is read before the answer, the newest three are
+downloaded, and what came out in between is kept without being announced.
+
 `library.download_episodes = false` stops all of it: shows are followed and
 announced, and nothing is downloaded.
 

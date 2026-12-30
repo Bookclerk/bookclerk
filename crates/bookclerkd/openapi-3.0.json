@@ -48192,7 +48192,7 @@
           "Discover"
         ],
         "summary": "Follows a show the library has, or changes the caller's follow of it.",
-        "description": "A field left out keeps its value; a new follow notifies and downloads\nnew episodes. Turning downloads on brings the newest three. A new follow\nneeds what adding a show needs.",
+        "description": "A field left out keeps its value; a new follow notifies and downloads\nnew episodes. Turning downloads on brings the newest three. A new follow\nneeds what adding a show needs, and reads a show nobody follows once\nbefore the answer, since that one was not kept up to date.",
         "operationId": "put_show_follow",
         "parameters": [
           {
@@ -48227,7 +48227,7 @@
             }
           },
           "400": {
-            "description": "The body is malformed, or the caller follows too many shows. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is malformed, the caller follows too many shows, or the feed has become one person's own. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -48322,7 +48322,7 @@
             }
           },
           "404": {
-            "description": "The library has no such show, or it is outside the caller's scope.",
+            "description": "The library has no such show, it is outside the caller's scope, or it is no longer at its address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -48367,21 +48367,8 @@
               }
             }
           },
-          "500": {
-            "description": "The library could not be read or written.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorMessage"
-                },
-                "example": {
-                  "error": "the library could not be read or written"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "description": "The site of a show nobody follows did not answer; try again later. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -48389,15 +48376,28 @@
                   "format": "int64",
                   "minimum": 0
                 },
-                "description": "Seconds to wait before asking again."
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
               }
             },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorJson"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
                 },
                 "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "feeds.example.org did not answer; try again later"
+                    }
+                  },
                   "session_check_unavailable": {
                     "summary": "The sign-in could not be checked in time",
                     "value": {

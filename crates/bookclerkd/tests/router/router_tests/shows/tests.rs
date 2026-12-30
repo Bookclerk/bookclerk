@@ -513,6 +513,53 @@ async fn a_follow_is_changed_and_ended() {
     assert_eq!(back["notify"], true);
 }
 
+/// A show nobody followed for a while starts anew for the next follower,
+/// whichever way they follow it: the newest three as they are now, and no
+/// word of what came out in between.
+#[tokio::test]
+async fn a_show_followed_again_starts_with_its_newest() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let h = harness(4).await;
+    let (_, show) = h.follow(ADDRESS, json!({"downloads": "none"})).await;
+    let path = format!("/api/shows/{}/follow", show["id"].as_str().unwrap());
+    let mut titles = 0;
+    // The second time its new episodes fill more than a page.
+    for (count, by_address) in [(8, false), (20, true)] {
+        h.send(Method::DELETE, &path, None).await;
+        h.feeds.episodes.store(count, Ordering::SeqCst);
+        let (status, back) = if by_address {
+            h.follow(ADDRESS, json!({})).await
+        } else {
+            h.send(Method::PUT, &path, Some(json!({}))).await
+        };
+        assert_eq!(status, StatusCode::OK, "{back}");
+        titles += 3;
+        let jobs = h.jobs(JobKind::Acquire).await;
+        assert_eq!(jobs.len(), titles);
+        let id = h.show().await.id;
+        let newest = h.library.newest_show_episodes(&id, 1).await.unwrap();
+        assert_eq!(newest[0].product_id, format!("ep-{count}"));
+        h.refresh(true).await;
+        assert_eq!(h.jobs(JobKind::Acquire).await.len(), titles);
+        assert!(h.notices().await.is_empty());
+        let all = h.library.newest_show_episodes(&id, 50).await.unwrap();
+        assert_eq!(all.len(), usize::try_from(count).unwrap());
+    }
+
+    // While nobody follows it, following needs its site to answer.
+    h.send(Method::DELETE, &path, None).await;
+    for (mode, expected) in [
+        (Mode::Down, StatusCode::SERVICE_UNAVAILABLE),
+        (Mode::Personal, StatusCode::BAD_REQUEST),
+    ] {
+        h.feeds.set(mode);
+        let (status, answer) = h.send(Method::PUT, &path, Some(json!({}))).await;
+        assert_eq!(status, expected, "{answer}");
+    }
+    let me = DiscoverSubject::User(h.user);
+    assert!(h.library.shows_followed_by(&me).await.unwrap().is_empty());
+}
+
 /// A library that downloads no episodes follows shows without any.
 #[tokio::test]
 async fn nothing_is_downloaded_when_the_library_downloads_no_episodes() {
