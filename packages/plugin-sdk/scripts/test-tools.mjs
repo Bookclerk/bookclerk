@@ -939,6 +939,10 @@ function bindingMessage(manifest) {
     [card("native", { reason: " " }), "one line"],
     [card("native", { reason: "a\nb" }), "one line"],
     [card("native", { reason: "x".repeat(301) }), "one line"],
+    // The host trims U+0085 with the rest of Unicode's white space, and
+    // keeps U+001C, which it then refuses as a control character.
+    [card("native", { reason: "\u0085r\u3000" }), ""],
+    [card("native", { reason: "\u001cr" }), "one line"],
     [card("native", { reason: "r", devices: ["/dev/sda"] }), "unknown field `devices`"],
   ];
   for (const [manifest, needle] of cases) {

@@ -3187,9 +3187,12 @@ pub struct PutNodeRuntime {
     #[schema(value_type = Option<u64>, nullable, example = 536_870_912_u64)]
     cache_budget_bytes: Option<Option<u64>>,
     /// False keeps the node's graphics card out of every plugin's jail.
-    /// A change holds for plugins started after the node's next
-    /// heartbeat; a plugin that is already running keeps the card until
-    /// it restarts.
+    /// A change made on the node itself holds for plugins started after
+    /// its next heartbeat. A change written through another node waits
+    /// for the node's cached copy of the document (kept up to 60 seconds)
+    /// to expire, then holds from the following heartbeat; a plugin
+    /// started in between can still get the card. A plugin that is
+    /// already running keeps the card until it restarts.
     #[serde(default)]
     #[schema(example = true)]
     gpu: Option<bool>,

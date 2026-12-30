@@ -2683,6 +2683,14 @@ function validateOwnUserAgent(m: Manifest): void {
 }
 
 /**
+ * The ends the host trims from a reason: Unicode's White_Space set, as Rust's
+ * `str::trim` uses it. `String.prototype.trim` keeps U+0085, which the host
+ * drops.
+ */
+const HOST_TRIM =
+  /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+/**
  * Validates a consent `reason` the way the host does: one line of 1 to
  * {@link MAX_OWN_USER_AGENT_REASON_CHARS} characters.
  *
@@ -2691,7 +2699,7 @@ function validateOwnUserAgent(m: Manifest): void {
  * @throws {Error} When the reason is missing, empty, too long or has a control character.
  */
 function validateConsentReason(field: string, raw: unknown): void {
-  const reason = typeof raw === "string" ? raw.trim() : "";
+  const reason = typeof raw === "string" ? raw.replace(HOST_TRIM, "") : "";
   // eslint-disable-next-line no-control-regex
   const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(reason);
   if (!reason || [...reason].length > MAX_OWN_USER_AGENT_REASON_CHARS || hasControl) {

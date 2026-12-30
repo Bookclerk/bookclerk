@@ -598,9 +598,12 @@ processor.
 - Each node has a switch. `bookclerk nodes set --gpu off` (or **Let plugins
   use the graphics card** in **Settings → Branches**, shown for a node that
   reports a card) keeps the card out of every plugin's jail on that node;
-  `--gpu on` is the default. A change holds for plugins started after the
-  node's next heartbeat. A plugin that is already running keeps what it
-  has until it restarts.
+  `--gpu on` is the default. A change made on the node itself holds for
+  plugins started after its next heartbeat. A change written through
+  another node waits for the node's cached copy of the document (kept up to
+  60 seconds) to expire, then holds from the following heartbeat, so a
+  plugin started in that time can still get the card. A plugin that is
+  already running keeps what it has until it restarts.
 - The heartbeat reports the cards a node found (`gpu_model`) and whether
   they are offered to plugins (`gpu_offered`). `bookclerk nodes list` shows
   both.

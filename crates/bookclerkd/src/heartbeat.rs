@@ -228,8 +228,12 @@ pub(crate) async fn cache_limits(
 }
 
 /// Tells the plugin host whether this node's operator lets plugins have the
-/// graphics card (`gpu` in the node's runtime document), so a change made
-/// from any node holds for guests started after this beat.
+/// graphics card (`gpu` in the node's runtime document), so a change holds
+/// for guests started after this beat.
+///
+/// The document is read through the node's cache, so a change written
+/// through another node is seen only once the cached copy (kept up to 60
+/// seconds) has expired; a guest started before then can still get the card.
 ///
 /// A node that never wrote the document has the default, on. When the
 /// document cannot be read the last known answer stays.

@@ -90970,7 +90970,7 @@
           },
           "gpu": {
             "type": "boolean",
-            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it. A change holds for\nplugins started after the node's next heartbeat; a plugin that is\nalready running keeps what it has until it restarts.",
+            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it. A change made on this\nnode holds for plugins started after its next heartbeat. A change\nwritten through another node waits for the node's cached copy of\nthis document (kept up to 60 seconds) to expire, then holds from the\nfollowing heartbeat; a plugin started in between can still get the\ncard. A plugin that is already running keeps what it has until it\nrestarts.",
             "example": true
           }
         }
@@ -101260,7 +101260,7 @@
           },
           "gpu": {
             "type": "boolean",
-            "description": "False keeps the node's graphics card out of every plugin's jail.\nA change holds for plugins started after the node's next\nheartbeat; a plugin that is already running keeps the card until\nit restarts.",
+            "description": "False keeps the node's graphics card out of every plugin's jail.\nA change made on the node itself holds for plugins started after\nits next heartbeat. A change written through another node waits\nfor the node's cached copy of the document (kept up to 60 seconds)\nto expire, then holds from the following heartbeat; a plugin\nstarted in between can still get the card. A plugin that is\nalready running keeps the card until it restarts.",
             "example": true,
             "nullable": true
           }

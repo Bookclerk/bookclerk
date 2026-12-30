@@ -1104,6 +1104,17 @@ def is_valid_host_file_path(path: str) -> bool:
     return not inside(_protected_in(kind))
 
 
+# The characters the host trims from the ends of a reason: Unicode's
+# White_Space set, as Rust's `str::trim` uses it. `str.strip()` with no
+# argument also drops U+001C to U+001F, which the host keeps and then refuses
+# as control characters.
+_HOST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
 def _validate_consent_reason(field: str, reason: Any) -> None:
     """Validate a consent ``reason``: one line of 1 to 300 characters.
 
@@ -1115,7 +1126,7 @@ def _validate_consent_reason(field: str, reason: Any) -> None:
         ValueError: When the reason is missing, empty, too long or has a
             control character.
     """
-    text = reason.strip() if isinstance(reason, str) else ""
+    text = reason.strip(_HOST_WHITESPACE) if isinstance(reason, str) else ""
     if (
         not text
         or len(text) > MAX_OWN_USER_AGENT_REASON_CHARS

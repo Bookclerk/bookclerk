@@ -1925,6 +1925,8 @@ def test_own_user_agent_table_is_validated(own: Any, message: str) -> None:
         ("native", {"reason": " "}, "reason must be one line"),
         ("native", {"reason": "two\nlines"}, "reason must be one line"),
         ("native", {"reason": "x" * 301}, "reason must be one line"),
+        # The host does not trim U+001C, and refuses it as a control character.
+        ("native", {"reason": "\x1cr"}, "reason must be one line"),
         ("native", {"reason": "r", "devices": ["/dev/sda"]}, "unknown field `devices`"),
     ],
 )
@@ -1941,6 +1943,8 @@ def test_a_native_plugin_may_ask_for_a_graphics_card() -> None:
     _validate_gpu({"runtime": "workerd"}, {})
     _validate_gpu({}, {"gpu": {"reason": "Runs the model on the card."}})
     _validate_gpu({"runtime": "native"}, {"gpu": {"reason": "Runs the model on the card."}})
+    # The host trims U+0085 with the rest of Unicode's white space.
+    _validate_gpu({"runtime": "native"}, {"gpu": {"reason": "\x85r\u3000"}})
 
 
 def test_own_user_agent_needs_outbound_mode() -> None:
