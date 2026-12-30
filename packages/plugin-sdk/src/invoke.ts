@@ -29,6 +29,8 @@ import type {
   ObservabilityHotReply,
   ObservabilityRows,
   NotifyDeliverabilityCheck,
+  NotifyRecipientResult,
+  NotifySendState,
   AdapterDatabaseSession as WireAdapterDatabaseSession,
   AdapterExecuteRequest,
   AiModel,
@@ -596,17 +598,32 @@ const okAiRun = (value: unknown) => {
 };
 /**
  * Wraps a notifier's `send` return as `NotifySent`; `undefined` means the
- * service gave no message id and no place.
+ * service took the message and gave no message id and no place. The Rust client checks
+ * the states, ids and recipients.
  *
  * @param value - The author method's return value.
- * @returns The `ok` arm carrying the provider id and the place, if any.
+ * @returns The `ok` arm carrying the ids, the place, the state and any
+ *   recipients.
  */
 const okNotifySent = (value: unknown) => {
-  const v = (value ?? {}) as { providerId?: unknown; place?: unknown };
-  const text = (field: unknown) => (field === undefined || field === null ? "" : String(field));
-  const providerId = text(v.providerId);
-  const place = text(v.place);
-  return okValue({ ...(providerId ? { providerId } : {}), ...(place ? { place } : {}) });
+  const v = (value ?? {}) as {
+    providerId?: unknown;
+    messageId?: unknown;
+    place?: unknown;
+    state?: unknown;
+    recipients?: unknown;
+  };
+  const id = (raw: unknown) => (raw === undefined || raw === null ? "" : String(raw));
+  const providerId = id(v.providerId);
+  const messageId = id(v.messageId);
+  const place = id(v.place);
+  return okValue({
+    ...(providerId ? { providerId } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(place ? { place } : {}),
+    state: (v.state ?? "accepted") as NotifySendState,
+    recipients: asList<NotifyRecipientResult>(v.recipients),
+  });
 };
 /**
  * Wraps a notifier's `validateDestination` return as `NotifyValidated`. The

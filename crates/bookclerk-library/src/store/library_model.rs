@@ -2772,6 +2772,7 @@ impl LibraryStore {
             statements,
         ))
         .await?;
+        self.mark_entities_written();
         Ok(())
     }
 
@@ -3001,12 +3002,24 @@ impl LibraryStore {
     /// database plugin is attached (as [`Self::run_link_listing`] does).
     #[doc(hidden)]
     pub async fn run_write_credits(&self, params: CreditBatchParams) -> Result<()> {
+        let names_any = !params.contributors.is_empty() || !params.series.is_empty();
         if let Some(atomic) = &self.atomic {
-            return atomic.write_credits(params).await;
+            atomic.write_credits(params).await?;
+        } else {
+            crate::in_process_atomic::InProcessSqliteAtomic::on(self.db.clone())
+                .write_credits(params)
+                .await?;
         }
-        crate::in_process_atomic::InProcessSqliteAtomic::on(self.db.clone())
-            .write_credits(params)
-            .await
+        if names_any {
+            self.mark_entities_written();
+        }
+        Ok(())
+    }
+
+    /// Tells [`Self::entities_written`] that people or series were written.
+    fn mark_entities_written(&self) {
+        self.entities_written
+            .send_modify(|written| *written = written.wrapping_add(1));
     }
 
     /// Reads the stored rows that bear on `listing`, as the resolver's

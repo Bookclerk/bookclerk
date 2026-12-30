@@ -13,7 +13,7 @@ import {
   PluginError,
   type HealthOk,
   type NotifySendParams,
-  type NotifySent,
+  type NotifySendResult,
   type NotifyValidateParams,
   type NotifyValidated,
   type PluginDescribe,
@@ -116,7 +116,7 @@ export class Notifier extends NotifierEntrypoint<Env> {
    *   is in.
    * @throws {PluginError} When the message was not posted.
    */
-  override send(params: NotifySendParams): Promise<NotifySent> {
+  override send(params: NotifySendParams): Promise<NotifySendResult> {
     return guarded(() => this.post(params));
   }
 
@@ -141,7 +141,7 @@ export class Notifier extends NotifierEntrypoint<Env> {
    * @returns What Discord said about the stored message.
    * @throws {DiscordFailure} When the message was not posted.
    */
-  private async post({ message, destination }: NotifySendParams): Promise<NotifySent> {
+  private async post({ message, destination }: NotifySendParams): Promise<NotifySendResult> {
     const url =
       destination.kind === "personal" ? parseAddress(destination.addressJson).url : this.webhook();
     const body = JSON.stringify(webhookBody(message));

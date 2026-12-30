@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createTestConnect, type TestTcpConnection } from "@bookclerk/plugin-sdk/testkit";
-import { MAX_BUFFERED_BYTES, converse, refused } from "../src/client.ts";
+import type { TcpConnect } from "@bookclerk/plugin-sdk/workerd";
+import { MAX_BUFFERED_BYTES, SESSION_TIMEOUT_MS, converse, refused } from "../src/client.ts";
 import { Session, SmtpFailure, type Security } from "../src/smtp.ts";
 import { accepting, seen } from "./server.ts";
 
@@ -217,4 +218,113 @@ test("a refusal after the message is the server's answer", async () => {
   });
   const err = await failure(() => converse(connect, SERVER, "none", session("none"), 1000));
   assert.equal(err.code, "invalid_params");
+});
+
+test("a lost answer to the whole message leaves its copies unknown", async () => {
+  const s = seen();
+  const connect = createTestConnect({ serve: (conn) => accepting(conn, { accept: null }, s) });
+  const sent = session("none");
+  await converse(connect, SERVER, "none", sent, 1000);
+  assert.ok(sent.finished());
+  assert.deepEqual(sent.results(), [
+    { email: "to@example.com", state: "ambiguous", code: undefined },
+  ]);
+  assert.equal(s.data.at(-1), ".\r\n");
+});
+
+test("a connection lost while the message is written is a failure to retry", async () => {
+  // Bytes the transport took say nothing about the message's end, so only a
+  // write that finished leaves the copies unknown.
+  const connect = createTestConnect({
+    serve: async (conn) => {
+      await conn.write("220 mx\r\n");
+      for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+        if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+        if (line === "DATA\r\n") {
+          await conn.write("354 go\r\n");
+          return;
+        }
+      }
+    },
+  });
+  const failing: TcpConnect = (address, options) => {
+    const socket = connect(address, options);
+    const writer = socket.writable.getWriter();
+    const writable = new WritableStream<Uint8Array>({
+      async write(chunk) {
+        if (new TextDecoder().decode(chunk).endsWith("\r\n.\r\n")) throw new Error("reset");
+        await writer.write(chunk);
+      },
+    });
+    return new Proxy(socket, {
+      get: (target, key) => {
+        if (key === "writable") return writable;
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+  const sent = session("none");
+  const err = await failure(() => converse(failing, SERVER, "none", sent, 1000));
+  assert.equal(err.code, "unavailable");
+  assert.ok(!sent.finished());
+});
+
+test("a server that spends the session's time before the last answer still leaves an unknown one", async () => {
+  // Each reply is well inside the limit; only the session as a whole is not.
+  const connect = createTestConnect({
+    serve: async (conn) => {
+      await conn.write("220 mx\r\n");
+      for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+        if (line === ".\r\n") {
+          await conn.readLine();
+          return;
+        }
+        if (/^(EHLO|MAIL|RCPT|DATA)/.test(line)) await new Promise((done) => setTimeout(done, 100));
+        if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+        if (line === "DATA\r\n") await conn.write("354 go\r\n");
+      }
+    },
+  });
+  const sent = session("none");
+  const started = performance.now();
+  await converse(connect, SERVER, "none", sent, 1000);
+  assert.equal(sent.results()[0]?.state, "ambiguous");
+  // Four slow replies and then a full limit of its own would be 1400 ms.
+  assert.ok(performance.now() - started < 1300);
+});
+
+test("the session ends before the host's own limit on a send", () => {
+  assert.ok(SESSION_TIMEOUT_MS <= 25_000);
+});
+
+test("a server silent after the message, or answering nonsense, is unknown too", async () => {
+  for (const reply of ["", "hello\r\n", "354 more?\r\n"]) {
+    const connect = createTestConnect({
+      serve: async (conn) => {
+        await conn.write("220 mx\r\n");
+        for (let line = await conn.readLine(); line !== null; line = await conn.readLine()) {
+          if (line === ".\r\n") {
+            await conn.write(reply);
+            await conn.readLine();
+            return;
+          }
+          if (/^(EHLO|MAIL|RCPT)/.test(line)) await conn.write("250 ok\r\n");
+          if (line === "DATA\r\n") await conn.write("354 go\r\n");
+        }
+      },
+    });
+    const sent = session("none");
+    await converse(connect, SERVER, "none", sent, 50);
+    assert.equal(sent.results()[0]?.state, "ambiguous", JSON.stringify(reply));
+  }
+});
+
+test("a message the server puts off is a failure to retry, not an unknown one", async () => {
+  const s = seen();
+  const connect = createTestConnect({
+    serve: (conn) => accepting(conn, { accept: "421 going down" }, s),
+  });
+  const err = await failure(() => converse(connect, SERVER, "none", session("none"), 1000));
+  assert.equal(err.code, "unavailable");
 });

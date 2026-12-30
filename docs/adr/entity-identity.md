@@ -2,7 +2,10 @@
 
 - **Status:** Accepted. Amended 2026-12-26: rows are also joined after they
   were stored, by a shared series or co-author (decision 6), and a series
-  entry belongs to a language (decision 7)
+  entry belongs to a language (decision 7). Amended 2026-12-29: people of one
+  name are joined too, unless a store lists two of them
+  (decision 8), which replaces "a name alone joins nothing" for people once
+  they are stored
 - **Date:** 2026-12-06
 - **Related:** [Library data model](library-data-model.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -35,7 +38,8 @@ when it is stored (decision 6 adds what is found later):
 - **A shared work.** The row is already credited on the same work (or
   holds an entry for it) under the same folded name.
 
-A name alone joins nothing. A record with neither makes its own row, even
+When a record is stored, a name alone joins nothing (people are joined by it
+later: decision 8). A record with neither makes its own row, even
 when another row has the same name.
 
 ### 2. Store ids live in identifier tables
@@ -94,10 +98,11 @@ are what a store lists a series or person by (`listSeries`,
 
 A store without person ids credits one author on each book of a series, and
 decision 1 makes a row for each. A pass over the whole library
-(`LibraryStore::reconcile_entities`) joins them: about every 30 seconds while
-a scan runs (less often when a pass takes over 3 seconds), after a scan that
-brought titles, and hourly under the `maintenance.entities` lease, so libraries filled
-before a rule existed are put right too.
+(`LibraryStore::reconcile_entities`) joins them: about 30 seconds after this
+node wrote people or series, whether a scan, Discover, a search or an opened
+page brought them (less often when a pass takes over 3 seconds), after a scan
+that brought titles, and hourly under the `maintenance.entities` lease, so
+libraries filled before a rule existed are put right too.
 
 Two people of one folded name are one when they are credited on one work, when
 one store sells books of one series that credit them, or when an author shares
@@ -142,11 +147,33 @@ recordings the library holds of it, and a series lists only the recordings in
 its entries' languages. Each language keeps its own position, because a
 translation can be numbered differently.
 
+### 8. One name is one person, unless a store lists two
+
+Most stores give people no ids, and most narrators and many authors share no
+series or co-author across their books. Evidence alone then leaves one person
+in many rows: on the hosted demo, 506 names were held in 2,521 rows, one
+author in 14. So the pass of decision 6 ends with the names:
+
+- People of one folded name are one, whatever each is credited as. An author
+  who reads their own books, or another's, is one person.
+- When a store lists two people of the name (both have ids at one store and
+  marketplace), a row without ids could be either of them, so the name joins
+  only the rows of each role in which that store lists no two. A narrator and
+  a cast member have the same role here: both perform. The evidence of
+  decision 6 still joins the others.
+- As for all evidence, only works the library vouches for count.
+
+No store's ids are needed, so the rule holds as well for a library without a
+store that has them. Series are not joined this way: unrelated series share
+short names far more often than people do.
+
 ## Consequences
 
-- People who share a name stay apart, and so do series that share one.
-  The cost is a person credited under one name on two unrelated works with
-  no store id: they are two rows until something joins them.
+- Two people who share a name become one when no store tells them apart, also
+  an author and an unrelated narrator. That is rarer than one person whom
+  stores list without ids, and it is the cost of one page for each author and narrator. There is no way to split a
+  person yet; a store id that arrives later makes a row of its own.
+- Series that share a name stay apart until an author shows they are one.
 - Two people of one name who wrote with one co-author become one person. Real
   namesakes do that far more rarely than stores leave out ids.
 - Series and contributor rows are no longer unique on `name_key`; lookups

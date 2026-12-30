@@ -74,10 +74,14 @@ the pack builder's check texts moved too far.
 | Series and authors of test books | Wikidata (CC0) | |
 | Translations | Titles and descriptions of a work's editions in two languages | 55,978 pairs of titles, 4,732 of descriptions |
 | Second descriptions | Two editions' descriptions of one work that share at most 15% of their four-word runs | 64,608 pairs, and 3,216 held out |
-| General text | [Tatoeba](https://tatoeba.org/en/downloads) (CC BY 2.0 FR) and [Europarl](https://www.statmt.org/europarl/) | 767,144 texts, at most 6,000 a language and source |
+| General text | [Tatoeba](https://tatoeba.org/en/downloads) (CC BY 2.0 FR) and [Europarl](https://www.statmt.org/europarl/) (its site knows of no copyright restrictions) | 767,144 texts, at most 6,000 a language and source |
 | Search phrases | Written by Gemma 4 12B (Apache 2.0) from descriptions | 40,120 books |
 | Audiobooks | A maintainer's own | 436 books |
 | Teachers | Qwen3-Embedding-4B (Apache 2.0) and Harrier 0.6b (MIT) | |
+
+The model itself is under MIT. `packaging/notices/components.toml` credits
+Tatoeba's contributors and Europarl, so the credit is in the notices of the
+hosted demo's image, the only one that holds the model.
 
 Some data is never used:
 
@@ -116,6 +120,7 @@ training stages leave out every work and author of all of them.
 | Next in series | Is the nearest book one of the same series? |
 | Right series first | A description looks for its audiobook's spoken text (109 owned books) |
 | Description, other language | A description looks for the same work in another language |
+| Description, other language, many books | The same with titles, among 100,000 other books in all languages (1,578 works) |
 | Titles en-de, en-es, en-fr | A novel's title looks for its translation (up to 758 novels) |
 | Same work en-es | An English introduction looks for the Spanish one |
 | Introduction alone en-de, en-es, en-fr | The same without the titles; reported, not part of the bar |
@@ -123,7 +128,9 @@ training stages leave out every work and author of all of them.
 
 A new model passes when it reaches 55% on the same genre, loses at most 2
 points to Bekko on every other line, and agrees to 0.99. The bar was set
-before the last runs. Settings were chosen on a separate list of 2,154
+before the last runs, except for the line with many books. That one was
+added when `bookclerk-a8m-1` had shipped, and is for the models after it.
+Settings were chosen on a separate list of 2,154
 development books, never on the 765.
 
 `bookclerk-a8m-1` in 8 bits, scored with these scripts:
@@ -134,6 +141,7 @@ development books, never on the 765.
 | Next in series | 79.2% | 77.2% | 81.2% |
 | Right series first | 79.8% | 77.8% | 87.2% |
 | Description, other language | 63.5% | 61.5% | 66.5% |
+| Description, other language, many books | 66.1% | 64.1% | **56.4%** |
 | Titles en-de | 77.6% | 75.6% | 76.7% |
 | Titles en-es | 82.3% | 80.3% | 84.4% |
 | Titles en-fr | 78.7% | 76.7% | 78.7% |
@@ -190,10 +198,74 @@ bits:
 | English to Spanish (756) | 97.0% | 92.5% |
 | English to French (488) | 98.0% | 93.4% |
 
-With the title, as the catalog's vectors have it, the loss is under one
-point. The next model is trained with every set left out, which costs 1.8%
+With the title the loss is under one point here, where the candidates are a
+few hundred novels in one language. Among many books in many languages it is
+much larger, as the next part shows.
+
+The next model is trained with every set left out, which costs 1.8%
 of the books, 8.5% of the translations, 8.4% of the second descriptions and
-2% of the phrases.
+2% of the phrases. The works of the next part cost another 0.2% of the books.
+
+### Other languages in a large catalog
+
+`bookclerk-a8m-1` was tested again on 1,578 works that no goal had trained on,
+each with a description in two languages. For 1,460 of them no goal had seen
+the author either; on those alone, no difference in the first table changes by
+more than half a point.
+Each description looks for the other among the 1,578 partners and 102,154
+other unseen books, 87% of them in English. Both models are in 32 bits.
+
+| How often the same work is found | Bekko | bookclerk-a8m-1 | Difference, 95% range |
+| --- | --- | --- | --- |
+| With titles, first | 65.3% | 55.2% | -10.1 (-12.0 to -8.5) |
+| With titles, first ten | 86.9% | 79.0% | -7.9 (-9.8 to -6.2) |
+| Without titles, first | 54.4% | 52.7% | -1.7 (-3.9 to +0.7) |
+| Without titles, first ten | 76.3% | 76.0% | -0.4 (-3.6 to +2.5) |
+| A description alone finds the titled book, first | 55.7% | 51.5% | -4.2 (-5.9 to -2.5) |
+| Without titles, among the 1,578 partners only | 68.5% | 68.1% | -0.4 (-2.8 to +2.0) |
+
+The pairs of languages with 100 works or more, by how often the work comes
+first:
+
+| Pair | Works | Difference with titles | Difference without titles |
+| --- | --- | --- | --- |
+| English and German | 434 | -3.9 (-7.5 to -0.9) | -4.7 (-8.8 to +0.8) |
+| English and Spanish | 386 | -5.2 (-7.7 to -2.7) | 0.0 (-3.3 to +3.2) |
+| English and French | 316 | -19.9 (-24.1 to -16.0) | +0.2 (-3.2 to +3.4) |
+| English and Dutch | 142 | -21.5 (-27.0 to -16.1) | +5.3 (-1.0 to +11.2) |
+
+- **Among books in all languages, the model is worse than Bekko at finding a
+  translation.** With titles, as the catalog's vectors have them, it loses far
+  more than the 2 points the bar allows.
+- **The cause is a pull to the text's own language.** With a title in the
+  text, the model puts books in the same language closer than Bekko does. When
+  only books in the wanted language are candidates, the two are level (79.5%
+  against 79.3%).
+- **The loss grows with the number of books**: 3 points among 1,000 others, 7
+  among 10,000 and 10 among 100,000. The older test has a few hundred
+  candidates, so it did not show this.
+- **Series are level.** On 1,844 unseen books in 436 series, the nearest book
+  is of the same series for 83.5%, against 84.2% with Bekko: -0.7 (-2.0 to
+  +0.7). That is no gain.
+
+Some of these works may have descriptions that do not match, or a second
+record among the other books. Both models meet the same ones.
+
+The scripts draw 100,000 other books of their own. With those and in 8 bits,
+the first line is 66.1% against 56.4%.
+
+Where it can show in Bookclerk:
+
+- **Library search and More like this**, in a library with books in several
+  languages: a translation may stand lower than it should. In a small library
+  the loss is small.
+- **Suggestions with "All languages" chosen.** Otherwise Discover drops books
+  in languages the reader does not listen in
+  [before it scores them](discovery.md#languages-ownership-and-shelves).
+
+The model stays
+([decision](../adr/own-embedding-model.md#translations-among-many-books)). The
+next one has to pass this test too.
 
 ## Train a model
 
@@ -260,6 +332,13 @@ Write one JSON object a line, with the audio files in playing order, and set
 | `second` | Writes the pairs of descriptions |
 | `general` | Samples the general text |
 | `phrases` | Asks a chat server for search phrases |
+| `unseen` | Writes the test of descriptions in two languages, with 100,000 other books that no goal trains on. Run it last, and again after any of the steps above |
+
+`unseen` takes its works from `test-sets/unseen-works.jsonl`, which holds ids
+only. `unseen --find` writes a new list to `data/unseen-works.jsonl`: works
+that no goal trains on, with descriptions in two languages. It tells the
+language from the letters, since records often name the wrong one, and no
+embedding model has a say in what is picked.
 
 `phrases` needs a server that speaks OpenAI's chat format. The recipe's
 model was run with llama.cpp:

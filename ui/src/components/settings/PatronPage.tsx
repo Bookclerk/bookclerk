@@ -30,6 +30,7 @@ import {
   type AuthSession,
   type ListedUser,
 } from "@/lib/api";
+import { emailProblemWords } from "@/lib/deliveries";
 import { isOptionalEmailValid } from "@/lib/email";
 import { useStoredDraft } from "@/lib/hooks";
 import {
@@ -325,6 +326,7 @@ function PatronDetails({
         />
         <Row
           label="Name and email"
+          sub={emailProblemWords(patron.email_problem)}
           value={
             patron.email?.trim()
               ? patron.email_verified

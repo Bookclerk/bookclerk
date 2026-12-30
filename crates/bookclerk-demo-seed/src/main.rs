@@ -328,7 +328,8 @@ async fn enable_demo_plugins(host: &HostControlPlane) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `--list-covers`: writes the cover URLs a new session's first pages can
+/// `--list-covers`: joins what the visitor's fetch left in several rows
+/// ([`join_entities`]), then writes the cover URLs a new session's first pages can
 /// show to `path`. Run it after bookclerkd has stopped.
 ///
 /// # Errors
@@ -339,6 +340,7 @@ async fn list_covers(config: &Config, path: &std::path::Path) -> anyhow::Result<
     let host = bookclerk_plugin_host::open_host_control_plane(config)
         .await
         .context("open the library")?;
+    join_entities(&host.store).await;
     let urls = covers::cover_urls(&host.store).await?;
     std::fs::write(path, covers::list_text(&urls))
         .with_context(|| format!("write {}", path.display()))?;
@@ -378,7 +380,21 @@ async fn fill_pages(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `--queue-visitor-fetch`: queues the visitor's Discover candidate fetch
+/// Joins the people, series and books the bookclerkd that just stopped left
+/// in several rows, as it would itself half a minute after storing them, so
+/// no container has to. Best effort: a container joins what is left.
+async fn join_entities(store: &bookclerk_library::LibraryStore) {
+    match store.reconcile_entities().await {
+        Ok(joined) => eprintln!(
+            "bookclerk-demo-seed: joined {} row(s) of people, {} of series and {} of books",
+            joined.people, joined.series, joined.works
+        ),
+        Err(err) => eprintln!("bookclerk-demo-seed: joining people and books failed: {err:#}"),
+    }
+}
+
+/// `--queue-visitor-fetch`: joins what Sam's fetch left in several rows
+/// ([`join_entities`]), then queues the visitor's Discover candidate fetch
 /// and prints its subject key on stdout, for the bake to wait on.
 ///
 /// # Errors
@@ -389,6 +405,7 @@ async fn queue_visitor(config: &Config) -> anyhow::Result<()> {
     let host = bookclerk_plugin_host::open_host_control_plane(config)
         .await
         .context("open the library")?;
+    join_entities(&host.store).await;
     let limits = JobLimits {
         max_pending: i64::from(config.jobs.max_pending),
         max_attempts: i64::from(config.jobs.max_attempts),

@@ -1505,7 +1505,7 @@ something of the content:
 
 | Of | Kept |
 | --- | --- |
-| A show | GUID; medium (such as `audiobook`), and whether it is a list; the shows it recommends (`podroll`); its publisher's feed; its trailers' titles, dates and seasons |
+| A show | GUID; medium (such as `audiobook`), and whether it is a list; the shows it recommends (`podroll`); its publisher's feed; its trailers' titles, dates and seasons; its live broadcasts, on now or announced, with their title and times |
 | An episode | Its season's name and the name for its number; transcripts and chapters (addresses and types); soundbites |
 | Both | People with their role and page; places with coordinates, OpenStreetMap id and country; license; funding; whether generated content was used (`txt` with the purpose `ai-content`) |
 
@@ -1516,6 +1516,14 @@ something of the content:
 - What a show's tags say is written with its changes when it differs from
   the last read, of which the part keeps a hash. Addresses are compared
   without their query, because some hosts sign them anew at every read.
+- An episode is marked when it can be watched: its media, or an alternate
+  enclosure, is video.
+- Which medium a feed names never keeps it out of the catalog; a feed of music
+  is listed like any other. The label is there for a library to show and to
+  tell an audiobook by.
+- The catalog's checks are too far apart to tell that a broadcast began. A
+  library that wants to alert its patrons reads the feed itself around the
+  announced time.
 - Not kept: audio addresses (trailers, alternate enclosures, live items),
   payment addresses (`value`), the owner's email and `locked`, which speaks
   to hosting services, pictures, and comment threads.
@@ -1655,6 +1663,30 @@ and took 34 ms of computing; one over ten sets made 80 reads and took 57 ms.
 In 20 searches of the 300,000, the groups read held 99% of the ten nearest
 episodes. That share will be lower with 36 million, and has to be measured on
 real vectors. The 18,294 real episodes above were built and searched by words.
+
+#### Similar podcasts
+
+`POST /catalog/v1/podcasts/similar` answers the shows most like one, for a
+show's page. The body names the show by its Podcast Index number,
+`{"show": 920666}`, or by the [index key](#identifier-index) of its GUID, its
+feed's address or its Apple number, `{"key": "<32 hex digits>"}`. `limit` takes
+1 to 50 and is 10 when left out.
+
+The answer is `podcasts`, best first, each with its `title`, a `score` from 0
+to 1, and `podcast`: what its [record](#podcast-index-import) says of it, its
+feed's address among them, so that a library can offer to follow it without
+asking again. A show the catalog does not list is answered 404.
+
+The search files lead from a vector to shows and not from a show to its vector.
+So the show's text is read from its record and embedded again, which gives the
+same vector (`podcast-similar.ts`), and only meaning counts. A file with every
+show's vector in key order would save about a tenth of a second of computing a
+request and cost another file to build and publish with each set. Until the
+model's Worker is bound the route answers 503.
+
+What a feed recommends itself is in its tags as `recommends`
+([Podcasting 2.0 tags](#podcasting-20-tags)). The two are kept apart, since one
+is what the show's makers say and the other what we computed.
 
 ### Contributions, trust and access
 

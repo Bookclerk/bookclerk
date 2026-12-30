@@ -357,6 +357,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.notify_report]
+crate = "bookclerk-plugin-abi"
+boundary = "A notifier's NOTIFY.report: the /notify/report JSON body and the Cap'n Proto reports, their count, event and message ids, recipient keys and codes"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.ai_run_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A model plugin's AiModels.run reply (for text embeddings the vector count, length, finite values, revision and fallback indexes against the run it answers; for speech to text the text, revision, language, confidence and word times against the audio it answers) and its AiModels.models listing"

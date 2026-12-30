@@ -144,6 +144,15 @@ const maxNotificationFields :UInt32 = 25;
 const maxNotificationFieldBytes :UInt32 = 1024;
 # Longest destination address document (`addressJson`), in UTF-8 bytes.
 const maxNotifierAddressBytes :UInt32 = 4096;
+# Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+# recipient keys `NotifySendParams.recipients` names.
+const maxNotifyRecipients :UInt32 = 50;
+# Longest recipient key, in bytes.
+const maxNotifyRecipientKeyBytes :UInt32 = 64;
+# Longest diagnostic code (`550 5.1.1`), in bytes.
+const maxNotifyCodeBytes :UInt32 = 32;
+# Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes.
+const maxNotifyReports :UInt32 = 100;
 # Most `NotifyDeliverabilityCheck`s one deliverability report lists.
 const maxDeliverabilityChecks :UInt32 = 8;
 # Most `NotifyDeliverabilityAdvice` entries one deliverability report lists.
@@ -989,7 +998,8 @@ struct Bindings {
   # guest sleeps; null unless `[sockets]` is declared and granted.
   sockets @9 :Sockets;
   # `NOTIFY`: raises the notification types the plugin declares in
-  # `[[notifications.types]]`; null when it declares none.
+  # `[[notifications.types]]` and takes a notifier's delivery reports; null
+  # when it declares neither types nor `[notifier].delivery_reports`.
   notify @10 :NotificationRaiser;
   # `NETWORK`: what the operator granted this plugin's network, including
   # the destination each network setting names and whether it is approved,
@@ -2480,14 +2490,21 @@ interface Notifier {
 }
 
 # `NOTIFY` binding: raises a notification type the plugin declared in
-# `[[notifications.types]]`. The host router applies the administrators'
-# routing and each patron's preferences; the raising plugin never learns
-# where the notification went.
+# `[[notifications.types]]`, and takes a notifier's delivery reports. The
+# host router applies the administrators' routing and each patron's
+# preferences; the raising plugin never learns where the notification went.
 interface NotificationRaiser {
   # Raise one notification.
   raise @0 (
       params :NotifyRaiseParams  # Declared type, fields and optional patron.
   ) -> (result :NotifyRaiseReply);
+  # Report what became of messages this instance sent, as its service told
+  # it later (a signed webhook, a status poll). Only a notifier that declares
+  # `[notifier].delivery_reports` may call it, only for the kinds it lists,
+  # and only about its own instance's messages.
+  report @1 (
+      params :NotifyReportParams  # Reports, oldest first.
+  ) -> (result :NotifyReportReply);
 }
 
 # `ai` entrypoint: serves models. The plugin lists the models it serves,
@@ -5660,17 +5677,126 @@ struct NotifySendParams {
   message @0 :NotificationMessage;
   # Where to send it.
   destination @1 :NotifyDestination;
+  # Recipient keys this attempt is for: the ones an earlier `NotifySent`
+  # said were deferred or left unanswered. Empty sends to every recipient.
+  # A plugin that never answers recipients never gets any.
+  recipients @2 :List(Text);
+}
+
+# How far a message, or one recipient's copy, got when `send` returned.
+enum NotifySendState {
+  # The service or relay took responsibility for it. Whether it arrives is
+  # not known yet; this is all SMTP can say.
+  accepted @0;
+  # The recipient's service itself has it (a chat post, a webhook receiver's
+  # `2xx`).
+  delivered @1;
+  # Everything was handed over but no answer came back, so it may or may not
+  # have been accepted. The host sends an operational or account message
+  # once more and a patron's not at all.
+  ambiguous @2;
+  # Not taken now; the host retries this recipient. Only in a
+  # `NotifyRecipientResult`: a whole send that must wait answers an error.
+  deferred @3;
+  # Refused for good. Only in a `NotifyRecipientResult`.
+  rejected @4;
+}
+
+# What happened to one recipient of a message with several.
+struct NotifyRecipientResult {
+  # The plugin's own stable key for the recipient, at most
+  # `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+  # address itself: it is stored in the delivery log.
+  recipient @0 :Text;
+  # Masked name for administrators (`a***@example.com`); at most
+  # `maxNotificationTitleBytes`.
+  label @1 :Text;
+  # How far this recipient's copy got.
+  state @2 :NotifySendState;
+  # Short machine code of the answer (`550 5.1.1`), at most
+  # `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never
+  # the service's own text.
+  code @3 :Text $optional;
 }
 
 # Success payload of `Notifier.send`.
 struct NotifySent {
-  # The service's id for the delivered message, when it gives one.
+  # The service's id for the message, when it gives one. Delivery reports
+  # name the message by it or by `messageId`.
   providerId @0 :Text $optional;
   # Where the message landed, as `service:kind:id`
   # (`discord:channel:1234`), when the service says. The library keeps it so
   # another plugin that posts there can tell what is already there. Never a
   # secret, and never the address the message was sent through.
   place @1 :Text $optional;
+  # How far the message got. Ignored when `recipients` is not empty.
+  # `deferred` and `rejected` are not valid here.
+  state @2 :NotifySendState;
+  # The id the plugin itself gave the message (an email's `Message-ID`), the
+  # same on every attempt with one `notificationId`. It correlates copies and
+  # reports; it does not stop a service from delivering twice.
+  messageId @3 :Text $optional;
+  # One entry per recipient tried, at most `maxNotifyRecipients`; empty when
+  # the destination is a single recipient the plugin does not name.
+  recipients @4 :List(NotifyRecipientResult);
+}
+
+# What a service reported about a message after it was accepted.
+enum NotifyReportKind {
+  # It reached the recipient's service.
+  delivered @0;
+  # Still trying, or a temporary bounce.
+  delayed @1;
+  # It was returned for good: the address does not take mail.
+  bounced @2;
+  # The recipient marked it as spam.
+  complaint @3;
+}
+
+# One report about one message.
+struct NotifyDeliveryReport {
+  # The service's id for this report, at most `maxNotificationFieldBytes`;
+  # the host applies each id once per instance.
+  eventId @0 :Text;
+  # What happened.
+  kind @1 :NotifyReportKind;
+  # The `providerId` or `messageId` the send answered.
+  message @2 :Text;
+  # The recipient key it is about; absent for the whole message.
+  recipient @3 :Text $optional;
+  # Short machine code, as `NotifyRecipientResult.code`.
+  code @4 :Text $optional;
+  # When the service says it happened, in Unix milliseconds; zero when it
+  # does not say. The host never stores a time in the future.
+  occurredAtMs @5 :UInt64;
+}
+
+# Params of `NotificationRaiser.report`.
+struct NotifyReportParams {
+  # 1 to `maxNotifyReports` reports.
+  reports @0 :List(NotifyDeliveryReport);
+}
+
+# Success payload of `NotificationRaiser.report`.
+struct NotifyReported {
+  # Reports that changed the delivery log.
+  recorded @0 :UInt32;
+  # Reports that changed nothing: repeats, or older news than the log has.
+  ignored @1 :UInt32;
+  # `eventId`s that name no message this instance sent. A report can outrun
+  # the `send` it is about, so offer these again later (leave the webhook
+  # delivery unacknowledged) before giving up.
+  unmatched @2 :List(Text);
+}
+
+# Result union of `NotificationRaiser.report`.
+struct NotifyReportReply {
+  union {
+    # The reports were read.
+    ok @0 :NotifyReported;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # Result union of `Notifier.send`.

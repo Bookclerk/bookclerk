@@ -639,19 +639,22 @@ pub struct PluginVersionApproval {
     #[serde(default)]
     #[schema(value_type = Vec<String>, example = json!(["activity.progress.identity:read"]))]
     pub refuse_scopes: std::collections::BTreeSet<bookclerk_plugin_manifest::Scope>,
-    /// Forgets the scopes refused in the plugin's earlier approval, so that
-    /// only `refuse_scopes` is left out.
+    /// Forgets the plugin's earlier approval: the network destinations denied
+    /// or added in it, a network it turned off and the scopes it refused. Only
+    /// `refuse_scopes` is left out of the request then.
     #[serde(default)]
     #[schema(example = false)]
     pub reset: bool,
 }
 
 /// `POST /api/config/plugins/{key}/versions/{version}/approve`: record the
-/// version's requested consent as approved for every node.
+/// version's requested consent as approved for every node. Destinations and
+/// scopes the operator turned down in the plugin's earlier approval stay out,
+/// and destinations they added stay in, unless `reset` is set.
 #[utoipa::path(
     post,
     path = "/api/config/plugins/{key}/versions/{version}/approve",
-    request_body(content = Option<PluginVersionApproval>, description = "What to leave out; no body approves everything but the scopes refused before."),
+    request_body(content = Option<PluginVersionApproval>, description = "What to leave out; no body approves everything but what the earlier approval denied or refused."),
     params(("key" = String, Path, description = "Plugin key."), ("version" = String, Path, description = "Semver version.")),
     responses(
         (status = 200, description = "The version's grant was approved.", body = PluginVersionApproved),
@@ -935,6 +938,34 @@ mod tests {
         let (status, approved) = send(&app, "POST", &approve_uri, None).await;
         assert_eq!(status, StatusCode::OK, "{approved}");
         assert_eq!(approved["approved"], true);
+
+        // A destination denied in the consent dialog stays denied when the
+        // version is approved again, until the operator starts afresh.
+        let request: bookclerk_plugin_host::PluginGrant =
+            serde_json::from_value(approved["grant"].clone()).unwrap();
+        let mut draft = request.clone();
+        let denied = draft.tcp.pop_first().unwrap();
+        let answered = bookclerk_plugin_host::validate_approved_grant(&draft, &request).unwrap();
+        bookclerk_control_plane::approve_version_grant(
+            &store,
+            &super::operator_actor(),
+            &key,
+            "0.1.0",
+            &serde_json::to_string(&answered).unwrap(),
+        )
+        .await
+        .unwrap();
+        for (body, holds) in [
+            (None, false),
+            (Some(json!({})), false),
+            (Some(json!({ "reset": true })), true),
+        ] {
+            let (status, again) = send(&app, "POST", &approve_uri, body.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            let grant: bookclerk_plugin_host::PluginGrant =
+                serde_json::from_value(again["grant"].clone()).unwrap();
+            assert_eq!(grant.tcp.contains(&denied), holds, "{body:?}");
+        }
 
         let (status, uninstalled) = send(&app, "DELETE", &plugin_uri, None).await;
         assert_eq!(status, StatusCode::OK, "{uninstalled}");

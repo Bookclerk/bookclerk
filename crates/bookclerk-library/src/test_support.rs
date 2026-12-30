@@ -288,6 +288,13 @@ impl ProfileStore {
         self.exec.lock_next_requests(n);
     }
 
+    /// The next `n` batches step aside once before they run, holding no
+    /// lock. A test that polls a write by hand sees it pending there and can
+    /// make another write land first.
+    pub fn yield_next_requests(&self, n: u32) {
+        self.exec.yield_next_requests(n);
+    }
+
     /// Aims the armed faults at batches with a statement whose SQL starts
     /// with `prefix`, so a test can fail one step of a multi-batch write;
     /// `None` aims them at every batch again.

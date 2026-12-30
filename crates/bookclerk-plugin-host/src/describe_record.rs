@@ -192,16 +192,28 @@ fn hash_text(hasher: &mut Sha256, text: &str) {
 /// Hashes the running host binary's size and modification time, so a rebuilt
 /// or upgraded host asks every plugin again.
 ///
+/// The time counts in whole seconds: an archive or image layer drops the
+/// rest, so a library prepared beside the binary would otherwise lose its
+/// records when both are shipped and unpacked.
+///
 /// # Errors
 ///
 /// Returns the I/O error when the binary cannot be looked at.
 fn hash_host(hasher: &mut Sha256) -> std::io::Result<()> {
-    let meta = std::fs::metadata(std::env::current_exe()?)?;
+    hash_binary(hasher, &std::fs::metadata(std::env::current_exe()?)?)
+}
+
+/// Hashes the size and modification time of the binary `meta` describes.
+///
+/// # Errors
+///
+/// Returns the I/O error when the platform keeps no modification time.
+fn hash_binary(hasher: &mut Sha256, meta: &std::fs::Metadata) -> std::io::Result<()> {
     hasher.update(meta.len().to_le_bytes());
     let modified = meta
         .modified()?
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+        .map_or(0, |since| since.as_secs());
     hasher.update(modified.to_le_bytes());
     Ok(())
 }
