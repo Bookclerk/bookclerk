@@ -474,7 +474,7 @@ mod tests {
             })
         );
         assert_eq!(
-            card_information("Device Minor: 3\n"),
+            card_information("no colon here\nDevice Minor: 3\n"),
             Some(CardInformation {
                 model: String::new(),
                 minor: 3,
