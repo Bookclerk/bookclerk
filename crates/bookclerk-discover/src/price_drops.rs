@@ -180,12 +180,8 @@ impl Quote {
             .filter(|_| !settled)
             .max_by_key(|(price, time)| (*time, *price))
             .map(|(price, _)| price);
-        let regular = priced
-            .iter()
-            .rev()
-            .take_while(|entry| same(entry))
-            .find_map(|(s, _)| s.regular_price_cents);
-        let usual_cents = match (longest, regular) {
+        // By its newest quote: a regular price it stopped naming is none.
+        let usual_cents = match (longest, last.regular_price_cents) {
             (Some(longest), Some(regular)) => Some(longest.min(regular)),
             (longest, regular) => longest.or(regular),
         };

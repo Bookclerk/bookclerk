@@ -207,6 +207,9 @@ pub async fn run_price_watch(state: &AppState, ctx: Option<&JobExecCtx>) -> anyh
         Utc::now(),
     )
     .await?;
+    // The stores may have taken minutes: what a patron may see, asks for and
+    // wishes for is what counts now.
+    let patrons = watched_books(state, &library, Utc::now()).await?;
     let mut told = 0_usize;
     let mut failed = None;
     for patron in &patrons {
@@ -682,12 +685,19 @@ fn news<'a>(
     let over = alerts
         .iter()
         .filter(|last| last.ended_at.is_none())
-        .map(|last| PricedProduct {
-            product: last.product.clone(),
-            currency: last.currency.clone(),
+        .map(|last| {
+            let priced = PricedProduct {
+                product: last.product.clone(),
+                currency: last.currency.clone(),
+            };
+            (priced, last.alerted_at)
         })
-        .filter(|priced| at_usual.contains(priced) && !lower.contains(priced))
-        .map(|PricedProduct { product, currency }| EndedPrice { product, currency })
+        .filter(|(priced, _)| at_usual.contains(priced) && !lower.contains(priced))
+        .map(|(priced, alerted_at)| EndedPrice {
+            product: priced.product,
+            currency: priced.currency,
+            alerted_at,
+        })
         .collect();
 
     let heard = |alerts: &[PriceAlert],

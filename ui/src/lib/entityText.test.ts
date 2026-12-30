@@ -26,6 +26,8 @@ describe("the words of series and person pages", () => {
   it("counts minor units as the currency has them", () => {
     expect(formatMoney(1500, "USD")).toMatch(/15\.00/);
     expect(formatMoney(1500, "JPY")).toMatch(/1,?500/);
+    expect(formatMoney(1500, "IDR")).toMatch(/15\.00/);
+    expect(formatMoney(1500, "IQD")).toMatch(/1\.500/);
     expect(formatMoney(1500, "nonsense")).toBe("15.00 nonsense");
   });
 

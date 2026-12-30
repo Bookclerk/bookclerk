@@ -41261,7 +41261,7 @@
             "description": "The price is saved."
           },
           "400": {
-            "description": "The wish is no longer open, the price is negative, or the currency is not three capital letters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The wish is no longer open, or the body is not one object with a price that is not negative and a currency of three capital letters. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "text/plain": {
                 "schema": {

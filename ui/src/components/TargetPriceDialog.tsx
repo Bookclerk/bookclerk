@@ -34,6 +34,8 @@ export function TargetPriceDialog({
   async function save(target: TargetPrice | null) {
     setBusy(true);
     const failed = await onSave(target);
+    // Put away meanwhile: closing now would close another wish's dialog.
+    if (dialog.current === null) return;
     setBusy(false);
     if (failed === null) onClose();
     else setError(failed);

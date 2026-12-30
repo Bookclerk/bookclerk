@@ -162,6 +162,10 @@ describe("the price a wish waits for", () => {
     expect(readAmount("3.5", "JPY")).toBeNull();
     expect(amountText(499, "USD")).toBe("4.99");
     expect(amountText(300, "JPY")).toBe("300");
+    // As the server counts them, not as a browser usually shows them.
+    expect(readAmount("5", "IDR")).toBe(500);
+    expect(amountText(500, "IDR")).toBe("5.00");
+    expect(readAmount("5.25", "IQD")).toBe(5250);
     expect(amountText(499, "not a code")).toBe("4.99");
   });
 });

@@ -126,7 +126,7 @@ async fn budget_left(
     now: DateTime<Utc>,
 ) -> Result<usize> {
     let used = library
-        .price_watches_since(plugin_key, now - Duration::days(1))
+        .price_asks_since(plugin_key, now - Duration::days(1))
         .await?;
     Ok(usize::try_from(WATCH_DAILY_BUDGET.saturating_sub(used)).unwrap_or(0))
 }
@@ -355,13 +355,12 @@ async fn watch_one_store<'a>(
             // Also for a book that names the product itself: another
             // patron's wish for the same recording may not. A product
             // the store names in its place may be another recording.
+            // Either may have no listing yet to keep its price at.
             if asked
                 .as_ref()
                 .is_none_or(|asked| asked.trim().eq_ignore_ascii_case(hint.product_id.trim()))
             {
                 named.insert(answer.card, hint.product_id.clone());
-            }
-            if asked.is_none() {
                 found.push((query_region(&card.query), hint));
             }
         }

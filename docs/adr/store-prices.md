@@ -85,8 +85,10 @@ Discover stored prices, and only the newest one. So:
    that anyone's lookup brought in the last 20 hours is not asked for
    again. `price_watches` keeps when each store was asked, so a restart asks
    nothing twice, and one node at a time asks a store (a lease), so two that
-   sell from the same one share its 200 books. A question the store did not answer counts
-   too, and the book is asked about again when it is next due. When more
+   sell from the same one share its 200 books. `price_watch_asks` counts them:
+   a book asked about twice within a day counts twice, and a question the
+   store did not answer counts too. That book is asked about again when it is
+   next due. When more
    books are due than a day allows, wishes come first, and among them the
    ones the store was asked about longest ago.
 
@@ -106,16 +108,20 @@ Discover stored prices, and only the newest one. So:
     was told of per store product and currency, written in the batch that
     stores the notice. That batch stores nothing when the patron was told of
     a price since the node looked; the node then looks again, so two that find
-    a sale at the same moment tell it once. What was told of one listing counts for every listing of
-    the same recording, so a second wish for it, a wish moved to another
-    edition or another store with the same price tells nothing again. The same
+    a sale at the same moment tell it once. What was told of one listing
+    counts for every listing of the same recording, so a second wish for it,
+    a wish moved to another edition or another store with the same price
+    tells nothing again. The same
     sale is told again only when the price falls further, or when it ended and
     a new one starts a week or more later. The sale has ended when the store
     that had it asks its usual price again, so a node without that store does
     not end it. A store that stops selling the book never asks its usual price
     again, so after 30 days any lower price that began since is told too. A
     price the patron waits for is told once, also after they heard of a
-    cheaper sale. A price the patron saw when they made the wish is not news.
+    cheaper sale. What was told is forgotten a year after the sale ended; a
+    sale not known to be over is remembered while its product has a price
+    history. Who may see prices, what they wish for and what they ask to be
+    told is read again once the stores have answered. A price the patron saw when they made the wish is not news.
 
 11. **Wishes are told without asking, recommendations only on request.**
     A wish says that its patron wants the book, so a sale of it goes to

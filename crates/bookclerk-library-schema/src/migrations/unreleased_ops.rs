@@ -580,6 +580,19 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_price_watches_asked ON price_watches(asked_at)",
     ),
+    // How many watched books a store was asked about at a time, for its
+    // daily budget: `price_watches` forgets all but the last time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_watch_asks (
+        id TEXT NOT NULL PRIMARY KEY,
+        plugin_key TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        books INTEGER NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_watch_asks_store ON price_watch_asks(plugin_key, asked_at)",
+    ),
     // An Administrator's decision the resolver obeys: pin a listing to an
     // edition, or keep the work matcher away from a work it split.
     // `revision` is new with every write of the row, so the events a pin

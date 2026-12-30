@@ -13,6 +13,7 @@ import type {
   WishSale,
 } from "@/lib/api";
 import { type CatalogTitle, formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
+import { minorDigits } from "@/lib/entityText";
 import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
 import type { TitleDetail } from "@/lib/titleDetail";
 
@@ -100,21 +101,6 @@ export function wishCurrency(wish: Pick<Wish, "target_price" | "sale" | "purchas
 }
 
 /**
- * How many decimals a currency has: two for USD, none for JPY.
- *
- * @param currency - ISO 4217 code.
- * @returns The decimals; two for a code nobody knows.
- */
-function decimalsOf(currency: string): number {
-  try {
-    const format = new Intl.NumberFormat("en", { style: "currency", currency });
-    return format.resolvedOptions().maximumFractionDigits ?? 2;
-  } catch {
-    return 2;
-  }
-}
-
-/**
  * An amount as it is typed, without the currency.
  *
  * @param cents - Minor units.
@@ -122,7 +108,7 @@ function decimalsOf(currency: string): number {
  * @returns For example `4.99`.
  */
 export function amountText(cents: number, currency: string): string {
-  const decimals = decimalsOf(currency);
+  const decimals = minorDigits(currency);
   return (cents / 10 ** decimals).toFixed(decimals);
 }
 
@@ -134,7 +120,7 @@ export function amountText(cents: number, currency: string): string {
  * @returns Minor units, or `null` for anything else.
  */
 export function readAmount(text: string, currency: string): number | null {
-  const decimals = decimalsOf(currency);
+  const decimals = minorDigits(currency);
   const typed = /^(\d{1,6})(?:[.,](\d+))?$/.exec(text.trim());
   if (!typed) return null;
   const part = typed[2] ?? "";

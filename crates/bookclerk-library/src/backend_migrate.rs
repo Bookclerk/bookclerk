@@ -54,8 +54,8 @@ use crate::entities::{
     player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
-    portal_identities, portal_sessions, price_alerts, price_watches, recovery_codes,
-    recovery_notices, recovery_policy, remote_plugin_consents, removed_reviews,
+    portal_identities, portal_sessions, price_alerts, price_watch_asks, price_watches,
+    recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents, removed_reviews,
     resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
     series_entries, series_identifiers, sign_in_clients, sign_in_code_steps, sign_in_counts,
     store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles, theme_logos,
@@ -339,6 +339,7 @@ macro_rules! copied_entities {
         // When stores were asked, so a move does not hand the day's budget
         // back, and what patrons were told, so no sale is told twice.
         $each!(price_watches);
+        $each!(price_watch_asks);
         $each!(price_alerts);
         $each!(holdings);
         $each!(resolution_overrides);

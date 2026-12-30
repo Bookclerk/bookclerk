@@ -211,12 +211,15 @@ function KindRow({
   const usable = addressesFor(kind, destinations);
   const stored = addressesInUse(kind, destinations);
   const [draft, setDraft] = useState(stored);
-  if (useKeyChanged(stored.join(" "))) setDraft(stored);
+  // Going back to the library's choice drops the edits too, also when it
+  // comes to the same.
+  const isChosen = String(kind.chosen);
+  if (useKeyChanged(`${isChosen} ${stored.join(" ")}`)) setDraft(stored);
   const picked = usable.filter((d) => draft.includes(d.id));
   const names = usable.filter((d) => stored.includes(d.id)).map((d) => d.label);
   // A kind raised on request is off, in the bell too, until it is asked for.
   const [asked, setAsked] = useState(kind.enabled);
-  if (useKeyChanged(String(kind.enabled))) setAsked(kind.enabled);
+  if (useKeyChanged(`${isChosen} ${String(kind.enabled)}`)) setAsked(kind.enabled);
   const changed =
     picked.map((d) => d.id).join(" ") !== stored.join(" ") ||
     (kind.on_request && asked !== kind.enabled);

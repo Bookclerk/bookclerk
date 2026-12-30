@@ -28,6 +28,26 @@ export function personTitle(roles: readonly (readonly PersonRole[])[]): string {
   return wrote >= read ? "Author and narrator" : "Narrator and author";
 }
 
+/** ISO 4217 currencies with no minor unit: one yen is one minor unit. */
+const NO_MINOR_UNIT = "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ");
+
+/** ISO 4217 currencies whose minor unit is a thousandth. */
+const THOUSANDTHS = "BHD IQD JOD KWD LYD OMR TND".split(" ");
+
+/**
+ * How many decimals the minor units of a currency stand for: two for USD,
+ * none for JPY. The server counts them the same way (`minor_digits` in
+ * `bookclerk-storefront`); a browser's own number is how many are usually
+ * shown, which is fewer for a few currencies.
+ *
+ * @param currency - ISO 4217 code.
+ * @returns The decimals; two for a code nobody knows.
+ */
+export function minorDigits(currency: string): number {
+  if (NO_MINOR_UNIT.includes(currency)) return 0;
+  return THOUSANDTHS.includes(currency) ? 3 : 2;
+}
+
 /**
  * Formats minor units of a currency for display.
  *
@@ -37,9 +57,13 @@ export function personTitle(roles: readonly (readonly PersonRole[])[]): string {
  */
 export function formatMoney(cents: number, currency: string): string {
   try {
-    const format = new Intl.NumberFormat(undefined, { style: "currency", currency });
-    // Minor units follow the currency: none for JPY, three for KWD.
-    const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+    const digits = minorDigits(currency);
+    const format = new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
     return format.format(cents / 10 ** digits);
   } catch {
     return `${(cents / 100).toFixed(2)} ${currency}`;

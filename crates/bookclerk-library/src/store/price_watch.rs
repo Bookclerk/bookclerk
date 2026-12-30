@@ -4,11 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{DateTime, SecondsFormat, Utc};
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
-};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use bookclerk_plugin_abi::TypedDbStatement;
 
@@ -17,16 +15,24 @@ use super::library_model::{find_chunked, find_chunked_paged};
 use super::write_batches::WriteBatches;
 use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
-use crate::entities::{editions, expressions, price_alerts, price_watches, title_requests};
+use crate::entities::{
+    editions, expressions, price_alerts, price_watch_asks, price_watches, title_requests,
+};
 use crate::error::{EntityKind, LibraryError, Result};
-use crate::models::{TargetPrice, TitleRequestRecord};
+use crate::models::{RequestStatus, TargetPrice, TitleRequestRecord};
 use crate::notifications::MAX_ROUTES_PER_TYPE;
 use crate::store_support::batch;
 
 /// Days it is kept when a store was last asked about a watched book.
 pub const PRICE_WATCH_DAYS: i64 = 30;
 
-/// Days it is remembered that a patron was told of a price.
+/// Days it is kept how many books a store was asked about at a time: longer
+/// than the day its budget is for.
+const PRICE_ASK_DAYS: i64 = 2;
+
+/// Days it is remembered that a patron was told of a sale that is over, or
+/// of one whose price nothing is known of any more. One that may still run
+/// is remembered as long as its price history is.
 pub const PRICE_ALERT_DAYS: i64 = 365;
 
 /// Most prices one notice tells of. Each takes two statements of the batch
@@ -85,6 +91,9 @@ pub struct EndedPrice {
     pub product: ListedProduct,
     /// ISO 4217 currency code of its price.
     pub currency: String,
+    /// When the patron was told of it ([`PriceAlert::alerted_at`]). A price
+    /// told since then is another sale, and is not over.
+    pub alerted_at: DateTime<Utc>,
 }
 
 /// What a patron was last told about the price of one store's product in
@@ -256,22 +265,27 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// How many watched books one store was asked about since `since`.
+    /// How many watched books one store was asked about since `since`, a book
+    /// asked about twice counting twice. It is known for the last two days.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn price_watches_since(&self, plugin_key: &str, since: DateTime<Utc>) -> Result<u64> {
-        price_watches::Entity::find()
-            .filter(price_watches::Column::PluginKey.eq(plugin_key))
-            .filter(price_watches::Column::AskedAt.gt(since.to_rfc3339()))
-            .count(&self.db)
-            .await
-            .map_err(LibraryError::Orm)
+    pub async fn price_asks_since(&self, plugin_key: &str, since: DateTime<Utc>) -> Result<u64> {
+        let books: Vec<i64> = price_watch_asks::Entity::find()
+            .filter(price_watch_asks::Column::PluginKey.eq(plugin_key))
+            .filter(price_watch_asks::Column::AskedAt.gt(since.to_rfc3339()))
+            .into_column(price_watch_asks::Column::Books)
+            .all(&self.db)
+            .await?;
+        Ok(books
+            .into_iter()
+            .filter_map(|books| u64::try_from(books).ok())
+            .sum())
     }
 
-    /// Keeps that a store was asked about watched books, and what it said
-    /// about each.
+    /// Keeps that a store was asked about watched books, which counts
+    /// against its day's budget, and what it said about each.
     ///
     /// # Arguments
     ///
@@ -288,8 +302,32 @@ impl LibraryStore {
         asked: &[WatchedAnswer],
         at: DateTime<Utc>,
     ) -> Result<()> {
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let old = (at - Duration::days(PRICE_ASK_DAYS)).to_rfc3339();
         let at = at.to_rfc3339();
         let mut batches = WriteBatches::new(self.db_capabilities(), "price watch");
+        let books = i64::try_from(asked.len()).unwrap_or(i64::MAX);
+        let counted = vec![
+            batch::exec(
+                "INSERT INTO price_watch_asks (id, plugin_key, asked_at, books) \
+                 VALUES (?, ?, ?, ?)",
+                vec![
+                    batch::text(&uuid::Uuid::new_v4().to_string()),
+                    batch::text(plugin_key),
+                    batch::text(&at),
+                    batch::int(books),
+                ],
+            ),
+            batch::exec(
+                "DELETE FROM price_watch_asks WHERE plugin_key = ? AND asked_at <= ?",
+                vec![batch::text(plugin_key), batch::text(&old)],
+            ),
+        ];
+        if let Some(full) = batches.push_group(counted)? {
+            self.run_price_batch(full).await?;
+        }
         for answer in asked {
             let mut moved = vec![batch::text(&at)];
             let mut set = String::new();
@@ -481,7 +519,8 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `patron` - The patron.
-    /// * `over` - The prices. One that is over already stays as it is.
+    /// * `over` - The prices. One that is over already stays as it is, and
+    ///   so does one told again since it was read.
     /// * `at` - When that was seen.
     ///
     /// # Errors
@@ -499,7 +538,8 @@ impl LibraryStore {
             let statement = batch::exec(
                 "UPDATE price_alerts SET ended_at = ? \
                  WHERE user_id = ? AND plugin_key = ? AND marketplace = ? \
-                 AND product_id = ? AND currency = ? AND ended_at IS NULL",
+                 AND product_id = ? AND currency = ? AND alerted_at = ? \
+                 AND ended_at IS NULL",
                 vec![
                     batch::text(&at),
                     batch::int(patron),
@@ -507,6 +547,7 @@ impl LibraryStore {
                     batch::text(&ended.product.marketplace),
                     batch::text(&ended.product.product_id),
                     batch::text(&ended.currency),
+                    batch::text(&alert_time(ended.alerted_at)),
                 ],
             );
             if let Some(full) = batches.push(statement)? {
@@ -519,7 +560,7 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Sets the price a wish waits for, or drops it.
+    /// Sets the price an open wish waits for, or drops it.
     ///
     /// # Arguments
     ///
@@ -532,9 +573,10 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// [`LibraryError::Invalid`] for a negative price or a currency that is
-    /// no three capital letters, [`LibraryError::NotFound`] for an unknown
-    /// wish, else the database error.
+    /// [`LibraryError::Invalid`] for a negative price, a currency that is no
+    /// three capital letters or a wish that is no longer open,
+    /// [`LibraryError::NotFound`] for an unknown wish, else the database
+    /// error.
     pub async fn set_wish_target_price(
         &self,
         uuid: &str,
@@ -543,21 +585,32 @@ impl LibraryStore {
         if let Some(target) = target {
             check_target_price(target)?;
         }
-        let missing = || LibraryError::not_found(EntityKind::TitleRequest, uuid);
-        let mut row: title_requests::ActiveModel = title_requests::Entity::find()
-            .filter(title_requests::Column::Uuid.eq(uuid))
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-            .ok_or_else(missing)?
-            .into();
-        row.target_price_cents = Set(target.map(|t| t.price_cents));
-        row.target_price_currency = Set(target.map(|t| t.currency.clone()));
         // The wish itself is as it was: no new event, and no newer version
-        // of it for a library the patron is linked to.
-        row.update(&self.db).await.map_err(LibraryError::Orm)?;
-        self.get_title_request_by_uuid(uuid)
+        // of it for a library the patron is linked to. One closed meanwhile,
+        // such as a wish folded into another, is left as it is.
+        let written = title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::TargetPriceCents,
+                Expr::value(target.map(|t| t.price_cents)),
+            )
+            .col_expr(
+                title_requests::Column::TargetPriceCurrency,
+                Expr::value(target.map(|t| t.currency.clone())),
+            )
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let wish = self
+            .get_title_request_by_uuid(uuid)
             .await?
-            .ok_or_else(missing)
+            .ok_or_else(|| LibraryError::not_found(EntityKind::TitleRequest, uuid))?;
+        if written.rows_affected == 0 {
+            return Err(LibraryError::Invalid(
+                "only an open wish can wait for a price".into(),
+            ));
+        }
+        Ok(wish)
     }
 }

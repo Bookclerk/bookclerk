@@ -8657,7 +8657,7 @@ async fn own_open_wish(
     request_body = bookclerk_library::TargetPrice,
     responses(
         (status = 204, description = "The price is saved."),
-        (status = 400, description = "The wish is no longer open, the price is negative, or the currency is not three capital letters.", body = String, content_type = "text/plain", example = json!("a price is not negative")),
+        (status = 400, description = "The wish is no longer open, or the body is not one object with a price that is not negative and a currency of three capital letters.", body = String, content_type = "text/plain", example = json!("a price is not negative")),
         (status = 401, description = "No signed-in caller."),
         (status = 403, description = "The wish belongs to someone else, or the caller may not see prices.", body = String, content_type = "text/plain", example = json!("not your wishlist item")),
         (status = 404, description = "No such wish.", body = String, content_type = "text/plain", example = json!("wishlist item not found: 0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b")),
@@ -8668,8 +8668,17 @@ async fn put_target_price(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(uuid): AxumPath<String>,
-    Json(target): Json<bookclerk_library::TargetPrice>,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> Result<StatusCode, auth::TextRefusal> {
+    let target =
+        bookclerk_library::parse_target_price_request(body.get().as_bytes()).map_err(|err| {
+            match err {
+                bookclerk_library::LibraryError::Invalid(message) => {
+                    (StatusCode::BAD_REQUEST, message)
+                }
+                err => internal_err(err),
+            }
+        })?;
     set_target_price(&state, &headers, &uuid, Some(&target)).await
 }
 

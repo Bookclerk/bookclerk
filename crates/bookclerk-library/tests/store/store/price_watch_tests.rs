@@ -21,7 +21,7 @@ use crate::notifications::{
     RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE, WISH_PRICE_DROP_NOTIFICATION_TYPE,
 };
 use crate::test_support::{sqlite::memory, Profile};
-use crate::NewTitleRequest;
+use crate::{ChangeOrigin, NewTitleRequest};
 
 /// Room for every job these tests enqueue.
 const LIMITS: NotifyQueueLimits = NotifyQueueLimits {
@@ -82,11 +82,12 @@ fn said(card: &str, sold: Option<bool>, product: Option<&str>) -> WatchedAnswer 
     }
 }
 
-/// The price of `store`'s product `id`, over.
-fn over(id: &str, currency: &str, store: &str) -> EndedPrice {
+/// The price of `store`'s product `id` told at `alerted_at`, over.
+fn over(id: &str, currency: &str, store: &str, alerted_at: DateTime<Utc>) -> EndedPrice {
     EndedPrice {
         product: product(store, id),
         currency: currency.into(),
+        alerted_at,
     }
 }
 
@@ -122,10 +123,11 @@ async fn a_store_s_last_answer_about_a_watched_book_is_kept_under_every_profile(
         assert_eq!((one.asked_at, one.sold), (new, false), "{name}");
         let other = kept[&cards[1]];
         assert_eq!((other.asked_at, other.sold), (old, true), "{name}");
-        let since = |days| store.price_watches_since("libro", new - Duration::days(days));
+        let since = |days| store.price_asks_since("libro", new - Duration::days(days));
         assert_eq!(since(1).await.unwrap(), 2, "{name}");
-        assert_eq!(since(2).await.unwrap(), 41, "{name}");
+        assert_eq!(since(2).await.unwrap(), 42, "{name}: one book twice");
         store.record_price_watches("libro", &[], new).await.unwrap();
+        assert_eq!(since(1).await.unwrap(), 2, "{name}: nothing asked");
         // No answer leaves what the store said before.
         let later = new + Duration::hours(1);
         let silent = [said(&cards[0], None, None)];
@@ -216,12 +218,24 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
 
         // A sale that ended, and the next one.
         let at = now();
-        let elsewhere = [over("dune", "USD", "chirp"), over("emma", "GBP", "libro")];
+        let when = |id| {
+            let of_it = kept.iter().find(|a| a.product.product_id == id);
+            of_it.unwrap().alerted_at
+        };
+        let earlier = when("emma") - Duration::seconds(1);
+        let elsewhere = [
+            over("dune", "USD", "chirp", when("dune")),
+            over("emma", "GBP", "libro", when("emma")),
+            // Another node told it again since this one read it.
+            over("emma", "USD", "libro", earlier),
+        ];
         store
             .end_price_alerts(patron, &elsewhere, at)
             .await
             .unwrap();
-        let ended = [over("emma", "USD", "libro")];
+        let still = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(of(&still, "emma").2, None, "{name}: told since");
+        let ended = [over("emma", "USD", "libro", when("emma"))];
         store.end_price_alerts(patron, &ended, at).await.unwrap();
         let later = at + Duration::hours(1);
         store.end_price_alerts(patron, &ended, later).await.unwrap();
@@ -397,6 +411,21 @@ async fn a_wish_waits_for_a_price_under_every_profile() {
         );
         let cleared = store.set_wish_target_price(&wish.uuid, None).await.unwrap();
         assert_eq!(cleared.target_price, None, "{name}");
+
+        // Folded into another wish since the caller looked.
+        let cancelled = RequestStatus::Cancelled;
+        store
+            .update_title_request_status(&wish.uuid, cancelled, None, ChangeOrigin::Import)
+            .await
+            .unwrap();
+        let six = price(600, "USD");
+        let closed = store.set_wish_target_price(&wish.uuid, Some(&six));
+        assert!(
+            matches!(closed.await, Err(LibraryError::Invalid(_))),
+            "{name}"
+        );
+        let wish = store.get_title_request_by_uuid(&wish.uuid).await;
+        assert_eq!(wish.unwrap().unwrap().target_price, None, "{name}");
     }
 }
 

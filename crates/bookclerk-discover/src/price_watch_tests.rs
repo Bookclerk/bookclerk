@@ -90,7 +90,7 @@ async fn a_store_that_fails_is_asked_again_the_next_day() {
         .plugin_key()
         .to_string();
     let since = now - Duration::hours(1);
-    let counted = library.price_watches_since(&key, since).await.unwrap();
+    let counted = library.price_asks_since(&key, since).await.unwrap();
     assert_eq!(counted, 1, "it costs the budget what an answer does");
     assert!(!due_cards(&registry, &library, &cards, now).await.unwrap());
     let next = now + Duration::hours(21);
@@ -164,6 +164,27 @@ async fn a_store_is_asked_about_no_more_than_its_budget_in_a_day() {
     assert!(due_cards(&registry, &library, &cards, tomorrow)
         .await
         .unwrap());
+}
+
+/// A book is due again after less than a day, and each time it is asked
+/// about counts.
+#[tokio::test]
+async fn a_book_asked_about_twice_in_a_day_costs_two_of_the_budget() {
+    let library = library().await;
+    let now = Utc::now();
+    let half: Vec<WatchedAnswer> = (0..WATCH_DAILY_BUDGET / 2)
+        .map(|n| sold(format!("book-{n}")))
+        .collect();
+    for hours in [22, 1] {
+        library
+            .record_price_watches("shop", &half, now - Duration::hours(hours))
+            .await
+            .unwrap();
+    }
+    assert_eq!(budget_left(&library, "shop", now).await.unwrap(), 0);
+    let later = now + Duration::hours(3);
+    let left = budget_left(&library, "shop", later).await.unwrap();
+    assert_eq!(left, half.len(), "the first time is over a day ago");
 }
 
 /// Two nodes that sell from one store share its budget.

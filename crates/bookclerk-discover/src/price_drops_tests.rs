@@ -138,9 +138,12 @@ fn a_price_that_held_for_a_month_is_the_usual_one() {
     let mut named = usd(40, 0, 500);
     named.regular_price_cents = Some(1_500);
     assert_eq!(
-        judged(&[usd(90, 41, 1_000), named]),
+        judged(&[usd(90, 41, 1_000), named.clone()]),
         Some((500, Some(1_500), Some(DropReason::Lower)))
     );
+    // One it stopped naming counts no more.
+    named.last_seen_at = now() - Duration::days(3);
+    assert_eq!(judged(&[named, usd(2, 0, 500)]), Some((500, None, None)));
 }
 
 /// A store names its regular price once, beside everyone's price; it counts

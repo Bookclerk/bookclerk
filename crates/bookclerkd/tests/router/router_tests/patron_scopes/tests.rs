@@ -718,6 +718,12 @@ async fn a_patron_sets_the_price_their_own_wish_waits_for() {
             r#"{"price_cents":500,"currency":"usd"}"#,
             StatusCode::BAD_REQUEST,
         ),
+        (&member_cookie, r#"[500,"USD"]"#, StatusCode::BAD_REQUEST),
+        (
+            &member_cookie,
+            r#"{"price_cents":1,"price_cents":500,"currency":"USD"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
         (&member_cookie, price, StatusCode::NO_CONTENT),
     ] {
         let (status, answer) = send(&app, "PUT", &path, cookie, Some(body)).await;

@@ -174,6 +174,7 @@ pub mod plugin_webhooks;
 pub mod portal_identities;
 pub mod portal_sessions;
 pub mod price_alerts;
+pub mod price_watch_asks;
 pub mod price_watches;
 pub mod recovery_cancels;
 pub mod recovery_codes;

@@ -30,7 +30,12 @@ struct Shop {
     /// Whether it answers a title search with the records it found, as most
     /// stores do, rather than with one pick.
     lists: bool,
+    /// Who may see no more prices once it is asked, and where.
+    revokes: Revoked,
 }
+
+/// A patron who is to lose the sight of prices, and their library.
+type Revoked = Arc<Mutex<Option<(LibraryStore, i64)>>>;
 
 #[async_trait::async_trait]
 impl ContentSource for Shop {
@@ -140,6 +145,10 @@ impl ContentSource for Shop {
             return Ok(None);
         };
         self.asked.lock().unwrap().push(product.clone());
+        let revoked = self.revokes.lock().unwrap().take();
+        if let Some((library, patron)) = revoked {
+            hide_prices(&library, patron).await;
+        }
         Ok(Some(SourcePurchaseHint {
             product_id: product,
             title: opts.title.clone(),
@@ -160,6 +169,8 @@ struct World {
     shop: &'static str,
     /// The products the store was asked about.
     asked: Arc<Mutex<Vec<String>>>,
+    /// Who may see no more prices once the store is asked.
+    revokes: Revoked,
     /// The daemon's files, removed with it.
     _files: tempfile::TempDir,
 }
@@ -181,6 +192,7 @@ impl World {
         let files = tempfile::tempdir().unwrap();
         let (state, library) = crate::node_api::tests::test_state(&files).await;
         let asked = Arc::<Mutex<Vec<String>>>::default();
+        let revokes = Revoked::default();
         let mut registry = SourceRegistry::new();
         registry.register(Arc::new(Shop {
             id: shop,
@@ -188,6 +200,7 @@ impl World {
             cents,
             finds,
             lists,
+            revokes: revokes.clone(),
         }));
         *state.sources.write().await = registry;
         Self {
@@ -195,6 +208,7 @@ impl World {
             library,
             shop,
             asked,
+            revokes,
             _files: files,
         }
     }
@@ -383,6 +397,17 @@ impl World {
     }
 }
 
+/// Lets `patron` see no prices.
+async fn hide_prices(library: &LibraryStore, patron: i64) {
+    let overrides = ControlOverrides {
+        see_prices: Some(false),
+        ..ControlOverrides::default()
+    };
+    set_member_control_overrides(library, patron, overrides)
+        .await
+        .unwrap();
+}
+
 /// Everyone's price of `cents`, quoted `hours` ago.
 fn offer(cents: i64, hours: i64) -> ListingOffer {
     ListingOffer {
@@ -459,16 +484,7 @@ async fn only_books_a_patron_may_see_and_lacks_are_watched() {
     )
     .await
     .unwrap();
-    set_member_control_overrides(
-        &world.library,
-        readers[1],
-        ControlOverrides {
-            see_prices: Some(false),
-            ..ControlOverrides::default()
-        },
-    )
-    .await
-    .unwrap();
+    hide_prices(&world.library, readers[1]).await;
     world
         .library
         .set_user_status(readers[2], UserStatus::Disabled)
@@ -970,6 +986,42 @@ fn a_price_waited_for_is_told_once() {
         told(&[awaited("p", 499, 500)]),
         "they waited for less than this then"
     );
+}
+
+/// The stores can take minutes to answer.
+#[tokio::test]
+async fn a_patron_who_may_see_no_prices_since_the_stores_were_asked_is_told_none() {
+    let world = World::new("watchshop-revoked", 499).await;
+    let work = world.listed("R1", "Ann").await;
+    let (revoked, first) = world.patron("Revoked").await;
+    let (reader, second) = world.patron("Reader").await;
+    for identity in [first, second] {
+        world.wish(Some(identity), "R1", &work).await;
+    }
+    *world.revokes.lock().unwrap() = Some((world.library.clone(), revoked));
+    assert!(world.told(revoked).await.is_empty());
+    assert_eq!(titles(&world.told(reader).await), ["On sale: Book R1"]);
+}
+
+/// As when the store was down while the wish was made.
+#[tokio::test]
+async fn a_product_a_wish_names_is_listed_when_its_store_answers() {
+    let world = World::new("watchshop-unlisted", 499).await;
+    let work = world.listed("U1", "Ann").await;
+    let (reader, identity) = world.patron("Reader").await;
+    world.wish(Some(identity), "U2", &work).await;
+    let named = [ListedProduct::new(world.shop, "us", "U2")];
+    let listed = async || {
+        world
+            .library
+            .listing_expressions(&named)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(listed().await, 0);
+    world.told(reader).await;
+    assert_eq!(listed().await, 1);
 }
 
 #[test]
