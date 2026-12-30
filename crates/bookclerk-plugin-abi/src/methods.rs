@@ -57,6 +57,7 @@ pub const METHOD_NAMES: &[&str] = &[
     read_personal_state::NAME,
     write_personal_state::NAME,
     list_wanted_titles::NAME,
+    list_episodes::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
     revoke_account::NAME,
@@ -578,6 +579,14 @@ pub mod list_wanted_titles {
     pub const NAME: &str = "listWantedTitles";
 }
 
+/// List a show's episodes, newest first, and say when to look again.
+///
+/// Params: [`crate::ListEpisodesParams`]. Result: [`crate::EpisodePage`].
+pub mod list_episodes {
+    /// Wire method name `"listEpisodes"`.
+    pub const NAME: &str = "listEpisodes";
+}
+
 /// Refresh one account's sign-in ahead of its expiry.
 ///
 /// Params: [`crate::RefreshCredentialsParams`]. Result:
@@ -710,6 +719,8 @@ pub mod names {
     pub use super::list_contributor::NAME as LIST_CONTRIBUTOR;
     /// Alias of [`super::list_deals::NAME`] (`"listDeals"`).
     pub use super::list_deals::NAME as LIST_DEALS;
+    /// Alias of [`super::list_episodes::NAME`] (`"listEpisodes"`).
+    pub use super::list_episodes::NAME as LIST_EPISODES;
     /// Alias of [`super::list_feeds::NAME`] (`"listFeeds"`).
     pub use super::list_feeds::NAME as LIST_FEEDS;
     /// Alias of [`super::list_series::NAME`] (`"listSeries"`).

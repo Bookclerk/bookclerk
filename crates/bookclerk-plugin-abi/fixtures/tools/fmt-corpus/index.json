@@ -33,6 +33,7 @@
   "crates__bookclerk-plugins__optional__source-graphicaudio.fmt.toml": "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",
   "crates__bookclerk-plugins__optional__source-librivox.fmt.toml": "crates/bookclerk-plugins/optional/source-librivox/plugin.toml",
   "crates__bookclerk-plugins__optional__source-libro.fmt.toml": "crates/bookclerk-plugins/optional/source-libro/plugin.toml",
+  "crates__bookclerk-plugins__optional__source-podcasts.fmt.toml": "crates/bookclerk-plugins/optional/source-podcasts/plugin.toml",
   "crates__bookclerk-plugins__platform__ai-embedder.fmt.toml": "crates/bookclerk-plugins/platform/ai-embedder/plugin.toml",
   "crates__bookclerk-plugins__platform__database-sqlite.fmt.toml": "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
   "crates__bookclerk-plugins__platform__destination-local.fmt.toml": "crates/bookclerk-plugins/platform/destination-local/plugin.toml",

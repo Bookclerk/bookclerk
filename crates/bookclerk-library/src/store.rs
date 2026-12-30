@@ -8076,6 +8076,7 @@ test_visible_mod! {
     mod scan_state;
     mod series_books;
     mod series_siblings;
+    mod shows;
     mod sign_in_throttle;
     mod storage_scan;
     mod store_entities;
@@ -8182,6 +8183,11 @@ pub use recovery_requests::{
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use series_books::{series_tracks, sort_entries, SeriesBooks, SeriesCount};
+pub use shows::{
+    EpisodeDownloads, EpisodeOrigin, FollowedShow, NewShow, ShowEpisode, ShowFollow,
+    ShowFollowChoice, ShowProblem, ShowRead, StoredEpisode, MAX_EPISODE_RECORD_BYTES,
+    MAX_FOLLOWED_SHOWS,
+};
 pub use stats_request::{
     parse_shared_goal_request, parse_stats_query, parse_stats_settings_request, GoalBody,
     SharedGoalBody, StatsAsk, StatsPeriod, StatsSettingsBody, MAX_SHARED_GOAL_HOURS,

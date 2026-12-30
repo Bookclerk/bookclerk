@@ -247,6 +247,7 @@ stateDiagram-v2
 | `person_lookup` | `person_lookup:node={id}` | `network` | `run_person_lookup` on the node that admitted it (pinned by `payload.node_id`): asks that node's metadata providers' `person` method about due authors and narrators, 8 at a time, the ones whose page is open first, and keeps each provider's biography and picture with its credit (see [Biographies and pictures](discovery.md#biographies-and-pictures)) |
 | `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap; the ones the library queues itself run at priority -5 and give way to a waiting job after each id, until a series or person page someone opens folds into one and raises it to 0 (see [Catalog fill](discovery.md#catalog-fill)) |
 | `follow_check` | `follow_check` | `network` | `run_follow_check` (no network): pages through every follow, notifies followers about works the library learned of since the follow was last checked and wishes for new entries of a followed series track (see [Follows](discovery.md#follows)) |
+| `show_refresh` | `show_refresh:store={plugin key}` | `network` | `run_show_refresh` on a node that holds the library and runs the storefront instance (pinned by `payload.plugin_instance_id`): reads each followed show whose check is due, keeps its episodes, queues the new ones its followers want as paced acquires and notifies the followers who asked (see [Followed shows](../adr/followed-shows.md)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
 | `search_index_rebuild` | `search_index_rebuild:node={id}` | `network` | `run_search_index_rebuild` (no network; rebuilds one node's search index) |
@@ -1290,8 +1291,9 @@ library would otherwise compete with every request for the only one.
 - The worker runs a job whose `JobKind::is_background()` is true as
   background work. Scans, downloads, uploads and mail are not background
   work: someone asked for them. The match an upload or a scan queues is,
-  because the books are already there. A `transcribe` job someone asked for
-  is not; only a scheduled walk gives way.
+  because the books are already there. A `transcribe` job or a
+  `show_refresh` job someone asked for (by following a show) is not; only the
+  scheduled ones give way.
 - Background work waits before each unit until no request is being answered.
   A unit is one database request (at most 100 ms of waiting), one batch of
   texts for the embedding model (at most 1 second) or one stretch of speech

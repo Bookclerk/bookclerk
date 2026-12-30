@@ -457,6 +457,25 @@ const okWantedTitles = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a storefront's `listEpisodes` return through, refusing one that
+ * neither says `unchanged` nor has an `episodes` list: it would read as a
+ * show whose episodes are all gone.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the page.
+ * @throws {PluginError} `internal` when `value` has no `episodes` list.
+ */
+const okEpisodePage = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { episodes?: unknown; unchanged?: unknown };
+  if (v.unchanged !== true && !Array.isArray(v.episodes)) {
+    throw PluginError.fromWire(
+      "internal",
+      "listEpisodes must return an object with an episodes list or unchanged: true",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
  * Passes a metadata provider's `editions` return through as
  * `MetadataEditions`, refusing one without a `groups` list: a missing list
  * would read as a provider that knows none of the identifiers.
@@ -1361,6 +1380,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceListWantedTitlesParamsCodec,
       W.ContentSourceListWantedTitlesResultsCodec,
       okWantedTitles,
+    ),
+    listEpisodes: withParams(
+      "storefront",
+      "listEpisodes",
+      W.ContentSourceListEpisodesParamsCodec,
+      W.ContentSourceListEpisodesResultsCodec,
+      okEpisodePage,
     ),
   },
   Destination: {

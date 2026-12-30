@@ -1662,6 +1662,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
+| `listEpisodes` | `{ showId, address?, token, cursor, limit }` → `EpisodePage`: what a show says of itself, a page of its episodes, newest first, and when to look again (see [Shows](#shows)). The host calls it only on a store that declares `catalog.episodeListing` or `catalog.showAddresses` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The host calls it ahead of expiry, before it uses an account it signs in itself, one call at a time per account (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -2134,6 +2135,11 @@ and enrichment by declaring it:
   honours it only beside `portalAuthMode = none` and
   `catalog.detailByProductId`.
 
+- **Shows.** Set `catalog.episodeListing` when the store lists the
+  episodes of a show by the show's product id, and `catalog.showAddresses`
+  beside it when a show is found by an address a patron gives. The host
+  honors both only for a store with no sign-in (see [Shows](#shows)).
+
 All default to off. The first-party storefronts declare them as follows:
 Audible ranks its hits, prices exact ASINs, lists series (by series
 ASIN) and authors (by author ASIN) and hands back its records alone, Libro.fm answers ISBN and product
@@ -2143,7 +2149,8 @@ series (by slug) and publishes its top and free deals as two `deals`
 feeds. All four answer title searches
 with records and declare related lists. LibriVox is an open store: it ranks
 its hits, answers product detail lookups, publishes its newest recordings
-as a feed and declares open titles.
+as a feed and declares open titles. Podcasts lists shows by address and
+declares nothing else.
 
 #### Open stores
 
@@ -2452,6 +2459,56 @@ bytes that names its host (no IP address) and no user, a `nextCursor` over
 are those of [Personal state](#personal-state), and the SDK defaults fail
 with `unsupported`.
 
+#### Shows
+
+A store whose titles keep coming, such as podcasts, answers `listEpisodes`.
+The host follows a show for the people who asked, reads it when its next check
+is due, and downloads the episodes they want through `fetchTitle`. See
+[Followed shows](../adr/followed-shows.md).
+
+`listEpisodes` takes:
+
+- `showId`: the show's product id. Empty when a patron has just given an
+  address, before the host knows the show.
+- `address`: the address the patron gave, only for a store that declares
+  `catalog.showAddresses`. It may be a member's own key: never log it, and
+  leave it out of errors and records.
+- `token`: what your last whole reading answered. Answer `unchanged` when
+  nothing changed since.
+- `cursor` and `limit`: the page. The first has an empty `cursor`.
+
+An `EpisodePage` has:
+
+- `show`, on the first page only: a podcast's [record](#book-records) with no
+  `parentProductId`.
+- `episodes`, at most 200, newest first. Each has a `record` whose
+  `parentProductId` is the show's id, a `kind` (`full`, `trailer` or
+  `bonus`), a `season` and `number` (0 when unknown), `durationMs` and `url`,
+  a page about it. Its `productId` must be the same on every read and must
+  not give the show's address away.
+- `nextCursor`, or on the last page `token`.
+- `nextCheckMs`: how long to wait before the next read. 0 leaves it to the
+  host. The host keeps it between 15 minutes and 31 days.
+- `ended`: the show publishes nothing more.
+- `movedTo`: the show's new address, when it moved for good.
+- `website`: the show's own page.
+- `personal`: the show asks not to be listed, or its address, or one it
+  redirects to, looks like one member's own. The host refuses to follow such a
+  show, and keeps nothing of a followed one that becomes so. Say it on an
+  `unchanged` page too.
+
+`fetchTitle` for an episode carries `showId` and, for a store that finds shows
+by address, `showAddress`.
+
+The host refuses a page with over 200 episodes, a repeated or blank product
+id, an episode of another show, a record that is not a podcast or names an
+account, an episode over a thousand hours long, a `nextCursor` equal to the
+cursor it sent, or an address that is not `https` or `http`, is over 2,048
+bytes, names a user or has an IP address for a host. Fail with `not-found` when
+there is no show, `unauthorized` when the show asks who is reading, and
+`rate-limited` with the wait when the site asks for one. The SDK defaults fail
+with `unsupported`.
+
 #### Declaring media
 
 Storefronts and metadata providers must declare the media they work with,
@@ -2485,6 +2542,7 @@ plugins declare:
 | Plugin | `works` | `lists` | `fetches` |
 | --- | --- | --- | --- |
 | Audible | `book`, `podcast` | `audio` | `audio` |
+| Podcasts | `podcast` | `audio` | `audio` |
 | Libro.fm, Chirp, GraphicAudio | `book` | `audio` | `audio` |
 | OpenLibrary (metadata) | `book` | `print` | none |
 | Audnexus (metadata) | `book` | `audio` | none |

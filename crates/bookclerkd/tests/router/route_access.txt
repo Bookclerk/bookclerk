@@ -346,6 +346,10 @@ PATCH /api/settings Operator require_operator_auth
 GET /api/sharing OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/sharing/library Public -
 PATCH /api/sharing/me OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/shows OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/shows OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/shows/{id}/follow OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/shows/{id}/follow OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PUT /api/stats/goal OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stats/library OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stats/me OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

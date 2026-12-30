@@ -300,6 +300,7 @@ export const NAV: NavSpec[] = [
       "adr/entity-identity",
       "adr/work-formats",
       "adr/person-pages",
+      "adr/followed-shows",
       "adr/observability-destinations",
       "adr/store-personal-state",
       "adr/storefront-feeds",

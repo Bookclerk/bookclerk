@@ -147,6 +147,7 @@ TYPESCRIPT_DIRS = (
     "crates/bookclerk-plugins/optional/source-graphicaudio",
     "crates/bookclerk-plugins/optional/source-librivox",
     "crates/bookclerk-plugins/optional/source-libro",
+    "crates/bookclerk-plugins/optional/source-podcasts",
     "examples/plugins-echo-workerd-fetch",
     "examples/plugins-echo-workerd-ts",
     "packages/plugin-sdk",

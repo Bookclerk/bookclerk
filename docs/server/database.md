@@ -1401,6 +1401,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
+`followed_shows`, `show_follows`, `show_episodes`,
 `edition_progress`, `playback_furthest`, `playback_sessions`, `playback_queue`, `bookmarks`, `patron_sharing`,
 `listening_slots`, `listening_settings`, `listening_history_reads`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
@@ -1765,6 +1766,18 @@ library holds as works, expressions and editions:
   wished in, since when the entries the series had at the start are still
   to be wished for, and when the follow was last checked for new titles (see
   [Follows](../internals/discovery.md#follows)). Removed with its user.
+- `followed_shows`: the shows somebody in the library follows or followed,
+  one row per `(plugin_key, product_id)`, with the name and site to show,
+  the store's token from the last whole read, the next check, and how often
+  reading failed in a row and why. The address is a row of
+  `encrypted_secrets` of kind `show_address`, never a column.
+- `show_follows`: who follows a show, keyed `(show_id, subject_key)`, with
+  whether they are notified and which episodes are downloaded. Removed with
+  its user.
+- `show_episodes`: every episode a followed show lists, keyed
+  `(show_id, product_id)`, with the store's record as JSON. An episode has a
+  work of its own only once it is downloaded
+  ([ADR](../adr/followed-shows.md)).
 - `user_title_state`: one user's finished flag, ratings (half stars, 0.5
   to 5), tags, reading status (`want_to_read`, `reading`, `read`,
   `did_not_finish`) and the days they started and finished a work, keyed

@@ -444,12 +444,22 @@ pub trait ContentSource: Send + Sync {
         false
     }
 
-    /// Whether the library can get books from this store: patrons connect
-    /// an account to it, or its titles are open
+    /// How the store lists a show's episodes ([`Self::list_episodes`]): not
+    /// at all, by its own product ids, or by an address a patron gives.
+    ///
+    /// Default: [`crate::ShowSupport::None`].
+    fn show_support(&self) -> crate::ShowSupport {
+        crate::ShowSupport::None
+    }
+
+    /// Whether the library can get titles from this store: patrons connect
+    /// an account to it, follow its shows, or its titles are open
     /// ([`Self::offers_open_titles`]). A store that does neither only
     /// publishes lists.
     fn sells_titles(&self) -> bool {
-        self.portal_auth_mode().connects_accounts() || self.offers_open_titles()
+        self.portal_auth_mode().connects_accounts()
+            || self.offers_open_titles()
+            || self.show_support() != crate::ShowSupport::None
     }
 
     /// One page of the books the store lists for a series or contributor,
@@ -637,6 +647,31 @@ pub trait ContentSource: Send + Sync {
     ) -> Result<Option<bookclerk_plugin_abi::WantedTitles>> {
         let _ = (scope, account_id, cursor);
         Ok(None)
+    }
+
+    /// One page of a show's episodes (`listEpisodes`), newest first and
+    /// validated, with what the show says of itself and when to look again.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - The show, its address, the last token and the page.
+    ///
+    /// # Returns
+    ///
+    /// The page; its show record is empty on an unchanged or a later page.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::EpisodeListError`]. The default lists no shows and fails.
+    async fn list_episodes(
+        &self,
+        query: &crate::EpisodeQuery,
+    ) -> std::result::Result<bookclerk_plugin_abi::EpisodePage, crate::EpisodeListError> {
+        let _ = query;
+        Err(crate::EpisodeListError::Failed(format!(
+            "source `{}` lists no shows",
+            self.id()
+        )))
     }
 
     /// Current deals / promos for discovery shelves.

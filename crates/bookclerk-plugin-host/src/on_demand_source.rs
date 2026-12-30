@@ -94,6 +94,8 @@ struct Identity {
     offers_open_titles: bool,
     /// Whether the store hands back its records of a title without the audio.
     answers_store_records: bool,
+    /// How the store lists a show's episodes.
+    show_support: bookclerk_source::ShowSupport,
     /// Whether the store publishes ranked feeds.
     answers_feeds: bool,
     /// Which parts of an account holder's own state the store reads and writes.
@@ -127,6 +129,7 @@ impl Identity {
             answers_related_listing: guest.answers_related_listing(),
             offers_open_titles: guest.offers_open_titles(),
             answers_store_records: guest.answers_store_records(),
+            show_support: guest.show_support(),
             answers_feeds: guest.answers_feeds(),
             personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
@@ -162,6 +165,7 @@ impl Identity {
             answers_related_listing: facts.related_listing,
             offers_open_titles: facts.open_titles,
             answers_store_records: facts.store_records,
+            show_support: facts.show_support,
             answers_feeds: facts.feeds,
             personal_state: facts.personal_state,
             acquire_pace: facts.acquire_pace,
@@ -507,6 +511,10 @@ impl ContentSource for OnDemandSource {
         self.identity.offers_open_titles
     }
 
+    fn show_support(&self) -> bookclerk_source::ShowSupport {
+        self.identity.show_support
+    }
+
     async fn list_entity(
         &self,
         query: &bookclerk_source::EntityQuery,
@@ -584,6 +592,18 @@ impl ContentSource for OnDemandSource {
         }
         let (guest, _busy) = self.awake().await?;
         guest.list_wanted_titles(scope, account_id, cursor).await
+    }
+
+    async fn list_episodes(
+        &self,
+        query: &bookclerk_source::EpisodeQuery,
+    ) -> std::result::Result<bookclerk_plugin_abi::EpisodePage, bookclerk_source::EpisodeListError>
+    {
+        let (guest, _busy) = self
+            .awake()
+            .await
+            .map_err(|err| bookclerk_source::EpisodeListError::Failed(err.to_string()))?;
+        guest.list_episodes(query).await
     }
 
     async fn quality_offers(

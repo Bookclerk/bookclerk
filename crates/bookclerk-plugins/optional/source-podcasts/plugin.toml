@@ -1,0 +1,104 @@
+api_version = 3
+id = "podcasts"
+name = "Podcasts"
+description = "Follows podcasts by the address of their feed: keeps their episodes listed and downloads the ones you choose, with no account."
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["storefront"]
+# Feeds have no accounts, so there is no login to keep.
+credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+# A show with thousands of episodes has a feed of tens of megabytes.
+cpu_ms = 60000
+# One feed or one episode at a time, each behind a few redirects.
+subrequests = 100
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "episodes.js"
+path = "episodes.js"
+type = "js"
+
+[[modules]]
+name = "fetch.js"
+path = "fetch.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "schedule.js"
+path = "schedule.js"
+type = "js"
+
+[[modules]]
+name = "feed.js"
+path = "feed.js"
+type = "js"
+
+[[modules]]
+name = "xml.js"
+path = "xml.js"
+type = "js"
+
+[[modules]]
+name = "address.js"
+path = "address.js"
+type = "js"
+
+[[modules]]
+name = "ids.js"
+path = "ids.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+[media]
+works = ["podcast"]
+lists = ["audio"]
+fetches = ["audio"]
+
+# Each show and episode is reported by the id this plugin computes for it.
+[source_ids]
+editions = ["podcasts"]
+
+# Pace for downloads Bookclerk starts itself. Episodes come from many sites,
+# and a patron who follows ten shows gets thirty to begin with.
+[acquire]
+downloads_per_day = 300
+min_gap_seconds = 5
+cooldown_seconds = 900
+
+[capabilities.network]
+mode = "outbound"
+# Anyone can publish a podcast from any site, and its audio is often on
+# another one, so the sites cannot be listed beforehand.
+domains = ["*"]
+
+[vars]
+
+[secrets]

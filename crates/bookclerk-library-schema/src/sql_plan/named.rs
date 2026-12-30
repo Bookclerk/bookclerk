@@ -1604,6 +1604,7 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
         "discover_tastes",
         "discover_fetches",
         "patron_follows",
+        "show_follows",
     ] {
         let mut p = vec![j_str(&subject)];
         p.extend(allow_p.clone());

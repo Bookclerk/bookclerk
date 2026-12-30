@@ -96,6 +96,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Checked followed series and people",
     "Checking followed series and people",
   ),
+  show_refresh: words(
+    "Look for new episodes",
+    "Looking for new episodes",
+    "Looked for new episodes",
+    "Looking for new episodes",
+  ),
   discover_embed: words(
     "Read what the books are about",
     "Reading what the books are about",

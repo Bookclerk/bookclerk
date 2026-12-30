@@ -307,6 +307,28 @@ class Storefront extends StorefrontEntrypoint {
       ],
     };
   }
+  async listEpisodes(params) {
+    calls.storefront.push(["listEpisodes", params.showId, params.address, params.limit]);
+    if (params.token === "same") return { unchanged: true, token: "same" };
+    if (params.token === "missing") return {};
+    return {
+      show: { productId: "show", title: "The Example Hour", workKind: "podcast" },
+      episodes: [
+        {
+          record: { productId: "e7", title: "Seven", parentProductId: "show" },
+          kind: "bonus",
+          season: 2,
+          number: 7,
+          durationMs: 61_000,
+          url: "https://example.org/7",
+        },
+      ],
+      nextCursor: "200",
+      token: "t2",
+      nextCheckMs: 3_600_000,
+      personal: true,
+    };
+  }
   async listWantedTitles(params) {
     calls.storefront.push(["listWantedTitles", params.accountId, params.cursor]);
     if (params.cursor === "missing") return {};
@@ -1724,6 +1746,38 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.equal(wanted.value.titles[0].title, "Worth the Wait");
   assert.deepEqual(wanted.value.titles[0].authors, ["Jess Marlow"]);
   assert.equal(wanted.value.titles[0].identifiers[0].scheme, "hardcoverBook");
+  const missing = await page("missing");
+  assert.equal(missing.kind, "err");
+  assert.equal(missing.value.code, "internal");
+}
+
+{
+  // Episodes: a page, an unchanged show, and a reply without its list.
+  const page = async (token) =>
+    decodeReply(
+      await invoke("ContentSource", "listEpisodes", W.ContentSourceListEpisodesParamsCodec, {
+        params: { showId: "show", address: "https://example.org/feed", token, limit: 200 },
+      }),
+      W.ContentSourceListEpisodesResultsCodec,
+    );
+  const changed = await page("t1");
+  assert.equal(changed.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), [
+    "listEpisodes",
+    "show",
+    "https://example.org/feed",
+    200,
+  ]);
+  assert.equal(changed.value.show.title, "The Example Hour");
+  assert.equal(changed.value.episodes[0].record.parentProductId, "show");
+  assert.equal(changed.value.episodes[0].kind, "bonus");
+  assert.equal(changed.value.episodes[0].number, 7);
+  assert.equal(changed.value.nextCursor, "200");
+  assert.equal(changed.value.personal, true);
+  const same = await page("same");
+  assert.equal(same.kind, "ok");
+  assert.equal(same.value.unchanged, true);
+  assert.deepEqual(same.value.episodes, []);
   const missing = await page("missing");
   assert.equal(missing.kind, "err");
   assert.equal(missing.value.code, "internal");

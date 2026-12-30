@@ -155,6 +155,8 @@ export default class LibriVoxPlugin extends BookclerkEntrypoint<Env> {
         wantedTitles: false,
         openTitles: true,
         storeRecords: false,
+        episodeListing: false,
+        showAddresses: false,
         ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });

@@ -2300,6 +2300,8 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_bool(9, v["wantedTitles"])
     s.set_bool(10, v["openTitles"])
     s.set_bool(11, v["storeRecords"])
+    s.set_bool(12, v["episodeListing"])
+    s.set_bool(13, v["showAddresses"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2320,6 +2322,8 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "wantedTitles": s.get_bool(9),
         "openTitles": s.get_bool(10),
         "storeRecords": s.get_bool(11),
+        "episodeListing": s.get_bool(12),
+        "showAddresses": s.get_bool(13),
     }
 
 
@@ -3444,6 +3448,10 @@ def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(6, len(v["resume"]), 1, 2)
     for item, elem in zip(items, v["resume"], strict=True):
         _fetch_resume_codec.write(item, elem, caps)
+    if v.get("showAddress") is not None:
+        s.set_text(7, v["showAddress"])
+    if v.get("showId") is not None:
+        s.set_text(8, v["showId"])
 
 
 def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3459,11 +3467,17 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     credentials = s.get_data(3)
     if not (len(credentials) == 0):
         out["credentials"] = credentials
+    show_address = s.get_text(7)
+    if not (show_address == ""):
+        out["showAddress"] = show_address
+    show_id = s.get_text(8)
+    if not (show_id == ""):
+        out["showId"] = show_id
     return out
 
 
-_fetch_title_params_codec = _Codec(1, 7, _write_fetch_title_params, _read_fetch_title_params)
-"""Wire codec for ``FetchTitleParams`` (1 data words, 7 pointers)."""
+_fetch_title_params_codec = _Codec(1, 9, _write_fetch_title_params, _read_fetch_title_params)
+"""Wire codec for ``FetchTitleParams`` (1 data words, 9 pointers)."""
 
 
 def _write_fetch_resume(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10074,6 +10088,128 @@ _wanted_titles_reply_codec = _Codec(1, 1, _write_wanted_titles_reply, _read_want
 """Wire codec for ``WantedTitlesReply`` (1 data words, 1 pointers)."""
 
 
+def _write_list_episodes_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["showId"])
+    if v.get("address") is not None:
+        s.set_text(1, v["address"])
+    s.set_text(2, v["token"])
+    s.set_text(3, v["cursor"])
+    s.set_u32(0, v["limit"])
+
+
+def _read_list_episodes_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "showId": s.get_text(0),
+        "token": s.get_text(2),
+        "cursor": s.get_text(3),
+        "limit": s.get_u32(0),
+    }
+    address = s.get_text(1)
+    if not (address == ""):
+        out["address"] = address
+    return out
+
+
+_list_episodes_params_codec = _Codec(1, 4, _write_list_episodes_params, _read_list_episodes_params)
+"""Wire codec for ``ListEpisodesParams`` (1 data words, 4 pointers)."""
+
+
+def _write_episode(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("record") is not None:
+        _scan_book_codec.write(s.init_struct(0, 3, 16), v["record"], caps)
+    s.set_u16(0, _ord(A.EPISODE_KINDS, v["kind"], "EpisodeKind"))
+    s.set_u32(1, v["season"])
+    s.set_u32(2, v["number"])
+    s.set_u64(2, v["durationMs"])
+    if v.get("url") is not None:
+        s.set_text(1, v["url"])
+
+
+def _read_episode(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "record": _scan_book_codec.read(s.get_struct(0, 3, 16), caps),
+        "kind": _from_ord(A.EPISODE_KINDS, s.get_u16(0), "EpisodeKind"),
+        "season": s.get_u32(1),
+        "number": s.get_u32(2),
+        "durationMs": s.get_u64(2),
+    }
+    url = s.get_text(1)
+    if not (url == ""):
+        out["url"] = url
+    return out
+
+
+_episode_codec = _Codec(3, 2, _write_episode, _read_episode)
+"""Wire codec for ``Episode`` (3 data words, 2 pointers)."""
+
+
+def _write_episode_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("show") is not None:
+        _scan_book_codec.write(s.init_struct(0, 3, 16), v["show"], caps)
+    items = s.init_struct_list(1, len(v["episodes"]), 3, 2)
+    for item, elem in zip(items, v["episodes"], strict=True):
+        _episode_codec.write(item, elem, caps)
+    s.set_text(2, v["nextCursor"])
+    s.set_text(3, v["token"])
+    s.set_bool(0, v["unchanged"])
+    s.set_u64(1, v["nextCheckMs"])
+    s.set_bool(1, v["ended"])
+    if v.get("movedTo") is not None:
+        s.set_text(4, v["movedTo"])
+    if v.get("website") is not None:
+        s.set_text(5, v["website"])
+    s.set_bool(2, v["personal"])
+
+
+def _read_episode_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "show": _scan_book_codec.read(s.get_struct(0, 3, 16), caps),
+        "episodes": [_episode_codec.read(item, caps) for item in s.get_struct_list(1, 3, 2)],
+        "nextCursor": s.get_text(2),
+        "token": s.get_text(3),
+        "unchanged": s.get_bool(0),
+        "nextCheckMs": s.get_u64(1),
+        "ended": s.get_bool(1),
+        "personal": s.get_bool(2),
+    }
+    moved_to = s.get_text(4)
+    if not (moved_to == ""):
+        out["movedTo"] = moved_to
+    website = s.get_text(5)
+    if not (website == ""):
+        out["website"] = website
+    return out
+
+
+_episode_page_codec = _Codec(2, 6, _write_episode_page, _read_episode_page)
+"""Wire codec for ``EpisodePage`` (2 data words, 6 pointers)."""
+
+
+def _write_episode_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _episode_page_codec.write(s.init_struct(0, 2, 6), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown EpisodePageReply union member: {kind}")
+
+
+def _read_episode_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _episode_page_codec.read(s.get_struct(0, 2, 6), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown EpisodePageReply union member: {disc}")
+
+
+_episode_page_reply_codec = _Codec(1, 1, _write_episode_page_reply, _read_episode_page_reply)
+"""Wire codec for ``EpisodePageReply`` (1 data words, 1 pointers)."""
+
+
 def _write_personal_state_change(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("fields") is not None:
         _personal_fields_codec.write(s.init_struct(0, 1, 0), v["fields"], caps)
@@ -14607,12 +14743,12 @@ _content_source_scan_results_codec = _Codec(0, 1, _write_content_source_scan_res
 
 def _write_content_source_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _fetch_title_params_codec.write(s.init_struct(0, 1, 7), v["params"], caps)
+        _fetch_title_params_codec.write(s.init_struct(0, 1, 9), v["params"], caps)
 
 
 def _read_content_source_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 7), caps),
+        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 9), caps),
     }
 
 
@@ -15281,6 +15417,36 @@ def _read_content_source_list_wanted_titles_results(s: _StructReader, caps: _Cap
 
 _content_source_list_wanted_titles_results_codec = _Codec(0, 1, _write_content_source_list_wanted_titles_results, _read_content_source_list_wanted_titles_results)
 """Wire codec for ``ContentSourceListWantedTitlesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_episodes_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _list_episodes_params_codec.write(s.init_struct(0, 1, 4), v["params"], caps)
+
+
+def _read_content_source_list_episodes_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _list_episodes_params_codec.read(s.get_struct(0, 1, 4), caps),
+    }
+
+
+_content_source_list_episodes_params_codec = _Codec(0, 1, _write_content_source_list_episodes_params, _read_content_source_list_episodes_params)
+"""Wire codec for ``ContentSourceListEpisodesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_episodes_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _episode_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_episodes_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _episode_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_episodes_results_codec = _Codec(0, 1, _write_content_source_list_episodes_results, _read_content_source_list_episodes_results)
+"""Wire codec for ``ContentSourceListEpisodesResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

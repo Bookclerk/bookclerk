@@ -611,6 +611,7 @@ var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
 var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"];
 var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var FINISHED_STATES = ["unknown", "unfinished", "finished"];
+var EPISODE_KINDS = ["full", "trailer", "bonus"];
 var PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
 var DB_STATEMENT_KINDS = ["execute", "select", "returning"];
@@ -4618,7 +4619,7 @@ var FetchOptionsCodec = {
 };
 var FetchTitleParamsCodec = {
   dataWords: 1,
-  pointerCount: 7,
+  pointerCount: 9,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
@@ -4640,6 +4641,12 @@ var FetchTitleParamsCodec = {
         FetchResumeCodec.write(items[i], list[i], caps);
       }
     }
+    if (v.showAddress !== void 0) {
+      s.setText(7, v.showAddress ?? "");
+    }
+    if (v.showId !== void 0) {
+      s.setText(8, v.showId ?? "");
+    }
   },
   read(s, caps) {
     const out = {
@@ -4654,6 +4661,14 @@ var FetchTitleParamsCodec = {
     const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
+    }
+    const showAddressValue = s.getText(7);
+    if (!(showAddressValue === "")) {
+      out.showAddress = showAddressValue;
+    }
+    const showIdValue = s.getText(8);
+    if (!(showIdValue === "")) {
+      out.showId = showIdValue;
     }
     return out;
   }
@@ -10045,6 +10060,146 @@ var WantedTitlesReplyCodec = {
     }
   }
 };
+var ListEpisodesParamsCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.showId ?? "");
+    if (v.address !== void 0) {
+      s.setText(1, v.address ?? "");
+    }
+    s.setText(2, v.token ?? "");
+    s.setText(3, v.cursor ?? "");
+    s.setUint32(0, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      showId: s.getText(0),
+      token: s.getText(2),
+      cursor: s.getText(3),
+      limit: s.getUint32(0)
+    };
+    const addressValue = s.getText(1);
+    if (!(addressValue === "")) {
+      out.address = addressValue;
+    }
+    return out;
+  }
+};
+var EpisodeCodec = {
+  dataWords: 3,
+  pointerCount: 2,
+  write(s, v, caps) {
+    if (v.record != null) {
+      ScanBookCodec.write(s.initStruct(0, 3, 16), v.record, caps);
+    }
+    s.setUint16(0, ord(EPISODE_KINDS, v.kind ?? EPISODE_KINDS[0], "EpisodeKind"));
+    s.setUint32(1, v.season ?? 0);
+    s.setUint32(2, v.number ?? 0);
+    s.setUint64(2, BigInt(v.durationMs ?? 0));
+    if (v.url !== void 0) {
+      s.setText(1, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    const out = {
+      record: ScanBookCodec.read(s.getStruct(0, 3, 16), caps),
+      kind: fromOrd(EPISODE_KINDS, s.getUint16(0), "EpisodeKind"),
+      season: s.getUint32(1),
+      number: s.getUint32(2),
+      durationMs: Number(s.getUint64(2))
+    };
+    const urlValue = s.getText(1);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  }
+};
+var EpisodePageCodec = {
+  dataWords: 2,
+  pointerCount: 6,
+  write(s, v, caps) {
+    if (v.show != null) {
+      ScanBookCodec.write(s.initStruct(0, 3, 16), v.show, caps);
+    }
+    {
+      const list = v.episodes ?? [];
+      const items = s.initStructList(1, list.length, 3, 2);
+      for (let i = 0; i < items.length; i++) {
+        EpisodeCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(2, v.nextCursor ?? "");
+    s.setText(3, v.token ?? "");
+    s.setBool(0, v.unchanged ?? false);
+    s.setUint64(1, BigInt(v.nextCheckMs ?? 0));
+    s.setBool(1, v.ended ?? false);
+    if (v.movedTo !== void 0) {
+      s.setText(4, v.movedTo ?? "");
+    }
+    if (v.website !== void 0) {
+      s.setText(5, v.website ?? "");
+    }
+    s.setBool(2, v.personal ?? false);
+  },
+  read(s, caps) {
+    const out = {
+      show: ScanBookCodec.read(s.getStruct(0, 3, 16), caps),
+      episodes: s.getStructList(1, 3, 2).map((item) => EpisodeCodec.read(item, caps)),
+      nextCursor: s.getText(2),
+      token: s.getText(3),
+      unchanged: s.getBool(0),
+      nextCheckMs: Number(s.getUint64(1)),
+      ended: s.getBool(1),
+      personal: s.getBool(2)
+    };
+    const movedToValue = s.getText(4);
+    if (!(movedToValue === "")) {
+      out.movedTo = movedToValue;
+    }
+    const websiteValue = s.getText(5);
+    if (!(websiteValue === "")) {
+      out.website = websiteValue;
+    }
+    return out;
+  }
+};
+var EpisodePageReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          EpisodePageCodec.write(s.initStruct(0, 2, 6), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("EpisodePageReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: EpisodePageCodec.read(s.getStruct(0, 2, 6), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("EpisodePageReply", disc);
+    }
+  }
+};
 var PersonalStateChangeCodec = {
   dataWords: 0,
   pointerCount: 2,
@@ -12751,12 +12906,12 @@ var ContentSourceFetchTitleParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 9), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps)
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 9), caps)
     };
   }
 };
@@ -13387,6 +13542,34 @@ var ContentSourceListWantedTitlesResultsCodec = {
   read(s, caps) {
     return {
       result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceListEpisodesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListEpisodesParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListEpisodesParamsCodec.read(s.getStruct(0, 1, 4), caps)
+    };
+  }
+};
+var ContentSourceListEpisodesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EpisodePageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EpisodePageReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -17651,6 +17834,13 @@ var okWantedTitles = (value) => {
   }
   return okPass(value);
 };
+var okEpisodePage = (value) => {
+  const v = value ?? {};
+  if (v.unchanged !== true && !Array.isArray(v.episodes)) {
+    throw PluginError.fromWire("internal", "listEpisodes must return an object with an episodes list or unchanged: true");
+  }
+  return okPass(value);
+};
 var okEditions = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.groups)) {
@@ -18131,7 +18321,8 @@ var METHODS = {
     readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage),
     readPersonalState: withParams("storefront", "readPersonalState", ContentSourceReadPersonalStateParamsCodec, ContentSourceReadPersonalStateResultsCodec, okPersonalEntries),
     writePersonalState: withParams("storefront", "writePersonalState", ContentSourceWritePersonalStateParamsCodec, ContentSourceWritePersonalStateResultsCodec, okPersonalOutcomes),
-    listWantedTitles: withParams("storefront", "listWantedTitles", ContentSourceListWantedTitlesParamsCodec, ContentSourceListWantedTitlesResultsCodec, okWantedTitles)
+    listWantedTitles: withParams("storefront", "listWantedTitles", ContentSourceListWantedTitlesParamsCodec, ContentSourceListWantedTitlesResultsCodec, okWantedTitles),
+    listEpisodes: withParams("storefront", "listEpisodes", ContentSourceListEpisodesParamsCodec, ContentSourceListEpisodesResultsCodec, okEpisodePage)
   },
   Destination: {
     head: spec({
@@ -20769,6 +20960,7 @@ var STOREFRONT_METHODS = Object.freeze([
   "readPersonalState",
   "writePersonalState",
   "listWantedTitles",
+  "listEpisodes",
   "diagnose",
   "health"
 ]);
@@ -21125,6 +21317,22 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   listWantedTitles(_params) {
     return Promise.reject(unsupported("listWantedTitles"));
+  }
+  /**
+   * One page of a show's episodes, newest first, with what the show says of
+   * itself and when to look again, for a store whose `describe()` declares
+   * `catalog.episodeListing`. The host calls it once per followed show for
+   * the whole library, whenever the show's next check is due. Answer
+   * `unchanged` when nothing changed since `token`, and never download an
+   * episode. `address` is a secret: keep it out of logs and errors. The
+   * default rejects as unsupported.
+   *
+   * @param _params - The show, its address, the last token and the page.
+   * @returns The show, its episodes, the next cursor, the token and the time
+   *   to look again.
+   */
+  listEpisodes(_params) {
+    return Promise.reject(unsupported("listEpisodes"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

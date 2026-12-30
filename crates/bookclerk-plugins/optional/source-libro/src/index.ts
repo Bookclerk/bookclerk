@@ -169,6 +169,8 @@ export default class LibroPlugin extends BookclerkEntrypoint<Env> {
         wantedTitles: false,
         openTitles: false,
         storeRecords: false,
+        episodeListing: false,
+        showAddresses: false,
         ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });

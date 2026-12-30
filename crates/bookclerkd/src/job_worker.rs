@@ -730,11 +730,13 @@ async fn run_fenced_job(
 }
 
 /// Whether a job of `kind` that `trigger` queued steps aside while a page
-/// loads: upkeep does, but not a transcript someone asked for, which gives
-/// way to nothing else either.
+/// loads: upkeep does, but not a transcript or a show's first episodes
+/// someone asked for, which give way to nothing else either.
 fn gives_way(kind: bookclerk_library::JobKind, trigger: bookclerk_library::JobTrigger) -> bool {
-    let asked = kind == bookclerk_library::JobKind::Transcribe
-        && trigger == bookclerk_library::JobTrigger::Api;
+    let asked = matches!(
+        kind,
+        bookclerk_library::JobKind::Transcribe | bookclerk_library::JobKind::ShowRefresh
+    ) && trigger == bookclerk_library::JobTrigger::Api;
     kind.is_background() && !asked
 }
 
@@ -820,6 +822,8 @@ mod tests {
 
         assert!(gives_way(JobKind::Transcribe, JobTrigger::Scheduler));
         assert!(!gives_way(JobKind::Transcribe, JobTrigger::Api));
+        assert!(gives_way(JobKind::ShowRefresh, JobTrigger::Scheduler));
+        assert!(!gives_way(JobKind::ShowRefresh, JobTrigger::Api));
         assert!(gives_way(JobKind::DiscoverFeed, JobTrigger::Api));
         assert!(!gives_way(JobKind::Scan, JobTrigger::Scheduler));
     }

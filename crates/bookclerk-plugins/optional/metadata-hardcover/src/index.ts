@@ -371,6 +371,8 @@ export default class HardcoverPlugin extends BookclerkEntrypoint<Env> {
         wantedTitles: true,
         openTitles: false,
         storeRecords: false,
+        episodeListing: false,
+        showAddresses: false,
       },
     };
   }

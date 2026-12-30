@@ -4577,6 +4577,7 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "readPersonalState",
     "writePersonalState",
     "listWantedTitles",
+    "listEpisodes",
     "diagnose",
     "health",
 )
@@ -4871,6 +4872,18 @@ class StorefrontEntrypoint(NamedEntrypoint):
         unsupported (``ListWantedTitlesParams`` → ``WantedTitles``).
         """
         raise _unsupported("listWantedTitles")
+
+    async def listEpisodes(self, _params: abi.ListEpisodesParams) -> abi.EpisodePage:
+        """One page of a show's episodes, newest first, and when to look again.
+
+        For a store whose ``describe()`` declares ``catalog.episodeListing``.
+        The host calls it once per followed show for the whole library,
+        whenever the show's next check is due. Answer ``unchanged`` when
+        nothing changed since ``token``, and never download an episode.
+        ``address`` is a secret: keep it out of logs and errors. The default
+        raises unsupported (``ListEpisodesParams`` → ``EpisodePage``).
+        """
+        raise _unsupported("listEpisodes")
 
     async def refreshCredentials(
         self, _params: abi.RefreshCredentialsParams

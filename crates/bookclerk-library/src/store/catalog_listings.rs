@@ -1325,7 +1325,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    async fn listings_of_products(
+    pub(super) async fn listings_of_products(
         &self,
         products: &[(String, String)],
     ) -> Result<Vec<store_listings::Model>> {

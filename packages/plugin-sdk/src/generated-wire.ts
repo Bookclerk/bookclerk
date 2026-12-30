@@ -1637,6 +1637,24 @@ export interface ContentSourceListWantedTitlesResults {
 }
 
 /**
+ * Params envelope of `ContentSource.listEpisodes`.
+ *
+ * @internal
+ */
+export interface ContentSourceListEpisodesParams {
+  params: T.ListEpisodesParams;
+}
+
+/**
+ * Results envelope of `ContentSource.listEpisodes`.
+ *
+ * @internal
+ */
+export interface ContentSourceListEpisodesResults {
+  result: T.EpisodePageReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -6337,6 +6355,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(9, v.wantedTitles ?? false);
     s.setBool(10, v.openTitles ?? false);
     s.setBool(11, v.storeRecords ?? false);
+    s.setBool(12, v.episodeListing ?? false);
+    s.setBool(13, v.showAddresses ?? false);
   },
   read(s, caps) {
     return {
@@ -6356,6 +6376,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       wantedTitles: s.getBool(9),
       openTitles: s.getBool(10),
       storeRecords: s.getBool(11),
+      episodeListing: s.getBool(12),
+      showAddresses: s.getBool(13),
     };
   },
 };
@@ -7890,13 +7912,13 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
 };
 
 /**
- * Wire codec for `FetchTitleParams` (1 data words, 7 pointers).
+ * Wire codec for `FetchTitleParams` (1 data words, 9 pointers).
  *
  * @internal
  */
 export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
   dataWords: 1,
-  pointerCount: 7,
+  pointerCount: 9,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.accountId ?? "");
@@ -7918,6 +7940,12 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
         FetchResumeCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    if (v.showAddress !== undefined) {
+      s.setText(7, v.showAddress ?? "");
+    }
+    if (v.showId !== undefined) {
+      s.setText(8, v.showId ?? "");
+    }
   },
   read(s, caps) {
     const out: T.FetchTitleParams = {
@@ -7932,6 +7960,14 @@ export const FetchTitleParamsCodec: StructCodec<T.FetchTitleParams> = {
     const credentialsValue = s.getData(3);
     if (!(credentialsValue.length === 0)) {
       out.credentials = credentialsValue;
+    }
+    const showAddressValue = s.getText(7);
+    if (!(showAddressValue === "")) {
+      out.showAddress = showAddressValue;
+    }
+    const showIdValue = s.getText(8);
+    if (!(showIdValue === "")) {
+      out.showId = showIdValue;
     }
     return out;
   },
@@ -17336,6 +17372,170 @@ export const WantedTitlesReplyCodec: StructCodec<T.WantedTitlesReply> = {
 };
 
 /**
+ * Wire codec for `ListEpisodesParams` (1 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const ListEpisodesParamsCodec: StructCodec<T.ListEpisodesParams> = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.showId ?? "");
+    if (v.address !== undefined) {
+      s.setText(1, v.address ?? "");
+    }
+    s.setText(2, v.token ?? "");
+    s.setText(3, v.cursor ?? "");
+    s.setUint32(0, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListEpisodesParams = {
+      showId: s.getText(0),
+      token: s.getText(2),
+      cursor: s.getText(3),
+      limit: s.getUint32(0),
+    };
+    const addressValue = s.getText(1);
+    if (!(addressValue === "")) {
+      out.address = addressValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `Episode` (3 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const EpisodeCodec: StructCodec<T.Episode> = {
+  dataWords: 3,
+  pointerCount: 2,
+  write(s, v, caps) {
+    if (v.record != null) {
+      ScanBookCodec.write(s.initStruct(0, 3, 16), v.record, caps);
+    }
+    s.setUint16(0, ord(A.EPISODE_KINDS, v.kind ?? A.EPISODE_KINDS[0]!, "EpisodeKind"));
+    s.setUint32(1, v.season ?? 0);
+    s.setUint32(2, v.number ?? 0);
+    s.setUint64(2, BigInt(v.durationMs ?? 0));
+    if (v.url !== undefined) {
+      s.setText(1, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.Episode = {
+      record: ScanBookCodec.read(s.getStruct(0, 3, 16), caps),
+      kind: fromOrd(A.EPISODE_KINDS, s.getUint16(0), "EpisodeKind"),
+      season: s.getUint32(1),
+      number: s.getUint32(2),
+      durationMs: Number(s.getUint64(2)),
+    };
+    const urlValue = s.getText(1);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EpisodePage` (2 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const EpisodePageCodec: StructCodec<T.EpisodePage> = {
+  dataWords: 2,
+  pointerCount: 6,
+  write(s, v, caps) {
+    if (v.show != null) {
+      ScanBookCodec.write(s.initStruct(0, 3, 16), v.show, caps);
+    }
+    {
+      const list = v.episodes ?? [];
+      const items = s.initStructList(1, list.length, 3, 2);
+      for (let i = 0; i < items.length; i++) {
+        EpisodeCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(2, v.nextCursor ?? "");
+    s.setText(3, v.token ?? "");
+    s.setBool(0, v.unchanged ?? false);
+    s.setUint64(1, BigInt(v.nextCheckMs ?? 0));
+    s.setBool(1, v.ended ?? false);
+    if (v.movedTo !== undefined) {
+      s.setText(4, v.movedTo ?? "");
+    }
+    if (v.website !== undefined) {
+      s.setText(5, v.website ?? "");
+    }
+    s.setBool(2, v.personal ?? false);
+  },
+  read(s, caps) {
+    const out: T.EpisodePage = {
+      show: ScanBookCodec.read(s.getStruct(0, 3, 16), caps),
+      episodes: s.getStructList(1, 3, 2).map((item) => EpisodeCodec.read(item, caps)),
+      nextCursor: s.getText(2),
+      token: s.getText(3),
+      unchanged: s.getBool(0),
+      nextCheckMs: Number(s.getUint64(1)),
+      ended: s.getBool(1),
+      personal: s.getBool(2),
+    };
+    const movedToValue = s.getText(4);
+    if (!(movedToValue === "")) {
+      out.movedTo = movedToValue;
+    }
+    const websiteValue = s.getText(5);
+    if (!(websiteValue === "")) {
+      out.website = websiteValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EpisodePageReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const EpisodePageReplyCodec: StructCodec<T.EpisodePageReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          EpisodePageCodec.write(s.initStruct(0, 2, 6), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("EpisodePageReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: EpisodePageCodec.read(s.getStruct(0, 2, 6), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("EpisodePageReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `PersonalStateChange` (0 data words, 2 pointers).
  *
  * @internal
@@ -23682,12 +23882,12 @@ export const ContentSourceFetchTitleParamsCodec: StructCodec<ContentSourceFetchT
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      FetchTitleParamsCodec.write(s.initStruct(0, 1, 7), v.params, caps);
+      FetchTitleParamsCodec.write(s.initStruct(0, 1, 9), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 7), caps),
+      params: FetchTitleParamsCodec.read(s.getStruct(0, 1, 9), caps),
     };
   },
 };
@@ -24588,6 +24788,46 @@ export const ContentSourceListWantedTitlesResultsCodec: StructCodec<ContentSourc
   read(s, caps) {
     return {
       result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listEpisodes` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListEpisodesParamsCodec: StructCodec<ContentSourceListEpisodesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListEpisodesParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListEpisodesParamsCodec.read(s.getStruct(0, 1, 4), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listEpisodes` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListEpisodesResultsCodec: StructCodec<ContentSourceListEpisodesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EpisodePageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EpisodePageReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

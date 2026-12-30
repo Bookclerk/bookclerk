@@ -737,6 +737,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "show_request"
+path = "fuzz_targets/show_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "take_title_request"
 path = "fuzz_targets/take_title_request.rs"
 test = false
@@ -1459,6 +1466,13 @@ bench = false
 [[bin]]
 name = "preferences_request"
 path = "fuzz_targets/preferences_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "episode_page"
+path = "fuzz_targets/episode_page.rs"
 test = false
 doc = false
 bench = false

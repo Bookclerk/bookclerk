@@ -31,6 +31,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     spawn_person_lookup_sweep_loop(state.clone());
     spawn_edition_match_sweep_loop(state.clone());
     crate::catalog_fill::spawn_fill_loop(state.clone());
+    crate::shows::spawn_show_loop(state.clone());
     spawn_discover_refresh_loop(state);
 }
 

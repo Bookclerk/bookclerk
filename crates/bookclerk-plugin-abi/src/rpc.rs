@@ -25,9 +25,9 @@ use crate::generated::{
     read_database_adapter_config, read_diagnose_reply, read_download_results_reply,
     read_entity_listing_reply, read_event_poll_reply, read_expand_candidates_params,
     read_external_user_reply, read_fetch_title_params, read_invocation,
-    read_list_contributor_params, read_list_deals_params, read_list_series_params,
-    read_list_wanted_titles_params, read_login_complete_params, read_login_params,
-    read_login_reply, read_login_start_reply, read_media_download_params,
+    read_list_contributor_params, read_list_deals_params, read_list_episodes_params,
+    read_list_series_params, read_list_wanted_titles_params, read_login_complete_params,
+    read_login_params, read_login_reply, read_login_start_reply, read_media_download_params,
     read_metadata_chapters_params, read_metadata_chapters_reply, read_metadata_editions_params,
     read_metadata_lookup_params, read_metadata_passages_params, read_metadata_person_params,
     read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
@@ -41,12 +41,12 @@ use crate::generated::{
     write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
     write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
     write_config_option, write_database_adapter_config, write_diagnose_reply,
-    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
-    write_expand_candidates_params, write_external_user_reply, write_feed_list_reply,
-    write_feed_page_reply, write_fetch_title_params, write_invocation,
-    write_list_contributor_params, write_list_deals_params, write_list_series_params,
-    write_list_wanted_titles_params, write_login_complete_params, write_login_params,
-    write_login_reply, write_login_start_reply, write_media_download_params,
+    write_download_results_reply, write_entity_listing_reply, write_episode_page_reply,
+    write_event_poll_reply, write_expand_candidates_params, write_external_user_reply,
+    write_feed_list_reply, write_feed_page_reply, write_fetch_title_params, write_invocation,
+    write_list_contributor_params, write_list_deals_params, write_list_episodes_params,
+    write_list_series_params, write_list_wanted_titles_params, write_login_complete_params,
+    write_login_params, write_login_reply, write_login_start_reply, write_media_download_params,
     write_metadata_chapters_params, write_metadata_chapters_reply, write_metadata_editions_params,
     write_metadata_editions_reply, write_metadata_lookup_params, write_metadata_passages_params,
     write_metadata_passages_reply, write_metadata_person_params, write_metadata_person_reply,
@@ -111,15 +111,16 @@ use crate::rpc_types::{
 use crate::{
     capnp_u32_len, require_plugin_migration_registration, AuthenticateUserParams,
     CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, EntityListing,
-    EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, ListContributorParams, ListDealsParams, ListSeriesParams,
-    ListWantedTitlesParams, ListeningProgress, LoginCompleteParams, LoginParams, LoginResult,
-    LoginStartResult, PlainFetch, PluginError, PluginMigration, PluginMigrationOp, PurchaseHint,
-    PurchaseHintParams, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
-    ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount, WantedTitles,
-    WritePersonalStateParams, WritePersonalStateResult, MAX_PLUGIN_MIGRATION_ID_BYTES,
+    EpisodePage, EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FeedList,
+    FeedPage, FetchTitleParams, ListContributorParams, ListDealsParams, ListEpisodesParams,
+    ListSeriesParams, ListWantedTitlesParams, ListeningProgress, LoginCompleteParams, LoginParams,
+    LoginResult, LoginStartResult, PlainFetch, PluginError, PluginMigration, PluginMigrationOp,
+    PurchaseHint, PurchaseHintParams, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, Result, RevokeAccountParams,
+    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
+    SourceAccount, WantedTitles, WritePersonalStateParams, WritePersonalStateResult,
+    MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3265,6 +3266,16 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_wanted_titles_reply(results.get().init_result(), &outcome)
     }
 
+    async fn list_episodes(
+        self: Rc<Self>,
+        params: content_source_capnp::ListEpisodesParams,
+        mut results: content_source_capnp::ListEpisodesResults,
+    ) -> capnp::Result<()> {
+        let params = read_list_episodes_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.list_episodes(params).await;
+        write_episode_page_reply(results.get().init_result(), &outcome)
+    }
+
     async fn quality_offers(
         self: Rc<Self>,
         params: content_source_capnp::QualityOffersParams,
@@ -5508,6 +5519,56 @@ fn decode_wanted_titles_reply(
     }
 }
 
+/// Decodes a `listEpisodes` reply, counting the episodes before reading
+/// them, as [`decode_read_personal_state_reply`] does.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_EPISODE_PAGE`]
+/// episodes, the guest's own error, or `unavailable` for a malformed message.
+fn decode_episode_page_reply(
+    reply: crate::plugin_capnp::episode_page_reply::Reader<'_>,
+) -> Result<EpisodePage> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::episode_page_reply::Ok(ok) => {
+            let ok = ok.map_err(from_capnp)?;
+            let episodes = ok.get_episodes().map_err(from_capnp)?;
+            if usize::try_from(episodes.len()).map_or(true, |n| n > crate::MAX_EPISODE_PAGE) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "listEpisodes sent {} episodes; at most {} are allowed",
+                        episodes.len(),
+                        crate::MAX_EPISODE_PAGE
+                    ),
+                ));
+            }
+            let episodes = episodes
+                .iter()
+                .map(crate::read_episode)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            let link = |text| reply_text(text).map(|t| (!t.is_empty()).then_some(t));
+            Ok(EpisodePage {
+                show: crate::read_scan_book(ok.get_show().map_err(from_capnp)?)
+                    .map_err(from_capnp)?,
+                episodes,
+                next_cursor: reply_text(ok.get_next_cursor())?,
+                token: reply_text(ok.get_token())?,
+                unchanged: ok.get_unchanged(),
+                next_check_ms: ok.get_next_check_ms(),
+                ended: ok.get_ended(),
+                moved_to: link(ok.get_moved_to())?,
+                website: link(ok.get_website())?,
+                personal: ok.get_personal(),
+            })
+        }
+        crate::plugin_capnp::episode_page_reply::Err(err) => {
+            Err(read_error(err.map_err(from_capnp)?))
+        }
+    }
+}
+
 /// Decodes a `writePersonalState` reply, counting the outcomes first, as
 /// [`decode_read_personal_state_reply`] does.
 ///
@@ -5884,6 +5945,16 @@ impl ContentSource for ContentSourceClient {
             .await
             .map_err(|err| unimplemented_as("listWantedTitles", err))?;
         decode_wanted_titles_reply(reply_result!(reply))
+    }
+    async fn list_episodes(&self, params: ListEpisodesParams) -> Result<EpisodePage> {
+        let mut req = self.client.list_episodes_request();
+        write_list_episodes_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("listEpisodes", err))?;
+        decode_episode_page_reply(reply_result!(reply))
     }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
@@ -8142,6 +8213,8 @@ mod tests {
                 wanted_titles: true,
                 open_titles: true,
                 store_records: true,
+                episode_listing: true,
+                show_addresses: true,
             },
             ..PluginDescribe::default()
         };
@@ -9720,6 +9793,42 @@ mod tests {
             })
         }
 
+        async fn list_episodes(
+            &self,
+            params: crate::ListEpisodesParams,
+        ) -> Result<crate::EpisodePage> {
+            if params.address.is_none() {
+                return Err(PluginError::not_found("no such show"));
+            }
+            Ok(crate::EpisodePage {
+                show: crate::ScanBook {
+                    product_id: "show".into(),
+                    title: "The Example Hour".into(),
+                    ..crate::ScanBook::default()
+                },
+                episodes: vec![crate::Episode {
+                    record: crate::ScanBook {
+                        product_id: format!("{}:{}", params.show_id, params.limit),
+                        parent_product_id: Some("show".into()),
+                        ..crate::ScanBook::default()
+                    },
+                    kind: crate::EpisodeKind::Bonus,
+                    season: 2,
+                    number: 7,
+                    duration_ms: 61_000,
+                    url: Some("https://example.org/7".into()),
+                }],
+                next_cursor: "p2".into(),
+                token: params.token,
+                next_check_ms: 3_600_000,
+                ended: true,
+                moved_to: Some("https://example.org/new".into()),
+                website: Some("https://example.org/".into()),
+                personal: true,
+                unchanged: false,
+            })
+        }
+
         async fn list_wanted_titles(
             &self,
             params: crate::ListWantedTitlesParams,
@@ -10192,6 +10301,49 @@ mod tests {
                     .list_wanted_titles(params)
                     .await
                     .expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
+    /// A page of episodes crosses the wire whole, a missing show keeps its
+    /// code, and a store without the method answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn episodes_round_trip_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(OfferStore),
+                    }),
+                };
+                let params = crate::ListEpisodesParams {
+                    show_id: "show".into(),
+                    address: Some("https://example.org/feed".into()),
+                    token: "t1".into(),
+                    limit: 200,
+                    ..crate::ListEpisodesParams::default()
+                };
+                let page = client.list_episodes(params.clone()).await.expect("page");
+                assert_eq!(
+                    page,
+                    ContentSource::list_episodes(&OfferStore, params.clone())
+                        .await
+                        .expect("direct")
+                );
+                let err = client
+                    .list_episodes(crate::ListEpisodesParams::default())
+                    .await
+                    .expect_err("no address");
+                assert_eq!(err.code, PluginErrorCode::NotFound, "{err}");
+
+                let plain = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = plain.list_episodes(params).await.expect_err("unsupported");
                 assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
             })
             .await;

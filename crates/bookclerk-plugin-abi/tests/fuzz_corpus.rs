@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows`, `episode_page` and `personal_state_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -5600,6 +5600,176 @@ fn fuzz_corpus_execute_many_admission_holds_invariants() {
     };
     validate_guest_execute_request_for_policy(&request, &GuestSqlPolicy::allow_tables(["notes"]))
         .expect("the guest gate admits a well-formed execute-many insert");
+}
+
+#[path = "../../../fuzz/oracles/episode_page.rs"]
+mod episode_page_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/episode_page.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_episode_page_holds_invariants() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("episode_page") {
+        if episode_page_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no episode_page seed was accepted");
+    assert!(refused > 0, "every episode_page seed was accepted");
+}
+
+/// Seeds for `episode_page`: a first page, a later one, an unchanged show
+/// and one that moved, then a page for each rule it can break. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn episode_page_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_episode_page_bytes, Episode, EpisodeKind, EpisodePage, ExpressionKind, MediaKind,
+        ScanBook, WorkKind,
+    };
+    let record = |id: &str, parent: Option<&str>| ScanBook {
+        product_id: id.into(),
+        title: "Night Desk".into(),
+        work_kind: WorkKind::Podcast,
+        expression_kind: ExpressionKind::OriginalAudio,
+        media_kind: MediaKind::Audio,
+        parent_product_id: parent.map(str::to_owned),
+        ..ScanBook::default()
+    };
+    let episode = |id: &str| Episode {
+        record: record(id, Some("show")),
+        kind: EpisodeKind::Bonus,
+        season: 2,
+        number: 7,
+        duration_ms: 1_800_000,
+        url: Some("https://nightdesk.example.org/7".into()),
+    };
+    let first = || EpisodePage {
+        show: record("show", None),
+        episodes: vec![episode("e2"), episode("e1")],
+        token: "etag".into(),
+        next_check_ms: 3_600_000,
+        website: Some("http://nightdesk.example.org".into()),
+        ..EpisodePage::default()
+    };
+    let later = || EpisodePage {
+        episodes: vec![episode("e0")],
+        ..EpisodePage::default()
+    };
+    let unchanged = || EpisodePage {
+        unchanged: true,
+        ended: true,
+        token: "etag".into(),
+        ..EpisodePage::default()
+    };
+    let with = |mut page: EpisodePage, change: &dyn Fn(&mut EpisodePage)| {
+        change(&mut page);
+        page
+    };
+    // Name, then the show id, token and cursor asked with, then the page.
+    let seeds: Vec<(&str, [&str; 3], EpisodePage)> = vec![
+        ("ok_first.bin", ["", "", ""], first()),
+        ("ok_known.bin", ["show", "etag", ""], first()),
+        ("ok_later.bin", ["show", "", "200"], later()),
+        ("ok_unchanged.bin", ["show", "etag", ""], unchanged()),
+        (
+            "ok_moved.bin",
+            ["show", "", ""],
+            with(first(), &|page| {
+                page.moved_to = Some("https://new.example.org:8443/feed?id=1".into());
+                page.next_cursor = "200".into();
+            }),
+        ),
+        (
+            "refused_unasked_unchanged.bin",
+            ["show", "", ""],
+            unchanged(),
+        ),
+        ("refused_no_show.bin", ["show", "", ""], later()),
+        ("refused_show_again.bin", ["show", "", "200"], first()),
+        ("refused_other_show.bin", ["another", "", ""], first()),
+        (
+            "refused_cursor.bin",
+            ["show", "", "200"],
+            with(later(), &|page| page.next_cursor = "200".into()),
+        ),
+        (
+            "refused_duplicate.bin",
+            ["", "", ""],
+            with(first(), &|page| page.episodes.push(episode("e1"))),
+        ),
+        (
+            "refused_show_id_reused.bin",
+            ["", "", ""],
+            with(first(), &|page| page.episodes.push(episode("show"))),
+        ),
+        (
+            "refused_parent.bin",
+            ["", "", ""],
+            with(first(), &|page| {
+                page.episodes[0].record.parent_product_id = None;
+            }),
+        ),
+        (
+            "refused_account.bin",
+            ["", "", ""],
+            with(first(), &|page| {
+                page.episodes[0].record.account_id = "me".into();
+            }),
+        ),
+        (
+            "refused_book.bin",
+            ["", "", ""],
+            with(first(), &|page| page.show.work_kind = WorkKind::Book),
+        ),
+        (
+            "refused_long.bin",
+            ["", "", ""],
+            with(first(), &|page| page.episodes[1].duration_ms = u64::MAX),
+        ),
+        (
+            "refused_user_in_address.bin",
+            ["", "", ""],
+            with(first(), &|page| {
+                page.moved_to = Some("https://me:secret@feeds.example.org/show".into());
+            }),
+        ),
+        (
+            "refused_number_host.bin",
+            ["", "", ""],
+            with(first(), &|page| {
+                page.episodes[0].url = Some("http://192.0.2.1/episode".into());
+            }),
+        ),
+        (
+            "refused_control.bin",
+            ["", "", ""],
+            with(first(), &|page| {
+                page.episodes[0].record.product_id = "e\u{7}".into();
+            }),
+        ),
+    ];
+    for (name, asked, page) in seeds {
+        let mut seed = Vec::new();
+        for field in asked {
+            seed.push(u8::try_from(field.len()).expect("a short field"));
+            seed.extend_from_slice(field.as_bytes());
+        }
+        seed.extend(encode_episode_page_bytes(&page).expect("a seed encodes"));
+        assert_eq!(
+            episode_page_oracle::check(&seed),
+            name.starts_with("ok_"),
+            "{name}"
+        );
+        assert_notify_seed("episode_page", name, &seed);
+    }
 }
 
 #[path = "../../../fuzz/oracles/personal_state_reply.rs"]

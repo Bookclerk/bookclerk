@@ -141,6 +141,29 @@ fn fuzz_corpus_branch_request_replays() {
     assert!(refused > 0, "every branch_request seed was accepted");
 }
 
+/// The `show_request` oracle, shared with the fuzz target: a show is
+/// followed by a web address that no refusal repeats.
+#[path = "../../../fuzz/oracles/show_request.rs"]
+mod show_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_show_request_replays() {
+    let (mut added, mut followed, mut refused) = (0, 0, 0);
+    for path in corpus_files("show_request") {
+        match show_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            (true, _) => added += 1,
+            (_, true) => followed += 1,
+            (false, false) => refused += 1,
+        }
+    }
+    // The seeds reach every side.
+    assert!(added > 0, "no show_request seed adds a show");
+    assert!(followed > 0, "no show_request seed is a follow");
+    assert!(refused > 0, "every show_request seed was accepted");
+}
+
 /// The `take_title_request` oracle, shared with the fuzz target: a free
 /// title body is accepted exactly when it names one product of one store
 /// with well-formed ids.

@@ -1,0 +1,94 @@
+api_version = 3
+id = "podcasts"
+name = "Podcasts"
+description = "Follows podcasts by the address of their feed: keeps their episodes listed and downloads the ones you choose, with no account."
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["storefront"]
+credentials = "shareable"
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 60000
+subrequests = 100
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "episodes.js"
+path = "episodes.js"
+type = "js"
+
+[[modules]]
+name = "fetch.js"
+path = "fetch.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "records.js"
+path = "records.js"
+type = "js"
+
+[[modules]]
+name = "schedule.js"
+path = "schedule.js"
+type = "js"
+
+[[modules]]
+name = "feed.js"
+path = "feed.js"
+type = "js"
+
+[[modules]]
+name = "xml.js"
+path = "xml.js"
+type = "js"
+
+[[modules]]
+name = "address.js"
+path = "address.js"
+type = "js"
+
+[[modules]]
+name = "ids.js"
+path = "ids.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+[vars]
+
+[secrets]
+
+[media]
+works = ["podcast"]
+lists = ["audio"]
+fetches = ["audio"]
+
+[source_ids]
+editions = ["podcasts"]
+
+[acquire]
+downloads_per_day = 300
+min_gap_seconds = 5
+cooldown_seconds = 900
+
+[capabilities.network]
+mode = "outbound"
+domains = ["*"]

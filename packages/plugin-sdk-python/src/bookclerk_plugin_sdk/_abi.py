@@ -70,6 +70,14 @@ MAX_WANTED_TITLE_AUTHORS: int = 16
 MAX_WANTED_TITLE_AUTHOR_BYTES: int = 256
 """Maximum bytes of one author's name on a `WantedTitle`."""
 
+MAX_EPISODE_PAGE: int = 200
+"""Maximum episodes on one page of `ContentSource.listEpisodes`."""
+
+MAX_SHOW_ADDRESS_BYTES: int = 2048
+"""Maximum bytes of a show's address (`ListEpisodesParams.address`,
+`EpisodePage.movedTo`, `FetchTitleParams.showAddress`) and of a page link.
+"""
+
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -1104,6 +1112,12 @@ FINISHED_STATES: tuple[str, ...] = ("unknown", "unfinished", "finished")
 Ordinal-ordered ``FinishedState`` wire names (index = Cap'n Proto ordinal).
 """
 
+EPISODE_KINDS: tuple[str, ...] = ("full", "trailer", "bonus")
+"""What an episode is to its show.
+
+Ordinal-ordered ``EpisodeKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
 PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "failed")
 """What happened to one change of `ContentSource.writePersonalState`.
 
@@ -1193,6 +1207,8 @@ __all__ = [
     "MAX_WANTED_TITLE_BYTES",
     "MAX_WANTED_TITLE_AUTHORS",
     "MAX_WANTED_TITLE_AUTHOR_BYTES",
+    "MAX_EPISODE_PAGE",
+    "MAX_SHOW_ADDRESS_BYTES",
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
@@ -1423,6 +1439,7 @@ __all__ = [
     "OBSERVABILITY_ENCODINGS",
     "METRICS_TEMPORALITYS",
     "FINISHED_STATES",
+    "EPISODE_KINDS",
     "PERSONAL_WRITE_STATUSS",
     "LIBRARY_NAME_KINDS",
     "DOWNLOAD_STATES",

@@ -107,6 +107,11 @@ pub mod secret_kind {
     /// branches sharing one database keep their own). Replaced at every
     /// launch and deleted when the window signs out.
     pub const WINDOW_SESSION: &str = "window_session";
+    /// Where a followed show is read from (`provider` = the store's
+    /// PluginKey, `account_id` = the `followed_shows` id, `account_type` =
+    /// `operator`). A member's feed carries its key in the address, so every
+    /// address is sealed.
+    pub const SHOW_ADDRESS: &str = "show_address";
 }
 
 /// Ownership namespace for `encrypted_secrets.account_type`.

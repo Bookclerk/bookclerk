@@ -25,6 +25,7 @@ library and fetch a title (the shared `ContentSource` interface).
 | `chirp` | Email and password (GraphQL) | Plain MP3 after URL decryption | Password entered in Accounts |
 | `graphicaudio` | Email and password | Plain web, ZIP or device stream | Password entered in Accounts |
 | `librivox` | None: every book is free to add | DRM-free MP3, one file a section | Public domain recordings, downloaded from the Internet Archive |
+| `podcasts` | None: a show is added by its address | The show's own file, one an episode | Followed shows; see [Podcasts](#podcasts) |
 
 The first-party store plugins live in `crates/bookclerk-plugins/optional/`.
 Installed plugins are found on the plugin search path:
@@ -621,6 +622,42 @@ bookclerk plugins config set librivox quality 64
 - **Copyright.** LibriVox checks that a text is in the public domain in the
   United States only. Where the law differs, check your own country's
   before you add a book.
+
+## Podcasts
+
+The `podcasts` plugin follows podcasts by the address of their feed. It has no
+accounts and no catalog to search.
+
+```bash
+bookclerk plugins deploy podcasts
+```
+
+- **Network.** Anyone can publish a podcast from any site, and its audio is
+  often on another one, so the plugin asks for every address (`*`). Approve
+  that when you turn it on. The library's own network stays out of reach, as
+  for every plugin.
+- **Adding a show.** `POST /api/shows` with `{"address": "https://…"}`
+  follows a show for the caller. The address is the feed's, or that of a web
+  page that names its feed. The web app's page for this comes with the show
+  pages.
+- **What a patron needs.** The **Link store accounts** control
+  (`link_accounts`), since either way they bring titles in. A patron's scope
+  applies: a show it hides can't be added.
+- **What is downloaded.** The newest three episodes when somebody starts to
+  follow a show, then each new one. A person who sets `downloads` to `none`
+  gets no downloads. `library.download_episodes = false` turns episode
+  downloads off for the whole library.
+- **When shows are read.** Each show has its own next check, from how often it
+  publishes and what its site asks for: between 15 minutes and 31 days. One
+  `show_refresh` job a store reads the ones that are due
+  ([how jobs run](../internals/jobs.md)). A show nobody follows is not read.
+- **Addresses are secret.** A member's feed has a key in its address, so every
+  address is sealed in the database like a password. Only the name of the site
+  is shown. A feed that looks like one member's own can't be added yet.
+- **How it is kept.** Shows and episodes belong to the library, through an
+  account named `podcasts-library` that has no sign-in and is never scanned.
+
+See the [design record](../adr/followed-shows.md) for the reasons.
 
 ## Bestseller lists
 

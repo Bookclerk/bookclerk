@@ -13,6 +13,7 @@
 //! Product narrative: `docs/plugins/README.md`. Style: `docs/contributing/code-documentation.md`.
 
 pub mod abi;
+mod episodes;
 mod fetch;
 mod options;
 mod personal_sync;
@@ -31,6 +32,7 @@ pub use bookclerk_storefront::{
     SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand, SourceConfigOption, SourceError,
     SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
+pub use episodes::{EpisodeListError, EpisodeQuery, EpisodeShow, ShowAddress, ShowSupport};
 pub use fetch::{FetchOptions, FixedScratch, ScratchBudget, ScratchDenied, RESUME_MANIFEST};
 
 /// What [`ContentSource::refresh_credentials`] did.

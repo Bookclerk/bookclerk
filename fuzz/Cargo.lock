@@ -1077,6 +1077,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
  "zeroize",
@@ -1880,6 +1881,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

@@ -75,6 +75,7 @@ pub mod player_catalog;
 pub mod series_books;
 /// The library's `series_siblings` module, re-exported with its tests beside it.
 pub mod series_siblings;
+mod shows_tests;
 /// The library's `store_entities` module, re-exported with its tests beside it.
 pub mod store_entities;
 /// The library's `store_personal` module, re-exported with its tests beside it.

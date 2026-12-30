@@ -130,6 +130,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/source-graphicaudio",
     "crates/bookclerk-plugins/optional/source-librivox",
     "crates/bookclerk-plugins/optional/source-libro",
+    "crates/bookclerk-plugins/optional/source-podcasts",
 ]
 
 [workspace.package]

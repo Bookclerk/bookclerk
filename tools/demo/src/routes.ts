@@ -477,6 +477,13 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/uploads/{id}/commit", "deny"],
   ["PATCH", "/api/uploads/{id}/files/{member_no}", "deny"],
 
+  // Followed shows: following one reads an address the visitor chose and
+  // downloads its episodes, so only the list (empty) is open.
+  ["GET", "/api/shows", "allow"],
+  ["POST", "/api/shows", "deny"],
+  ["PUT", "/api/shows/{id}/follow", "deny"],
+  ["DELETE", "/api/shows/{id}/follow", "deny"],
+
   // Store accounts. Every way of starting a store sign-in is counted.
   ["GET", "/api/portal/me", "allow"],
   ["GET", "/api/portal/sources", "allow"],

@@ -60,7 +60,7 @@ pub(crate) use bookclerkd_media::{
     chapter_align, edition_match, intake, library_chapters, playback, player, samples, uploads,
 };
 
-pub(crate) use bookclerkd_works::{discover_jobs, follows, library_works, wish_intake};
+pub(crate) use bookclerkd_works::{discover_jobs, follows, library_works, shows, wish_intake};
 
 pub(crate) use bookclerkd_auth::oidc_verify;
 

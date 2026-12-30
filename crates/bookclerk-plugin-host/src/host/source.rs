@@ -410,6 +410,10 @@ const REVOKE_ACCOUNT_QUEUE_GRACE: std::time::Duration = std::time::Duration::fro
 /// never answers would otherwise hold every later call on the session.
 const PERSONAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Longest a guest may spend on one `listEpisodes` call: one feed, which may
+/// be some tens of megabytes from a slow site.
+const LIST_EPISODES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// External content source backed by a discovered plugin binary.
 pub struct ExternalSource {
     /// Cap'n Proto session (never given `library.db`); opened once with the
@@ -450,6 +454,9 @@ pub struct ExternalSource {
     open_titles: bool,
     /// Declared `CatalogCapabilities.storeRecords` from `describe()`.
     store_records: bool,
+    /// Declared `CatalogCapabilities.episodeListing` / `showAddresses`, when
+    /// the rest of the declaration allows it ([`show_support`]).
+    show_support: bookclerk_source::ShowSupport,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
     /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
@@ -505,6 +512,56 @@ fn open_titles(
         );
     }
     honoured
+}
+
+/// How the store lists shows: `catalog.episodeListing`, honoured only for a
+/// store with no sign-in (`portalAuthMode = none`), since the host holds a
+/// show's episodes as free titles. `catalog.showAddresses` says a patron
+/// names the show by its address.
+fn show_support(
+    plugin: &str,
+    auth_mode: PortalAuthMode,
+    catalog: &bookclerk_plugin_sdk::CatalogCapabilities,
+) -> bookclerk_source::ShowSupport {
+    use bookclerk_source::ShowSupport;
+    match (catalog.episode_listing, auth_mode == PortalAuthMode::None) {
+        (true, true) if catalog.show_addresses => ShowSupport::ByAddress,
+        (true, true) => ShowSupport::ByProductId,
+        (true, false) => {
+            tracing::warn!(
+                plugin,
+                "ignoring catalog.episodeListing: it needs portalAuthMode `none`"
+            );
+            ShowSupport::None
+        }
+        (false, _) => ShowSupport::None,
+    }
+}
+
+/// Why a `listEpisodes` call failed, for a caller that may show the words:
+/// the show's address, registered with redaction when it was read, is taken
+/// out of them.
+fn episode_list_error(err: crate::PluginError) -> bookclerk_source::EpisodeListError {
+    use bookclerk_plugin_abi::PluginErrorCode;
+    use bookclerk_source::EpisodeListError;
+    let words = bookclerk_config::redact_str;
+    match err {
+        crate::PluginError::RateLimited { retry_after, .. } => {
+            EpisodeListError::RateLimited(retry_after)
+        }
+        crate::PluginError::NotFound(message) => EpisodeListError::NotFound(words(&message)),
+        crate::PluginError::Abi { code, message, .. }
+            if code == PluginErrorCode::NotFound.as_str() =>
+        {
+            EpisodeListError::NotFound(words(&message))
+        }
+        crate::PluginError::Abi { code, message, .. }
+            if code == PluginErrorCode::Unauthorized.as_str() =>
+        {
+            EpisodeListError::SignInNeeded(words(&message))
+        }
+        other => EpisodeListError::Failed(words(&other.to_string())),
+    }
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -1088,6 +1145,8 @@ pub(crate) struct SourceFacts {
     pub(crate) open_titles: bool,
     /// Whether the store answers a request for a title's records alone.
     pub(crate) store_records: bool,
+    /// Which shows the store lists the episodes of.
+    pub(crate) show_support: bookclerk_source::ShowSupport,
     /// Whether the store publishes ranked feeds.
     pub(crate) feeds: bool,
     /// Which parts of an account holder's own state the store reads and
@@ -1144,6 +1203,7 @@ impl SourceFacts {
         let related_listing = describe.catalog.related_listing;
         let open_titles = open_titles(&manifest.id, auth_mode, &describe.catalog);
         let store_records = describe.catalog.store_records;
+        let show_support = show_support(&manifest.id, auth_mode, &describe.catalog);
         let feeds = describe.catalog.feeds;
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
@@ -1178,6 +1238,7 @@ impl SourceFacts {
             related_listing,
             open_titles,
             store_records,
+            show_support,
             feeds,
             personal_state,
             acquire_pace,
@@ -1236,6 +1297,7 @@ impl ExternalSource {
             related_listing,
             open_titles,
             store_records,
+            show_support,
             feeds,
             personal_state,
             acquire_pace,
@@ -1261,6 +1323,7 @@ impl ExternalSource {
             related_listing,
             open_titles,
             store_records,
+            show_support,
             feeds,
             personal_state,
             acquire_pace,
@@ -1657,6 +1720,32 @@ impl ExternalSource {
         Ok(credentials)
     }
 
+    /// The show that `title_id` is an episode of, with its address
+    /// unsealed, for a store that lists shows; `None` for any other title.
+    ///
+    /// Handed credentials mean a job for another library: its shows and
+    /// their addresses are not in this one, so none is looked up.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library's read or unseal error.
+    async fn show_of_episode(
+        &self,
+        scope: &SourceScope,
+        title_id: &str,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::EpisodeShow>> {
+        if self.show_support == bookclerk_source::ShowSupport::None || self.handed.is_some() {
+            return Ok(None);
+        }
+        let origin = scope.origin_of_episode(title_id).await?;
+        Ok(origin.map(|origin| bookclerk_source::EpisodeShow {
+            id: origin.show_product_id,
+            address: origin
+                .address
+                .and_then(|address| bookclerk_source::ShowAddress::parse(&address)),
+        }))
+    }
+
     /// The sign-in to send with the next call for `account_id`, renewed
     /// first under the account's refresh lease when its access token is due
     /// ([`ready_sign_in`]), so two calls never renew one sign-in at once.
@@ -1873,6 +1962,9 @@ impl ExternalSource {
             .await?
             .map(|ready| ready.credentials);
         let sent = credentials.clone().unwrap_or_default();
+        // Kept until the call is made: log redaction hides the address for
+        // as long as it is held.
+        let show = self.show_of_episode(scope, title_id).await?;
         let stop = FetchStop::new(
             opts,
             self.session.scratch_dir().to_path_buf(),
@@ -1905,6 +1997,11 @@ impl ExternalSource {
             fetch,
             refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
             resume: Vec::new(),
+            show_address: show
+                .as_ref()
+                .and_then(|show| show.address.as_ref())
+                .map(|address| address.expose().to_owned()),
+            show_id: show.as_ref().map(|show| show.id.clone()),
         };
         // The store's "slow down" reaches the acquire as `RateLimited`, so
         // the host pauses automatic downloads on the account instead of
@@ -2120,6 +2217,65 @@ impl ContentSource for ExternalSource {
 
     fn offers_open_titles(&self) -> bool {
         self.open_titles
+    }
+
+    fn show_support(&self) -> bookclerk_source::ShowSupport {
+        self.show_support
+    }
+
+    async fn list_episodes(
+        &self,
+        query: &bookclerk_source::EpisodeQuery,
+    ) -> std::result::Result<bookclerk_plugin_abi::EpisodePage, bookclerk_source::EpisodeListError>
+    {
+        use bookclerk_source::EpisodeListError;
+        if self.show_support == bookclerk_source::ShowSupport::None {
+            return Err(EpisodeListError::Failed(format!(
+                "source `{}` lists no shows",
+                self.id()
+            )));
+        }
+        let params = bookclerk_plugin_sdk::ListEpisodesParams {
+            show_id: query.show_id.clone(),
+            address: query
+                .address
+                .as_ref()
+                .filter(|_| self.show_support == bookclerk_source::ShowSupport::ByAddress)
+                .map(|address| address.expose().to_owned()),
+            token: query.token.clone(),
+            cursor: query.cursor.clone(),
+            limit: u32::try_from(bookclerk_plugin_abi::MAX_EPISODE_PAGE).unwrap_or(u32::MAX),
+        };
+        let asked = params.clone();
+        let mut page = self
+            .session
+            // Beside the queue, like a title lookup, so a slow site does not
+            // hold up downloads. The deadline runs on the vat side.
+            .storefront_lookup(
+                crate::rpc_session::LookupKind::Titles,
+                move |src| async move {
+                    tokio::time::timeout(LIST_EPISODES_TIMEOUT, src.list_episodes(params))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                                format!(
+                                    "listEpisodes took longer than {} s",
+                                    LIST_EPISODES_TIMEOUT.as_secs()
+                                ),
+                            ))
+                        })
+                },
+            )
+            .await
+            .map_err(episode_list_error)?;
+        let media = self.session.describe_snapshot().media.clone();
+        bookclerk_plugin_abi::validate_episode_page(&page, &asked, &media)
+            .map_err(|err| EpisodeListError::Failed(err.to_string()))?;
+        self.keep_declared_ids(&mut page.show.identifiers);
+        for episode in &mut page.episodes {
+            self.keep_declared_ids(&mut episode.record.identifiers);
+        }
+        Ok(page)
     }
 
     async fn list_entity(
@@ -4006,6 +4162,47 @@ mod tests {
     use bookclerk_library::configure_master_key;
     use std::sync::OnceLock;
     use tempfile::TempDir;
+
+    /// Shows are listed only by a store with no sign-in, and an error's
+    /// words never repeat the show's address.
+    #[test]
+    fn shows_need_a_store_with_no_sign_in_and_their_errors_hide_the_address() {
+        use bookclerk_source::{EpisodeListError, ShowAddress, ShowSupport};
+        let support = |episode_listing, show_addresses, auth_mode| {
+            let catalog = bookclerk_plugin_sdk::CatalogCapabilities {
+                episode_listing,
+                show_addresses,
+                ..Default::default()
+            };
+            super::show_support("pods", auth_mode, &catalog)
+        };
+        assert_eq!(
+            support(true, true, PortalAuthMode::None),
+            ShowSupport::ByAddress
+        );
+        assert_eq!(
+            support(true, false, PortalAuthMode::None),
+            ShowSupport::ByProductId
+        );
+        assert_eq!(
+            support(true, true, PortalAuthMode::Password),
+            ShowSupport::None
+        );
+        assert_eq!(
+            support(false, true, PortalAuthMode::None),
+            ShowSupport::None
+        );
+
+        let address = ShowAddress::parse("https://example.org/feed?key=s3cret").unwrap();
+        let err = super::episode_list_error(crate::PluginError::Message(
+            "GET https://example.org/feed?key=s3cret failed".into(),
+        ));
+        assert_eq!(address.site(), "example.org");
+        let EpisodeListError::Failed(words) = err else {
+            panic!("{err:?}");
+        };
+        assert!(!words.contains("s3cret"), "{words}");
+    }
 
     /// Only a store with no sign-in that looks a title up by product id may
     /// give its titles away.

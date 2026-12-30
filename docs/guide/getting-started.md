@@ -19,7 +19,7 @@ cargo dev --optional
 ```
 
 `cargo dev` builds Bookclerk and starts it. `--optional` adds the store
-plugins for Audible, Libro.fm, Chirp, GraphicAudio and LibriVox.
+plugins for Audible, Libro.fm, Chirp, GraphicAudio, LibriVox and podcasts.
 
 The first build takes a while. When it finishes, Bookclerk keeps running in
 that terminal. Open [your library](http://localhost:8787) in a browser on the

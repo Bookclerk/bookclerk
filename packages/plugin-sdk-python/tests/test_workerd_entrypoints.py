@@ -391,6 +391,13 @@ class PersonalStateDefaultTests(unittest.IsolatedAsyncioTestCase):
             await store.listWantedTitles({"accountId": "a1", "cursor": ""})
         self.assertEqual(ctx.exception.code, "unsupported")
 
+    async def test_episodes_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("listEpisodes", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.listEpisodes({"showId": "show", "token": "", "cursor": "", "limit": 1})
+        self.assertEqual(ctx.exception.code, "unsupported")
+
 
 class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:

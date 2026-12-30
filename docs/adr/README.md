@@ -187,6 +187,9 @@ a later change supersedes one, its **Status** says so.
   card and one page show a book in all its formats.
 - [One page per person](person-pages.md): someone who writes, reads and hosts
   has one page and one follow, and every work says what they did in it.
+- [Followed shows](followed-shows.md): a store lists a show's episodes, the
+  library reads each show once however many people follow it, an episode
+  becomes a title when it is downloaded, and every address is kept sealed.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.

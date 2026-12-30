@@ -105,6 +105,16 @@ pub fn parse_take_title(body: &[u8]) -> Result<TakeTitleAsk> {
         .validate()
 }
 
+/// The id of the account a store's titles are held through for the library
+/// itself, with no patron: free titles the operator took, and followed shows.
+///
+/// # Arguments
+///
+/// * `source` - The storefront's display alias.
+pub(super) fn library_account_id(source: &str) -> String {
+    format!("{source}-library")
+}
+
 /// The account of an open store that a patron's free titles are held
 /// through, made the first time it is needed.
 ///
@@ -143,7 +153,7 @@ pub async fn open_store_account(
     marketplace: &str,
 ) -> Result<String> {
     let Some(identity_id) = identity_id else {
-        let account_id = format!("{source}-library");
+        let account_id = library_account_id(source);
         let account = store
             .upsert_account(plugin_key, &account_id, marketplace, None, false, source)
             .await?;

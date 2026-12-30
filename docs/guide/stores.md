@@ -1,7 +1,7 @@
 # Stores
 
 Bookclerk works with four audiobook stores today, and with LibriVox, whose
-books are free. Each store you connect adds the books you bought there to
+books are free. It can also follow podcasts. Each store you connect adds the books you bought there to
 your one library.
 
 | Store | How you sign in | What you get |
@@ -11,6 +11,7 @@ your one library.
 | Chirp | Your Chirp email and password | Your Chirp purchases |
 | GraphicAudio | Your GraphicAudio email and password | Your GraphicAudio purchases |
 | LibriVox | No sign-in | Free public domain books, one at a time, as you add them |
+| Podcasts | No sign-in | The newest episodes of each show you follow, then each new one |
 
 ## Connect a store
 
@@ -192,6 +193,16 @@ to let you connect store accounts.
 > LibriVox makes sure a book is in the public domain in the United States.
 > In other countries a book can still be under copyright, so check the law
 > where you live.
+
+### Podcasts
+
+The library can follow podcasts. There is nothing to connect: a podcast is
+added by the address of its feed. Its newest three episodes are downloaded,
+then each new one as it comes out, and you can be told about new episodes.
+
+The page to add and browse podcasts is not in the web app yet. Until it is, a
+show is added through the web API; see
+[Podcasts](../server/stores.md#podcasts).
 
 ## More stores
 

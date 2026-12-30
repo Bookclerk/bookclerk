@@ -4242,6 +4242,92 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         requested_at TEXT NOT NULL
     )",
     ),
+    // Shows the library follows at a store that lists them by address or
+    // by product id (docs/adr/followed-shows.md): one row a show, however
+    // many people follow it, kept once nobody does. `source` is the store's
+    // alias, `site` the name of the site the show is on, the one part of
+    // its address that is not a secret: the address itself is sealed in
+    // `encrypted_secrets` (`kind = show_address`, `account_id` = this id).
+    // `title` is the show's name as the store last gave it. `token` is the
+    // store's word for what was read last, empty until every page was read
+    // once. The show is read again at `next_check_at` while somebody
+    // follows it. `failures` counts readings that failed since one
+    // succeeded and `problem` says why the last one did ('' for none).
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS followed_shows (
+        id TEXT PRIMARY KEY NOT NULL,
+        plugin_key TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        title TEXT NOT NULL,
+        site TEXT NOT NULL DEFAULT '',
+        website TEXT,
+        token TEXT NOT NULL DEFAULT '',
+        next_check_at TEXT NOT NULL,
+        checked_at TEXT,
+        failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+        problem TEXT NOT NULL DEFAULT '' CHECK (problem IN ('', 'not_found', 'sign_in', 'personal', 'unavailable')),
+        ended INTEGER NOT NULL DEFAULT 0 CHECK (ended IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(plugin_key, product_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_followed_shows_due ON followed_shows(plugin_key, next_check_at)",
+    ),
+    // Who follows a show, and what they want of it: `notify` tells them of
+    // new episodes, `downloads` is `new` when each new episode is to be
+    // downloaded and `none` when they pick episodes themselves. Keyed by
+    // the person's Discover subject like `patron_follows`; it stays in this
+    // library (docs/adr/followed-shows.md).
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS show_follows (
+        subject_key TEXT NOT NULL,
+        show_id TEXT NOT NULL REFERENCES followed_shows(id) ON DELETE CASCADE,
+        identity_id INTEGER,
+        notify INTEGER NOT NULL DEFAULT 1 CHECK (notify IN (0, 1)),
+        downloads TEXT NOT NULL CHECK (downloads IN ('none', 'new')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (subject_key, show_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_show_follows_show ON show_follows(show_id)",
+    ),
+    // Every episode a followed show lists. An episode becomes a work of the
+    // library only when it is downloaded, so a show with thousands of them
+    // costs one small row each. `record` is the store's own record of it as
+    // JSON (`ScanBook`), which that work is made from; `kind` is `full`,
+    // `trailer` or `bonus`; `season` and `number` are 0 when the show does
+    // not say; `published_at` is '' when unknown. `fingerprint` tells a
+    // changed episode from an unchanged one without reading `record`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS show_episodes (
+        show_id TEXT NOT NULL REFERENCES followed_shows(id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('full', 'trailer', 'bonus')),
+        season INTEGER NOT NULL DEFAULT 0 CHECK (season >= 0),
+        number INTEGER NOT NULL DEFAULT 0 CHECK (number >= 0),
+        published_at TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+        url TEXT,
+        record TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (show_id, product_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_show_episodes_newest
+        ON show_episodes(show_id, published_at, product_id)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_show_episodes_product ON show_episodes(product_id)",
+    ),
     // The words of an edition's transcript and how often each is said, for
     // the search index every node keeps: the transcript files are only on
     // the destination that holds the audio. `write_id` is the transcript's
