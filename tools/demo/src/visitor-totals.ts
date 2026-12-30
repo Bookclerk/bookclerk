@@ -37,10 +37,11 @@ export function countedLanguage(languages: readonly string[]): string {
   const first = languages[0];
   if (first === undefined) return UNKNOWN_LANGUAGE;
   try {
-    const tag = new Intl.Locale(first);
-    // maximize() would guess a language for it (`und-BR` becomes Portuguese).
-    if (tag.language === UNKNOWN_LANGUAGE) return UNKNOWN_LANGUAGE;
-    const { language, script, region } = tag.maximize();
+    // maximize() would guess a language for `und` (`und-BR` becomes
+    // Portuguese). Read from the tag, because runtimes differ on what
+    // Intl.Locale calls the language of an undetermined one.
+    if (first.split("-", 1)[0] === UNKNOWN_LANGUAGE) return UNKNOWN_LANGUAGE;
+    const { language, script, region } = new Intl.Locale(first).maximize();
     if (language === "zh") return script === "Hant" ? "zh-Hant" : "zh-Hans";
     if (language === "pt") return region === "BR" ? "pt-BR" : "pt-PT";
     const names = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
