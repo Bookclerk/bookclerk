@@ -1160,7 +1160,7 @@ Arguments:
 Options:
 
 - `-y, --yes`: Approve without interactive confirmation (required when stdin is not a TTY)
-- `--reset`: Approve the package's request as is, dropping the network destinations you added or denied earlier, your redirect answer and the scopes you refused. Without it a re-approval keeps them. (An installed version keeps only refused scopes.)
+- `--reset`: Approve the package's request as is, dropping the network destinations you added or denied earlier, your redirect answer and the scopes you refused. Without it a re-approval keeps them
 - `--refuse-scope <SCOPE>`: Refuse a scope the plugin asks for, such as `activity.progress.identity:read`. Repeatable. A scope the plugin cannot run without cannot be refused; undeploy it instead
 
 ### `bookclerk plugins registry`

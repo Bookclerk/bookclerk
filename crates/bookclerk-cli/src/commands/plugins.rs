@@ -208,7 +208,6 @@ pub enum PluginsCommand {
         /// Approve the package's request as is, dropping the network
         /// destinations you added or denied earlier, your redirect answer
         /// and the scopes you refused. Without it a re-approval keeps them.
-        /// (An installed version keeps only refused scopes.)
         #[arg(long)]
         reset: bool,
         /// Refuse a scope the plugin asks for, such as
@@ -1881,7 +1880,7 @@ fn approval_grant(
 
 /// Lines naming the operator's earlier network changes a re-approval
 /// keeps, empty when there are none.
-fn kept_operator_lines(grant: &PluginGrant) -> Vec<String> {
+pub(super) fn kept_operator_lines(grant: &PluginGrant) -> Vec<String> {
     let tcp = |grants: &BTreeSet<bookclerk_plugin_host::TcpGrant>| -> Vec<String> {
         grants
             .iter()
