@@ -391,6 +391,34 @@ pub fn granted_media_hosts(grant: &PluginGrant) -> Vec<String> {
         .collect()
 }
 
+/// Grant `bindings` entry for `[capabilities.gpu]`: the plugin's jail may
+/// hold the node's graphics card. A first-party model plugin needs no such
+/// entry ([`gpu_allowed`]).
+pub const GPU_BINDING: &str = "gpu";
+
+/// Whether the operator approved `[capabilities.gpu]` on `grant`.
+#[must_use]
+pub fn grant_has_gpu(grant: &PluginGrant) -> bool {
+    grant.bindings.contains(GPU_BINDING)
+}
+
+/// Whether `plugin` may be given the node's graphics card.
+///
+/// It must ask for one in its manifest. One of Bookclerk's own model plugins
+/// ([`crate::model_delivery::own_model_plugin`]: the verified package, not
+/// a tree that borrows its name) then needs nothing more; any other plugin
+/// needs the operator's approval on its grant.
+///
+/// # Arguments
+///
+/// * `plugin` - The discovered plugin.
+/// * `grant` - Its effective grant, when it has one.
+#[must_use]
+pub fn gpu_allowed(plugin: &crate::DiscoveredPlugin, grant: Option<&PluginGrant>) -> bool {
+    plugin.manifest.capabilities.gpu.is_some()
+        && (crate::model_delivery::own_model_plugin(plugin) || grant.is_some_and(grant_has_gpu))
+}
+
 /// Grant token for reading the `[capabilities.host_env]` name `name`.
 #[must_use]
 pub fn host_env_grant(name: &str) -> String {
@@ -934,6 +962,10 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_hosts_reason: Option<String>,
+    /// The manifest's `[capabilities.gpu]` reason, shown on the consent
+    /// form. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_reason: Option<String>,
     /// The blob names each `[[metrics.datasets]]` binding declares (binding,
     /// as `metrics:<BINDING>` names it, to its blob names), shown on the
     /// consent form because their values leave the machine as metric
@@ -1180,6 +1212,7 @@ impl PluginGrant {
             host_env_reason: None,
             host_files_reason: None,
             media_hosts_reason: None,
+            gpu_reason: None,
             metrics_blobs: BTreeMap::new(),
             host_file_targets: BTreeMap::new(),
             bucket_targets: BTreeMap::new(),
@@ -1679,6 +1712,9 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
                 .map(|host| media_host_grant(&host)),
         );
     }
+    if manifest.capabilities.gpu.is_some() {
+        bindings.insert(GPU_BINDING.to_string());
+    }
     for name in &b.buckets {
         bindings.insert(bucket_grant(name));
     }
@@ -1748,6 +1784,11 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         .media_hosts
         .as_ref()
         .map(|media| media.reason.trim().to_string());
+    let gpu_reason = manifest
+        .capabilities
+        .gpu
+        .as_ref()
+        .map(|gpu| gpu.reason.trim().to_string());
     let metrics_blobs = manifest
         .metrics
         .datasets
@@ -1806,6 +1847,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         host_env_reason,
         host_files_reason,
         media_hosts_reason,
+        gpu_reason,
         metrics_blobs,
         host_file_targets: BTreeMap::new(),
         bucket_targets: BTreeMap::new(),
@@ -2097,6 +2139,13 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             "Names covers, pictures and samples for Bookclerk to download from: {} \
              (plugin's reason: {reason})",
             media_hosts.join(", ")
+        ));
+    }
+    if grant_has_gpu(grant) {
+        let reason = grant.gpu_reason.as_deref().unwrap_or("no reason given");
+        lines.push(format!(
+            "Computes on this computer's graphics card, which opens its driver to the plugin \
+             (plugin's reason: {reason})"
         ));
     }
     for binding in granted_metrics_datasets(grant) {
@@ -2903,6 +2952,7 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
         media_hosts_reason: requested.media_hosts_reason.clone(),
+        gpu_reason: requested.gpu_reason.clone(),
         metrics_blobs: requested.metrics_blobs.clone(),
         host_file_targets: targets_of_approved(
             &existing.host_file_targets,
@@ -3217,6 +3267,7 @@ pub fn validate_approved_grant(
         host_env_reason: baseline.host_env_reason.clone(),
         host_files_reason: baseline.host_files_reason.clone(),
         media_hosts_reason: baseline.media_hosts_reason.clone(),
+        gpu_reason: baseline.gpu_reason.clone(),
         metrics_blobs: baseline.metrics_blobs.clone(),
         host_file_targets,
         bucket_targets,
@@ -7430,6 +7481,73 @@ mode = "deny"
         let mut widened = before.clone();
         widened.bindings.insert(media_host_grant("img.example"));
         assert!(validate_approved_grant(&widened, &before).is_err());
+    }
+
+    #[test]
+    fn a_graphics_card_is_asked_for_and_may_be_refused() {
+        let parse = |tables: &str| {
+            PluginManifest::parse(&format!(
+                r#"
+api_version = 3
+id = "listener"
+runtime = "native"
+command = "./listener"
+entrypoints = ["ai"]
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+            ))
+            .unwrap()
+        };
+        let asks = parse("[capabilities.gpu]\nreason = \" Faster transcripts. \"");
+        let requested = consent_request_alias(&asks);
+        assert!(requested.bindings.contains(GPU_BINDING));
+        assert_eq!(requested.gpu_reason.as_deref(), Some("Faster transcripts."));
+        let approved = validate_approved_grant(&requested, &requested).expect("declared");
+        assert!(grant_has_gpu(&approved));
+        let summary = consent_summary(&approved).join("\n");
+        assert!(
+            summary.contains(
+                "Computes on this computer's graphics card, which opens its driver to the \
+                 plugin (plugin's reason: Faster transcripts.)"
+            ),
+            "{summary}"
+        );
+
+        // The operator may leave the card out, and a grant from before the
+        // manifest asked holds none.
+        let mut refused = requested.clone();
+        refused.bindings.remove(GPU_BINDING);
+        let refused = validate_approved_grant(&refused, &requested).expect("narrow");
+        assert!(!grant_has_gpu(&effective_grant(&refused, &requested)));
+        assert!(!consent_summary(&refused)
+            .join("\n")
+            .contains("graphics card"));
+        let plain = parse("");
+        let before = consent_request_alias(&plain);
+        assert_eq!(before.gpu_reason, None);
+        assert!(!grant_has_gpu(&effective_grant(&before, &requested)));
+        // Nobody can approve a card the manifest does not ask for.
+        let mut widened = before.clone();
+        widened.bindings.insert(GPU_BINDING.to_string());
+        assert!(validate_approved_grant(&widened, &before).is_err());
+
+        // A plugin that is not Bookclerk's own gets the card only with the
+        // approval, and never without asking.
+        let root = tempfile::tempdir().expect("tempdir");
+        let discovered = |manifest: PluginManifest| {
+            crate::DiscoveredPlugin::for_test(
+                manifest,
+                root.path().to_path_buf(),
+                root.path().join("listener"),
+            )
+        };
+        let asking = discovered(asks);
+        assert!(!gpu_allowed(&asking, None));
+        assert!(!gpu_allowed(&asking, Some(&refused)));
+        assert!(gpu_allowed(&asking, Some(&approved)));
+        assert!(!gpu_allowed(&discovered(plain), Some(&approved)));
     }
 
     #[test]

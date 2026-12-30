@@ -20,6 +20,9 @@ export const HOST_FILE_TOKEN_PREFIX = "host_file:";
 /** Grant token prefix for one `[capabilities.media_hosts]` host. */
 export const MEDIA_HOST_TOKEN_PREFIX = "media_host:";
 
+/** Grant token for `[capabilities.gpu]`: the node's graphics card. */
+export const GPU_TOKEN = "gpu";
+
 /** Grant token prefix for one `[[buckets]]` binding. */
 export const BUCKET_TOKEN_PREFIX = "bucket:";
 
@@ -46,6 +49,8 @@ export interface CapabilityReasons {
   hostFilesReason?: string | null;
   /** The `[capabilities.media_hosts]` reason, if any. */
   mediaHostsReason?: string | null;
+  /** The `[capabilities.gpu]` reason, if any. */
+  gpuReason?: string | null;
 }
 
 /** How the consent form shows one binding token. */
@@ -97,6 +102,11 @@ export function bindingLabel(
     return {
       label: "Let Bookclerk download covers, pictures and samples from this site",
       detail: token.slice(MEDIA_HOST_TOKEN_PREFIX.length),
+    };
+  }
+  if (token === GPU_TOKEN) {
+    return {
+      label: "Compute on this computer's graphics card, which opens its driver to the plugin",
     };
   }
   if (token.startsWith(METRICS_TOKEN_PREFIX)) {
@@ -164,6 +174,9 @@ export function hostValueReasons(
   }
   if (bindings.some((b) => b.startsWith(MEDIA_HOST_TOKEN_PREFIX))) {
     lines.push(`Covers and samples: ${reasons.mediaHostsReason?.trim() || "no reason given"}`);
+  }
+  if (bindings.includes(GPU_TOKEN)) {
+    lines.push(`Graphics card: ${reasons.gpuReason?.trim() || "no reason given"}`);
   }
   return lines;
 }

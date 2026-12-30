@@ -481,6 +481,44 @@ reason = "Open Library serves its covers from this host."
 - The check covers the address the plugin names. The media downloader may
   still follow that host's own redirects to another public host.
 
+### A graphics card
+
+A native plugin that runs a model can ask to compute on the graphics card
+of the node it runs on.
+
+```toml
+[capabilities.gpu]
+reason = "Transcribes a book many times faster than the processor."
+```
+
+- `reason` is one line of at most 300 characters, shown on the consent
+  form. The consent token is `gpu`, shown as "Compute on this computer's
+  graphics card, which opens its driver to the plugin".
+- Only a `runtime = "native"` plugin may ask; a `workerd` plugin with the
+  table fails `plugin check`.
+- The grant is optional by nature. A plugin gets no card on a node that has
+  none, on a node whose operator [turned cards off](../server/plugins.md#graphics-cards),
+  and until the operator approves the token. It must work on the processor
+  in each of those cases, and it finds out by trying: nothing in its
+  environment promises a card.
+- The plugin names no device. The host finds the card and opens only its
+  driver's device files to the jail. Today that is NVIDIA's driver on
+  Linux; other nodes give no card.
+- With a card the guest's environment carries `XDG_CACHE_HOME` and
+  `CUDA_CACHE_PATH` (folders under its own data folder, for compiled
+  shaders and kernels), `VK_LOADER_LAYERS_DISABLE=~implicit~` and, when
+  the driver's Vulkan file is installed, `VK_DRIVER_FILES` naming it. A
+  plugin that uses Vulkan must still accept only a hardware adapter.
+- CUDA needs one socket that only a guest with no socket folder of its own
+  is given. A plugin that also has such a folder gets the devices without
+  that socket, and can use Vulkan.
+
+> [!WARNING]
+> A plugin with this grant can call into the graphics driver, which is far
+> more kernel code than a jailed plugin reaches otherwise. Approve it only
+> for a plugin you would trust with that. What the jail opens is in
+> [The guest jail](../internals/guest-jail.md#a-graphics-card-on-linux).
+
 ### Buckets
 
 A [`[[buckets]]`](abi.md#buckets) row asks for object storage without

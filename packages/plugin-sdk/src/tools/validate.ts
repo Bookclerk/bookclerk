@@ -302,6 +302,8 @@ export type Manifest = {
     host_files?: { paths: string[]; reason: string };
     /** Hosts beyond the network grant that serve the covers, pictures and samples the plugin's replies name. */
     media_hosts?: { hosts: string[]; reason: string };
+    /** Asks for the node's graphics card; only a native plugin may. */
+    gpu?: { reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -3006,6 +3008,27 @@ function validateHostGrants(m: Manifest): void {
     isOwnUserAgentHost,
     "a hostname or `*.` wildcard (`*` is not allowed)",
   );
+  validateGpu(m);
+}
+
+/**
+ * Validates `[capabilities.gpu]` the way the host does: only a native
+ * plugin may ask for a graphics card, and it says why in one line.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When the table is present on a workerd plugin or its
+ *   reason is malformed.
+ */
+function validateGpu(m: Manifest): void {
+  const gpu = m.capabilities?.gpu as Record<string, unknown> | undefined;
+  if (gpu === undefined) return;
+  const field = "plugin.toml: capabilities.gpu";
+  if ((m.runtime ?? "native") !== "native") {
+    throw new Error(
+      `${field} needs runtime = "native"; a workerd plugin cannot use a graphics card`,
+    );
+  }
+  validateConsentReason(field, gpu.reason);
 }
 
 /**

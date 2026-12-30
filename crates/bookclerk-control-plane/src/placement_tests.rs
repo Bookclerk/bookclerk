@@ -92,6 +92,8 @@ pub(super) async fn heartbeat_with(
         cache_budget_bytes: None,
         cache_swept_ms: None,
         public_origin: None,
+        gpu_model: None,
+        gpu_offered: false,
     };
     edit(&mut status);
     super::node_status::upsert_node_status(store, &status)

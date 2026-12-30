@@ -264,6 +264,27 @@ chosen by the host:
   socket directory needs `connect` for its own work, so it gets no such
   socket and CUDA does not start in it. Vulkan needs no socket.
 
+The plugin host fills the grant in for a native guest whose manifest has
+`[capabilities.gpu]`, when the plugin is one of Bookclerk's own model
+plugins or the operator approved its `gpu` permission, and the node's
+[switch](../server/plugins.md#graphics-cards) is on. It looks each time a
+guest starts:
+
+1. `/dev/nvidiactl` must be a character device numbered 195:255.
+2. Each card comes from `/proc/driver/nvidia/gpus/*/information`: its
+   `Device Minor` names `/dev/nvidia<N>`, which must be the character
+   device 195:N. A card the driver excluded is skipped.
+3. `/dev/nvidia-uvm` is added, with the socket, when it is minor 0 of the
+   major number `/proc/devices` gives `nvidia-uvm`. That number changes
+   between boots. Without it the guest gets the cards and Vulkan only.
+
+A path that is a symbolic link, a regular file or another driver's device
+is left out. With no control device or no card the guest starts with no
+grant. The host never creates a device file and never runs the driver's
+set-user-id helper. The guest also gets cache folders of its own and the
+Vulkan loader settings listed under
+[A graphics card](../plugins/capabilities.md#a-graphics-card).
+
 > [!NOTE]
 > Another program of the same user can connect to that listening socket.
 > Nothing is answered and nothing leaks, but NVIDIA's driver thread then

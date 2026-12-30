@@ -544,6 +544,8 @@ mod tests {
             cache_budget_bytes: None,
             cache_swept_ms: None,
             public_origin: None,
+            gpu_model: None,
+            gpu_offered: false,
         }
     }
 
@@ -617,6 +619,7 @@ mod tests {
             cache: None,
             public_origin: None,
             budget_share: None,
+            gpu_model: None,
         };
         // Half the machine; the machine is mostly idle, so the library's
         // half is all free.
@@ -675,6 +678,7 @@ mod tests {
             cache: None,
             public_origin: None,
             budget_share: None,
+            gpu_model: None,
         };
         let early = scale_heartbeat(sample, *share.borrow(), table.machine());
         assert_eq!(early.cpu_millicores, 0);

@@ -585,6 +585,35 @@ too little CPU are slower when busy together, and the system can stop one
 when they need more memory than there is. To lower the limits, set
 `[plugins.jail]`.
 
+### Graphics cards
+
+A plugin that runs a model can compute on a node's graphics card when its
+manifest [asks for one](../plugins/capabilities.md#a-graphics-card). Today
+Bookclerk finds NVIDIA cards on Linux, with NVIDIA's driver loaded and its
+device files present under `/dev`. On any other node plugins use the
+processor.
+
+- Bookclerk's own model plugins get the card without a question. Any other
+  plugin gets it only after you approve its `gpu` permission.
+- Each node has a switch. `bookclerk nodes set --gpu off` (or **Let plugins
+  use the graphics card** in **Settings → Branches**, shown for a node that
+  reports a card) keeps the card out of every plugin's jail on that node;
+  `--gpu on` is the default. A change holds for plugins started after the
+  node's next heartbeat. A plugin that is already running keeps what it
+  has until it restarts.
+- The heartbeat reports the cards a node found (`gpu_model`) and whether
+  they are offered to plugins (`gpu_offered`). `bookclerk nodes list` shows
+  both.
+- A branch reports no card to the library it joined, and that library's
+  switch for the branch does not reach it. Set the switch on the branch's
+  own install; it holds for every plugin that runs on that computer.
+
+> [!NOTE]
+> A plugin with the card reaches the card's driver, which is a large
+> interface into the kernel, and nothing limits how much of the card it
+> uses. Turn the switch off on a node where you do not accept that. The
+> reasons are in [the ADR](../adr/plugin-gpu-access.md).
+
 ### Candidates
 
 A node qualifies for an instance when:
@@ -694,7 +723,7 @@ placements first.
 | `PUT` | `/api/config/plugin-instances/{id}/placement` | `{replicas, constraints, expected_revision}`. `replicas` is a count or `"all"`; `expected_revision` 0 (or omitted) creates; 409 on a stale revision |
 | `DELETE` | `/api/config/plugin-instances/{id}/placement` | Back to hand-managed |
 | `GET` | `/api/config/nodes` | Each node's `labels`, `implicit_labels`, `target`, `live`, `kind`, `owner`, `runtime` (budgets, drain) and `status` (latest heartbeat), plus the caller's `capabilities`. A node owner gets only its own nodes |
-| `PUT` | `/api/config/nodes/{node_id}/runtime` | Any of `{label, cpu_budget_percent, memory_budget_percent, schedulable}`. A node owner may edit only its own nodes |
+| `PUT` | `/api/config/nodes/{node_id}/runtime` | Any of `{label, cpu_budget_percent, memory_budget_percent, schedulable, cache_budget_bytes, gpu}`. A node owner may edit only its own nodes |
 | `PUT` | `/api/config/nodes/{node_id}/labels` | `{labels}`: the node's complete operator label set (operator only) |
 | `PUT` | `/api/config/nodes/{node_id}/owner` | `{user_id}` (or `null`): the user who administers the node (operator only) |
 | `GET` | `/api/library-status` | Node counts, committed CPU and memory across live nodes, active jobs, delivery backlog, and the nodes the caller may see |

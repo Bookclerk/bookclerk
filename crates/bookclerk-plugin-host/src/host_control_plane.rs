@@ -205,6 +205,9 @@ pub async fn enroll_node(config: &Config, store: &LibraryStore) -> Result<NodeEn
     .await
     .map_err(|err| crate::PluginError::message(err.to_string()))?;
     overlay_core_documents(&mut config, &session);
+    // Before any guest of this pass can start: the node's switch for
+    // graphics cards in plugin jails.
+    crate::gpu::set_node_allows(session.node_runtime.body.gpu);
     let enrolled = enroll_local_plugins(store, &config, &session.node.node_id).await?;
     Ok(NodeEnrollment {
         config,

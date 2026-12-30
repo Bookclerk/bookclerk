@@ -455,6 +455,15 @@ export function BranchCard({
           onChange={(rest) => void run(() => putNodeRuntime(node.node_id, { schedulable: !rest }))}
         />
       ) : null}
+      {node?.status?.gpu_model && branch.editable && capabilities?.can_edit_runtime ? (
+        <SwitchRow
+          label="Let plugins use the graphics card"
+          sub={`${node.status.gpu_model}. A plugin that computes on it reaches the card's driver.`}
+          checked={node.runtime.gpu !== false}
+          disabled={busy}
+          onChange={(gpu) => void run(() => putNodeRuntime(node.node_id, { gpu }))}
+        />
+      ) : null}
       {node ? (
         <Row label="About this branch">
           <BranchDetails node={node} />

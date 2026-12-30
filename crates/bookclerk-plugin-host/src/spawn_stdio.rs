@@ -863,6 +863,7 @@ async fn spawn_siblings(
     apply_common_env(&mut guest_cmd, plugin, id);
     apply_user_agent_env(&mut guest_cmd, grant);
     apply_temp_and_home(&mut guest_cmd, &jail.scratch, &jail.data);
+    apply_gpu_env(&mut guest_cmd, guest_start, &jail.data);
     #[cfg(unix)]
     if let Some(dir) = jail.guest_ipc.as_ref().and_then(|ipc| ipc.path()) {
         guest_cmd.env(bookclerk_plugin_sdk::GUEST_IPC_DIR_ENV, dir);
@@ -2581,6 +2582,18 @@ fn new_session_challenge() -> [u8; bookclerk_plugin_sdk::SESSION_CHALLENGE_LEN] 
     out
 }
 
+/// Points a guest whose jail holds a graphics card at its own cache folder
+/// and at the card's driver ([`crate::gpu::guest_env`]).
+fn apply_gpu_env(cmd: &mut Command, start: &Start, data: &std::path::Path) {
+    if let Start::Confined { spec, .. } = start {
+        if spec.gpu.is_some() {
+            for (key, value) in crate::gpu::guest_env(data) {
+                cmd.env(key, value);
+            }
+        }
+    }
+}
+
 fn apply_spec_env(cmd: &mut Command, start: &Start) -> Result<()> {
     if let Start::Confined { spec, .. } = start {
         cmd.env(
@@ -4135,6 +4148,44 @@ mod tests {
         let stages = recent_spawn_diagnostics();
         assert!(!stages.contains(token));
         assert!(!stages.contains("after-newline"));
+    }
+
+    #[test]
+    fn only_a_guest_whose_jail_holds_a_card_gets_the_card_settings() {
+        let keys = |start: &Start| {
+            let mut cmd = Command::new("guest");
+            apply_gpu_env(&mut cmd, start, std::path::Path::new("/state/data"));
+            cmd.as_std()
+                .get_envs()
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect::<BTreeSet<String>>()
+        };
+        let confined = |gpu| Start::Confined {
+            launcher: PathBuf::from("bookclerk-jail"),
+            spec: Box::new(bookclerk_sandbox::Spec {
+                gpu,
+                ..bookclerk_sandbox::Spec::new("plugin:listener:guest")
+            }),
+        };
+        assert!(keys(&confined(None)).is_empty());
+        assert!(keys(&Start::Unconfined {
+            reason: "isolation off".into()
+        })
+        .is_empty());
+        let with_card = keys(&confined(Some(bookclerk_sandbox::GpuAccess {
+            devices: vec![PathBuf::from("/dev/nvidiactl")],
+            listen_socket: false,
+        })));
+        for key in [
+            "XDG_CACHE_HOME",
+            "CUDA_CACHE_PATH",
+            "VK_LOADER_LAYERS_DISABLE",
+        ] {
+            assert!(with_card.contains(key), "{key} in {with_card:?}");
+        }
+        for key in &with_card {
+            assert!(!guest_env_forbidden_key(key), "{key}");
+        }
     }
 
     #[test]

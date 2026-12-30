@@ -2069,7 +2069,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         cache_bytes INTEGER,
         cache_budget_bytes INTEGER,
         cache_swept_ms INTEGER,
-        public_origin TEXT
+        public_origin TEXT,
+        gpu_model TEXT,
+        gpu_offered INTEGER NOT NULL DEFAULT 0
     )",
     ),
     MigrationOp::Schema(super::LIBRARY_LEASES_DDL),

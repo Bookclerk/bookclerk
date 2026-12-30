@@ -90967,6 +90967,11 @@
             "maximum": 1099511627776,
             "minimum": 16777216,
             "nullable": true
+          },
+          "gpu": {
+            "type": "boolean",
+            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it.",
+            "example": true
           }
         }
       },
@@ -90994,7 +90999,8 @@
           "reserved",
           "running_guests",
           "availability_ppm",
-          "online_since_ms"
+          "online_since_ms",
+          "gpu_offered"
         ],
         "properties": {
           "node_id": {
@@ -91133,6 +91139,17 @@
             "description": "The address other installs reach this branch at, as it last\nreported it; `null` for a local branch and for a shared node. A\nbranch with one is a remote branch of this library.",
             "example": "https://branch.example",
             "nullable": true
+          },
+          "gpu_model": {
+            "type": "string",
+            "description": "The graphics cards the node found for plugin jails, by name; `null`\nwhen it has none it could give a plugin.",
+            "example": "NVIDIA GeForce RTX 4060",
+            "nullable": true
+          },
+          "gpu_offered": {
+            "type": "boolean",
+            "description": "True when the node has such a card and its `gpu` switch is on, so a\nplugin that is allowed a card gets it there.",
+            "example": true
           }
         }
       },
@@ -91248,7 +91265,8 @@
               "reserved",
               "running_guests",
               "availability_ppm",
-              "online_since_ms"
+              "online_since_ms",
+              "gpu_offered"
             ],
             "properties": {
               "node_id": {
@@ -91387,6 +91405,17 @@
                 "description": "The address other installs reach this branch at, as it last\nreported it; `null` for a local branch and for a shared node. A\nbranch with one is a remote branch of this library.",
                 "example": "https://branch.example",
                 "nullable": true
+              },
+              "gpu_model": {
+                "type": "string",
+                "description": "The graphics cards the node found for plugin jails, by name; `null`\nwhen it has none it could give a plugin.",
+                "example": "NVIDIA GeForce RTX 4060",
+                "nullable": true
+              },
+              "gpu_offered": {
+                "type": "boolean",
+                "description": "True when the node has such a card and its `gpu` switch is on, so a\nplugin that is allowed a card gets it there.",
+                "example": true
               }
             },
             "nullable": true
@@ -97574,6 +97603,12 @@
                 "example": "The catalog's cover images.",
                 "nullable": true
               },
+              "gpuReason": {
+                "type": "string",
+                "description": "The plugin's `[capabilities.gpu]` reason, from `plugin.toml`: what it\ncomputes on the graphics card the `gpu` entry in [`Self::bindings`]\nallows.",
+                "example": "Runs the speech model.",
+                "nullable": true
+              },
               "metricsBlobs": {
                 "type": "object",
                 "description": "The blob names each `metrics:<BINDING>` dataset declares, from\n`plugin.toml`: their values leave the machine as metric attributes.",
@@ -98306,6 +98341,12 @@
             "type": "string",
             "description": "The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`:\nwhat the `media_host:<host>` hosts in [`Self::bindings`] serve.",
             "example": "The catalog's cover images.",
+            "nullable": true
+          },
+          "gpuReason": {
+            "type": "string",
+            "description": "The plugin's `[capabilities.gpu]` reason, from `plugin.toml`: what it\ncomputes on the graphics card the `gpu` entry in [`Self::bindings`]\nallows.",
+            "example": "Runs the speech model.",
             "nullable": true
           },
           "metricsBlobs": {
@@ -101215,6 +101256,12 @@
             "description": "This node's image cache budget in bytes (16 MiB to 1 TiB),\noverriding the library's `cache.budget_bytes`. `null` removes the\noverride; leaving the field out keeps it as it is.",
             "example": 536870912,
             "minimum": 0,
+            "nullable": true
+          },
+          "gpu": {
+            "type": "boolean",
+            "description": "False keeps the node's graphics card out of every plugin's jail.",
+            "example": true,
             "nullable": true
           }
         }

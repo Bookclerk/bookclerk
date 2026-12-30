@@ -901,6 +901,12 @@ pub struct PluginGrantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "The catalog's cover images.")]
     media_hosts_reason: Option<String>,
+    /// The plugin's `[capabilities.gpu]` reason, from `plugin.toml`: what it
+    /// computes on the graphics card the `gpu` entry in [`Self::bindings`]
+    /// allows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Runs the speech model.")]
+    gpu_reason: Option<String>,
     /// The blob names each `metrics:<BINDING>` dataset declares, from
     /// `plugin.toml`: their values leave the machine as metric attributes.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1022,6 +1028,7 @@ impl PluginGrantView {
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
             media_hosts_reason: grant.media_hosts_reason.clone(),
+            gpu_reason: grant.gpu_reason.clone(),
             metrics_blobs: grant.metrics_blobs.clone(),
             host_file_targets: grant.host_file_targets.clone(),
             bucket_targets: grant

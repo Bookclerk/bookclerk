@@ -83,7 +83,8 @@ async fn beat(
     housekeeping: bool,
 ) -> (NodeSampler, anyhow::Result<NodeStatus>) {
     let (sampler, mut heartbeat) = match bookclerk_config::task::spawn_blocking(move || {
-        let heartbeat = sampler.sample();
+        let mut heartbeat = sampler.sample();
+        heartbeat.gpu_model = bookclerk_plugin_host::gpu::find().map(|gpu| gpu.model_names());
         (sampler, heartbeat)
     })
     .await
@@ -111,6 +112,7 @@ async fn beat(
             state.covers.limits()
         }
     };
+    apply_gpu_switch(&library, &node_id).await;
     let due = state.covers.maintain(limits).await;
     heartbeat.cache = Some(state.covers.usage());
     // The caches are kept within their limits above whether or not this
@@ -225,6 +227,24 @@ pub(crate) async fn cache_limits(
     Ok(crate::covers::Limits::from_settings(&settings, &node))
 }
 
+/// Tells the plugin host whether this node's operator lets plugins have the
+/// graphics card (`gpu` in the node's runtime document), so a change made
+/// from any node holds for guests started after this beat.
+///
+/// A node that never wrote the document has the default, on. When the
+/// document cannot be read the last known answer stays.
+async fn apply_gpu_switch(library: &LibraryStore, node_id: &str) {
+    match load_node_runtime_cached(library, node_id).await {
+        Ok(doc) => bookclerk_plugin_host::gpu::set_node_allows(doc.body.gpu),
+        Err(LibraryError::NotFound(_)) => {
+            bookclerk_plugin_host::gpu::set_node_allows(NodeRuntimeSettingsV1::new().gpu);
+        }
+        Err(err) => {
+            warn!(error = %err, "node runtime settings unavailable; keeping the GPU switch as it was");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bookclerk_control_plane::{
@@ -264,6 +284,12 @@ mod tests {
         record_removable_heartbeat(&store, &node_id, &heartbeat)
             .await
             .expect("a registered node's beat is kept");
+        // The beat hands the node's graphics card switch to the plugin
+        // host: on by default, also for a node with no document yet.
+        apply_gpu_switch(&store, &node_id).await;
+        assert!(bookclerk_plugin_host::gpu::node_allows());
+        apply_gpu_switch(&store, "a-node-with-no-document").await;
+        assert!(bookclerk_plugin_host::gpu::node_allows());
         bookclerk_library::entities::nodes::Entity::delete_many()
             .filter(bookclerk_library::entities::nodes::Column::NodeId.eq(node_id.clone()))
             .exec(store.db())

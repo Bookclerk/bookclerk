@@ -9,6 +9,9 @@ entrypoints = ["cli"]
 [capabilities.network]
 mode = "deny"
 
+[capabilities.gpu]
+reason = "Runs its model on the graphics card."
+
 [vars]
 
 [[cli.commands]]

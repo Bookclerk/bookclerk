@@ -498,7 +498,23 @@
       "required": ["network"],
       "properties": {
         "network": { "$ref": "#/$defs/NetworkCapabilities" },
-        "media_hosts": { "$ref": "#/$defs/MediaHosts" }
+        "media_hosts": { "$ref": "#/$defs/MediaHosts" },
+        "gpu": { "$ref": "#/$defs/Gpu" }
+      }
+    },
+    "Gpu": {
+      "type": "object",
+      "description": "Asks for the graphics card of the node the plugin runs on, for its own computing. Only a native plugin may ask. Shown on the consent form; the operator may refuse, and a node may have no card, so the plugin must work without it.",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "One line for the operator on what the card is used for.",
+          "minLength": 1,
+          "maxLength": 300,
+          "pattern": "^[^\\r\\n]+$"
+        }
       }
     },
     "MediaHosts": {

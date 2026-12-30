@@ -863,6 +863,7 @@ async fn pinned_job_of_a_silent_node_fails_after_grace() {
         }),
         public_origin: None,
         budget_share: None,
+        gpu_model: Some("NVIDIA GeForce RTX 4060".into()),
     };
     crate::test_support::register_test_node(&store, "node-a").await;
     let status = record_node_heartbeat(&store, "node-a", &heartbeat)
@@ -872,6 +873,34 @@ async fn pinned_job_of_a_silent_node_fails_after_grace() {
     let stored = load_node_status(&store, "node-a").await.unwrap().unwrap();
     assert_eq!(stored.cache_budget_bytes, Some(1 << 30));
     assert_eq!(stored.cache_swept_ms, Some(1_793_212_800_000));
+    // A node that never wrote its runtime document offers the card it found.
+    assert_eq!(stored.gpu_model.as_deref(), Some("NVIDIA GeForce RTX 4060"));
+    assert!(stored.gpu_offered);
+    // With the node's switch off the card is still reported, and withheld.
+    crate::update_node_runtime(&store, &operator(), "node-a", |runtime| runtime.gpu = false)
+        .await
+        .unwrap();
+    let withheld = record_node_heartbeat(&store, "node-a", &heartbeat)
+        .await
+        .unwrap();
+    assert_eq!(withheld.gpu_model, heartbeat.gpu_model);
+    assert!(!withheld.gpu_offered);
+    // A node with no card offers none, whatever its switch says.
+    crate::update_node_runtime(&store, &operator(), "node-a", |runtime| runtime.gpu = true)
+        .await
+        .unwrap();
+    let none = NodeHeartbeat {
+        gpu_model: None,
+        ..heartbeat.clone()
+    };
+    let bare = record_node_heartbeat(&store, "node-a", &none)
+        .await
+        .unwrap();
+    assert_eq!(bare.gpu_model, None);
+    assert!(!bare.gpu_offered);
+    record_node_heartbeat(&store, "node-a", &heartbeat)
+        .await
+        .unwrap();
 
     let now = Utc::now();
     let report = sweep(&store, now).await;
@@ -970,6 +999,7 @@ async fn a_live_pinned_job_still_has_its_requirements_reconciled() {
         cache: None,
         public_origin: None,
         budget_share: None,
+        gpu_model: None,
     };
     crate::test_support::register_test_node(&store, "node-a").await;
     record_node_heartbeat(&store, "node-a", &heartbeat)

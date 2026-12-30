@@ -579,6 +579,12 @@ pub struct NodeRuntimeSettingsV1 {
         example = 536_870_912_u64
     )]
     pub cache_budget_bytes: Option<u64>,
+    /// False keeps this node's graphics card out of every plugin's jail,
+    /// so plugins here compute on the processor. True offers the card to a
+    /// plugin that asks for one and is allowed it.
+    #[serde(default = "default_gpu")]
+    #[schema(example = true)]
+    pub gpu: bool,
 }
 
 /// Default CPU budget: leave a fifth of the cores to the rest of the node.
@@ -602,6 +608,11 @@ fn default_schedulable() -> bool {
     true
 }
 
+/// Serde default for [`NodeRuntimeSettingsV1::gpu`].
+fn default_gpu() -> bool {
+    true
+}
+
 impl NodeRuntimeSettingsV1 {
     /// Empty label, default budgets, schedulable.
     #[must_use]
@@ -612,6 +623,7 @@ impl NodeRuntimeSettingsV1 {
             memory_budget_percent: DEFAULT_MEMORY_BUDGET_PERCENT,
             schedulable: true,
             cache_budget_bytes: None,
+            gpu: true,
         }
     }
 

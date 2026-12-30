@@ -358,6 +358,18 @@ fn a_first_party_model_plugin_has_its_models_installed_from_bookclerks_registry_
         assert_eq!(want.memory_ceiling_bytes, 512 << 20);
         assert!(offer.memory_bytes > want.memory_ceiling_bytes);
         assert!(offer.memory_bytes <= 4096 << 20, "above the largest grant");
+        // One of Bookclerk's own model plugins needs no approval for the
+        // graphics card, once its manifest asks for one.
+        assert!(own_model_plugin(&plugin));
+        assert_eq!(
+            crate::consent::gpu_allowed(&plugin, None),
+            plugin.manifest.capabilities.gpu.is_some()
+        );
+        let mut asking = plugin.clone();
+        asking.manifest.capabilities.gpu = Some(bookclerk_plugin_manifest::GpuCapability {
+            reason: "Faster transcripts.".into(),
+        });
+        assert!(crate::consent::gpu_allowed(&asking, None));
     }
 
     // Under another alias the package is not the one the host knows.
@@ -372,6 +384,14 @@ fn a_first_party_model_plugin_has_its_models_installed_from_bookclerks_registry_
     plugin.identity.plugin_key = alias.clone();
     plugin.identity.artifact.plugin_key = alias;
     assert!(model_want(&plugin, &config, &request).is_none());
+    plugin.manifest.capabilities.gpu = Some(bookclerk_plugin_manifest::GpuCapability {
+        reason: "Faster transcripts.".into(),
+    });
+    assert!(
+        !crate::consent::gpu_allowed(&plugin, None),
+        "a package under another alias waits for approval like any other"
+    );
+    plugin.manifest.capabilities.gpu = None;
     plugin.manifest.id = honest;
     plugin.identity.plugin_key = published.clone();
     plugin.identity.artifact.plugin_key = published;

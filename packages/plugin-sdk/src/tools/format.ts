@@ -570,6 +570,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const ownUserAgent = tableAt(network, "own_user_agent");
   const hostEnv = tableAt(tableAt(m, "capabilities") ?? {}, "host_env");
   const mediaHosts = tableAt(tableAt(m, "capabilities") ?? {}, "media_hosts");
+  const gpu = tableAt(tableAt(m, "capabilities") ?? {}, "gpu");
   const hostFiles = tableAt(tableAt(m, "capabilities") ?? {}, "host_files");
   const cli = tableAt(m, "cli");
   const oidc = tableAt(m, "oidc") ?? {};
@@ -863,6 +864,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
               ])
             : undefined,
         ],
+        ["gpu", gpu ? table([["reason", str(gpu, "reason")]]) : undefined],
       ]),
     ],
     [

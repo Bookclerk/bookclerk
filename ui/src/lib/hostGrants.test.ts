@@ -75,4 +75,15 @@ describe("host value grants", () => {
       "Covers and samples: Its covers.",
     ]);
   });
+
+  it("names the graphics card and its reason", () => {
+    expect(bindingLabel("gpu", "transcriber")).toEqual({
+      label: "Compute on this computer's graphics card, which opens its driver to the plugin",
+    });
+    expect(hostValueReasons(["gpu"], { gpuReason: " Faster transcripts. " })).toEqual([
+      "Graphics card: Faster transcripts.",
+    ]);
+    expect(hostValueReasons(["gpu"], {})).toEqual(["Graphics card: no reason given"]);
+    expect(hostValueReasons(["gpus"], { gpuReason: "x" })).toEqual([]);
+  });
 });

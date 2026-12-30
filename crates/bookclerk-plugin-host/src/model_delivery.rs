@@ -127,6 +127,32 @@ impl ModelWant {
     }
 }
 
+/// Whether `plugin` is one of Bookclerk's own model plugins, which the host
+/// trusts with what it gives no other package: models downloaded with the
+/// host's network, and the node's graphics card without a question.
+///
+/// That is a verified platform plugin, or a first-party model plugin
+/// ([`bookclerk_plugin_catalog::FIRST_PARTY_MODEL_PLUGINS`]) that is the
+/// exact published package, verified, under the alias the host knows it by.
+/// A development tree of the same name is neither.
+///
+/// # Arguments
+///
+/// * `plugin` - The discovered plugin.
+pub(crate) fn own_model_plugin(plugin: &crate::DiscoveredPlugin) -> bool {
+    let first_party = plugin.identity.provenance.is_verified_artifact()
+        && bookclerk_plugin_catalog::first_party_model_plugin(plugin.plugin_key())
+            .is_some_and(|artifact| artifact.manifest_id == plugin.manifest.id);
+    platform_plugin(plugin) || first_party
+}
+
+/// Whether `plugin` is a verified platform plugin, the packages a Bookclerk
+/// install ships with.
+fn platform_plugin(plugin: &crate::DiscoveredPlugin) -> bool {
+    plugin.identity.provenance.grants_platform_defaults()
+        && bookclerk_plugin_catalog::is_platform_plugin_key(plugin.plugin_key())
+}
+
 /// What the spawn of `plugin` asks the delivery for.
 ///
 /// The host downloads with its own network, from the registry the package
@@ -155,14 +181,7 @@ pub(crate) fn model_want(
     let listed = plugin
         .root
         .join(bookclerk_plugin_catalog::MODEL_OFFERS_FILE);
-    let platform = plugin.identity.provenance.grants_platform_defaults()
-        && bookclerk_plugin_catalog::is_platform_plugin_key(plugin.plugin_key());
-    // A first-party model plugin that is not a platform package: the exact
-    // package, verified, under the alias the host knows it by.
-    let first_party = plugin.identity.provenance.is_verified_artifact()
-        && bookclerk_plugin_catalog::first_party_model_plugin(plugin.plugin_key())
-            .is_some_and(|artifact| artifact.manifest_id == plugin.manifest.id);
-    if !platform && !first_party {
+    if !own_model_plugin(plugin) {
         if listed.exists() {
             tracing::warn!(
                 plugin_key = %request.plugin_key,
@@ -182,7 +201,8 @@ pub(crate) fn model_want(
             return None;
         }
     };
-    if !platform && !offers.is_published_under(bookclerk_plugin_catalog::FIRST_PARTY_MODEL_REGISTRY)
+    if !platform_plugin(plugin)
+        && !offers.is_published_under(bookclerk_plugin_catalog::FIRST_PARTY_MODEL_REGISTRY)
     {
         tracing::warn!(
             plugin_key = %request.plugin_key,

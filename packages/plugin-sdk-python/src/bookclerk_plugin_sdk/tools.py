@@ -1205,6 +1205,32 @@ def _validate_host_grants(m: dict[str, Any]) -> None:
         _is_own_user_agent_host,
         "a hostname or `*.` wildcard (`*` is not allowed)",
     )
+    _validate_gpu(m, caps)
+
+
+def _validate_gpu(m: dict[str, Any], caps: dict[str, Any]) -> None:
+    """Validate ``[capabilities.gpu]`` the way the host does.
+
+    Only a native plugin may ask for a graphics card, and it says why in one
+    line.
+
+    Args:
+        m: Parsed manifest.
+        caps: Its ``[capabilities]`` table.
+
+    Raises:
+        ValueError: When the table is present on a workerd plugin or its
+            reason is malformed.
+    """
+    gpu = caps.get("gpu")
+    if gpu is None:
+        return
+    field = "plugin.toml: capabilities.gpu"
+    if (m.get("runtime") or "native") != "native":
+        raise ValueError(
+            f'{field} needs runtime = "native"; a workerd plugin cannot use a graphics card'
+        )
+    _validate_consent_reason(field, gpu.get("reason") if isinstance(gpu, dict) else None)
 
 
 _MEDIA_WORK_KINDS = ("unspecified", "book", "podcast")
