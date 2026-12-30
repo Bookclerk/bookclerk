@@ -803,7 +803,7 @@ async fn a_plugin_follows_a_series_once_under_every_profile() {
                 .change(
                     shelf.riley,
                     ActivityChange::AddFollow(ActivityFollowRef {
-                        kind: ActivityFollowKind::Author,
+                        kind: ActivityFollowKind::Person,
                         id: "nope".into(),
                     })
                 )

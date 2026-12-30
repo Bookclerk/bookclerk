@@ -45,7 +45,7 @@ fn opt_data(d: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// `$optional` number: zero means absent.
+/// `$optional` number or enum: zero, or `unknown`, means absent.
 fn opt_num<T: Default + PartialEq>(v: T) -> Option<T> {
     if v == T::default() {
         None
@@ -1585,6 +1585,62 @@ impl From<plugin_capnp::Abridgement> for Abridgement {
     }
 }
 
+/// Whether a store sells an edition for its membership credits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CreditSale {
+    /// The storefront did not say, or has no credits.
+    #[default]
+    Unknown,
+    /// The edition can be bought with credits.
+    Accepted,
+    /// The store has credits, but does not take them for this edition.
+    Refused,
+}
+
+impl CreditSale {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Accepted => "accepted",
+            Self::Refused => "refused",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unknown" => Some(Self::Unknown),
+            "accepted" => Some(Self::Accepted),
+            "refused" => Some(Self::Refused),
+            _ => None,
+        }
+    }
+}
+
+impl From<CreditSale> for plugin_capnp::CreditSale {
+    fn from(value: CreditSale) -> Self {
+        match value {
+            CreditSale::Unknown => Self::Unknown,
+            CreditSale::Accepted => Self::Accepted,
+            CreditSale::Refused => Self::Refused,
+        }
+    }
+}
+
+impl From<plugin_capnp::CreditSale> for CreditSale {
+    fn from(value: plugin_capnp::CreditSale) -> Self {
+        match value {
+            plugin_capnp::CreditSale::Unknown => Self::Unknown,
+            plugin_capnp::CreditSale::Accepted => Self::Accepted,
+            plugin_capnp::CreditSale::Refused => Self::Refused,
+        }
+    }
+}
+
 /// Whether an edition is marked as explicit (adult) content. A patron scope
 /// can hide explicit editions; `unknown` and `clean` editions stay visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -2686,7 +2742,7 @@ pub enum ActivityKind {
     /// A wish for a book (`activity.wishlist`).
     #[default]
     Wish,
-    /// A followed series, author or narrator (`activity.follows`).
+    /// A followed series or person (`activity.follows`).
     Follow,
     /// How far a patron is in an edition (`activity.progress`).
     Progress,
@@ -2760,10 +2816,8 @@ pub enum ActivityFollowKind {
     /// A series.
     #[default]
     Series,
-    /// A person, as an author.
-    Author,
-    /// A person, as a narrator.
-    Narrator,
+    /// A person, for everything they write, host or read.
+    Person,
 }
 
 impl ActivityFollowKind {
@@ -2772,8 +2826,7 @@ impl ActivityFollowKind {
     pub fn wire_name(self) -> &'static str {
         match self {
             Self::Series => "series",
-            Self::Author => "author",
-            Self::Narrator => "narrator",
+            Self::Person => "person",
         }
     }
 
@@ -2782,8 +2835,7 @@ impl ActivityFollowKind {
     pub fn from_wire_name(name: &str) -> Option<Self> {
         match name {
             "series" => Some(Self::Series),
-            "author" => Some(Self::Author),
-            "narrator" => Some(Self::Narrator),
+            "person" => Some(Self::Person),
             _ => None,
         }
     }
@@ -2793,8 +2845,7 @@ impl From<ActivityFollowKind> for plugin_capnp::ActivityFollowKind {
     fn from(value: ActivityFollowKind) -> Self {
         match value {
             ActivityFollowKind::Series => Self::Series,
-            ActivityFollowKind::Author => Self::Author,
-            ActivityFollowKind::Narrator => Self::Narrator,
+            ActivityFollowKind::Person => Self::Person,
         }
     }
 }
@@ -2803,8 +2854,7 @@ impl From<plugin_capnp::ActivityFollowKind> for ActivityFollowKind {
     fn from(value: plugin_capnp::ActivityFollowKind) -> Self {
         match value {
             plugin_capnp::ActivityFollowKind::Series => Self::Series,
-            plugin_capnp::ActivityFollowKind::Author => Self::Author,
-            plugin_capnp::ActivityFollowKind::Narrator => Self::Narrator,
+            plugin_capnp::ActivityFollowKind::Person => Self::Person,
         }
     }
 }
@@ -3269,6 +3319,62 @@ impl From<plugin_capnp::PersonalWriteStatus> for PersonalWriteStatus {
             plugin_capnp::PersonalWriteStatus::Applied => Self::Applied,
             plugin_capnp::PersonalWriteStatus::Refused => Self::Refused,
             plugin_capnp::PersonalWriteStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+/// What a name of the library's books is the name of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryNameKind {
+    /// A series.
+    #[default]
+    Series,
+    /// A person credited as an author, or as a podcast's host.
+    Author,
+    /// A person credited as a narrator.
+    Narrator,
+}
+
+impl LibraryNameKind {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Series => "series",
+            Self::Author => "author",
+            Self::Narrator => "narrator",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "series" => Some(Self::Series),
+            "author" => Some(Self::Author),
+            "narrator" => Some(Self::Narrator),
+            _ => None,
+        }
+    }
+}
+
+impl From<LibraryNameKind> for plugin_capnp::LibraryNameKind {
+    fn from(value: LibraryNameKind) -> Self {
+        match value {
+            LibraryNameKind::Series => Self::Series,
+            LibraryNameKind::Author => Self::Author,
+            LibraryNameKind::Narrator => Self::Narrator,
+        }
+    }
+}
+
+impl From<plugin_capnp::LibraryNameKind> for LibraryNameKind {
+    fn from(value: plugin_capnp::LibraryNameKind) -> Self {
+        match value {
+            plugin_capnp::LibraryNameKind::Series => Self::Series,
+            plugin_capnp::LibraryNameKind::Author => Self::Author,
+            plugin_capnp::LibraryNameKind::Narrator => Self::Narrator,
         }
     }
 }
@@ -4805,7 +4911,8 @@ pub struct CatalogHit {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Current price in minor units (cents).
+    /// What someone without an account at the store pays now, in minor units of
+    /// `currency`: cents for most, whole yen for `JPY`, which has none.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_cents: Option<i64>,
@@ -4871,6 +4978,39 @@ pub struct CatalogHit {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_url: Option<String>,
+    /// What `priceCents` is reduced from while a sale open to everyone runs, in
+    /// minor units. Absent when the price is the store's usual one. A member
+    /// price is not a sale.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular_price_cents: Option<i64>,
+    /// Pre-formatted regular price.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular_price_label: Option<String>,
+    /// When the sale ends, as an RFC 3339 time, when the store says.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale_ends_at: Option<String>,
+    /// Whole credits the store takes for the edition. Set it only from what
+    /// the store reports, never as an assumed 1.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_price: Option<i64>,
+    /// Whether the store sells the edition for credits. A `creditPrice` counts
+    /// as `accepted`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_sale: Option<CreditSale>,
+    /// Member or cart price in minor units, when the store tells it apart from
+    /// `priceCents`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_price_cents: Option<i64>,
+    /// Pre-formatted member price.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_price_label: Option<String>,
 }
 
 /// Success payload of the catalog list methods.
@@ -5140,7 +5280,8 @@ pub struct PurchaseHint {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Current price in minor units.
+    /// Current price in minor units of `currency`: cents for most, whole yen
+    /// for `JPY`, which has none.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_cents: Option<i64>,
@@ -5152,7 +5293,8 @@ pub struct PurchaseHint {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_label: Option<String>,
-    /// List / MSRP price in minor units.
+    /// What someone without an account at the store pays, in minor units: the
+    /// sale price while a sale open to everyone runs.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_price_cents: Option<i64>,
@@ -5168,6 +5310,30 @@ pub struct PurchaseHint {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_price_label: Option<String>,
+    /// What `listPriceCents` is reduced from while a sale open to everyone runs, in
+    /// minor units. Absent when the price is the store's usual one. A member
+    /// price is not a sale.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular_price_cents: Option<i64>,
+    /// Pre-formatted regular price.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular_price_label: Option<String>,
+    /// When the sale ends, as an RFC 3339 time, when the store says.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale_ends_at: Option<String>,
+    /// Whole credits the store takes for the edition. Set it only from what
+    /// the store reports, never as an assumed 1.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_price: Option<i64>,
+    /// Whether the store sells the edition for credits. A `creditPrice` counts
+    /// as `accepted`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_sale: Option<CreditSale>,
 }
 
 /// Success payload of `ContentSource.purchaseHint`.
@@ -7104,7 +7270,7 @@ pub struct WishAdd {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityFollowRef {
-    /// What it is followed as.
+    /// Whether it is a series or a person.
     #[serde(default)]
     pub kind: ActivityFollowKind,
     /// The library's series or person id, as events carry it.
@@ -7238,7 +7404,7 @@ pub enum ActivityChange {
     AddWish(WishAdd),
     /// Stop wishing for a book (`activity.wishlist:write`).
     RemoveWish(BookRef),
-    /// Follow a series, author or narrator (`activity.follows:write`).
+    /// Follow a series or a person (`activity.follows:write`).
     AddFollow(ActivityFollowRef),
     /// Stop following one (`activity.follows:write`).
     RemoveFollow(ActivityFollowRef),
@@ -8996,8 +9162,9 @@ pub struct LibraryEdition {
 pub struct LibraryName {
     /// What it is.
     #[serde(default)]
-    pub kind: ActivityFollowKind,
-    /// The library's id for it, as `ActivityFollowRef` takes it.
+    pub kind: LibraryNameKind,
+    /// The library's id for it, as `ActivityFollowRef` takes it. A person has one
+    /// id, whether they are named as an author or as a narrator.
     #[serde(default)]
     pub id: String,
     /// Its name.
@@ -9047,7 +9214,7 @@ pub struct LibraryBook {
 pub struct NameQuery {
     /// Series, authors or narrators.
     #[serde(default)]
-    pub kind: ActivityFollowKind,
+    pub kind: LibraryNameKind,
     /// Only what this patron may see; a patron that is disabled or does not
     /// exist is refused. Absent means everything in the library.
     /// `None` when absent (wire zero value).
@@ -11889,6 +12056,27 @@ pub fn write_catalog_hit(
     if let Some(value) = &v.sample_url {
         b.set_sample_url(value);
     }
+    if let Some(value) = v.regular_price_cents {
+        b.set_regular_price_cents(value);
+    }
+    if let Some(value) = &v.regular_price_label {
+        b.set_regular_price_label(value);
+    }
+    if let Some(value) = &v.sale_ends_at {
+        b.set_sale_ends_at(value);
+    }
+    if let Some(value) = v.credit_price {
+        b.set_credit_price(value);
+    }
+    if let Some(value) = v.credit_sale {
+        b.set_credit_sale(value.into());
+    }
+    if let Some(value) = v.member_price_cents {
+        b.set_member_price_cents(value);
+    }
+    if let Some(value) = &v.member_price_label {
+        b.set_member_price_label(value);
+    }
     Ok(())
 }
 
@@ -11943,6 +12131,13 @@ pub fn read_catalog_hit(r: plugin_capnp::catalog_hit::Reader<'_>) -> capnp::Resu
         rank_hint: opt_num(r.get_rank_hint()),
         explicitness: r.get_explicitness()?.into(),
         sample_url: opt_text(r.get_sample_url()?)?,
+        regular_price_cents: opt_num(r.get_regular_price_cents()),
+        regular_price_label: opt_text(r.get_regular_price_label()?)?,
+        sale_ends_at: opt_text(r.get_sale_ends_at()?)?,
+        credit_price: opt_num(r.get_credit_price()),
+        credit_sale: opt_num(CreditSale::from(r.get_credit_sale()?)),
+        member_price_cents: opt_num(r.get_member_price_cents()),
+        member_price_label: opt_text(r.get_member_price_label()?)?,
     })
 }
 
@@ -12607,6 +12802,21 @@ pub fn write_purchase_hint(
     if let Some(value) = &v.member_price_label {
         b.set_member_price_label(value);
     }
+    if let Some(value) = v.regular_price_cents {
+        b.set_regular_price_cents(value);
+    }
+    if let Some(value) = &v.regular_price_label {
+        b.set_regular_price_label(value);
+    }
+    if let Some(value) = &v.sale_ends_at {
+        b.set_sale_ends_at(value);
+    }
+    if let Some(value) = v.credit_price {
+        b.set_credit_price(value);
+    }
+    if let Some(value) = v.credit_sale {
+        b.set_credit_sale(value.into());
+    }
     Ok(())
 }
 
@@ -12629,6 +12839,11 @@ pub fn read_purchase_hint(
         list_price_label: opt_text(r.get_list_price_label()?)?,
         member_price_cents: opt_num(r.get_member_price_cents()),
         member_price_label: opt_text(r.get_member_price_label()?)?,
+        regular_price_cents: opt_num(r.get_regular_price_cents()),
+        regular_price_label: opt_text(r.get_regular_price_label()?)?,
+        sale_ends_at: opt_text(r.get_sale_ends_at()?)?,
+        credit_price: opt_num(r.get_credit_price()),
+        credit_sale: opt_num(CreditSale::from(r.get_credit_sale()?)),
     })
 }
 

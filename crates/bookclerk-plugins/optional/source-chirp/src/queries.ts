@@ -301,7 +301,7 @@ query BookclerkFreeDeals {
 
 /** Fields of a product's current pricing, selected per aliased title. */
 export const PRICING_FIELDS =
-  "id discountPrice discountedPriceCents listingPrice isFreeListing hotDeal purchaseUrl salableInCurrentCountry savingsPercent showListingPrice";
+  "id discountPrice salePriceCents discountedPriceCents isFreeListing timeLeftInDays purchaseUrl";
 
 /** The `UserAudiobook` fields a personal-state read takes. */
 export const PERSONAL_FIELDS =

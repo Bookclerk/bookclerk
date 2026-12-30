@@ -41,7 +41,7 @@ baseline of its whole length, named `<worker>--<page>--<theme>.png`.
 - **Website**: `tools/site/audit/serve.ts` serves the built site through its
   real Worker under `wrangler dev`, as the [website audit](../automation.md#website-checks)
   does. The pages are `VISUAL_PAGES` in `tools/site/audit/pages.ts`: the
-  home, download, privacy and security pages, the 404 and
+  home, download, developers, principles, privacy and security pages, the 404 and
   docs-unavailable pages, and one docs page. That docs page is the fixture
   `tools/site/audit/visual-docs/layout.md`, which holds one of each kind of
   docs block. Real docs pages aren't screenshotted, because their words

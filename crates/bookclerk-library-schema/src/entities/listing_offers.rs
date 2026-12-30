@@ -18,6 +18,17 @@ pub struct Model {
     pub price_label: Option<String>,
     /// ISO 4217 currency code.
     pub currency: Option<String>,
+    /// What a sale open to everyone lowers the price from, in the same
+    /// minor units.
+    pub regular_price_cents: Option<i64>,
+    /// The store's formatted regular price.
+    pub regular_price_label: Option<String>,
+    /// RFC 3339 time the sale ends, when the store says.
+    pub sale_ends_at: Option<String>,
+    /// Price in the store's credits, when it states one.
+    pub credit_price: Option<i64>,
+    /// Whether the store takes credits: `unknown`, `accepted` or `refused`.
+    pub credit_sale: String,
     /// RFC 3339 time the store quoted it.
     pub observed_at: String,
 }

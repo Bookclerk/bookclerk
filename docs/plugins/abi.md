@@ -1549,11 +1549,11 @@ is a plugin that wished for the patron through
 [`env.ACTIVITY`](#what-patrons-do-envactivity).
 
 - `follow_added`, `follow_updated` and `follow_removed` when someone
-  follows a series, author or narrator, changes how they follow it, or
+  follows a series or a person, changes how they follow it, or
   stops.
 
 Their payload is `subjectKey` (`operator`, `user:{id}` or `portal:{id}`),
-`entityKind` (`series`, `author` or `narrator`), `entityId`, `name`,
+`entityKind` (`series` or `person`), `entityId`, `name`,
 `origin` and `originPlugin`.
 
 ##### Reading events
@@ -1779,6 +1779,23 @@ same dict in Python, `untried_result()` in Rust. An incomplete answer may
 carry the hint and records found so far. The page shows those, and the host
 asks this store about the title again a few seconds later, without asking
 the stores that did answer.
+
+A `CatalogHit` and a `PurchaseHint` state what a listing costs:
+
+| Field | Meaning |
+| --- | --- |
+| `priceCents`, `priceLabel`, `currency` | What the store asks, in the currency's own minor units: 499 is $4.99 in USD, and 600 is ¥600 in JPY, which has no smaller unit. A free listing has the label `FREE` |
+| `listPriceCents`, `listPriceLabel` (hint only) | What someone without a membership pays, when the store tells it apart. On a hit that is `priceCents` |
+| `memberPriceCents`, `memberPriceLabel` | What a member pays, when the store tells it apart |
+| `regularPriceCents`, `regularPriceLabel` | The usual price while a sale open to everyone lowers it. Leave it out for a member discount |
+| `saleEndsAt` | When that sale ends, as an RFC 3339 time, when the store says |
+| `creditPrice` | Whole credits the store takes for it instead of money |
+| `creditSale` | `accepted` or `refused` when the store says whether it takes credits for it |
+
+Every field may be left out. The host drops a regular price that is not
+above the price, a sale's end without a sale, and a credit price outside 1
+to 1,000. It keeps what remains, with the
+[price history](../adr/store-prices.md).
 
 In Rust, a storefront returns records by overriding `purchase_hint_result`.
 The default `purchase_hint_result` wraps `purchase_hint` and returns no
@@ -3441,13 +3458,17 @@ one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
 An edition has a `coverUrl` when its store gave a public `https` address for
-its cover; the image itself stays with the store. `books.names` lists the `series`, `author` or `narrator` names of the
-library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
-Two people or two series can share a name.
+its cover; the image itself stays with the store. `books.names` lists the
+`series`, `author` or `narrator` names of the library's books, whose `id` a
+[follow](#what-patrons-do-envactivity) takes: as a `series` for a series, and
+as a `person` for an author or a narrator, since following someone covers all
+they do. Two people or two series can share a name.
 
 **One patron's view.** With `forPatron`, a lookup answers only what that
-patron may see, and a book they may not see is `not_found`. Without it, it
-answers the whole library. Always pass it when the answer goes to a patron.
+patron may see, and a book they may not see is `not_found`. A person or
+series hidden from them by name is in no answer's names, even when a book of
+theirs is, so a page of names can be short or empty and still have a next
+one. Without it, a lookup answers the whole library. Always pass it when the answer goes to a patron.
 
 **Downloads.** `downloads.list` answers editions as `queued`, `downloading`,
 `acquired` or `failed`, narrowed by `state` and `workId`. `downloads.request`

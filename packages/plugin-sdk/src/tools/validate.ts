@@ -421,7 +421,7 @@ export type BindingsToml = {
   activity?: {
     /** Wishes. */
     wishlist?: IdentityBindingRowToml;
-    /** Followed series, authors and narrators. */
+    /** Followed series and people. */
     follows?: IdentityBindingRowToml;
     /** Progress and reading status. */
     progress?: IdentityBindingRowToml;

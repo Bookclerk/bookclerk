@@ -451,11 +451,11 @@ describe("the price table", () => {
 describe("the pages the results lead to", () => {
   it("puts the ones the text names first, then the commonest", () => {
     const pages = [
-      { kind: "authors" as const, id: "a2", name: "Herman Melville" },
-      { kind: "authors" as const, id: "a1", name: "Robert Louis Stevenson" },
+      { kind: "people" as const, id: "a2", name: "Herman Melville" },
+      { kind: "people" as const, id: "a1", name: "Robert Louis Stevenson" },
       { kind: "series" as const, id: "s1", name: "The Sea Wolves" },
-      { kind: "authors" as const, id: "a1", name: "Robert Louis Stevenson" },
-      { kind: "authors" as const, id: "a3", name: "Homer" },
+      { kind: "people" as const, id: "a1", name: "Robert Louis Stevenson" },
+      { kind: "people" as const, id: "a3", name: "Homer" },
     ];
     expect(rankNamedPages(pages, POOL, "sea").map((page) => page.id)).toEqual(["s1", "a1", "a2"]);
   });

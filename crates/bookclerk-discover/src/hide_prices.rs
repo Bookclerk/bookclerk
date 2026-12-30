@@ -21,6 +21,8 @@ impl PurchaseHint {
         self.list_price_label = None;
         self.member_price_cents = None;
         self.member_price_label = None;
+        self.set_terms(&bookclerk_source::OfferTerms::default());
+        self.priced_at = None;
     }
 }
 
@@ -91,6 +93,12 @@ mod tests {
             list_price_label: Some("$29.99".into()),
             member_price_cents: Some(1499),
             member_price_label: Some("$14.99".into()),
+            regular_price_cents: Some(3999),
+            regular_price_label: Some("$39.99".into()),
+            sale_ends_at: Some(chrono::Utc::now()),
+            credit_price: Some(1),
+            credits_accepted: Some(true),
+            priced_at: Some(chrono::Utc::now()),
         }
     }
 

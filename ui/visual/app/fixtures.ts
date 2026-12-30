@@ -787,6 +787,37 @@ const TRANSLATIONS = [
 }));
 
 /**
+ * What the stores have of a narrator who does more than read: a book they
+ * wrote and read themselves, a comic and a podcast.
+ */
+const ADA_QUILL_WORKS = [
+  {
+    title: "The Quiet Between Words",
+    roles: ["author", "narrator"],
+    formats: ["audiobook", "ebook", "print"],
+  },
+  { title: "Quill & Lantern, Volume One", roles: ["author"], formats: ["comic"] },
+  { title: "Behind the Microphone", roles: ["author"], formats: ["podcast"] },
+].map(({ title, roles, formats }, i) => ({
+  roles,
+  formats,
+  card: {
+    ...suggestion(SUGGESTIONS[i]!, i),
+    work_id: `w-quill-${i}`,
+    work_key: `quill-${i}`,
+    title,
+    authors: "Ada Quill",
+    narrators: roles.includes("narrator") ? "Ada Quill" : null,
+    cover_path: `/api/covers/quill-${i}`,
+    purchase_hints: [],
+    store_editions: [{ source: "libro", product_id: `p-quill-${i}` }],
+    length_minutes: formats.includes("audiobook") ? 305 : null,
+    available_through: [],
+    taste_match: 77 - i * 5,
+  },
+}));
+
+/**
  * One kind of recording on an author's page.
  *
  * @param kind - Narration or dramatisation.
@@ -877,7 +908,14 @@ function hintsFor(title: string) {
     return { hints, best, incomplete: false };
   }
   if (title === SIGN_OF_FOUR.title) {
-    const [best] = SIGN_OF_FOUR.purchase_hints;
+    const best = {
+      ...SIGN_OF_FOUR.purchase_hints[0]!,
+      regular_price_cents: 1999,
+      regular_price_label: "$19.99",
+      sale_ends_at: "2099-01-03T12:00:00Z",
+      credit_price: 1,
+      credits_accepted: true,
+    };
     return { hints: [best], best, incomplete: false };
   }
   const translation = TRANSLATIONS.find((card) => card.title === title);
@@ -898,6 +936,44 @@ function hintsFor(title: string) {
   };
   // The member price is the viewer's own: they have an account there.
   return { hints: [hint], best: hint, member_stores: [t.store], incomplete: false };
+}
+
+/**
+ * What the sample store title cost at its store.
+ *
+ * @param title - The title asked about.
+ * @returns Some months with two sales; no store for other titles.
+ */
+function priceHistoryFor(title: string) {
+  const [hint] = SIGN_OF_FOUR.purchase_hints;
+  const period = (from: string, until: string, cents: number, usual?: number) => ({
+    from: `${from}T12:00:00Z`,
+    until: `${until}T12:00:00Z`,
+    price_cents: cents,
+    price_label: `$${(cents / 100).toFixed(2)}`,
+    ...(usual
+      ? { regular_price_cents: usual, regular_price_label: `$${(usual / 100).toFixed(2)}` }
+      : {}),
+  });
+  return {
+    stores:
+      hint && title === SIGN_OF_FOUR.title
+        ? [
+            {
+              source: hint.source,
+              product_id: hint.product_id,
+              member: false,
+              currency: "USD",
+              periods: [
+                period("2025-02-01", "2025-06-30", 1599),
+                period("2025-07-01", "2025-07-10", 499, 1599),
+                period("2025-07-11", "2025-10-31", 1999),
+                period("2025-11-01", "2025-11-30", hint.price_cents ?? 1299, 1999),
+              ],
+            },
+          ]
+        : [],
+  };
 }
 
 /**
@@ -3027,6 +3103,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     "POST /api/discover/purchase-hints": (body) => ({
       json: hintsFor((body as { title?: string } | null)?.title ?? ""),
     }),
+    "POST /api/discover/price-history": (body) => ({
+      json: priceHistoryFor((body as { title?: string } | null)?.title ?? ""),
+    }),
     "POST /api/discover/purchase-hints/batch": (body) => ({
       json: { results: queries(body).map(hintsFor) },
     }),
@@ -3403,10 +3482,10 @@ const SIGN_OF_FOUR = {
  * What a sample series or person is known for, and the ones most like it.
  *
  * @param series - Whether a series is asked about.
- * @param role - The role a person page asks for (`?role=`).
+ * @param role - What a person is compared as.
  * @returns The answer.
  */
-function similarAnswer(series: boolean, role: string | null) {
+function similarAnswer(series: boolean, role: "author" | "narrator") {
   const covers = (...editions: string[]) =>
     editions.map((edition) => ({
       work_id: `w-${edition}`,
@@ -3416,6 +3495,7 @@ function similarAnswer(series: boolean, role: string | null) {
   const works = BOOKS.map((b) => b.id);
   const entity = (prefix: "ser" | "ctb", name: string) => ({ id: entityId(prefix, name), name });
   return {
+    ...(series ? {} : { role }),
     known_for: {
       genres: [
         { id: "mystery", label: "Mystery", work_ids: works.slice(0, 6) },
@@ -3475,10 +3555,9 @@ function similarAnswer(series: boolean, role: string | null) {
  * The series and people pages of the sample library.
  *
  * @param pathname - Request path.
- * @param role - The role a person page asks for (`?role=`).
  * @returns The answer, or undefined for another path.
  */
-function entityAnswer(pathname: string, role: string | null): Answer | undefined {
+function entityAnswer(pathname: string): Answer | undefined {
   const names = /^\/api\/works\/([^/]+)\/entities$/.exec(pathname);
   if (names) {
     const id = decodeURIComponent(names[1] ?? "");
@@ -3497,7 +3576,12 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
     };
   }
   const similar = /^\/api\/(series|contributors)\/([^/]+)\/similar$/.exec(pathname);
-  if (similar) return { json: similarAnswer(similar[1] === "series", role) };
+  if (similar) {
+    const reads = BOOKS.some((b) =>
+      namesIn(b.narrators).some((n) => entityId("ctb", n) === similar[2]),
+    );
+    return { json: similarAnswer(similar[1] === "series", reads ? "narrator" : "author") };
+  }
   const browse = /^\/api\/library\/(series|authors|narrators)$/.exec(pathname);
   if (browse) {
     const kind = browse[1];
@@ -3584,29 +3668,37 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
   const person = /^\/api\/contributors\/([^/]+)$/.exec(pathname);
   if (person) {
     const id = decodeURIComponent(person[1] ?? "");
-    const narrator = role === "narrator";
     const credited = (list: string) => namesIn(list).some((n) => entityId("ctb", n) === id);
-    const held = BOOKS.filter((b) => credited(narrator ? b.narrators : b.authors));
-    const others = SUGGESTIONS.map((x, i) => ({ x, i })).filter(({ x }) =>
-      credited(narrator ? x.narrators : x.authors),
-    );
+    const rolesIn = (b: { authors: string; narrators: string }) => [
+      ...(credited(b.authors) ? ["author"] : []),
+      ...(credited(b.narrators) ? ["narrator"] : []),
+    ];
+    const held = BOOKS.filter((b) => rolesIn(b).length > 0);
+    const others = SUGGESTIONS.map((x, i) => ({ x, i })).filter(({ x }) => rolesIn(x).length > 0);
     const name = [...BOOKS, ...SUGGESTIONS]
-      .flatMap((b) => namesIn(narrator ? b.narrators : b.authors))
+      .flatMap((b) => [...namesIn(b.authors), ...namesIn(b.narrators)])
       .find((n) => entityId("ctb", n) === id);
+    const narrator = !held.some((b) => credited(b.authors));
     if (!name) return { status: 404, json: { error: "person not found" } };
     // The stores also sell this author's books in languages the owner does
     // not read.
-    const translated = id === "ctb-arthur-conan-doyle" && !narrator ? TRANSLATIONS : [];
+    const translated = id === "ctb-arthur-conan-doyle" ? TRANSLATIONS : [];
     const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
-    const partners = new Map<string, number>();
-    for (const b of [...held, ...others.map(({ x }) => x)])
-      for (const n of namesIn(narrator ? b.authors : b.narrators))
-        partners.set(n, (partners.get(n) ?? 0) + 1);
+    const all = [...held, ...others.map(({ x }) => x)];
+    /** The people credited in `list` on the books this one is credited on in `as`. */
+    const partners = (as: "authors" | "narrators", list: "authors" | "narrators") => {
+      const counts = new Map<string, number>();
+      for (const b of all.filter((x) => credited(x[as])))
+        for (const n of namesIn(b[list])) counts.set(n, (counts.get(n) ?? 0) + 1);
+      return [...counts.entries()]
+        .filter(([n]) => n !== name)
+        .map(([n, works]) => ({ id: entityId("ctb", n), name: n, works }));
+    };
+    const extra = id === "ctb-ada-quill" ? ADA_QUILL_WORKS : [];
     return {
       json: {
         id,
         name,
-        role: narrator ? "narrator" : "author",
         store: { filling: false },
         about: narrator
           ? { filling: false, editable: true }
@@ -3653,6 +3745,21 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         others: [
           ...others.map(({ x, i }) => ({ ...suggestion(x, i), taste_match: 86 - i * 3 })),
           ...translated,
+          ...extra.map(({ card }) => card),
+        ],
+        works: [
+          ...held.map((b) => ({ work_id: b.id, roles: rolesIn(b), formats: formatsOf(b).all })),
+          ...others.map(({ x }) => ({
+            work_id: x.id,
+            roles: rolesIn(x),
+            formats: ["audiobook"],
+          })),
+          ...translated.map((c) => ({
+            work_id: c.work_id,
+            roles: ["author"],
+            formats: ["audiobook"],
+          })),
+          ...extra.map(({ card, roles, formats }) => ({ work_id: card.work_id, roles, formats })),
         ],
         other_languages: ["de", "es"].flatMap((language) => {
           const work_ids = translated.filter((c) => c.language === language).map((c) => c.work_id);
@@ -3666,11 +3773,8 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
               : [recordingCount("narration", "en", 1, true)],
         })),
         ...averageMatch([...held.map((b) => MATCHES[b.id]), ...others.map(({ i }) => 86 - i * 3)]),
-        collaborators: [...partners.entries()].map(([n, works]) => ({
-          id: entityId("ctb", n),
-          name: n,
-          works,
-        })),
+        read_by: partners("authors", "narrators"),
+        reads: partners("narrators", "authors"),
         genres: [],
       },
     };
@@ -3814,7 +3918,6 @@ export function answer(
   scenario?: Scenario,
   search = "",
 ): Answer | undefined {
-  const role = new URLSearchParams(search).get("role");
   answering = scenario;
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
@@ -3826,7 +3929,7 @@ export function answer(
     }
   }
   if (viewer !== "signed-out") {
-    const entity = method === "GET" ? entityAnswer(pathname, role) : undefined;
+    const entity = method === "GET" ? entityAnswer(pathname) : undefined;
     if (entity) return entity;
     const bookPage = method === "GET" ? bookPageAnswer(pathname) : undefined;
     if (bookPage) return bookPage;

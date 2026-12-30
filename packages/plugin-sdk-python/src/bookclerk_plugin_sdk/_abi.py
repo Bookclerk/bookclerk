@@ -929,6 +929,12 @@ ABRIDGEMENTS: tuple[str, ...] = ("unknown", "unabridged", "abridged")
 Ordinal-ordered ``Abridgement`` wire names (index = Cap'n Proto ordinal).
 """
 
+CREDIT_SALES: tuple[str, ...] = ("unknown", "accepted", "refused")
+"""Whether a store sells an edition for its membership credits.
+
+Ordinal-ordered ``CreditSale`` wire names (index = Cap'n Proto ordinal).
+"""
+
 EXPLICITNESSS: tuple[str, ...] = ("unknown", "clean", "explicit")
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
@@ -1046,7 +1052,7 @@ consent scope.
 Ordinal-ordered ``ActivityKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-ACTIVITY_FOLLOW_KINDS: tuple[str, ...] = ("series", "author", "narrator")
+ACTIVITY_FOLLOW_KINDS: tuple[str, ...] = ("series", "person")
 """What a follow follows.
 
 Ordinal-ordered ``ActivityFollowKind`` wire names (index = Cap'n Proto ordinal).
@@ -1099,6 +1105,12 @@ PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "fai
 """What happened to one change of `ContentSource.writePersonalState`.
 
 Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
+LIBRARY_NAME_KINDS: tuple[str, ...] = ("series", "author", "narrator")
+"""What a name of the library's books is the name of.
+
+Ordinal-ordered ``LibraryNameKind`` wire names (index = Cap'n Proto ordinal).
 """
 
 DOWNLOAD_STATES: tuple[str, ...] = ("queued", "downloading", "acquired", "failed")
@@ -1380,6 +1392,7 @@ __all__ = [
     "CATALOG_FIELDS",
     "PRICE_LOOKUPS",
     "ABRIDGEMENTS",
+    "CREDIT_SALES",
     "EXPLICITNESSS",
     "FEED_KINDS",
     "OFFERED_CODECS",
@@ -1407,6 +1420,7 @@ __all__ = [
     "METRICS_TEMPORALITYS",
     "FINISHED_STATES",
     "PERSONAL_WRITE_STATUSS",
+    "LIBRARY_NAME_KINDS",
     "DOWNLOAD_STATES",
     "DOWNLOAD_FILTERS",
     "DOWNLOAD_ASK_OUTCOMES",

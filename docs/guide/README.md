@@ -1,7 +1,7 @@
 # Use Bookclerk
 
-This shelf is for people who buy audiobooks and want them in one library
-they control. Start with what Bookclerk is, then set it up and connect
+This shelf is for people who love books and want to find, keep and enjoy
+them their own way, starting with audiobooks. Start with what Bookclerk is, then set it up and connect
 your stores.
 
 ## Pages on this shelf
@@ -10,7 +10,7 @@ your stores.
   ready, and how to try the demo.
 - [Getting started](getting-started.md): install Bookclerk, create your
   account, connect a store and bring in your books.
-- [Stores](stores.md): Audible, Libro.fm, Chirp, GraphicAudio and
+- [Stores](stores.md): Libro.fm, Chirp, GraphicAudio and
   LibriVox.
 - [Where your books go](where-books-go.md): folders, cloud storage and
   file names.
