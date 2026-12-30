@@ -557,7 +557,7 @@ const RECORD_GROUPS_PER_ID = 4;
  * are read, so records that share its prefix do not use up the budget.
  *
  * @param key - The record's key, its id as 32 hex digits.
- * @param manifest - The live manifest.
+ * @param manifest - The live manifest, or another source's.
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
  * @param layers - Other sources' record files, as in lookupRecords.
@@ -567,7 +567,7 @@ const RECORD_GROUPS_PER_ID = 4;
  */
 export async function readRecord(
   key: string,
-  manifest: Manifest,
+  manifest: Pick<Manifest, "records" | "changes">,
   readBlock: BlockReader,
   footers: FooterCache,
   layers: readonly (readonly NameFile[])[] = [],

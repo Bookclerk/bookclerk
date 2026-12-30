@@ -171,6 +171,25 @@ describe("searchBooks", () => {
     assert.deepEqual(new Set(ids), new Set([1, 2, 4, 5, 6, 7, 8, 9].map(idOf)));
   });
 
+  it("puts the nearest first among works that all count in full", async () => {
+    // So few near ones among so many are all past where the scale ends.
+    const few: TestWork[] = [0.3, 0.1, 0, 0.2].map((off, i) => ({
+      n: i + 1,
+      title: `Near ${i}`,
+      near: { 0: 1, 1: off },
+    }));
+    const far = Array.from({ length: 1000 }, (_, i) => ({
+      n: 1000 + i,
+      title: `Far ${i}`,
+      near: { [8 + (i % 8)]: 1 },
+    }));
+    const { books } = await find("zebra", { 0: 1 }, live([...few, ...far]), 3);
+    assert.deepEqual(
+      books.map(({ id, score }) => [id, score]),
+      [3, 2, 4].map((n) => [idOf(n), 0.5]),
+    );
+  });
+
   it("answers no more than asked, and holds a limit to its bounds", async () => {
     const set = live();
     for (const [limit, most] of [

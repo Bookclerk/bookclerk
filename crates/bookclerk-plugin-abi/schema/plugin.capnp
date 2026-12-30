@@ -892,9 +892,10 @@ struct PluginDescribe {
   media @14 :MediaSupport;
 }
 
-# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`)
-# means "absent". SDK projections surface it as optional (`?` / `NotRequired`
-# / `Option`) and codecs map the zero value both ways.
+# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`,
+# or the first member of an enum when that is `unknown`) means "absent". SDK
+# projections surface it as optional (`?` / `NotRequired` / `Option`) and
+# codecs map the zero value both ways.
 annotation optional @0xc4d1e2f3a5b60718 (field) :Void;
 
 # Marks a `UInt64` field whose values pass 2^53, the largest whole number a
@@ -4053,6 +4054,16 @@ enum Abridgement {
   abridged @2;
 }
 
+# Whether a store sells an edition for its membership credits.
+enum CreditSale {
+  # The storefront did not say, or has no credits.
+  unknown @0;
+  # The edition can be bought with credits.
+  accepted @1;
+  # The store has credits, but does not take them for this edition.
+  refused @2;
+}
+
 # Whether an edition is marked as explicit (adult) content. A patron scope
 # can hide explicit editions; `unknown` and `clean` editions stay visible.
 enum Explicitness {
@@ -4091,7 +4102,8 @@ struct CatalogHit {
   genres @10 :List(GenreLabel);
   # Content language code when known.
   language @11 :Text $optional;
-  # Current price in minor units (cents).
+  # What someone without an account at the store pays now, in minor units of
+  # `currency`: cents for most, whole yen for `JPY`, which has none.
   priceCents @12 :Int64 $optional;
   # ISO currency code for `priceCents`.
   currency @13 :Text $optional;
@@ -4133,6 +4145,25 @@ struct CatalogHit {
   # `media = audio` and re-encoded in the media worker. Empty when the store
   # has none.
   sampleUrl @27 :Text $optional;
+  # What `priceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @28 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @29 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @30 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @31 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @32 :CreditSale $optional;
+  # Member or cart price in minor units, when the store tells it apart from
+  # `priceCents`.
+  memberPriceCents @33 :Int64 $optional;
+  # Pre-formatted member price.
+  memberPriceLabel @34 :Text $optional;
 }
 
 # Success payload of the catalog list methods.
@@ -4374,13 +4405,15 @@ struct PurchaseHint {
   title @1 :Text $optional;
   # Purchase or product-page URL.
   url @2 :Text $optional;
-  # Current price in minor units.
+  # Current price in minor units of `currency`: cents for most, whole yen
+  # for `JPY`, which has none.
   priceCents @3 :Int64 $optional;
   # ISO currency code for price fields.
   currency @4 :Text $optional;
   # Pre-formatted current price.
   priceLabel @5 :Text $optional;
-  # List / MSRP price in minor units.
+  # What someone without an account at the store pays, in minor units: the
+  # sale price while a sale open to everyone runs.
   listPriceCents @6 :Int64 $optional;
   # Pre-formatted list price.
   listPriceLabel @7 :Text $optional;
@@ -4388,6 +4421,20 @@ struct PurchaseHint {
   memberPriceCents @8 :Int64 $optional;
   # Pre-formatted member price.
   memberPriceLabel @9 :Text $optional;
+  # What `listPriceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @10 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @11 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @12 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @13 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @14 :CreditSale $optional;
 }
 
 # Success payload of `ContentSource.purchaseHint`.

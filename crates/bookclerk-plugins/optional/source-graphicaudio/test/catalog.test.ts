@@ -763,6 +763,43 @@ test("the alphabetical catalog listing is recognised", () => {
   assert.ok(!looksLikeFallbackListing(listing, searchWords("The 1 of")));
 });
 
+test("a product page's old price is what a sale lowers", () => {
+  const amount = (value: string, type: string): string =>
+    `<span id="x" data-price-amount="${value}" data-price-type="${type}" class="price"></span>`;
+  const sale = `<div class="price-box">${amount("9.99", "finalPrice")}${amount("29.99", "oldPrice")}</div>`;
+  assert.deepEqual(parseGaPriceHtml(sale), {
+    cents: 999,
+    label: "$9.99",
+    regular: { cents: 2999, label: "$29.99" },
+  });
+  // The old price may come first; an equal one is no sale.
+  const reversed = `<div class="price-box">${amount("29.99", "oldPrice")}${amount("9.99", "finalPrice")}</div>`;
+  assert.equal(parseGaPriceHtml(reversed)?.cents, 999);
+  assert.equal(parseGaPriceHtml(reversed)?.regular?.cents, 2999);
+  const same = `<div class="price-box">${amount("9.99", "finalPrice")}${amount("9.99", "oldPrice")}</div>`;
+  assert.equal(parseGaPriceHtml(same)?.regular, undefined);
+  // A related product's old price says nothing about this one.
+  const plain = `<div class="price-box">${amount("9.99", "finalPrice")}</div>`;
+  assert.equal(parseGaPriceHtml(plain + sale)?.regular, undefined);
+});
+
+test("catalog detail keeps the old price of a sale", async () => {
+  const box = `<div class="price-box" data-product-id="1716"></div>`;
+  assert.ok(PAGE.includes(box));
+  const page = PAGE.replace(
+    box,
+    `<div class="price-box" data-product-id="1716">
+      <span data-price-amount="9.9" data-price-type="finalPrice"></span>
+      <span data-price-amount="29.99" data-price-type="oldPrice"></span></div>`,
+  );
+  fake = installFake((seen) =>
+    seen.path === "/catalog/product/view/id/1716" ? html(page) : undefined,
+  );
+  const hit = await new Catalog(STORE).detail("1716");
+  assert.deepEqual([hit?.priceCents, hit?.priceLabel], [990n, "$9.90"]);
+  assert.deepEqual([hit?.regularPriceCents, hit?.regularPriceLabel], [2999n, "$29.99"]);
+});
+
 test("a grid item's final price reaches its catalog hit", () => {
   const page = `<ol>
     <li class="product-item" data-product-id="1"><div class="price-box">
@@ -777,7 +814,7 @@ test("a grid item's final price reaches its catalog hit", () => {
   assert.deepEqual(
     products.map((p) => p.price),
     [
-      { cents: 1999, label: "$19.99" },
+      { cents: 1999, label: "$19.99", regular: { cents: 2999, label: "$29.99" } },
       { cents: 0, label: "FREE" },
       undefined,
       undefined,
@@ -786,6 +823,7 @@ test("a grid item's final price reaches its catalog hit", () => {
   );
   const hit = gaCatalogHit(products[0] ?? { productId: "", title: "" }, "search");
   assert.deepEqual([hit.priceCents, hit.currency, hit.priceLabel], [1999n, "USD", "$19.99"]);
+  assert.deepEqual([hit.regularPriceCents, hit.regularPriceLabel], [2999n, "$29.99"]);
   const bare = gaCatalogHit(products[4] ?? { productId: "", title: "" }, "search");
   assert.deepEqual(
     [bare.priceCents, bare.currency, bare.priceLabel],

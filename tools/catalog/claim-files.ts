@@ -157,6 +157,28 @@ export function claimManifestBytes(manifest: ClaimManifest): Uint8Array {
 }
 
 /**
+ * Answers a prefix from one source's own index files.
+ *
+ * @param prefix - A validated prefix, the first 20 bits of index keys.
+ * @param files - The files, one a shard with the shard's name as `first`.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The rows under it.
+ */
+export async function lookupLayer(
+  prefix: number,
+  files: readonly NameFile[],
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<IndexRow[]> {
+  const shard = formatPrefix(prefix).slice(0, 2);
+  const listed = files.find(({ first }) => first === shard);
+  if (listed === undefined) return [];
+  const file = blockFile(listed.path, listed.size, readBlock);
+  return lookupPrefix(file, await footers.get(listed.path, file), prefix);
+}
+
+/**
  * Answers a batch of prefixes from the base index and other sources' own.
  *
  * @param prefixes - Validated prefixes, the first 20 bits of index keys.
@@ -175,15 +197,8 @@ export async function lookupIdentifiers(
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
   const results = await lookupPrefixes(prefixes, manifest, readBlock, footers);
-  for (const files of layers) {
-    const byShard = new Map(files.map((file) => [file.first, file]));
-    for (const [prefix, rows] of results) {
-      const listed = byShard.get(formatPrefix(prefix).slice(0, 2));
-      if (listed === undefined) continue;
-      const file = blockFile(listed.path, listed.size, readBlock);
-      const footer = await footers.get(listed.path, file);
-      results.set(prefix, [...rows, ...(await lookupPrefix(file, footer, prefix))]);
-    }
-  }
+  for (const files of layers)
+    for (const [prefix, rows] of results)
+      results.set(prefix, [...rows, ...(await lookupLayer(prefix, files, readBlock, footers))]);
   return results;
 }

@@ -41,9 +41,9 @@ use crate::entities::{
     event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
     intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
     link_copy_files, link_imports, link_requests, listening_history_reads, listening_progress,
-    listening_settings, listening_slots, listing_offers, metadata_claims, node_credentials,
-    node_enrollment_links, node_upload_sessions, nodes, notification_works, notifications,
-    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
+    listening_settings, listening_slots, listing_offers, listing_price_history, metadata_claims,
+    node_credentials, node_enrollment_links, node_upload_sessions, nodes, notification_works,
+    notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
     operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
@@ -333,6 +333,7 @@ macro_rules! copied_entities {
         $each!(entity_merges);
         $each!(store_listings);
         $each!(listing_offers);
+        $each!(listing_price_history);
         $each!(holdings);
         $each!(resolution_overrides);
         $each!(resolution_conflicts);

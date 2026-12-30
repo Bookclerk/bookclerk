@@ -153,6 +153,7 @@ pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
 };
+pub use bookclerk_storefront::{CreditSale, OfferTerms};
 pub use bookclerk_transcript::words::SpokenWords;
 pub use db_atomic::{
     db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
@@ -270,6 +271,9 @@ pub use store::library_index::{
     reconcile_browse_revision, sort_title, BrowseOwnerAccounts, BrowseRevisionDecision, FacetValue,
     FacetValuesOf, FacetValuesPage, HeldFormat, LibraryWorkRow, UnheldItem, WorkCursor, WorkFacet,
     WorkFilter, WorkPage, WorkPageQuery, WorkScope, WorkSort, LIBRARY_INDEX_LAYOUT,
+};
+pub use store::price_history::{
+    PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS, SAME_QUOTE_LAG,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{

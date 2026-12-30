@@ -573,15 +573,18 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt, audible_library_item, audible_sign_in and
+# The audible_decrypt, audible_library_item, audible_price,
+# audible_sign_in and
 # widevine_device oracles are shared with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
     "fuzz/corpus/audible_library_item/**",
+    "fuzz/corpus/audible_price/**",
     "fuzz/corpus/audible_sign_in/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
     "fuzz/oracles/audible_library_item.rs",
+    "fuzz/oracles/audible_price.rs",
     "fuzz/oracles/audible_sign_in.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
@@ -902,8 +905,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storefront"
-# The throttle classifier oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
+# The throttle classifier and offer oracles are shared with the replay tests through `#[path]`.
+paths = [
+    "fuzz/corpus/throttle_reason/**",
+    "fuzz/oracles/throttle_reason.rs",
+    "fuzz/corpus/offer_terms/**",
+    "fuzz/oracles/offer_terms.rs",
+]
 
 [[test_input]]
 package = "bookclerk-oidc"

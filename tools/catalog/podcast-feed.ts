@@ -19,6 +19,7 @@ import {
 } from "./feed-values.ts";
 import {
   episodeTags,
+  isOver,
   LINK_ELEMENTS,
   MAX_TAGS,
   showTags,
@@ -92,6 +93,8 @@ export interface FeedEpisode {
   readonly page?: string;
   /** Whether it is marked explicit. */
   readonly explicit: boolean;
+  /** Set when it can be watched: its media, or another version of it, is video. */
+  readonly video?: true;
   /** What its Podcasting 2.0 tags say; absent when it has none. */
   readonly tags?: EpisodeTags;
 }
@@ -174,6 +177,21 @@ export function ownNotes(notes: readonly (readonly string[])[]): string[] {
 /** File endings that are audio, for feeds that give no media type. */
 const AUDIO_PATH = /\.(?:mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac)$/i;
 
+/** File endings that are video, for the same. */
+const VIDEO_PATH = /\.(?:mp4|m4v|mov|webm)$/i;
+
+/**
+ * Whether an enclosure is video.
+ *
+ * @param attributes - Its attributes.
+ * @returns True when its media type says so, or its address when it gives none.
+ */
+function isVideo(attributes: ReadonlyMap<string, string>): boolean {
+  const type = attributes.get("type")?.trim().toLowerCase() ?? "";
+  if (type !== "") return type.startsWith("video/");
+  return VIDEO_PATH.test(URL.parse(attributes.get("url")?.trim() ?? "")?.pathname ?? "");
+}
+
 /**
  * Where an item's audio is, without scheme and query.
  *
@@ -185,7 +203,8 @@ function mediaPlace(attributes: ReadonlyMap<string, string>): string | undefined
   const url = URL.parse(attributes.get("url")?.trim() ?? "");
   if (url === null || (url.protocol !== "https:" && url.protocol !== "http:")) return undefined;
   const type = attributes.get("type")?.trim().toLowerCase() ?? "";
-  if (!/^(?:audio|video)\//.test(type) && !AUDIO_PATH.test(url.pathname)) return undefined;
+  if (!type.startsWith("audio/") && !AUDIO_PATH.test(url.pathname) && !isVideo(attributes))
+    return undefined;
   return `${url.host}${url.pathname}`;
 }
 
@@ -249,6 +268,10 @@ class FeedReader implements XmlHandler {
   #itemTags = new Map<string, FeedTag[]>();
   /** Where that item's audio is. */
   #media: string | undefined;
+  /** Whether that item can be watched. */
+  #video = false;
+  /** The live item being read: what it says of its times, and how deep it is. */
+  #live: { readonly attributes: ReadonlyMap<string, string>; readonly depth: number } | undefined;
   /** The element whose text is being kept. */
   #kept:
     | {
@@ -284,9 +307,18 @@ class FeedReader implements XmlHandler {
       this.#item = new Map();
       this.#itemTags = new Map();
       this.#media = undefined;
+      this.#video = false;
+    } else if (name === "podcast:liveitem" && parent === "channel" && this.#item === undefined) {
+      // It is written like an item, of which its title is kept.
+      this.#live = { attributes, depth };
+      this.#item = new Map();
+      this.#itemTags = new Map();
     } else if (name === "podcast:remoteitem") {
       if (parent !== undefined && LINK_ELEMENTS.has(parent) && this.#item === undefined)
         this.#tag(parent, { attributes, text: "" });
+    } else if (this.#live !== undefined) {
+      if (depth === this.#live.depth + 1 && name === "title")
+        this.#kept = { depth, name, text: "" };
     } else if (parent !== "item" && parent !== "channel") {
       return;
     } else if (parent === "channel" && attributes.has("rel") && /^(?:atom:)?link$/.test(name)) {
@@ -294,7 +326,12 @@ class FeedReader implements XmlHandler {
       const { href } = URL.parse(attributes.get("href")?.trim() ?? "") ?? {};
       this.links = withLink(this.links, attributes.get("rel") ?? "", href);
     } else if (name === "enclosure") {
-      if (this.#item !== undefined) this.#media ??= mediaPlace(attributes);
+      if (this.#item !== undefined && this.#media === undefined) {
+        this.#media = mediaPlace(attributes);
+        this.#video ||= this.#media !== undefined && isVideo(attributes);
+      }
+    } else if (name === "podcast:alternateenclosure") {
+      this.#video ||= this.#item !== undefined && isVideo(attributes);
     } else if (TAG_ELEMENTS.has(name)) {
       this.#kept = { depth, name, text: "", attributes };
     } else if (TEXT_ELEMENTS.has(name)) {
@@ -351,10 +388,26 @@ class FeedReader implements XmlHandler {
       }
       return;
     }
-    if (name !== "item" || this.#item === undefined || this.#path.includes("item")) return;
+    if (this.#live?.depth === depth) {
+      const tag = { attributes: this.#live.attributes, text: this.#item?.get("title") ?? "" };
+      this.#live = this.#item = undefined;
+      // Hosts leave those that are over in the feed; they must not crowd out the next.
+      if (!unfinished && !isOver(tag)) this.#tag("podcast:liveitem", tag);
+      return;
+    }
+    if (
+      name !== "item" ||
+      this.#live !== undefined ||
+      this.#item === undefined ||
+      this.#path.includes("item")
+    )
+      return;
     // An episode cut short would replace what is known of it with less.
     if (!unfinished && this.#media !== undefined && this.episodes.length < MAX_FEED_EPISODES)
-      this.episodes.push(episodeOf(this.#item, this.#itemTags, this.#media));
+      this.episodes.push({
+        ...episodeOf(this.#item, this.#itemTags, this.#media),
+        ...(this.#video ? { video: true } : {}),
+      });
     this.#item = undefined;
   }
 }

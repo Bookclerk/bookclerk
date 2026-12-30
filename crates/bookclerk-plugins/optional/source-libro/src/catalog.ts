@@ -496,6 +496,12 @@ export function parseDetails(body: string): LibroDetails {
       audiobook.currency = "USD";
       audiobook.priceLabel = usdLabel(cents);
     }
+    // How many credits a title takes is stated only to a signed-in member,
+    // so only whether it takes them is said here.
+    const restricted = purchase?.["credit_restricted"];
+    if (typeof restricted === "boolean") {
+      audiobook.creditSale = restricted ? "refused" : "accepted";
+    }
     const sampleField = data["sample_url"];
     const sample = typeof sampleField === "string" ? sampleUrl(sampleField) : undefined;
     if (sample !== undefined) audiobook.sampleUrl = sample;
@@ -783,6 +789,7 @@ function hintFromHit(hit: CatalogHit, title: string | undefined, withPrice: bool
     }
     if (hit.currency !== undefined) hint.currency = hit.currency;
   }
+  if (withPrice && hit.creditSale !== undefined) hint.creditSale = hit.creditSale;
   return hint;
 }
 

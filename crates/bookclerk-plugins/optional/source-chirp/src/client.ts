@@ -185,8 +185,12 @@ export interface CatalogAudiobook {
 export interface ProductPricing {
   /** Price label ("$4.99", "FREE"), possibly empty. */
   discountPrice: string;
-  /** Price in cents, when Chirp sends it. */
+  /** What it costs now, in cents, when Chirp sends it. */
+  salePriceCents?: number;
+  /** What Chirp charges for it outside deals, in cents. */
   discountedPriceCents?: number;
+  /** Whole days until the deal ends, when one runs. */
+  timeLeftInDays?: number;
   /** Whether the listing is free. */
   isFreeListing: boolean;
   /** Where to buy it. */
@@ -365,12 +369,14 @@ export function readCatalogAudiobook(value: unknown): CatalogAudiobook {
  * @returns The pricing.
  * @throws `unavailable` when it is not one.
  */
-function readPricing(value: unknown): ProductPricing {
+export function readPricing(value: unknown): ProductPricing {
   const o = asObject(value);
   if (o === undefined) throw shapeError("pricing is not an object");
   return compact({
     discountPrice: optString(o, "discountPrice") ?? "",
+    salePriceCents: optInt(o, "salePriceCents", Number.MIN_SAFE_INTEGER),
     discountedPriceCents: optInt(o, "discountedPriceCents", Number.MIN_SAFE_INTEGER),
+    timeLeftInDays: optInt(o, "timeLeftInDays", Number.MIN_SAFE_INTEGER),
     isFreeListing: optBool(o, "isFreeListing") ?? false,
     purchaseUrl: optString(o, "purchaseUrl"),
   });

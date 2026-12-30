@@ -50,6 +50,7 @@ const VISITOR_WRITES = [
   "allow PATCH /api/stats/settings",
   "allow POST /api/auth/elevate",
   "allow POST /api/auth/impersonate",
+  "allow POST /api/discover/price-history",
   "allow POST /api/discover/purchase-hints",
   "allow POST /api/discover/purchase-hints/batch",
   "allow POST /api/discover/refresh",
