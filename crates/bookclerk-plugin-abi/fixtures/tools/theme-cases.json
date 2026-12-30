@@ -316,6 +316,16 @@
       "error": "player.mark: contrast with player.page is 1.44, needs 3"
     },
     {
+      "name": "a chapter number too faint",
+      "document": "{\"schemaVersion\": 1, \"player\": {\"page\": \"#000000\", \"bar\": \"#000000\", \"panel\": \"#000000\", \"text\": \"#757575\"}}",
+      "error": "player.text: contrast with player.page at 85% opacity is 3.52, needs 4.5"
+    },
+    {
+      "name": "a heard chapter too faint",
+      "document": "{\"schemaVersion\": 1, \"player\": {\"page\": \"#000000\", \"bar\": \"#000000\", \"panel\": \"#000000\", \"textSoft\": \"#757575\"}}",
+      "error": "player.textSoft: contrast with player.page at 80% opacity is 3.22, needs 4.5"
+    },
+    {
       "name": "email button",
       "document": "{\"schemaVersion\": 1, \"email\": {\"buttonText\": \"#0b3553\"}}",
       "error": "email.buttonText: contrast with email.buttonBackground is 1.00, needs 4.5"

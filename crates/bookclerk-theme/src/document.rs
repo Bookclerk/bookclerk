@@ -803,6 +803,10 @@ const TEXT: f64 = 4.5;
 const GRAPHIC: f64 = 3.0;
 /// Opacity the web app draws quieter text at.
 const QUIET: f64 = 0.7;
+/// Opacity the players draw a chapter's number at.
+const PLAYER_NUMBER: f64 = 0.85;
+/// Opacity the players draw a chapter already heard at.
+const PLAYER_HEARD: f64 = 0.8;
 
 /// Refuses a pair whose contrast is under `needed`.
 fn enough(found: f64, needed: f64, path: String, with: String) -> Result<(), ThemeError> {
@@ -886,6 +890,23 @@ impl PlayerPalette {
                     needed,
                     join("player", role.key()),
                     join("player", on.key()),
+                )?;
+            }
+            // As the chapter list draws them. A heard chapter's check mark is
+            // faded by both, and keeps 3:1 when these hold.
+            for (role, share) in [
+                (PlayerRole::Text, PLAYER_NUMBER),
+                (PlayerRole::TextSoft, PLAYER_HEARD),
+            ] {
+                enough(
+                    self.get(role).faded_contrast(share, self.get(on)),
+                    TEXT,
+                    join("player", role.key()),
+                    format!(
+                        "{} at {:.0}% opacity",
+                        join("player", on.key()),
+                        share * 100.0
+                    ),
                 )?;
             }
         }
@@ -1046,6 +1067,28 @@ mod tests {
             ThemeSource::parse(CLASSIC_JSON.as_bytes()).unwrap().look,
             classic.look
         );
+    }
+
+    /// Text the players fade has to read as it is drawn, not only opaque.
+    #[test]
+    fn faded_player_text_needs_contrast_too() {
+        let with = |role: &str, color: &str| {
+            let mut player = json!({ "page": "#000000", "bar": "#000000", "panel": "#000000" });
+            player[role] = color.into();
+            parse(&json!({ "schemaVersion": 1, "player": player }))
+        };
+        // Each first colour has 4.5:1 or more only while it is opaque.
+        for (role, faint, clear, share) in [
+            ("text", "#757575", "#8a8a8a", "85%"),
+            ("textSoft", "#757575", "#959595", "80%"),
+        ] {
+            let refused = with(role, faint).unwrap_err().to_string();
+            assert!(
+                refused.contains(&format!("player.{role}")) && refused.contains(share),
+                "{refused}"
+            );
+            with(role, clear).unwrap();
+        }
     }
 
     #[test]

@@ -80,6 +80,13 @@ READABLE = [
 ]
 """Text and what it sits on; every pair needs 4.5."""
 
+FADED = [
+    (f"player.{role}", f"player.{on}", share)
+    for on in ("page", "bar", "panel")
+    for role, share in (("text", 0.85), ("textSoft", 0.8))
+]
+"""Text drawn at part opacity, with that opacity; every pair needs 4.5."""
+
 HOSTILE: list[Any] = [
     None,
     True,
@@ -367,8 +374,9 @@ def _check_document(data: bytes) -> str:
     shaped = len(data) <= 16384 and _well_shaped(document)
     if refusal is None:
         assert shaped, (data, "accepted a document that does not fit the format")
-        for text, on in READABLE:
-            found = _contrast_of(_color_of(document, text), _color_of(document, on))
+        opaque = [(text, on, 1.0) for text, on in READABLE]
+        for text, on, share in opaque + FADED:
+            found = _contrast_of(_color_of(document, text), _color_of(document, on), share)
             # A hair under, for the two formulas' rounding.
             assert found >= 4.499, (data, text, on, found)
         logos = document.get("logos")

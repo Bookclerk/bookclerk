@@ -546,6 +546,9 @@ def check_theme_document(document: bytes) -> list[str]:
         _check_pair(player, "player", "textSoft", on, 4.5)
         _check_pair(player, "player", "accent", on, 4.5)
         _check_pair(player, "player", "mark", on, 3)
+        # The chapter list fades a chapter's number, and one already heard.
+        _check_pair(player, "player", "text", on, 4.5, 0.85)
+        _check_pair(player, "player", "textSoft", on, 4.5, 0.8)
     for role, on in (
         ("text", "page"),
         ("text", "card"),

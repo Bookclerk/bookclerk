@@ -226,7 +226,7 @@ function contrastOf(top, under, share = 1) {
   return Math.max(ratio, 1 / ratio);
 }
 
-/** Text and what it sits on; every pair needs 4.5. */
+/** Text, what it sits on and its opacity where faded; every pair needs 4.5. */
 const READABLE = [
   ...["light", "dark"].flatMap((mode) =>
     ["page", "bar", "card", "cardInset", "control", "panel", "panelStrong"].flatMap((on) =>
@@ -239,6 +239,10 @@ const READABLE = [
   ...["page", "bar", "panel"].flatMap((on) =>
     ["text", "textSoft", "accent"].map((role) => [`player.${role}`, `player.${on}`]),
   ),
+  ...["page", "bar", "panel"].flatMap((on) => [
+    ["player.text", `player.${on}`, 0.85],
+    ["player.textSoft", `player.${on}`, 0.8],
+  ]),
   ["email.text", "email.page"],
   ["email.text", "email.card"],
   ["email.mutedText", "email.card"],
@@ -272,8 +276,8 @@ function checkDocument(bytes) {
   const shaped = bytes.length <= 16384 && document !== undefined && wellShaped(document);
   if (refusal === null) {
     assert.ok(shaped, "accepted a document that does not fit the format");
-    for (const [text, on] of READABLE) {
-      const found = contrastOf(colorOf(document, text), colorOf(document, on));
+    for (const [text, on, share] of READABLE) {
+      const found = contrastOf(colorOf(document, text), colorOf(document, on), share);
       // A hair under, for the two formulas' rounding.
       assert.ok(found >= 4.499, `accepted ${text} on ${on} at ${found}`);
     }

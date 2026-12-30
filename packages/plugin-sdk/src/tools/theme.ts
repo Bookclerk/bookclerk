@@ -473,6 +473,9 @@ export function checkThemeDocument(bytes: Uint8Array): string[] {
     checkPair(player, "player", "textSoft", on, 4.5);
     checkPair(player, "player", "accent", on, 4.5);
     checkPair(player, "player", "mark", on, 3);
+    // The chapter list fades a chapter's number, and one already heard.
+    checkPair(player, "player", "text", on, 4.5, 0.85);
+    checkPair(player, "player", "textSoft", on, 4.5, 0.8);
   }
   checkPair(email, "email", "text", "page", 4.5);
   checkPair(email, "email", "text", "card", 4.5);

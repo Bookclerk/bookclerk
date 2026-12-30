@@ -173,7 +173,9 @@ pair and the contrast it found.
 
 - Text needs **4.5:1**: `text`, `accentText` and `attentionText` on every
   surface, `text` also at 70 percent opacity, which the app uses for quieter
-  text, and all text in the player and in email.
+  text, and all text in the player and in email. The player's chapter list
+  fades some text, so `text` is also checked there at 85 percent opacity and
+  `textSoft` at 80 percent.
 - Fills need **3:1**: `accent` and `attention` on every surface,
   `attentionOnText` on `text`, and `mark` in the player.
 - `page` must be lighter than `text` in `light`, and darker in `dark`.
