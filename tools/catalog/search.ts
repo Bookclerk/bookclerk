@@ -493,10 +493,10 @@ export async function weighSets(
     }
   };
   const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
-  const listed = Math.max(
-    most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0),
-    sets.some(({ titles }) => titles === "indexed") ? TITLED_READ : 0,
-  );
+  const listed =
+    most +
+    (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0) +
+    (sets.some(({ titles }) => titles === "indexed") ? TITLED_READ : 0);
   const byWords: { set: number; row: number; share: number }[] = [];
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
@@ -518,12 +518,10 @@ export async function weighSets(
       byWords.push({ set, row, share: shares[row] as number });
   });
   const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
-  // All of one title are read, however few works are wanted: which of them
-  // lead is decided by how each is spelled.
-  const needed = Math.max(
-    most,
-    Math.min(alone.filter(({ share }) => share >= TITLE_SHARE).length, TITLED_READ),
-  );
+  // All of one title are read, and as many others as without them: which of
+  // the title lead is decided by how each is spelled, and few do.
+  const needed =
+    most + Math.min(alone.filter(({ share }) => share >= TITLE_SHARE).length, TITLED_READ);
   // Each round after the first doubles what was read, so there are few.
   for (let at = 0, live = 0; at < alone.length && live < needed;) {
     const batch = alone.slice(at, at + Math.max(at, needed));

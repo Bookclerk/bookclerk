@@ -407,6 +407,31 @@ describe("a search over episodes", () => {
     assert.equal((await search("crimes"))[0]?.title, "Crimes");
   });
 
+  it("weighs other shows as before when dozens share the title", async () => {
+    const notes = "Told slowly. ".repeat(40);
+    const same = Array.from({ length: 40 }, (_, i) => row(100 + i, 0, { title: "Crime", notes }));
+    const better = row(1, 0, { title: "Crime, crime, crime" });
+    const set = await publish(SHOWS_SET, [found([...same, better, ...FILLER])]);
+    const { podcasts } = await searchPodcasts(
+      "crime",
+      5,
+      Promise.resolve(undefined),
+      set,
+      memoryRanges(objects),
+      new SetCache(),
+    );
+    assert.deepEqual(
+      podcasts.map(({ title, score }) => [title, score === 1]),
+      [
+        ["Crime", true],
+        ["Crime", true],
+        ["Crime", true],
+        ["Crime, crime, crime", false],
+        ["Crime", false],
+      ],
+    );
+  });
+
   it("lets no episode that is gone take the place of one with the same title", async () => {
     const old = [1, 2, 3].map((n) => row(1, n, { title: "Crime", near: { 1: 1 } }));
     const live = row(2, 1, {
