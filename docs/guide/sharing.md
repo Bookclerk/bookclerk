@@ -202,7 +202,7 @@ on out of the box except **Upload**, which is off until you turn it on.
 
 With **See prices and store links** off, Discover, catalog search and
 the wishlist still show which stores carry a book, but no price and no
-link into the store.
+link into the store. Notices of sales stop too.
 
 To set them:
 

@@ -22,8 +22,8 @@ use super::LibraryStore;
 use crate::entities::{
     bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes, copy_grants,
     edition_files, listing_price_history, node_enrollment_links, node_upload_sessions, nodes,
-    oidc_auth_codes, oidc_refresh_tokens, portal_sessions, security_audit_events, sign_in_clients,
-    sign_in_counts, user_invites,
+    oidc_auth_codes, oidc_refresh_tokens, portal_sessions, price_alerts, price_watches,
+    security_audit_events, sign_in_clients, sign_in_counts, user_invites,
 };
 use crate::error::{LibraryError, Result};
 
@@ -96,6 +96,13 @@ pub enum RecordPruneStep {
     /// Prices last seen more than [`super::price_history::PRICE_HISTORY_DAYS`]
     /// ago. A listing's history also goes with the listing.
     PriceHistory,
+    /// Stores' last answers about watched books older than
+    /// [`super::price_watch::PRICE_WATCH_DAYS`]: nobody waits for the book
+    /// any more.
+    PriceWatches,
+    /// Lower prices patrons were told of more than
+    /// [`super::price_watch::PRICE_ALERT_DAYS`] ago.
+    PriceAlerts,
     /// Sign-in counts without an attempt for [`SIGN_IN_QUIET_PERIOD`],
     /// once their lockout is over.
     SignInCounts,
@@ -105,7 +112,7 @@ pub enum RecordPruneStep {
 
 impl RecordPruneStep {
     /// Every step, in the order a maintenance pass runs them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::OidcAuthCodes,
         Self::OidcRefreshTokens,
         Self::PortalSessions,
@@ -121,6 +128,8 @@ impl RecordPruneStep {
         Self::Notifications,
         Self::AccountMail,
         Self::PriceHistory,
+        Self::PriceWatches,
+        Self::PriceAlerts,
         Self::SignInCounts,
         Self::SignInClients,
     ];
@@ -231,6 +240,24 @@ impl LibraryStore {
                     .filter(
                         listing_price_history::Column::LastSeenAt
                             .lte(days_before(now, super::price_history::PRICE_HISTORY_DAYS)),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
+            RecordPruneStep::PriceWatches => {
+                price_watches::Entity::delete_many()
+                    .filter(
+                        price_watches::Column::AskedAt
+                            .lte(days_before(now, super::price_watch::PRICE_WATCH_DAYS)),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
+            RecordPruneStep::PriceAlerts => {
+                price_alerts::Entity::delete_many()
+                    .filter(
+                        price_alerts::Column::AlertedAt
+                            .lte(days_before(now, super::price_watch::PRICE_ALERT_DAYS)),
                     )
                     .exec(&self.db)
                     .await

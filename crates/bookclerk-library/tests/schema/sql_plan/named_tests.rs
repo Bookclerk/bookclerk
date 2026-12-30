@@ -908,7 +908,7 @@ fn job_kind_all_lists_every_variant() {
     use crate::models::JobKind;
     // Exhaustive on purpose: a new variant stops this from compiling
     // until it is added here, and the assertion fails until `ALL` has it.
-    fn every(kind: JobKind) -> [JobKind; 29] {
+    fn every(kind: JobKind) -> [JobKind; 30] {
         match kind {
             JobKind::Scan
             | JobKind::Acquire
@@ -937,6 +937,7 @@ fn job_kind_all_lists_every_variant() {
             | JobKind::PassageLookup
             | JobKind::PersonLookup
             | JobKind::PersonalSync
+            | JobKind::PriceWatch
             | JobKind::EditionMatch
             | JobKind::Invalid => [
                 JobKind::Scan,
@@ -966,6 +967,7 @@ fn job_kind_all_lists_every_variant() {
                 JobKind::PassageLookup,
                 JobKind::PersonLookup,
                 JobKind::PersonalSync,
+                JobKind::PriceWatch,
                 JobKind::EditionMatch,
                 JobKind::Invalid,
             ],

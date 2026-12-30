@@ -34,7 +34,7 @@ use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
 /// Marketplace a wish's store editions are looked up in.
-const WISH_REGION: &str = "us";
+pub(crate) const WISH_REGION: &str = "us";
 
 /// How long the drain spends asking the stores about one wish, hints and
 /// edition lookups together. A wish whose stores are slow keeps what

@@ -54,14 +54,14 @@ use crate::entities::{
     player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
-    portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
-    remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
-    saved_filters, security_audit_events, series, series_entries, series_identifiers,
-    sign_in_clients, sign_in_code_steps, sign_in_counts, store_listings, store_personal_baseline,
-    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
-    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    portal_identities, portal_sessions, price_alerts, price_watches, recovery_codes,
+    recovery_notices, recovery_policy, remote_plugin_consents, removed_reviews,
+    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
+    series_entries, series_identifiers, sign_in_clients, sign_in_code_steps, sign_in_counts,
+    store_listings, store_personal_baseline, store_personal_sync, store_wanted_titles,
+    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
+    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
+    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::entities::{notify_delivery_recipients, notify_report_events, notify_sent_ids};
 use crate::error::{LibraryError, Result};
@@ -335,6 +335,10 @@ macro_rules! copied_entities {
         $each!(store_listings);
         $each!(listing_offers);
         $each!(listing_price_history);
+        // When stores were asked, so a move does not hand the day's budget
+        // back, and what patrons were told, so no sale is told twice.
+        $each!(price_watches);
+        $each!(price_alerts);
         $each!(holdings);
         $each!(resolution_overrides);
         $each!(resolution_conflicts);

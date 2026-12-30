@@ -57,6 +57,8 @@ types are:
 | `staff_alerts` | `patron` | The same two alerts, for an Administrator's or Owner's own address; never offered to Members |
 | `library_new_books` | `operational` | Books arrived in the library, for a shared channel |
 | `new_books` | `patron` | Books the patron may see arrived in the library, for the patron's own address |
+| `wish_price_drop` | `patron` | A book the patron wished for is on sale, or costs no more than the price they set |
+| `recommended_price_drop` | `patron` | Books recommended to the patron are on sale; only for patrons who asked for it |
 
 Both alerts cover jobs that ran on a [branch](branches.md) too, and
 `job_failed` covers a job no node could run. A branch on an older release
@@ -102,6 +104,28 @@ offer for `new_books`).
 > book twice. For now, turn new books on in only one of them for any one
 > channel.
 
+### Sales
+
+Bookclerk [prices wished and recommended books](../internals/discovery.md#watched-prices)
+in the background and tells patrons when one is on sale. What counts as a
+sale is in the [store prices ADR](../adr/store-prices.md). When the store
+says when a sale ends, a notice about one book gives that time in UTC.
+
+- `wish_price_drop` goes to the patron's inbox with nothing to set up. Up to
+  five books that go on sale together get a notice each; more get one that
+  counts up to 40 of them. An offer also sends it to the patron's own address.
+- `recommended_price_drop` is off, in the inbox too, until the patron turns
+  it on under **Your notifications**. It then comes at most once a day, in
+  one notice. An offer that is on by default also turns it on for patrons
+  who have an address there, also while that address is paused.
+- The same sale is told once. It is told again only when the price falls
+  further, or when a new sale starts at least a week later.
+- A patron who [may not see prices](../guide/sharing.md#limit-what-a-patron-may-do)
+  gets neither, and a book outside their
+  [scope](../guide/sharing.md#limit-what-a-patron-sees) is never named.
+- Books the library already has, in the recording wished for, are not
+  watched.
+
 ## In the web app
 
 Two pages under **Settings** set everything below:
@@ -115,8 +139,9 @@ Two pages under **Settings** set everything below:
   patron had sent to their own address is not listed there.
 - **Your notifications**, for each patron. **Where to send them** adds and
   removes the patron's own addresses, such as a Discord webhook. **What is
-  sent** picks which address gets which kind. The page shows only what the
-  patron's role is offered.
+  sent** picks which address gets which kind, and turns on sales of
+  recommended books. The page shows only what the patron's role is offered,
+  and those sales, which need no address.
 
 An address is never shown again once it is saved. To change one, remove it
 and add it again.

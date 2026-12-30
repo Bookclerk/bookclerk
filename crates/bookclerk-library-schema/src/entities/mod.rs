@@ -173,6 +173,8 @@ pub mod plugin_versions;
 pub mod plugin_webhooks;
 pub mod portal_identities;
 pub mod portal_sessions;
+pub mod price_alerts;
+pub mod price_watches;
 pub mod recovery_cancels;
 pub mod recovery_codes;
 pub mod recovery_notices;

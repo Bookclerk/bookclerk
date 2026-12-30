@@ -6337,6 +6337,40 @@ export interface Wish extends TitleRequest {
    * kind the wish is for and the reader may see it.
    */
   arrival?: WishArrival | null;
+  /**
+   * The book's lower price, while a store asks less than it usually does or
+   * no more than {@link Wish.target_price}; absent for a reader who may not
+   * see prices.
+   */
+  sale?: WishSale | null;
+  /** The price the reader waits for; absent when they wait for none. */
+  target_price?: TargetPrice | null;
+}
+
+/** A price a reader waits for. */
+export interface TargetPrice {
+  /** Minor units of `currency`. */
+  price_cents: number;
+  /** ISO 4217 code. */
+  currency: string;
+}
+
+/** A lower price of a wished book. */
+export interface WishSale {
+  /** The store, by id. */
+  source: string;
+  /** The store, by name. */
+  store: string;
+  /** Minor units of `currency`. */
+  price_cents: number;
+  /** ISO 4217 code. */
+  currency: string;
+  /** The price as text. */
+  price_label: string;
+  /** What the store usually asks, when that is known and more. */
+  usual_label?: string | null;
+  /** When the sale ends, when the store said so. */
+  ends_at?: string | null;
 }
 
 /**
@@ -7300,6 +7334,23 @@ export async function removeWishlistItem(uuid: string): Promise<TitleRequest> {
     credentials: "include",
   });
   return parseJson(res);
+}
+
+/**
+ * Sets the price one of the reader's own wishes waits for.
+ *
+ * @param uuid - The wish.
+ * @param target - The price; `null` waits for none.
+ */
+export async function saveTargetPrice(uuid: string, target: TargetPrice | null): Promise<void> {
+  const res = await fetch(`/api/wishlist/${encodeURIComponent(uuid)}/target-price`, {
+    method: target ? "PUT" : "DELETE",
+    credentials: "include",
+    ...(target
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(target) }
+      : {}),
+  });
+  if (!res.ok) await parseJson(res);
 }
 
 /**

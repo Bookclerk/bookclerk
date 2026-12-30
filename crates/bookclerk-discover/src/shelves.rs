@@ -1607,7 +1607,8 @@ fn category_overlap(r: &Recommendation, liked_category: &str) -> bool {
 }
 
 /// Operator-facing storefront name (`audible` → `Audible`); unknown ids are title-cased.
-fn store_display_name(source: &str) -> String {
+#[must_use]
+pub fn store_display_name(source: &str) -> String {
     match source {
         "audible" => String::from("Audible"),
         "libro" => String::from("Libro.fm"),

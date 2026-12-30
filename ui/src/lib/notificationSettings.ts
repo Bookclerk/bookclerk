@@ -138,6 +138,11 @@ export interface PatronKind {
   title: string;
   /** The notifiers it can go through. */
   offers: { plugin_instance_id: string; name: string; default_on: boolean }[];
+  /**
+   * Whether it is raised only once the patron asks: until then it is not in
+   * the bell either, and `enabled` says whether they asked.
+   */
+  on_request: boolean;
   /** Whether the patron made a choice; without one the defaults apply. */
   chosen: boolean;
   /** Whether it goes anywhere but the bell. */
@@ -335,11 +340,17 @@ export async function resumeAddress(id: string): Promise<void> {
  *
  * @param type - The kind.
  * @param ids - The addresses; none keeps it in the bell.
+ * @param enabled - Whether the patron wants it; only a kind raised on
+ *   request is wanted without an address.
  */
-export async function saveChoice(type: string, ids: string[]): Promise<void> {
+export async function saveChoice(
+  type: string,
+  ids: string[],
+  enabled: boolean = ids.length > 0,
+): Promise<void> {
   await request("PUT", `/me/notifications/choices/${encodeURIComponent(type)}`, {
-    enabled: ids.length > 0,
-    destination_ids: ids,
+    enabled,
+    destination_ids: enabled ? ids : [],
   });
 }
 

@@ -277,3 +277,15 @@ patron may have a webhook of their own.
 Alerts about failed jobs may reach a channel many people read. They name the
 kind of work and the plugin, never an account, a title or an error message,
 and one alert keeps the rest of its group quiet for 24 hours.
+
+## Amendment 2026-12-28: sales
+
+Two patron types tell of [lower prices](store-prices.md).
+
+- **`wish_price_drop`** follows decision 9: it is in the patron's inbox
+  without anyone turning it on, as a wish already asks for the book.
+- **`recommended_price_drop`** is a type a patron asks for. Until they do,
+  nothing is raised, so not even the inbox has it. The settings page lists it
+  without an offer, and a choice with no address means the inbox only.
+- **Both name prices**, so neither is listed for, or raised for, a patron
+  who may not see prices.

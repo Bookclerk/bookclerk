@@ -75,7 +75,7 @@ pub struct PricePeriod {
 /// begins or stops naming a member price, and moves both last-seen times
 /// together. So each of everyone's stretches either has a member price beside
 /// it from its first to its last quote, or none at all.
-fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
+pub(crate) fn member_stretches(stretches: &[PriceStretch]) -> Vec<PriceStretch> {
     let priced = |audience| {
         stretches
             .iter()

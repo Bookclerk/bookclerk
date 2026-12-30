@@ -593,6 +593,27 @@ impl LibraryStore {
                 ],
             ));
         }
+        // The price the folded wish waited for goes on with the survivor,
+        // which keeps its own when it has one.
+        statements.push(batch::exec(
+            "UPDATE title_requests SET \
+             target_price_cents = (SELECT w.target_price_cents FROM title_requests AS w \
+             WHERE w.uuid = ?), \
+             target_price_currency = (SELECT w.target_price_currency FROM title_requests AS w \
+             WHERE w.uuid = ?) \
+             WHERE id = ? AND target_price_cents IS NULL \
+             AND EXISTS (SELECT 1 FROM title_requests AS w \
+             WHERE w.uuid = ? AND w.status = ? AND w.updated_at = ? \
+             AND w.target_price_cents IS NOT NULL)",
+            vec![
+                batch::text(&row.uuid),
+                batch::text(&row.uuid),
+                batch::int(survivor.id),
+                batch::text(&row.uuid),
+                batch::text(cancelled),
+                batch::text(&stamp),
+            ],
+        ));
         // A store's want-to-read entry for the folded wish follows the
         // survivor, or its sync would read the fold as the patron's cancel.
         statements.push(batch::exec(

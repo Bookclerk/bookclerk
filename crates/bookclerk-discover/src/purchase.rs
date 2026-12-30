@@ -1288,6 +1288,77 @@ async fn ask_store_now(
     settle_answers(source, batch, store, PoolRecords::New).await
 }
 
+/// What a store said when it was asked about a watched book.
+pub(crate) struct WatchAnswer {
+    /// The book's index among the ones asked about.
+    pub card: usize,
+    /// Whether the store sells it.
+    pub sold: bool,
+}
+
+/// Asks one store what books cost now, to keep the prices rather than show
+/// them. A book the store answered about a moment ago is not asked about
+/// again.
+///
+/// # Arguments
+///
+/// * `source` - The store.
+/// * `registry` - Every store.
+/// * `library` - Keeps the prices.
+/// * `queries` - The books.
+///
+/// # Returns
+///
+/// An answer for each book the store finished; none when it failed, ran out
+/// of time ([`BATCH_DEADLINE`]) or asked to slow down.
+pub(crate) async fn watch_store(
+    source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    registry: &SourceRegistry,
+    library: &bookclerk_library::LibraryStore,
+    queries: Vec<PurchaseHintsQuery>,
+) -> Vec<WatchAnswer> {
+    let regions: Vec<String> = queries.iter().map(query_region).collect();
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+    for (card, (query, region)) in queries.iter().zip(&regions).enumerate() {
+        let key = store_answer_key(source.as_ref(), query, region);
+        match kept_answer(&key) {
+            Some(kept) => out.push(WatchAnswer {
+                card,
+                sold: !kept.is_empty(),
+            }),
+            None => missing.push((card, key)),
+        }
+    }
+    let batch = std::sync::Arc::new(Batch {
+        registry: registry.clone(),
+        library: Some(library.clone()),
+        queries,
+        regions,
+        deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
+        additions: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (under_way, asked, joined) = UnderWay::claim(missing);
+    let mut answers = Vec::new();
+    if !asked.is_empty() {
+        answers = ask_store(source.clone(), batch.clone(), asked, under_way).await;
+    }
+    if !joined.is_empty() {
+        answers.extend(join_lookups(source, batch, joined).await);
+    }
+    out.extend(
+        answers
+            .into_iter()
+            .filter(|a| a.finished)
+            .map(|a| WatchAnswer {
+                card: a.card,
+                // A record that could not be placed yet is one the store sells.
+                sold: !a.hints.is_empty() || a.unplaced.is_some(),
+            }),
+    );
+    out
+}
+
 /// Writes the prices of a store's bare hints to the listings the pool has
 /// for them, in the background. A title search's records carry theirs into
 /// the pool themselves ([`spawn_placement`]).
@@ -2535,7 +2606,7 @@ pub fn format_money_label(cents: i64, currency: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2604,7 +2675,7 @@ mod tests {
 
     /// How a [`BatchStore`] answers `purchase_hints`.
     #[derive(Clone, Copy)]
-    enum Answer {
+    pub(crate) enum Answer {
         /// One hint per query: list 10.00, member 5.00.
         Priced,
         /// HTTP 429 with a wait of 30 s.
@@ -2797,7 +2868,7 @@ mod tests {
     }
 
     /// A query whose title is unique to `name`, so tests share no cache row.
-    fn batch_query(name: &str, preferred: &[&str]) -> PurchaseHintsQuery {
+    pub(crate) fn batch_query(name: &str, preferred: &[&str]) -> PurchaseHintsQuery {
         PurchaseHintsQuery {
             title: format!("Batch {name}"),
             authors: None,
@@ -2812,7 +2883,7 @@ mod tests {
     }
 
     /// A registry of one [`BatchStore`] and the counter of its calls.
-    fn one_store(
+    pub(crate) fn one_store(
         id: &'static str,
         answer: Answer,
     ) -> (

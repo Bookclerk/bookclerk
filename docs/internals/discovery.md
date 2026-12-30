@@ -594,6 +594,35 @@ from the day's cache, so a refresh is cheap, and a fetch already waiting
 absorbs the request. When the job queue is full the route answers `429`
 and queues nothing, and the page shows the error.
 
+### Watched prices
+
+Every 3 hours each daemon looks for a watched book that a store deployed on
+it is due to be asked about, and admits one `price_watch` job if there is one.
+The job:
+
+1. gathers the open wishes whose book the library lacks, and up to 60
+   recommendations of each patron who asked to be told of their sales, all
+   within each patron's scope and only for patrons who may see prices;
+2. asks each store about the books that are due, 24 at a time and at most
+   200 a day: a wished book after 20 hours, a recommended one after 68, and
+   a book the store does not sell after 164. A stored price younger than 20
+   hours counts as asked, and so does a question the store did not answer.
+   When more books are due, wishes go first, the ones asked about longest ago
+   before the others;
+3. compares the stored prices of every store with what each usually asks,
+   and raises a [sale notice](../server/notifications.md#sales) for each
+   patron with news, at most 40 books in one.
+
+`price_watches` holds when a store was last asked about a book and whether
+it sells it, for 30 days. `price_alerts` holds the last price each patron was
+told of per work and currency, for a year, with the store that asked it and
+whether that store's sale is over.
+
+`GET /api/wishlist` reads the same comparison for the caller's wishes and
+answers `sale` on each wish whose book is on sale. It asks no store.
+`PUT /api/wishlist/{uuid}/target-price` sets the price a wish waits for, and
+`DELETE` clears it.
+
 ### Taste events
 
 Shelves also refresh when someone's taste changes, without waiting for a

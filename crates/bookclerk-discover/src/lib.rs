@@ -40,7 +40,9 @@ mod passages;
 mod people;
 mod pool;
 mod precompute;
+mod price_drops;
 mod price_history;
+mod price_watch;
 mod purchase;
 mod recommend;
 mod request_queue;
@@ -125,7 +127,14 @@ pub use precompute::{
     OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES, STARTER_GENRE_MIN_SEEDS,
     STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
+pub use price_drops::{
+    price_drops, CardDrop, CardPrices, DropReason, PriceDrop, PricedCard, UsualPrice,
+};
 pub use price_history::{price_history, PriceHistory, PricePeriod, StorePriceHistory};
+pub use price_watch::{
+    due_cards, watch_prices, WatchCard, WatchReport, RECOMMENDATION_EVERY, WATCH_DAILY_BUDGET,
+    WISH_EVERY,
+};
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
     parse_money_label_to_cents, purchase_hints_for, resolve_purchase_hints,
@@ -148,9 +157,9 @@ pub use shelf_request::{
 };
 pub use shelves::{
     build_discover_feed, build_discover_feed_with, flatten_feed, hidden_shelves, order_shelf,
-    reopen_first_screens, shelf_is_disabled, shelf_kind_catalog, DiscoverFeed, DiscoverShelf,
-    FeedState, ShelfKindInfo, ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS,
-    ROW_LEN, SERIES_CAP, SHELF_DEPTH,
+    reopen_first_screens, shelf_is_disabled, shelf_kind_catalog, store_display_name, DiscoverFeed,
+    DiscoverShelf, FeedState, ShelfKindInfo, ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN,
+    MIN_ROW_ITEMS, ROW_LEN, SERIES_CAP, SHELF_DEPTH,
 };
 pub use stored_feed::{ScoringContext, STORED_FEED_FORMAT};
 pub use taste_alike::taste_alike;

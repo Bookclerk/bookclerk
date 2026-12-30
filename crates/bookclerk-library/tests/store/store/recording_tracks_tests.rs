@@ -713,6 +713,14 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
             .create_title_request(&request("Exit Strategy"))
             .await
             .unwrap();
+        let price = |cents| crate::models::TargetPrice {
+            price_cents: cents,
+            currency: String::from("USD"),
+        };
+        store
+            .set_wish_target_price(&third.uuid, Some(&price(500)))
+            .await
+            .unwrap();
         let third_row = read(third.uuid.clone()).await;
         let mut stale_survivor = survivor.clone();
         stale_survivor.edition_id = Some(String::from("another-edition"));
@@ -728,6 +736,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
         assert_eq!(read(third.uuid.clone()).await.status, "open", "{profile:?}");
         let kept = read(any.uuid.clone()).await;
         assert_eq!(kept.edition_id, any.edition_id, "{profile:?}");
+        assert_eq!(kept.target_price_cents, None, "{profile:?}");
         // A survivor read on another work misses the guard too, with or
         // without a track to take.
         let mut moved_survivor = survivor.clone();
@@ -765,6 +774,13 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
             read(any.uuid.clone()).await.edition_id.as_deref(),
             Some(dramatised.as_str()),
             "{profile:?}"
+        );
+        let waits = |cents| (Some(cents), Some(String::from("USD")));
+        let kept = read(any.uuid.clone()).await;
+        assert_eq!(
+            (kept.target_price_cents, kept.target_price_currency),
+            waits(500),
+            "{profile:?}: the price goes on with the survivor"
         );
 
         // A wish naming an edition the pool cannot place yet does not

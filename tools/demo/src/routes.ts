@@ -450,6 +450,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/wishlist", "allow"],
   ["POST", "/api/wishlist", "allow"],
   ["DELETE", "/api/wishlist/{uuid}", "allow"],
+  ["PUT", "/api/wishlist/{uuid}/target-price", "allow"],
+  ["DELETE", "/api/wishlist/{uuid}/target-price", "allow"],
   ["GET", "/api/preferences", "allow"],
   ["PATCH", "/api/preferences", "allow"],
   ["GET", "/api/sharing", "allow"],

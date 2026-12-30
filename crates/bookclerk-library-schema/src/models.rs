@@ -1166,6 +1166,18 @@ pub enum WishName {
     },
 }
 
+/// The price a patron waits for before buying a wished book.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPrice {
+    /// Price in minor units of the currency.
+    #[schema(minimum = 0, example = 500)]
+    pub price_cents: i64,
+    /// ISO 4217 currency code, in upper case. Only prices in it count.
+    #[schema(example = "USD")]
+    pub currency: String,
+}
+
 /// Personal wishlist row (also contributes to the shared global queue while open).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TitleRequestRecord {
@@ -1286,6 +1298,9 @@ pub struct TitleRequestRecord {
     /// Purchase URLs and prices observed per storefront.
     #[serde(default)]
     pub purchase_hints: Vec<WishlistPurchaseHint>,
+    /// The price the wisher asked to be told of, when they set one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_price: Option<TargetPrice>,
     /// What plugins named the book by when they wished for it; for the
     /// library's own use, never served.
     #[serde(skip)]
@@ -1303,6 +1318,7 @@ impl TitleRequestRecord {
     /// Removes the store links and prices of every purchase hint, for a
     /// patron whose "See prices and store links" member control is off.
     pub fn hide_prices_and_links(&mut self) {
+        self.target_price = None;
         for hint in &mut self.purchase_hints {
             hint.hide_price_and_link();
         }
@@ -1988,6 +2004,11 @@ pub enum JobKind {
     /// Pinned by [`JobPayload::plugin_instance_id`] to the account's
     /// storefront; it runs only on a node that holds the library database.
     PersonalSync,
+    /// Ask the stores deployed on one node what wished and recommended
+    /// books cost, and tell patrons of lower prices (`price_watch`, see
+    /// `docs/adr/store-prices.md`). Pinned by [`JobPayload::node_id`] to the
+    /// node whose stores it asks.
+    PriceWatch,
     /// Match held editions with the metadata providers (`edition_match`):
     /// find the Audible ASIN of the ones without one, then fill the details
     /// they lack, a turn at a time. It covers the editions of the ingest
@@ -2002,7 +2023,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -2030,6 +2051,7 @@ impl JobKind {
         Self::PassageLookup,
         Self::PersonLookup,
         Self::PersonalSync,
+        Self::PriceWatch,
         Self::EditionMatch,
         Self::Invalid,
     ];
@@ -2062,7 +2084,8 @@ impl JobKind {
             | Self::EditionLookup
             | Self::EditionMatch
             | Self::PassageLookup
-            | Self::PersonLookup => true,
+            | Self::PersonLookup
+            | Self::PriceWatch => true,
             Self::Scan
             | Self::Acquire
             | Self::PluginCopy
@@ -2106,6 +2129,7 @@ impl JobKind {
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
             Self::PersonalSync => "personal_sync",
+            Self::PriceWatch => "price_watch",
             Self::EditionMatch => "edition_match",
             Self::Invalid => "invalid",
         }
@@ -2142,6 +2166,7 @@ impl JobKind {
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
             "personal_sync" => Some(Self::PersonalSync),
+            "price_watch" => Some(Self::PriceWatch),
             "edition_match" => Some(Self::EditionMatch),
             "invalid" => Some(Self::Invalid),
             _ => None,
@@ -2358,6 +2383,11 @@ impl JobKind {
                     JobTrigger::Api => ":asked",
                     JobTrigger::Scheduler => "",
                 }
+            ),
+            // One queued or running watch per node, whose stores it asks.
+            Self::PriceWatch => format!(
+                "price_watch:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
             ),
             // One queued or running sync per work and store account: the
             // edits made while one waits are read by it.

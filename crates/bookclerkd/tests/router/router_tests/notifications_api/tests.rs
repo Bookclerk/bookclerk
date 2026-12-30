@@ -379,6 +379,63 @@ async fn an_administrator_routes_tests_and_reads_the_log() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// The ids of the types a patron's settings list.
+fn type_ids(settings: &serde_json::Value) -> Vec<&str> {
+    settings["types"]
+        .as_array()
+        .expect("types")
+        .iter()
+        .map(|t| t["id"].as_str().expect("an id"))
+        .collect()
+}
+
+/// A type raised on request is listed without an offer, off until the
+/// patron asks, and gone for a patron who may not see prices.
+#[tokio::test]
+async fn sales_of_recommended_books_are_asked_for() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let read = || async {
+        let (status, settings) =
+            call(&app, Some(&member), "GET", "/api/me/notifications", None).await;
+        assert_eq!(status, StatusCode::OK);
+        settings
+    };
+    let before = read().await;
+    assert_eq!(type_ids(&before), ["recommended_price_drop"]);
+    let kind = &before["types"][0];
+    assert_eq!(kind["on_request"], true);
+    assert_eq!(kind["enabled"], false);
+    assert_eq!(kind["chosen"], false);
+    assert!(before["notifiers"].as_array().unwrap().is_empty());
+    let path = "/api/me/notifications/choices/recommended_price_drop";
+    let (status, _) = call(
+        &app,
+        Some(&member),
+        "PUT",
+        path,
+        Some(r#"{"enabled": true}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let asked = read().await;
+    assert_eq!(asked["types"][0]["enabled"], true);
+    assert_eq!(asked["types"][0]["chosen"], true);
+
+    let user = user_of(&library, "member-ext").await;
+    bookclerk_control_plane::set_member_control_overrides(
+        &library,
+        user,
+        bookclerk_control_plane::ControlOverrides {
+            see_prices: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(type_ids(&read().await).is_empty());
+}
+
 #[tokio::test]
 async fn an_offer_for_an_operational_type_reaches_no_patron() {
     use bookclerk_library::notifications::PatronOffer;
@@ -400,7 +457,7 @@ async fn an_offer_for_an_operational_type_reaches_no_patron() {
         .expect("offer stored");
     let (status, settings) = call(&app, Some(&member), "GET", "/api/me/notifications", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(settings["types"].as_array().unwrap().is_empty());
+    assert_eq!(type_ids(&settings), ["recommended_price_drop"]);
 
     let catalog = super::NotificationCatalog {
         types: vec![
@@ -456,19 +513,16 @@ async fn a_patron_is_shown_only_the_offers_open_to_their_role() {
             .expect("offer stored");
     }
     for (cookie, wanted) in [
-        (&member, vec!["new_books"]),
-        (&admin, vec!["new_books", "staff_alerts"]),
+        (&member, vec!["new_books", "recommended_price_drop"]),
+        (
+            &admin,
+            vec!["new_books", "recommended_price_drop", "staff_alerts"],
+        ),
     ] {
         let (status, settings) =
             call(&app, Some(cookie), "GET", "/api/me/notifications", None).await;
         assert_eq!(status, StatusCode::OK);
-        let types: Vec<&str> = settings["types"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(types, wanted);
+        assert_eq!(type_ids(&settings), wanted);
     }
     let (_, table) = call(&app, None, "GET", "/api/notifications/offers", None).await;
     assert_eq!(
@@ -612,7 +666,8 @@ async fn a_patron_reads_their_inbox_and_keeps_to_their_own_destinations() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // A choice and its removal; settings list no offered types yet.
+    // A choice and its removal; settings list no offered types yet, only
+    // the one a patron asks for.
     let (status, _) = call(
         &app,
         Some(&member),
@@ -624,7 +679,7 @@ async fn a_patron_reads_their_inbox_and_keeps_to_their_own_destinations() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, settings) = call(&app, Some(&member), "GET", "/api/me/notifications", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(settings["types"].as_array().unwrap().is_empty());
+    assert_eq!(type_ids(&settings), ["recommended_price_drop"]);
     let (status, _) = call(
         &app,
         Some(&member),

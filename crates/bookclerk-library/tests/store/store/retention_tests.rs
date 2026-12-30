@@ -245,7 +245,7 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         }
         assert_eq!(
             removed,
-            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1],
             "{name}"
         );
         let grants: Vec<String> = crate::test_support::uncapped(

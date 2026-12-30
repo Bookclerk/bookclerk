@@ -17,24 +17,26 @@ use bookclerk_plugin_abi::{
     NotificationSeverity, TypedDbStatement,
 };
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+};
 
 use super::LibraryStore;
 use crate::entities::{
-    account_links, jobs, notification_works, notifications, notify_deliveries, notify_destinations, notify_inbox,
-    notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
-    notify_route_revisions, notify_routes, portal_identities, users,
+    account_links, jobs, notification_works, notifications, notify_deliveries, notify_destinations,
+    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
+    notify_patron_targets, notify_route_revisions, notify_routes, portal_identities, users,
 };
 use crate::error::{EntityKind, LibraryError, Result};
 use crate::models::{
-    EnqueueJobSpec, EnqueueOutcome, JobFence, JobKind, JobPayload, JobState, JobTrigger,
-    UserRole, UserStatus,
+    EnqueueJobSpec, EnqueueOutcome, JobFence, JobKind, JobPayload, JobState, JobTrigger, UserRole,
+    UserStatus,
 };
 use crate::notifications::{
     severity_reaches, DeliveryRecord, DeliveryState, Destination, DestinationKind, FailedAttempt,
     FailureEffect, InboxEntry, NewDestination, NewNotification, PatronChoice, PatronOffer,
-    PendingDelivery, Route, Routed, SealedAddress, SendWork, StallOutcome, StalledSend, StoredNotification,
-    IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
+    PendingDelivery, Route, Routed, SealedAddress, SendWork, StallOutcome, StalledSend,
+    StoredNotification, IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
     NOTIFICATION_RETENTION_DAYS, PAUSE_AFTER_FAILURES,
 };
 use crate::store_support::{batch, bump_if_any, LiveTopic};
@@ -475,6 +477,29 @@ impl LibraryStore {
         quiet: Duration,
         limits: NotifyQueueLimits,
     ) -> Result<Option<Routed>> {
+        let announced = |id: &str| {
+            works
+                .iter()
+                .map(|work| {
+                    batch::exec(
+                        "INSERT INTO notification_works (notification_id, work_id) VALUES (?, ?)",
+                        vec![batch::text(id), batch::text(work)],
+                    )
+                })
+                .collect()
+        };
+        self.route_alert_also(new, announced, quiet, limits).await
+    }
+
+    /// [`Self::route_alert`], with the statements `also` makes for the
+    /// notification's id written in the batch that stores it.
+    async fn route_alert_also(
+        &self,
+        new: &NewNotification,
+        also: impl FnOnce(&str) -> Vec<TypedDbStatement>,
+        quiet: Duration,
+        limits: NotifyQueueLimits,
+    ) -> Result<Option<Routed>> {
         let Some(group) = new.group_key.as_deref().filter(|g| !g.is_empty()) else {
             return Err(LibraryError::Invalid("an alert needs a group key".into()));
         };
@@ -502,16 +527,8 @@ impl LibraryStore {
             return Ok(None);
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let announced = works
-            .iter()
-            .map(|work| {
-                batch::exec(
-                    "INSERT INTO notification_works (notification_id, work_id) VALUES (?, ?)",
-                    vec![batch::text(&id), batch::text(work)],
-                )
-            })
-            .collect();
-        self.route_with(id, new, announced, limits).await.map(Some)
+        let also = also(&id);
+        self.route_with(id, new, also, limits).await.map(Some)
     }
 
     /// The works of `ids` that a notice of new books already announced to
@@ -547,7 +564,9 @@ impl LibraryStore {
                 });
             notification_works::Entity::find()
                 .filter(notification_works::Column::WorkId.is_in(part.iter().cloned()))
-                .filter(notification_works::Column::NotificationId.in_subquery(notices.into_query()))
+                .filter(
+                    notification_works::Column::NotificationId.in_subquery(notices.into_query()),
+                )
         })
         .await?;
         Ok(rows.into_iter().map(|row| row.work_id).collect())
@@ -602,6 +621,46 @@ impl LibraryStore {
         let moved = super::follows::follow_seen_statement(&seen.row, seen.at);
         let id = uuid::Uuid::new_v4().to_string();
         self.route_with(id, new, vec![moved], limits).await
+    }
+
+    /// [`Self::route_alert`] for lower prices, also keeping what the patron
+    /// was told (`price_alerts`), in the batch that stores the
+    /// notification, so no sale is told twice.
+    ///
+    /// # Arguments
+    ///
+    /// * `new` - The notice, already rendered, with its patron and group key.
+    /// * `told` - The price of every work it names or counts, at most
+    ///   [`MAX_TOLD_PRICES`](super::price_watch::MAX_TOLD_PRICES): they are
+    ///   written in one batch.
+    /// * `quiet` - How long an earlier notice of the group keeps it quiet.
+    /// * `limits` - The queue limits the send jobs are admitted under.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::route_alert`], and [`LibraryError::Invalid`] when the
+    /// notice is for no patron or tells too many prices.
+    pub async fn route_price_alert(
+        &self,
+        new: &NewNotification,
+        told: &[super::price_watch::ToldPrice],
+        quiet: Duration,
+        limits: NotifyQueueLimits,
+    ) -> Result<Option<Routed>> {
+        let Some(patron) = new.patron else {
+            return Err(LibraryError::Invalid("a price alert needs a patron".into()));
+        };
+        if told.len() > super::price_watch::MAX_TOLD_PRICES {
+            return Err(LibraryError::Invalid(
+                "a price alert tells too many prices at once".into(),
+            ));
+        }
+        let at = super::now_str();
+        let kept = told
+            .iter()
+            .flat_map(|told| super::price_watch::told_statements(patron, told, &at))
+            .collect();
+        self.route_alert_also(new, |_| kept, quiet, limits).await
     }
 
     /// [`Self::route_notification`] under the fresh id `id`, with `also`
@@ -819,8 +878,7 @@ impl LibraryStore {
                 break;
             };
             let mut statements = vec![lock_patron_choices(patron)];
-            let planned =
-                plan_deliveries(&mut statements, id, new, &targets, &super::now_str());
+            let planned = plan_deliveries(&mut statements, id, new, &targets, &super::now_str());
             let reply = self
                 .execute_host_batch(batch::request(
                     &format!("notify-reroute-{id}-{attempt}"),
@@ -1102,6 +1160,58 @@ impl LibraryStore {
         Ok(reached)
     }
 
+    /// Whether patron `patron` asked for a type that is off until they do
+    /// ([`crate::notifications::is_asked_for`]): they turned it on, or
+    /// chose nothing and it goes to an address of theirs by default, paused
+    /// or not.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails.
+    pub async fn patron_asked_for(&self, patron: i64, notification_type: &str) -> Result<bool> {
+        let choice = notify_patron_prefs::Entity::find()
+            .filter(notify_patron_prefs::Column::UserId.eq(patron))
+            .filter(notify_patron_prefs::Column::NotificationType.eq(notification_type))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        match choice {
+            Some(choice) => Ok(choice.enabled != 0),
+            None => self.reached_by_default(patron, notification_type).await,
+        }
+    }
+
+    /// Whether patron `patron` has an address on a notifier that offers
+    /// `notification_type` by default. A paused address counts: a pause
+    /// holds messages back, and is no answer about what the patron wants.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails.
+    async fn reached_by_default(&self, patron: i64, notification_type: &str) -> Result<bool> {
+        let defaults: BTreeSet<String> = self
+            .offers_open_to(patron, notification_type)
+            .await?
+            .into_iter()
+            .filter(|offer| offer.default_on)
+            .map(|offer| offer.plugin_instance_id)
+            .collect();
+        if defaults.is_empty() {
+            return Ok(false);
+        }
+        let addresses = crate::store::keyset::read_keyset(
+            self,
+            notify_destinations::Entity::find()
+                .filter(notify_destinations::Column::UserId.eq(patron))
+                .filter(notify_destinations::Column::Kind.eq("personal")),
+            &[notify_destinations::Column::Id],
+        )
+        .await?;
+        Ok(addresses
+            .iter()
+            .any(|address| defaults.contains(&address.plugin_instance_id)))
+    }
+
     /// The active destinations the routing rules pick for `new`, each once,
     /// and whether an "In app" route puts it in the staff inbox.
     ///
@@ -1183,9 +1293,7 @@ impl LibraryStore {
                 }
             }
             (NotificationAudience::Patron, Some(patron)) => {
-                let picked = self
-                    .patron_targets(patron, &new.notification_type)
-                    .await?;
+                let picked = self.patron_targets(patron, &new.notification_type).await?;
                 for row in super::library_model::find_chunked::<notify_destinations::Entity, _>(
                     self,
                     &picked,
@@ -2091,9 +2199,7 @@ impl LibraryStore {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let address = owner
-            .map(|user| {
-                SealedAddress::seal(&new.address_json, &id, &new.plugin_instance_id, user)
-            })
+            .map(|user| SealedAddress::seal(&new.address_json, &id, &new.plugin_instance_id, user))
             .transpose()?;
         // A stored address must read back on every database: refuse one
         // past the advertised cell limit instead of storing a row that

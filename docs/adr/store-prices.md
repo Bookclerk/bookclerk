@@ -1,9 +1,9 @@
 # ADR: Store prices are kept, with their history
 
 - **Status:** Accepted (2026-12-27). Implemented: the contract, the
-  first-party storefronts, storage, history and the book page. Watching
-  wishes for sales, sharing prices through the global catalog, credit
-  balances and buying build on it and come later.
+  first-party storefronts, storage, history, the book page, and watching
+  wishes and recommendations for sales. Sharing prices through the global
+  catalog, credit balances and buying build on it and come later.
 - **Date:** 2026-12-27
 - **Related:** [Library data model](library-data-model.md),
   [Global catalog](global-catalog.md),
@@ -78,6 +78,41 @@ Discover stored prices, and only the newest one. So:
    everyone's price for the times without a member price, such as a public
    sale.
 
+8. **Wished and recommended books are priced on a schedule.** A
+   `price_watch` job asks each storefront about each wished book once a day
+   and each recommended one every third day, at most 200 books per store and
+   day. One question serves every patron who waits for the book. A price
+   that anyone's lookup brought in the last 20 hours is not asked for
+   again. `price_watches` keeps when each store was asked, so a restart or a
+   second node asks nothing twice. A question the store did not answer counts
+   too, and the book is asked about again when it is next due. When more
+   books are due than a day allows, wishes come first, and among them the
+   ones the store was asked about longest ago.
+
+9. **A drop is measured against the same store.** The usual price is the one
+   the store asked longest in the 30 days before, or the regular price it
+   names itself, whichever is lower. Once a price has held for 30 days it is
+   the usual one, unless the store still names a higher regular price. A
+   price counts as a drop when it is at least 15 % and one dollar (or a
+   hundred units of a currency without cents) below that, or free. It must
+   also beat every other store that asks its usual price: a sale that is
+   dearer than the shop next door is no news. A patron can instead name a
+   price for a wish, and any store that asks no more is then worth telling.
+
+10. **A sale is told once.** `price_alerts` keeps the last price each patron
+    was told of per work and currency, written in the batch that stores the
+    notice. The same sale is told again only when the price falls further,
+    or when it ended and a new one starts a week or more later. The sale has
+    ended when the store that had it asks its usual price again, so a node
+    without that store does not end it. A price the patron saw when they
+    made the wish is not news.
+
+11. **Wishes are told without asking, recommendations only on request.**
+    A wish says that its patron wants the book, so a sale of it goes to
+    their inbox. A recommendation is Bookclerk's guess, so its sales are
+    off until the patron turns them on, and come at most once a day in one
+    notice.
+
 ## Consequences
 
 - A page of cards seen recently by anyone in the library asks no store,
@@ -90,3 +125,11 @@ Discover stored prices, and only the newest one. So:
   earlier price until the next one was seen.
 - Reading a store's sale is guest code, so each reader has a fuzz target
   that checks the price it reads against the store's answer.
+- Watching asks a store at most 200 questions a day, whatever the size of
+  the library. With more wished books than that, each is asked less often
+  than daily.
+- A sale is told up to a day after it starts, so one that lasts a few hours
+  can be missed.
+- Wishes are priced in the stores' United States marketplace, as Discover's
+  background lookups are. A patron's own marketplace comes with credit
+  balances, which know the account's.

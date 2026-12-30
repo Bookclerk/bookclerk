@@ -1,9 +1,10 @@
 import { type CSSProperties, useEffect, useState } from "react";
-import { Bookmark, BookmarkCheck, Play, Trash2 } from "lucide-react";
+import { Bell, BellRing, Bookmark, BookmarkCheck, Play, Trash2 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
 import { PageHeading } from "@/components/PageHeading";
+import { TargetPriceDialog } from "@/components/TargetPriceDialog";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { titleDetailFromCatalog } from "@/lib/titleDetail";
@@ -24,14 +25,26 @@ import {
   fetchTitleMetaBatch,
   fetchWishlist,
   removeWishlistItem,
+  saveTargetPrice,
   signOut,
   type GlobalQueueEntry,
+  type TargetPrice,
   type Wish,
 } from "@/lib/api";
 import { canListenAs } from "@/lib/desktop";
 import { useServerCan } from "@/lib/serverCan";
 import { playWork } from "@/lib/webPlayer";
-import { isReadyToPlay, wishRowKey, followPrices, wishArrival, wishBody } from "@/lib/wishlist";
+import {
+  followPrices,
+  isReadyToPlay,
+  onSaleFirst,
+  saleLine,
+  wishArrival,
+  wishBody,
+  wishRowKey,
+} from "@/lib/wishlist";
+import { formatMoney } from "@/lib/entityText";
+import { pricesVisible } from "@/lib/pricesVisible";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
 import { useBookChanges, useOpenBook } from "@/lib/bookNav";
@@ -125,16 +138,25 @@ function ReadyCard({
 function WishTile({
   title,
   lines,
+  sale,
+  target,
   match,
   busy,
   onOpen,
+  onTarget,
   onRemove,
 }: {
   title: CatalogTitle;
   lines: (string | null)[];
+  /** What it costs while it is on sale; shown in place of the usual price. */
+  sale: string | null;
+  /** The price its reader waits for. */
+  target?: TargetPrice | null;
   match?: number;
   busy: boolean;
   onOpen: () => void;
+  /** Asks for the price to wait for; absent for a reader who sees none. */
+  onTarget?: () => void;
   onRemove: () => void;
 }) {
   return (
@@ -163,18 +185,48 @@ function WishTile({
               </p>
             ) : null,
           )}
+          {sale ? (
+            <p className="text-sm font-semibold text-teal-text">
+              <span className="sr-only">Lower price: </span>
+              {sale}
+            </p>
+          ) : null}
+          {target ? (
+            <p className="truncate text-sm text-ink/70">
+              Waiting for {formatMoney(target.price_cents, target.currency)}
+            </p>
+          ) : null}
           <TasteMatch match={match} className="text-sm" />
         </div>
-        <Button
-          variant="ghost"
-          className="-mr-2 h-11 w-11 shrink-0 p-0"
-          disabled={busy || !title.wishlist_uuid}
-          onClick={onRemove}
-          title="Remove from wishlist"
-          aria-label={`Remove ${title.title} from your wishlist`}
-        >
-          <Trash2 className="h-4 w-4" aria-hidden />
-        </Button>
+        {/* One above the other: side by side they leave a title no room. */}
+        <div className="-mr-2 flex shrink-0 flex-col">
+          {onTarget ? (
+            <Button
+              variant="ghost"
+              className="h-11 w-11 p-0"
+              disabled={busy}
+              onClick={onTarget}
+              title="Tell me at a price"
+              aria-label={`Tell me at a price: ${title.title}`}
+            >
+              {target ? (
+                <BellRing className="h-4 w-4" aria-hidden />
+              ) : (
+                <Bell className="h-4 w-4" aria-hidden />
+              )}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            className="h-11 w-11 p-0"
+            disabled={busy || !title.wishlist_uuid}
+            onClick={onRemove}
+            title="Remove from wishlist"
+            aria-label={`Remove ${title.title} from your wishlist`}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+          </Button>
+        </div>
       </div>
       <Wishers title={title} />
     </li>
@@ -209,6 +261,8 @@ export function WishlistPage({
   // False until the first load answers, so the lists say they are loading
   // instead of showing their empty messages.
   const [loaded, setLoaded] = useState(false);
+  // The wish whose reader is choosing a price to wait for.
+  const [targeted, setTargeted] = useState<Wish | null>(null);
   const openBookPage = useOpenBook();
 
   const serverCan = useServerCan();
@@ -314,6 +368,17 @@ export function WishlistPage({
     }
   }
 
+  /** Keeps the price a wish waits for, or says why it could not. */
+  async function onTarget(wish: Wish, target: TargetPrice | null): Promise<string | null> {
+    try {
+      await saveTargetPrice(wish.uuid, target);
+    } catch (err) {
+      return err instanceof Error ? err.message : "Could not save the price";
+    }
+    void refresh();
+    return null;
+  }
+
   /** Adds a book others wished for to the reader's own wishes. */
   async function onWish(title: CatalogTitle) {
     setBusy(true);
@@ -349,7 +414,7 @@ export function WishlistPage({
     wish: wishOf.get(title.wishlist_uuid ?? ""),
   }));
   const ready = rows.filter(({ wish }) => wish && isReadyToPlay(wish));
-  const waiting = rows.filter(({ wish }) => !wish || !isReadyToPlay(wish));
+  const waiting = onSaleFirst(rows.filter(({ wish }) => !wish || !isReadyToPlay(wish)));
   const remove = (title: CatalogTitle) => {
     if (title.wishlist_uuid) void onRemove(title.wishlist_uuid);
   };
@@ -425,11 +490,18 @@ export function WishlistPage({
                       ]
                         .filter(Boolean)
                         .join(" · "),
-                      wishArrival(wish) ?? prices.get(wishRowKey(title) ?? "") ?? null,
+                      wishArrival(wish) ??
+                        (wish?.sale ? null : prices.get(wishRowKey(title) ?? "")) ??
+                        null,
                     ]}
+                    sale={saleLine(wish?.sale)}
+                    target={wish?.target_price}
                     match={wish?.taste_match}
                     busy={busy}
                     onOpen={() => open(title)}
+                    onTarget={
+                      wish && !wish.arrival && pricesVisible() ? () => setTargeted(wish) : undefined
+                    }
                     onRemove={() => remove(title)}
                   />
                 ))}
@@ -525,6 +597,13 @@ export function WishlistPage({
           </section>
         </main>
       </div>
+      {targeted ? (
+        <TargetPriceDialog
+          wish={targeted}
+          onSave={(target) => onTarget(targeted, target)}
+          onClose={() => setTargeted(null)}
+        />
+      ) : null}
     </div>
   );
 }

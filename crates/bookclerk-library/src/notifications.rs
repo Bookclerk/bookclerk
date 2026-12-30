@@ -82,6 +82,14 @@ pub const LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE: &str = "library_new_books";
 /// library.
 pub const NEW_BOOKS_NOTIFICATION_TYPE: &str = "new_books";
 
+/// Type raised for a patron when a book they wished for costs less than it
+/// usually does, or as little as they asked.
+pub const WISH_PRICE_DROP_NOTIFICATION_TYPE: &str = "wish_price_drop";
+
+/// Type raised for a patron, at most once a day, for recommended books that
+/// cost less than they usually do.
+pub const RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE: &str = "recommended_price_drop";
+
 /// The patron type that carries [`JOB_FAILED_NOTIFICATION_TYPE`] and
 /// [`STORE_SIGN_IN_EXPIRED_NOTIFICATION_TYPE`] alerts to an Administrator's
 /// or Owner's own address.
@@ -1397,6 +1405,18 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
         title: "New books in the library",
     },
     HostNotificationType {
+        id: WISH_PRICE_DROP_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "A book on your wishlist is on sale",
+    },
+    HostNotificationType {
+        id: RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "Books recommended to you are on sale",
+    },
+    HostNotificationType {
         id: STAFF_ALERTS_NOTIFICATION_TYPE,
         audience: NotificationAudience::Patron,
         severity: NotificationSeverity::Warning,
@@ -1408,6 +1428,34 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
 #[must_use]
 pub fn host_notification_type(id: &str) -> Option<&'static HostNotificationType> {
     HOST_NOTIFICATION_TYPES.iter().find(|t| t.id == id)
+}
+
+/// Whether a patron type is raised only for patrons who asked for it, in the
+/// app too. The app then shows them a switch for it whether or not a
+/// notifier is offered. Every other type is in a patron's bell without
+/// asking, or is raised only for the addresses it goes to.
+///
+/// # Arguments
+///
+/// * `notification_type` - A patron type, the host's or a plugin's.
+#[must_use]
+pub fn is_asked_for(notification_type: &str) -> bool {
+    notification_type == RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE
+}
+
+/// Whether a type tells what books cost, so a patron who may not see prices
+/// gets none of it.
+///
+/// # Arguments
+///
+/// * `notification_type` - A patron type, the host's or a plugin's.
+#[must_use]
+pub fn names_prices(notification_type: &str) -> bool {
+    [
+        WISH_PRICE_DROP_NOTIFICATION_TYPE,
+        RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE,
+    ]
+    .contains(&notification_type)
 }
 
 /// The lowest role a patron type may be offered to: Administrators and
@@ -1858,7 +1906,8 @@ pub struct PatronOffer {
 pub struct PatronChoice {
     /// Qualified patron type.
     pub notification_type: String,
-    /// Whether the patron wants it outside the inbox.
+    /// Whether the patron wants it outside the inbox; for a type that is
+    /// off until asked for ([`is_asked_for`]), whether they want it at all.
     pub enabled: bool,
     /// The patron's personal destinations it goes to.
     pub destination_ids: Vec<String>,

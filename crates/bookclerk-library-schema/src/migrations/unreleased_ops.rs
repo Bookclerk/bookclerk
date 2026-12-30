@@ -564,6 +564,21 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_listing_price_history_seen ON listing_price_history(last_seen_at)",
     ),
+    // When a store was last asked what a watched book costs, and whether
+    // it sells the book (docs/adr/store-prices.md). `card_key` names the
+    // wished or recommended recording.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_watches (
+        plugin_key TEXT NOT NULL,
+        card_key TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        sold INTEGER NOT NULL CHECK (sold IN (0, 1)),
+        PRIMARY KEY (plugin_key, card_key)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_watches_asked ON price_watches(asked_at)",
+    ),
     // An Administrator's decision the resolver obeys: pin a listing to an
     // edition, or keep the work matcher away from a work it split.
     // `revision` is new with every write of the row, so the events a pin
@@ -827,6 +842,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         resolved_edition_id TEXT,
         cover_url TEXT,
         named_as TEXT,
+        target_price_cents INTEGER CHECK (target_price_cents >= 0),
+        target_price_currency TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE SET NULL
@@ -3285,6 +3302,28 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         created_at TEXT NOT NULL,
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
+    ),
+    // The last lower price a patron was told of, per work and currency
+    // (docs/adr/store-prices.md), so a sale is told once. `plugin_key` is
+    // the store that asked it, and `ended_at` when that store was next seen
+    // to ask its usual price.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_alerts (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        currency TEXT NOT NULL,
+        plugin_key TEXT NOT NULL,
+        price_cents INTEGER NOT NULL,
+        alerted_at TEXT NOT NULL,
+        ended_at TEXT,
+        PRIMARY KEY (user_id, work_id, currency)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_alerts_work ON price_alerts(work_id)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_alerts_alerted ON price_alerts(alerted_at)",
     ),
     // One patron's choice for one patron type: on or off, and (in
     // `notify_patron_targets`) the personal destinations it goes to. With

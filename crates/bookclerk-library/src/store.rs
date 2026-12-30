@@ -5676,6 +5676,8 @@ impl LibraryStore {
             resolved_edition_id: Set(req.resolved_edition_id.clone()),
             cover_url: Set(req.cover_url.clone()),
             named_as: Set(named_as),
+            target_price_cents: NotSet,
+            target_price_currency: NotSet,
             created_at: Set(now.clone()),
             updated_at: Set(now),
         };
@@ -7745,6 +7747,12 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         language: None,
         store_editions: Vec::new(),
         purchase_hints: Vec::new(),
+        target_price: m.target_price_cents.zip(m.target_price_currency).map(
+            |(price_cents, currency)| crate::models::TargetPrice {
+                price_cents,
+                currency,
+            },
+        ),
         // An unreadable list only makes the wish harder to name again.
         named_as: m
             .named_as
@@ -8118,6 +8126,7 @@ pub mod library_index;
 #[doc(hidden)]
 pub mod library_model;
 pub mod price_history;
+pub mod price_watch;
 #[doc(hidden)]
 pub mod taste_inputs;
 pub(crate) mod usage;

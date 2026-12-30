@@ -218,15 +218,16 @@ pub use models::{
     LinkCodeText, ListeningProgressRecord, MatchPercent, OidcClientRecord, OperatorSessionRecord,
     PendingWakeProgress, PortalIdentity, PortalSessionKind, PortalSessionRecord,
     PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher, ReadingShelf, RequestStatus,
-    SecurityAuditEvent, StoreSearchLayout, StoredPasskey, StorefrontAllowance, TasteChart,
-    TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord, UserIntegrationHint,
-    UserInviteRecord, UserListeningHint, UserPreferences, UserPreferencesEdit, UserPresenceExtras,
-    UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint,
-    WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
-    EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, JOB_PAYLOAD_VERSION, LINK_CODE_SOURCE, MAX_QUEUE_NAME_LEN,
-    MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES,
-    QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
+    SecurityAuditEvent, StoreSearchLayout, StoredPasskey, StorefrontAllowance, TargetPrice,
+    TasteChart, TasteHolder, TasteTitle, TitleRequestRecord, TitleRequestSourceRecord,
+    UserIntegrationHint, UserInviteRecord, UserListeningHint, UserPreferences, UserPreferencesEdit,
+    UserPresenceExtras, UserRecord, UserRole, UserSsoPicture, UserStatus, UserTitleState,
+    WishlistPurchaseHint, WishlistStoreEdition, WorkRecord, CORE_EVENTS_QUEUE,
+    EVENT_DELIVERY_DEFAULT_RETENTION_SECS, EVENT_DELIVERY_MAX_ATTEMPTS,
+    EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX,
+    JOB_PAYLOAD_VERSION, LINK_CODE_SOURCE, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS,
+    NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY, QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON,
+    QUEUE_CONTENT_TYPE_TEXT,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
 pub use operator_token::{
@@ -274,6 +275,10 @@ pub use store::library_index::{
 };
 pub use store::price_history::{
     PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS, SAME_QUOTE_LAG,
+};
+pub use store::price_watch::{
+    EndedPrice, PriceAlert, PriceWatch, ToldPrice, MAX_TOLD_PRICES, PRICE_ALERT_DAYS,
+    PRICE_WATCH_DAYS,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{

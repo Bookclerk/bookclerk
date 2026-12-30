@@ -420,6 +420,16 @@ to take it off your list.
   book stays on your list until you remove it.
 - A cover says when the library has bought its book but not downloaded it
   yet. Otherwise it shows the best price a store asks, if you may see prices.
+- Books on sale come first, with the sale price and what the store usually
+  asks.
+- The bell beside a title sets a price to wait for. Bookclerk tells you as
+  soon as a store asks no more than that, on sale or not.
+
+Bookclerk checks the prices of the books you wish for about once a day. When
+one goes on sale, a notice appears under the bell in the top bar, once per
+sale. To hear about sales of books Discover recommends to you as well, open
+**Settings → Your notifications**, choose **Books recommended to you are on
+sale** and tick **In the bell, once a day at most**.
 
 A wish is for the kind of recording you picked. If you wish for a
 dramatised edition, owning the narrated one doesn't count: the wish stays

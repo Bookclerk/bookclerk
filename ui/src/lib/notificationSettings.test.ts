@@ -66,6 +66,7 @@ function offered(part: Partial<PatronKind> = {}): PatronKind {
       { plugin_instance_id: "discord", name: "Discord", default_on: true },
       { plugin_instance_id: "email", name: "Email", default_on: false },
     ],
+    on_request: false,
     chosen: false,
     enabled: true,
     destination_ids: [],
@@ -145,6 +146,17 @@ describe("requests", () => {
       enabled: false,
       destination_ids: [],
     });
+  });
+
+  it("asks for a kind the bell shows without an address", async () => {
+    const fetchMock = stubFetch(() => new Response(null, { status: 204 }));
+    await saveChoice("recommended_price_drop", [], true);
+    await saveChoice("recommended_price_drop", ["own"], false);
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(sent).toEqual([
+      { enabled: true, destination_ids: [] },
+      { enabled: false, destination_ids: [] },
+    ]);
   });
 
   it("reads the administrators' page from its four parts", async () => {

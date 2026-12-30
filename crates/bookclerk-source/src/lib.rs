@@ -19,7 +19,7 @@ mod personal_sync;
 mod registry;
 mod traits;
 
-pub use bookclerk_storefront::money::money_label;
+pub use bookclerk_storefront::money::{minor_digits, money_label};
 pub use bookclerk_storefront::{
     audio_extension, default_preferred_language, extension_from_bytes, extension_from_content_type,
     extension_from_url, language_rank, listing, normalize_language, records, AccountMatch,

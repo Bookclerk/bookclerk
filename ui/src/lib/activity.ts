@@ -156,6 +156,12 @@ const UPKEEP: Record<string, JobWords> = {
     "Read plot summaries",
     "Reading plot summaries",
   ),
+  price_watch: words(
+    "Check book prices",
+    "Checking book prices",
+    "Checked book prices",
+    "Checking book prices",
+  ),
 };
 
 /** Work people ask for, besides scans and downloads, which name their target. */
