@@ -105,11 +105,12 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   the Worker is bypassed, also uses four different groups. New entries need only
   a JSON edit: title, stable unique catalog number, author, all narrator credits,
   runtime in minutes, series position where applicable, an illustrative shelf
-  path, the exact edition's Audible source URL and verification date. `bought`
-  lists the stores a card names (`Audible`, `Libro.fm` or `Chirp`). Name a
+  path, the exact edition's source URL and verification date. `bought`
+  lists the stores a card names (`Libro.fm` or `Chirp`). Name a
   store only after checking that it sells the same edition (same narrators,
-  purchasable in the US), and record that product page under `listings`;
-  Audible's page is `sourceUrl`. Tests refuse a named store without its
+  purchasable in the US), and record that product page under `listings`.
+  With no store recorded, `bought` is empty and the card has no "Bought"
+  row. Tests refuse a named store without its
   listing. GraphicAudio sells its own dramatizations, which are different
   editions, so no card names it for these books. The listings and source
   URLs are evidence for maintainers only and never reach the page.
@@ -263,7 +264,8 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   two same-origin reads (the index and the page's `.md` copy for Copy as
   Markdown) are the script's only requests. Everything it enhances works without it; Chromium also marks the current section through CSS
   (`scroll-target-group`).
-- `src/index.md`, `src/download.md`, `src/privacy.md`, `src/404.md` – Markdown versions of
+- `src/index.md`, `src/download.md`, `src/privacy.md`, `src/principles.md`,
+  `src/developers.md`, `src/404.md` – Markdown versions of
   those pages, rendered with the same template syntax. Keep them in step with
   the HTML: a test checks that every `<h2>` of the page is a `##` section of
   its Markdown version.
@@ -271,6 +273,10 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   the diagnostics dashboard set; `build.test.ts` reads the cookie names from
   those Workers' sources, so renaming one without updating the page fails.
   Keep it in step when a Worker starts collecting or storing anything new.
+- `src/principles.html` – the project's public promises to readers, such as
+  no paid placement in suggestions. Change a promise only on purpose.
+- `src/developers.html` – the pitch to plugin authors. It lists what a plugin
+  can do today; keep it in step with [Writing plugins](../../docs/plugins/README.md).
 - `src/security.html` – the shell of the security page. Its `source` in
   `PAGES` is the repository's root `SECURITY.md`, which the build renders into
   the shell's `<!--source-->` marker and publishes as `/security.md`, so the

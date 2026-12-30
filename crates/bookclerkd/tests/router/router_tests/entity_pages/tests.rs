@@ -176,11 +176,16 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
         .expect("id")
         .to_string();
 
-    // The author page: their held book and their series; the narrator page
-    // of the same work lists it too.
+    // The author's page: their held book and their series; the page of the
+    // person who reads it lists it too.
     let (status, person) = get_json(&app, None, &format!("/api/contributors/{author}")).await;
     assert_eq!(status, StatusCode::OK, "{person}");
-    assert_eq!(person["role"], "author");
+    assert_eq!(person["works"][0]["work_id"], serde_json::json!(dune));
+    assert_eq!(
+        person["works"][0]["roles"],
+        serde_json::json!(["author"]),
+        "{person}"
+    );
     assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
     assert_eq!(names(&person["series"]), ["Dune"]);
     assert_eq!(
@@ -190,24 +195,14 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     );
     // No store said the book's language: it is not set apart.
     assert_eq!(person["other_languages"], serde_json::json!([]), "{person}");
-    assert_eq!(names(&person["collaborators"]), ["Scott Brick"]);
+    assert_eq!(names(&person["read_by"]), ["Scott Brick"]);
+    assert_eq!(person["reads"], serde_json::json!([]), "{person}");
     let narrator = names_of["narrators"][0]["id"].as_str().expect("id");
-    let (status, person) = get_json(
-        &app,
-        None,
-        &format!("/api/contributors/{narrator}?role=narrator"),
-    )
-    .await;
+    let (status, person) = get_json(&app, None, &format!("/api/contributors/{narrator}")).await;
     assert_eq!(status, StatusCode::OK, "{person}");
     assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
-    assert_eq!(names(&person["collaborators"]), ["Frank Herbert"]);
-    let (status, _) = get_json(
-        &app,
-        None,
-        &format!("/api/contributors/{narrator}?role=editor"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(names(&person["reads"]), ["Frank Herbert"]);
+    assert_eq!(person["read_by"], serde_json::json!([]), "{person}");
     let (status, _) = get_json(&app, None, "/api/series/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = get_json(&app, None, "/api/contributors/nope").await;
@@ -876,7 +871,7 @@ async fn a_person_page_credits_its_biography_and_an_administrator_may_write_one(
         "{tile}"
     );
     let id = tile["id"].as_str().expect("id");
-    let page_uri = format!("/api/contributors/{id}?role=narrator");
+    let page_uri = format!("/api/contributors/{id}");
     let (_, page) = get_json(&app, None, &page_uri).await;
     let about = &page["about"];
     assert_eq!(about["biography"]["text"], "From Wikipedia.");
@@ -1011,7 +1006,7 @@ async fn a_person_page_calls_a_store_by_its_name() {
 
     let (_, names_of) = get_json(&app, None, &format!("/api/works/{work}/entities")).await;
     let id = names_of["authors"][0]["id"].as_str().expect("id");
-    let uri = format!("/api/contributors/{id}?role=author");
+    let uri = format!("/api/contributors/{id}");
     let (_, page) = get_json(&app, None, &uri).await;
     let credit = serde_json::json!({
         "provider": store_key,
@@ -1021,4 +1016,196 @@ async fn a_person_page_calls_a_store_by_its_name() {
     assert_eq!(page["about"]["biography"]["source"], credit, "{page}");
     assert_eq!(page["about"]["picture"]["source"], credit, "{page}");
     assert_eq!(page["store"]["source"], "pwstore", "{page}");
+}
+
+/// Lists a work by one store's contributor `CTB-1`, "Neil Page", at the
+/// store alone: what they did in it, and who else is credited.
+async fn list_work_of_page(
+    library: &LibraryStore,
+    product: &str,
+    title: &str,
+    kinds: (
+        resolve::WorkKind,
+        resolve::ExpressionKind,
+        resolve::MediaKind,
+    ),
+    credits: &[(&str, resolve::CreditRole)],
+) {
+    let (work, expression, media) = kinds;
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: product.into(),
+        work_kind: Some(work),
+        expression_kind: Some(expression),
+        media_kind: Some(media),
+        language: Some("en".into()),
+        title: title.into(),
+        credits: credits
+            .iter()
+            .map(|(name, role)| ((*name).into(), *role, None))
+            .collect(),
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Contributor),
+            name: "Neil Page".into(),
+            value: "CTB-1".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail::default(),
+            offers: Vec::new(),
+        }])
+        .await
+        .expect("listing");
+}
+
+/// One page holds everything a person had a part in, each work with what
+/// they did and its formats; one follow covers it all, and a scope that
+/// names them in either role hides the page.
+#[tokio::test]
+async fn one_page_shows_everything_a_person_wrote_read_and_hosted() {
+    use bookclerk_control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    use resolve::{CreditRole, ExpressionKind, MediaKind, WorkKind};
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    let narrated = (WorkKind::Book, ExpressionKind::Narration, MediaKind::Audio);
+    let neil = "Neil Page";
+    for (product, title, kinds, credits) in [
+        (
+            "P1",
+            "A Memoir",
+            narrated,
+            vec![(neil, CreditRole::Author), (neil, CreditRole::Narrator)],
+        ),
+        (
+            "P2",
+            "The Long Road",
+            narrated,
+            vec![
+                (neil, CreditRole::Author),
+                ("Rae Reed", CreditRole::Narrator),
+            ],
+        ),
+        (
+            "P3",
+            "Harbour Lights",
+            narrated,
+            vec![
+                ("Ann Author", CreditRole::Author),
+                (neil, CreditRole::Narrator),
+            ],
+        ),
+        (
+            "P4",
+            "Night Panels",
+            (WorkKind::Book, ExpressionKind::Graphic, MediaKind::Ebook),
+            vec![(neil, CreditRole::Author)],
+        ),
+        (
+            "P5",
+            "Page Talks",
+            (
+                WorkKind::Podcast,
+                ExpressionKind::OriginalAudio,
+                MediaKind::Audio,
+            ),
+            vec![(neil, CreditRole::Host)],
+        ),
+    ] {
+        list_work_of_page(&library, product, title, kinds, &credits).await;
+    }
+    let product = bookclerk_library::ListedProduct::new("audible", "us", "P1");
+    let pooled = library.pooled_products(&[product]).await.expect("pooled");
+    let listing = pooled.into_values().next().expect("listed").id;
+    let work = library
+        .catalog_listings(&[listing])
+        .await
+        .expect("listing read")
+        .remove(0)
+        .work_id
+        .expect("a work");
+    let (_, entities) = get_json(&app, None, &format!("/api/works/{work}/entities")).await;
+    let id = entities["authors"][0]["id"].as_str().expect("id");
+    assert_eq!(entities["narrators"][0]["id"], id, "one person: {entities}");
+
+    let uri = format!("/api/contributors/{id}");
+    let (status, page) = get_json(&app, None, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let title_of = |work: &serde_json::Value| {
+        page["others"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|card| card["work_id"] == *work)
+            .and_then(|card| card["title"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut works: Vec<_> = page["works"]
+        .as_array()
+        .expect("works")
+        .iter()
+        .map(|w| {
+            (
+                title_of(&w["work_id"]),
+                w["roles"].clone(),
+                w["formats"].clone(),
+            )
+        })
+        .collect();
+    works.sort_by(|a, b| a.0.cmp(&b.0));
+    let part = |title: &str, roles: &[&str], format: &str| {
+        (
+            title.to_string(),
+            serde_json::json!(roles),
+            serde_json::json!([format]),
+        )
+    };
+    assert_eq!(
+        works,
+        [
+            part("A Memoir", &["author", "narrator"], "audiobook"),
+            part("Harbour Lights", &["narrator"], "audiobook"),
+            part("Night Panels", &["author"], "comic"),
+            part("Page Talks", &["author"], "podcast"),
+            part("The Long Road", &["author"], "audiobook"),
+        ],
+        "{page}"
+    );
+    // Reading their own memoir names them beside nobody.
+    assert_eq!(names(&page["read_by"]), ["Rae Reed"], "{page}");
+    assert_eq!(names(&page["reads"]), ["Ann Author"], "{page}");
+
+    // A patron barred from them as an author has no page of theirs, though
+    // a book they only read stays in reach.
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let (status, _) = get_json(&app, Some(&member), &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let user = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity")
+        .user_id
+        .expect("a member user");
+    set_patron_scope(
+        &library,
+        user,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: neil.into(),
+                effect: RuleEffect::Exclude,
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .expect("scope");
+    let (status, _) = get_json(&app, Some(&member), &uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

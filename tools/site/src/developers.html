@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{> head}}
+</head>
+<body>
+{{> ribbon}}
+{{> header}}
+<main id="main">
+
+<section class="wrap page-head">
+  <span class="eyebrow">For developers</span>
+  <h1>Build the part you wish existed</h1>
+  <p class="muted">Bookclerk is made of plugins. If a store, a service or an idea is missing, you can add it, and every reader who installs your plugin gets it too.</p>
+  <div class="btn-row">
+    <a class="btn btn-primary" href="{{pluginsUrl}}">Read the plugin docs</a>
+    <a class="btn btn-secondary" href="{{repo}}">View on GitHub</a>
+  </div>
+</section>
+
+<section class="tinted" aria-labelledby="build">
+  <div class="wrap section">
+    <div class="section-head"><h2 id="build">What you can build</h2></div>
+    <div class="cards3">
+      <div class="step">
+        <h3>A bookstore</h3>
+        <p class="muted">Bring the books people own there into their library, and add its catalog, prices and samples to search and suggestions.</p>
+      </div>
+      <div class="step">
+        <h3>A place to keep books</h3>
+        <p class="muted">Save finished books to another kind of storage, from a home server to a cloud provider.</p>
+      </div>
+      <div class="step">
+        <h3>Better book details</h3>
+        <p class="muted">Supply covers, series, descriptions and genres from a source you trust.</p>
+      </div>
+      <div class="step">
+        <h3>Alerts and automations</h3>
+        <p class="muted">React when a book arrives, or run on a schedule. Send a message, start a job or update another service.</p>
+      </div>
+      <div class="step">
+        <h3>Links to other apps</h3>
+        <p class="muted">Keep a player, a reading tracker or a chat community in step with the library.</p>
+      </div>
+      <div class="step">
+        <h3>Models that run at home</h3>
+        <p class="muted">Add a model for suggestions or transcripts that runs on the reader's own hardware.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap section" aria-labelledby="why">
+  <div class="section-head"><h2 id="why">Why build it here</h2></div>
+  <div class="cards2">
+      <div class="feature">
+        <h3>The same tools we use</h3>
+        <p class="muted">Every store and service that comes with Bookclerk is a plugin, built on the interface you get.</p>
+      </div>
+      <div class="feature">
+        <h3>Familiar if you know Workers</h3>
+        <p class="muted">Plugins are written in TypeScript, Python or Rust in the style of Cloudflare Workers: events, jobs, schedules and a database of your own.</p>
+      </div>
+      <div class="feature">
+        <h3>Trust you don't have to earn twice</h3>
+        <p class="muted">Each plugin runs in its own sandbox and reaches only what it declares. Readers see that list and approve it before your plugin runs.</p>
+      </div>
+      <div class="feature">
+        <h3>Yours to license</h3>
+        <p class="muted">The SDKs are MIT or Apache 2.0. Your plugin can be open or closed, free or paid.</p>
+      </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="look">
+  <div class="wrap">
+    <div class="copy">
+      <h2 id="look">A plugin is a small class</h2>
+      <p>This one is told each time a book arrives in the library. The file beside it, <code>plugin.toml</code>, names the plugin and the access it needs.</p>
+    </div>
+<pre tabindex="0"><code>import {
+  BookclerkEntrypoint,
+  type EventBatch,
+} from "@bookclerk/plugin-sdk/workerd";
+
+export default class extends BookclerkEntrypoint {
+  async event(batch: EventBatch) {
+    for (const message of batch.messages) {
+      <span class="comment">// A book arrived: send a message,</span>
+      <span class="comment">// update a tracker or start a job.</span>
+      message.ack();
+    }
+  }
+}</code></pre>
+  </div>
+</section>
+
+<section class="wrap section" aria-labelledby="start">
+  <div class="section-head">
+    <h2 id="start">Start from an example</h2>
+    <p class="muted">Copy one of the <a href="{{repo}}/tree/main/examples">example plugins</a>, change it, and run it in your own library. The <a href="/docs/plugins">plugin docs</a> cover every kind of plugin, and each language has <a href="/docs/plugins/sdk">its own guide</a>.</p>
+  </div>
+<pre tabindex="0"><code>git clone {{repo}}
+cd bookclerk
+
+<span class="comment"># run Bookclerk with the example plugins</span>
+cargo dev --examples
+
+<span class="comment"># check your own plugin, then run its tests</span>
+cargo plugin -- check ./my-plugin
+cargo plugin -- test ./my-plugin</code></pre>
+  <p>Not everything needs to be a plugin. The web app runs on a documented <a href="/docs/server/api">HTTP API</a>, and phone apps made for Audiobookshelf can already play from a Bookclerk library.</p>
+</section>
+
+<section class="tinted" aria-labelledby="help">
+  <div class="wrap section">
+    <div class="section-head">
+      <h2 id="help">Where things stand</h2>
+      {{#prerelease}}<p class="muted">Bookclerk has no stable release yet, and the plugin interface can still change before the first one. The SDKs are not in the npm, PyPI or crates.io registries yet, so you work from a copy of the repository, and there is no public directory of plugins so far. It also means that what early authors ask for can still shape the interface.</p>
+      {{/prerelease}}<p>Ask a question, propose an interface or tell us what you are building on <a href="{{repo}}/issues">GitHub</a>.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+{{> footer}}
+</body>
+</html>

@@ -119,42 +119,13 @@
   line-gap-override: 0%;
 }
 
+/* The classic theme: the colours, fonts, corners and spacing an
+   administrator can replace for the whole library with a theme package
+   (`/api/theme.css`, linked in index.html). What each one is for is in
+   docs/plugins/themes.md. */
+@import "./theme.generated.css";
+
 @theme {
-  --color-ink: #0b3553;
-  --color-teal: #3d7f7a;
-  /* Teal for text and small labels: AA (4.5:1) on paper and on teal tints. */
-  --color-teal-text: #2a635e;
-  --color-brick: #c84a34;
-  /* Brick for text and small labels: AA (4.5:1) on paper and on brick tints. */
-  --color-brick-text: #a33b28;
-  /* Brick on an ink fill (the play button): 3:1 or more against ink and its
-     hover shade, so the buffering bars stay visible. */
-  --color-brick-on-ink: #ec8a6f;
-  --color-parchment: #f3e5c6;
-  --color-fold: #e7d3ac;
-  --color-paper: #fbf7ee;
-  --color-ink-soft: #1a4a6b;
-  /* Flat surfaces on the paper: the bars, a card, a tinted panel inside a
-     card (or a hovered row), and a control. */
-  --color-bar: #fffefa;
-  --color-card: #fffefa;
-  --color-card-mid: #f6f1e4;
-  --color-card-strong: #fffefa;
-  /* Modal/drawer overlay — always darkens; not inverted ink. */
-  --color-scrim: color-mix(in srgb, #0b3553 40%, transparent);
-  /* The players stay dark on both themes: the full player, the small one,
-     what opens over them, their text and quieter text, what is heard, and
-     the bookmarks. */
-  --color-player: #0d1620;
-  --color-player-bar: #17222d;
-  --color-player-panel: #1d2a37;
-  --color-player-text: #fbf7ee;
-  --color-player-dim: #d9d3c4;
-  --color-player-accent: #ec8a6f;
-  --color-player-mark: #f4c95d;
-  --font-display:
-    "Literata", "Literata Fallback", "Iowan Old Style", "Palatino Linotype", Palatino, serif;
-  --font-sans: "Source Sans 3", "Source Sans 3 Fallback", "Segoe UI", Candara, sans-serif;
   /* Sign in with Google only — Google Sans Medium from fonts.google.com/specimen/Google+Sans */
   --font-google-sans: "Google Sans", "Source Sans 3", sans-serif;
 }
@@ -174,22 +145,6 @@ html {
 
 html.dark {
   color-scheme: dark;
-  --color-ink: #f3e5c6;
-  --color-ink-soft: #d4c4a0;
-  --color-paper: #121c26;
-  --color-parchment: #1a2834;
-  --color-fold: #243240;
-  --color-teal: #5aa8a2;
-  --color-teal-text: #7cc4be;
-  --color-brick: #e06a52;
-  --color-brick-text: #ec8a75;
-  /* Ink is cream here, so the deep brick contrasts with it. */
-  --color-brick-on-ink: #a33b28;
-  --color-bar: #182430;
-  --color-card: #1f2d3a;
-  --color-card-mid: #283746;
-  --color-card-strong: #2b3a49;
-  --color-scrim: color-mix(in srgb, #000000 72%, transparent);
   --shadow-xl: 0 25px 50px -12px rgb(0 0 0 / 0.82), 0 12px 24px -8px rgb(0 0 0 / 0.7);
 }
 

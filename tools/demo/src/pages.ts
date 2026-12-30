@@ -104,14 +104,14 @@ Disallow: /
 
 /** The footer note the website carries too (tools/site/src/partials/footer.html), word for word. */
 export const LEGAL =
-  "Bookclerk is free software under the GNU AGPL, version 3 or later. Bookclerk and the Bookclerk logo are trademarks of the Bookclerk project. It is not affiliated with or endorsed by Audible, Libro.fm, Chirp, GraphicAudio or LibriVox; their names are trademarks of their owners. Bookclerk is meant for books you have bought, for your own listening.";
+  "Bookclerk is free software under the GNU AGPL, version 3 or later. Bookclerk and the Bookclerk logo are trademarks of the Bookclerk project. It is not affiliated with or endorsed by any of the stores or services it works with; their names are trademarks of their owners. Bookclerk is meant for books you have bought, for your own listening.";
 
 /**
  * Alt text of the website's social card (tools/site/src/partials/head.html),
  * which the pages name as their link preview image.
  */
 export const SOCIAL_IMAGE_ALT =
-  "Bookclerk: every purchase, properly placed. A library catalog card for an audiobook.";
+  "Bookclerk: your personal book clerk. A library catalog card for an audiobook.";
 
 /**
  * Escapes text for HTML element content and quoted attributes.
@@ -282,8 +282,8 @@ const LOG_OUT = icon(
   '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
 );
 
-/** The stores a visitor can sign in to, in the website's order. */
-const STORES = ["Audible", "Libro.fm", "Chirp", "GraphicAudio"];
+/** The stores the page names, in the website's order. */
+const STORES = ["Libro.fm", "Chirp", "GraphicAudio"];
 
 /**
  * What the visitor is told before they start.

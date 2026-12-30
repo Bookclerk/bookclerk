@@ -1,6 +1,5 @@
 /**
- * Reading what is most like a series, author or narrator, beside the page
- * about it.
+ * Reading what is most like a series or person, beside the page about it.
  *
  * @module
  */

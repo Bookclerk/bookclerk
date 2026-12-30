@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PersonPage } from "@/lib/api";
-import { personSections } from "@/lib/personSections";
+import { personGroups, personSections } from "@/lib/personSections";
 
 /** A page of two English books, a store one, and a Spanish translation. */
 const page = {
@@ -64,5 +64,38 @@ describe("personSections", () => {
 
   it("gives an empty page one empty part", () => {
     expect(personSections(page, [])).toEqual([{ language: null, series: [], workIds: [] }]);
+  });
+});
+
+describe("personGroups", () => {
+  /** The page above, by someone who wrote, read, drew and hosted. */
+  const mixed = {
+    ...page,
+    works: [
+      { work_id: "two", roles: ["author", "narrator"], formats: ["audiobook", "comic"] },
+      { work_id: "alone", roles: ["author"], formats: ["comic"] },
+      { work_id: "one", roles: ["narrator"], formats: ["audiobook"] },
+      { work_id: "uno", roles: ["narrator"], formats: [] },
+      { work_id: "saga", roles: ["author"], formats: ["podcast"] },
+    ],
+  } as unknown as PersonPage;
+
+  it("groups by what they did and by the kind of work", () => {
+    const groups = personGroups(mixed, all);
+    expect(groups.map((g) => [g.kind, g.sections.flatMap((s) => s.workIds)])).toEqual([
+      ["books", ["two"]],
+      ["reads", ["one", "uno"]],
+      ["comics", ["alone"]],
+      ["podcasts", ["saga"]],
+    ]);
+    // Red is partly read and partly written: each group counts its own.
+    expect(groups[0]?.sections[0]?.series).toMatchObject([{ id: "ser-red", books: 1, held: 1 }]);
+    expect(groups[1]?.sections[0]?.series).toMatchObject([{ id: "ser-red", books: 1, held: 0 }]);
+  });
+
+  it("keeps one empty group when nothing is listed", () => {
+    expect(personGroups(mixed, [])).toEqual([
+      { kind: "books", sections: [{ language: null, series: [], workIds: [] }] },
+    ]);
   });
 });

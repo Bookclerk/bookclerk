@@ -26,6 +26,8 @@ export interface SitePage {
 export const AUDIT_PAGES: readonly SitePage[] = [
   { name: "home", path: "/", status: 200 },
   { name: "download", path: "/download", status: 200 },
+  { name: "developers", path: "/developers", status: 200 },
+  { name: "principles", path: "/principles", status: 200 },
   { name: "privacy", path: "/privacy", status: 200 },
   { name: "security", path: "/security", status: 200 },
   { name: "docs", path: "/docs/guide/getting-started", status: 200 },

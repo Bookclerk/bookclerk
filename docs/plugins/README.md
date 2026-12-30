@@ -27,6 +27,8 @@ through `bookclerk-workerd`. There is no in-process fallback.
   and how the operator approves it.
 - [Entrypoints, events and the ABI](abi.md): the Workers RPC surface,
   events, KV, queues and every capability's methods.
+- [Themes](themes.md): a plugin without code that changes how the web app
+  and email look.
 - [Workers compatibility](compatibility.md): which Workers features work on
   the pinned `workerd`, and which are clamped or refused.
 - [Plugin registry](registry.md): crate naming, release assets and the
@@ -260,6 +262,8 @@ The Echo examples each have their own plugin id:
 | [`examples/plugins-echo-workerd-python`](../../examples/plugins-echo-workerd-python) | workerd Python Workers |
 | [`examples/plugins-echo-workerd-rust`](../../examples/plugins-echo-workerd-rust) | workerd Rust/Wasm |
 | [`examples/plugins-echo-workerd-fetch`](../../examples/plugins-echo-workerd-fetch) | workerd outbound `*.example.com` + logo |
+| [`examples/plugins-theme-reading-room`](../../examples/plugins-theme-reading-room) | [theme](themes.md) with every color and a logo |
+| [`examples/plugins-theme-harbor`](../../examples/plugins-theme-harbor) | theme that changes less, without a logo |
 
 To build the TypeScript example:
 

@@ -1,0 +1,12 @@
+api_version = 3
+id = "theme_harbor"
+name = "Harbor"
+description = "Cool blues in a sans-serif, with round corners and a little more room."
+version = "1.0.0"
+runtime = "data"
+
+[theme]
+file = "theme.json"
+
+[capabilities.network]
+mode = "deny"

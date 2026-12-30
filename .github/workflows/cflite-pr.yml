@@ -32,6 +32,7 @@ on:
       - "crates/bookclerk-fingerprint/**"
       - "crates/bookclerk-transcript/**"
       - "crates/bookclerk-tags/**"
+      - "crates/bookclerk-theme/**"
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
       - "crates/bookclerk-migrate/**"

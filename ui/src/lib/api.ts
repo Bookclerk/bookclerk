@@ -7770,8 +7770,11 @@ export async function verifyEmail(token: string): Promise<{ verified: boolean }>
   return parseJson(res);
 }
 
-/** Which pages exist for a series or a person: `/series/{id}`, `/authors/{id}`, `/narrators/{id}`. */
-export type EntityKind = "series" | "authors" | "narrators";
+/** Which pages exist for a series or a person: `/series/{id}` and `/people/{id}`. */
+export type EntityKind = "series" | "people";
+
+/** The Library's lists of series and people; a person can be in both of the last two. */
+export type EntityListKind = "series" | "authors" | "narrators";
 
 /** A series or person a page links to. */
 export interface EntityLink {
@@ -7913,6 +7916,19 @@ export interface LanguageGroup {
   work_ids: string[];
 }
 
+/** What a person does in a work: writes it (or hosts it, for a podcast), or reads it aloud. */
+export type PersonRole = "author" | "narrator";
+
+/** A person's part in one work of their page. */
+export interface PersonWork {
+  /** The work, in `held` or `others`. */
+  work_id: string;
+  /** What they did in it; both for an author who reads their own book. */
+  roles: PersonRole[];
+  /** The formats the library or a store has it in; empty when none is known. */
+  formats: WorkFormat[];
+}
+
 /** A person a page names with a count of shared books. */
 export interface Collaborator extends EntityLink {
   /** Books on the page they are credited on. */
@@ -7961,8 +7977,6 @@ export interface PersonPage {
   id: string;
   /** Display name. */
   name: string;
-  /** The role the page lists books in. */
-  role: "author" | "narrator";
   /** What a store says about them. */
   store: EntityStoreText;
   /** Their biography and picture, with where each came from. */
@@ -7980,11 +7994,15 @@ export interface PersonPage {
   other_languages: LanguageGroup[];
   /** What each work of `held` and `others` is recorded as. */
   recordings: WorkRecordings[];
-  /** On an author page the narrators of their books, on a narrator page the authors they read. */
-  collaborators: Collaborator[];
-  /** On a narrator page, the top genres of `others`. */
+  /** What they did in each work of `held` and `others`, and its formats. */
+  works: PersonWork[];
+  /** The narrators of what they wrote, most works first, without themselves. */
+  read_by: Collaborator[];
+  /** The authors of what they read, most works first, without themselves. */
+  reads: Collaborator[];
+  /** The top genres of `others`, for someone who reads more than they write. */
   genres: { name: string; work_ids: string[] }[];
-  /** The caller's follow of the person in this role; absent when none. */
+  /** The caller's follow of the person; absent when none. */
   follow?: Follow;
   /**
    * The average match of its books with the viewer's taste, 0 to 100;
@@ -7993,8 +8011,8 @@ export interface PersonPage {
   taste_match?: number;
 }
 
-/** What a patron can follow: a series, or a person as author or narrator. */
-export type FollowKind = "series" | "author" | "narrator";
+/** What a patron can follow: a series, or a person in everything they do. */
+export type FollowKind = "series" | "person";
 
 /** A series or person the caller follows (`GET /api/follows`). */
 export interface Follow {
@@ -8073,17 +8091,13 @@ export async function fetchSeriesPage(id: string, track?: string): Promise<Serie
 }
 
 /**
- * Reads an author or narrator page.
+ * Reads a person's page: what they wrote, read and host.
  *
  * @param id - The person's id.
- * @param role - Which of their books the page lists.
  * @returns The page.
  */
-export async function fetchPersonPage(
-  id: string,
-  role: "author" | "narrator",
-): Promise<PersonPage> {
-  const res = await fetchRetryingBusy(`/api/contributors/${encodeURIComponent(id)}?role=${role}`, {
+export async function fetchPersonPage(id: string): Promise<PersonPage> {
+  const res = await fetchRetryingBusy(`/api/contributors/${encodeURIComponent(id)}`, {
     credentials: "include",
   });
   return parseJson(res);
@@ -8234,6 +8248,8 @@ export interface SimilarEntity extends EntityLink {
 
 /** What a series or person is known for, and the ones most like it. */
 export interface SimilarEntities {
+  /** What a person is compared as: the role with more of their books. Absent for a series. */
+  role?: PersonRole;
   /** The genres and themes its books share, best first. */
   known_for: { genres: SharedLabel[]; themes: SharedLabel[] };
   /** `ready` when `similar` was looked up; otherwise why it is empty. */
@@ -8245,8 +8261,8 @@ export interface SimilarEntities {
 }
 
 /**
- * Reads what a series, author or narrator is known for and who or what is
- * most like it. Slower than the page itself, so ask once that is shown.
+ * Reads what a series or person is known for and who or what is most like
+ * it. Slower than the page itself, so ask once that is shown.
  *
  * @param kind - The kind of page.
  * @param id - The series' or person's id.
@@ -8255,9 +8271,7 @@ export interface SimilarEntities {
 export async function fetchSimilarEntities(kind: EntityKind, id: string): Promise<SimilarEntities> {
   const key = encodeURIComponent(id);
   const path =
-    kind === "series"
-      ? `/api/series/${key}/similar`
-      : `/api/contributors/${key}/similar?role=${kind === "authors" ? "author" : "narrator"}`;
+    kind === "series" ? `/api/series/${key}/similar` : `/api/contributors/${key}/similar`;
   return parseJson(await fetchRetryingBusy(path, { credentials: "include" }));
 }
 
@@ -8271,7 +8285,7 @@ export async function fetchSimilarEntities(kind: EntityKind, id: string): Promis
  * @returns The page.
  */
 export async function fetchLibraryEntities(
-  kind: EntityKind,
+  kind: EntityListKind,
   format: WorkFormat | null,
   cursor?: string,
 ): Promise<EntityBrowsePage> {

@@ -100,7 +100,7 @@ export function TraceWaterfall({
                     ) : null}
                     <span className="truncate font-semibold text-ink">{span.name}</span>
                     {span.loopStart ? (
-                      <span className="shrink-0 rounded bg-brick/10 px-1 text-sm text-brick-text">
+                      <span className="shrink-0 rounded-sm bg-brick/10 px-1 text-sm text-brick-text">
                         parent loop
                       </span>
                     ) : null}

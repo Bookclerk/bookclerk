@@ -48,9 +48,9 @@ something this policy does not allow, email
 
 ## Other people's trademarks
 
-Bookclerk is not affiliated with or endorsed by Audible, Libro.fm, Chirp,
-GraphicAudio, LibriVox, the Internet Archive, Libation or Audiobookshelf. Their names are trademarks of their
-owners and are used only to say which services Bookclerk works with.
+Bookclerk is not affiliated with or endorsed by any of the stores, services or
+apps it works with, or by the Internet Archive or Libation. Their names are
+trademarks of their owners and are used only to say what Bookclerk works with.
 
 ## Changes to this policy
 

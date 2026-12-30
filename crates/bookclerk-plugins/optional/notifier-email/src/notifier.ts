@@ -10,6 +10,7 @@
 
 import type {
   HealthOk,
+  MessageTheme,
   NetworkGrant,
   NotificationMessage,
   NotifyDeliverabilityAdvice,
@@ -304,6 +305,7 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination.
+   * @param theme - The library's look.
    * @returns The message.
    */
   #compose(
@@ -311,6 +313,7 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: readonly string[],
     destinationId: string,
+    theme: MessageTheme | undefined,
   ): Promise<string> {
     return compose(
       message,
@@ -321,6 +324,7 @@ export class EmailNotifier {
         destinationId,
         date: rfc5322Date(this.#outside.now()),
         boundary: this.#outside.boundary(),
+        theme,
       },
       this.#outside.render,
     );
@@ -333,6 +337,7 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination, for the `Message-ID`.
+   * @param theme - The library's look.
    * @param perRecipient - Whether a refused recipient is a result even when
    *   it is the only one, rather than a failure.
    * @returns What each recipient's copy came to.
@@ -343,11 +348,12 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: string[],
     destinationId: string,
+    theme: MessageTheme | undefined,
     perRecipient = false,
   ): Promise<readonly RecipientResult[]> {
     // Composing counts too: the host's own limit runs from the call.
     const started = performance.now();
-    const composed = await this.#compose(settings, message, recipients, destinationId);
+    const composed = await this.#compose(settings, message, recipients, destinationId, theme);
     const at = settings.from.lastIndexOf("@");
     const session = new Session({
       security: settings.security,
@@ -406,16 +412,17 @@ export class EmailNotifier {
   async send(params: NotifySendParams): Promise<NotifySendResult> {
     const settings = this.#checked();
     const { destinationId, kind, addressJson } = params.destination;
+    const { theme } = params;
     const id = messageId(params.message.notificationId, destinationId, settings.from);
     if (kind === "personal") {
       const { email } = parseAddress(addressJson);
-      const [result] = await this.#submit(settings, params.message, [email], destinationId);
+      const [result] = await this.#submit(settings, params.message, [email], destinationId, theme);
       return { messageId: id, state: wholeState(result) };
     }
     const listed = parseRecipients(settings.to);
     const wanted = params.recipients;
     if (listed.length === 1 && wanted.length === 0) {
-      const [result] = await this.#submit(settings, params.message, listed, destinationId);
+      const [result] = await this.#submit(settings, params.message, listed, destinationId, theme);
       return { messageId: id, state: wholeState(result) };
     }
     const keys = new Map<string, string>();
@@ -436,7 +443,14 @@ export class EmailNotifier {
         });
     }
     if (emails.length > 0) {
-      const results = await this.#submit(settings, params.message, emails, destinationId, true);
+      const results = await this.#submit(
+        settings,
+        params.message,
+        emails,
+        destinationId,
+        theme,
+        true,
+      );
       for (const { email, state, code } of results) {
         recipients.push({
           recipient: await recipientKey(destinationId, email),
@@ -465,6 +479,7 @@ export class EmailNotifier {
    *
    * @param settings - The checked settings.
    * @param message - The host's sample.
+   * @param theme - The library's look.
    * @param account - The operator's mail-tester account.
    * @param deadline - When the whole check must be done (clock milliseconds).
    * @returns The result page and the last answer, or why it could not run. A
@@ -474,6 +489,7 @@ export class EmailNotifier {
   async #mailTesterRun(
     settings: Settings,
     message: NotificationMessage,
+    theme: MessageTheme | undefined,
     account: string,
     deadline: number,
   ): Promise<[string, Answer<MailTesterAnswer | undefined>]> {
@@ -487,7 +503,7 @@ export class EmailNotifier {
       return [report, fail("the account name makes no valid address")];
     }
     try {
-      await this.#submit(settings, message, [address], "deliverability");
+      await this.#submit(settings, message, [address], "deliverability", theme);
     } catch (err) {
       if (!(err instanceof SmtpFailure)) throw err;
       return [report, fail(`${MAIL_SERVER_REFUSED} (${err.message})`)];
@@ -530,7 +546,13 @@ export class EmailNotifier {
     const checks: NotifyDeliverabilityCheck[] = [];
     const advice: NotifyDeliverabilityAdvice[] = [];
 
-    const sample = await this.#compose(settings, params.message, [settings.from], "deliverability");
+    const sample = await this.#compose(
+      settings,
+      params.message,
+      [settings.from],
+      "deliverability",
+      params.theme,
+    );
     const spam = await answer(checkers.spamcheck(sample), parseSpamcheck);
     const [postmark, postmarkAdvice] = postmarkFindings(spam);
     checks.push(postmark);
@@ -555,6 +577,7 @@ export class EmailNotifier {
       [report, tester] = await this.#mailTesterRun(
         settings,
         params.message,
+        params.theme,
         account.value,
         deadline,
       );

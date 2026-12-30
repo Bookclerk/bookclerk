@@ -6,7 +6,7 @@
  */
 import {
   MAX_WORKS_FILTER_VALUES,
-  type EntityKind,
+  type EntityListKind,
   type WorkFacet,
   type WorkFormat,
   type WorkSort,
@@ -17,7 +17,7 @@ import type { LibraryPlace } from "@/lib/libraryMerge";
 import { FILTER_LISTS, NAMED_VALUES, filterCost } from "@/lib/libraryWorks";
 
 /** What the Library lists: its titles, or the series, authors or narrators of them. */
-export type BrowseMode = "titles" | EntityKind;
+export type BrowseMode = "titles" | EntityListKind;
 
 /** The part of the Library's state that the address holds. */
 export interface LibraryAddress {
@@ -38,7 +38,7 @@ export interface LibraryAddress {
 }
 
 /** The lists other than the titles, as the address names them. */
-const ENTITY_KINDS: readonly EntityKind[] = ["series", "authors", "narrators"];
+const ENTITY_KINDS: readonly EntityListKind[] = ["series", "authors", "narrators"];
 
 /** Page orders by the name the address gives them. */
 const SORTS: Record<WorkSort, true> = {

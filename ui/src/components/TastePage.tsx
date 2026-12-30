@@ -592,7 +592,7 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
                   if (axis.importance !== option.value) onImportance(option.value);
                 }}
                 className={cn(
-                  "rounded px-3 py-1 text-sm transition-colors",
+                  "rounded-sm px-3 py-1 text-sm transition-colors",
                   axis.importance === option.value
                     ? "bg-card font-semibold text-ink shadow-sm"
                     : "text-ink/70 hover:text-ink",

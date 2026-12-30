@@ -307,7 +307,7 @@ export function ClerkSignInForm({ defaultName, onCancel }: ClerkSignInFormProps)
                 This library uses its own certificate. Check that this fingerprint matches the one
                 on the library's <strong>Settings → Branches</strong> page:
               </p>
-              <p className="break-all rounded bg-card px-3 py-2 font-mono text-xs text-ink">
+              <p className="break-all rounded-sm bg-card px-3 py-2 font-mono text-xs text-ink">
                 {fingerprintGroups(library.fingerprint).join(" ")}
               </p>
               <label className="flex items-center gap-2 text-sm text-ink">
