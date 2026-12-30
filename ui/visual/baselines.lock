@@ -444,6 +444,10 @@ desktop/app--settings-plugin-link-code--dark.png da31b03ff669e556f30eace82c22860
 
 desktop/app--settings-plugin-link-code--light.png da31b03ff669e556f30eace82c22860e18d12f7e
 
+desktop/app--settings-plugin-notifier--dark.png 8044262beeb420f2a43b567d7d958154b8077b29
+
+desktop/app--settings-plugin-notifier--light.png 8044262beeb420f2a43b567d7d958154b8077b29
+
 desktop/app--settings-plugins--dark.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
 
 desktop/app--settings-plugins--light.png 8e30ed64f415f813e5f6b68a865e4bb786b7aa89
@@ -699,6 +703,18 @@ desktop/collector--sealed--light.png 50d2a00b681b70c0ed1bfd54e99ad469a8dc6a3b
 desktop/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+desktop/components-deliverylog--empty--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+desktop/components-deliverylog--empty--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+desktop/components-deliverylog--no-reports--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+desktop/components-deliverylog--no-reports--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+desktop/components-deliverylog--with-reports--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+desktop/components-deliverylog--with-reports--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
 desktop/discover-mytaste--from-the-librarys-shelves--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 
@@ -1736,6 +1752,14 @@ phone/app--settings-plugin-link-code--full--light.png 641391e71f49bf43ec474e1a77
 
 phone/app--settings-plugin-link-code--light.png 641391e71f49bf43ec474e1a7741d67b04d8a190
 
+phone/app--settings-plugin-notifier--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/app--settings-plugin-notifier--full--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/app--settings-plugin-notifier--full--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/app--settings-plugin-notifier--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
 phone/app--settings-plugins--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--settings-plugins--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
@@ -1786,17 +1810,17 @@ phone/app--settings-server-attention--light.png 3ee2962b004f2ce59d390a55666b1db9
 
 phone/app--settings-sign-in--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--settings-sign-in--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-sign-in--full--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
-phone/app--settings-sign-in--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-sign-in--full--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
 phone/app--settings-sign-in--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--settings-sign-in-provider--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--settings-sign-in-provider--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-sign-in-provider--full--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
-phone/app--settings-sign-in-provider--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-sign-in-provider--full--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
 phone/app--settings-sign-in-provider--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
@@ -2039,6 +2063,18 @@ phone/collector--sealed--light.png 50d2a00b681b70c0ed1bfd54e99ad469a8dc6a3b
 phone/collector--sign-in--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--sign-in--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+phone/components-deliverylog--empty--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/components-deliverylog--empty--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/components-deliverylog--no-reports--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/components-deliverylog--no-reports--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/components-deliverylog--with-reports--dark.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
+
+phone/components-deliverylog--with-reports--light.png 94bc0c7390c3f00641b37a19942d3ad5a49db1c5
 
 phone/discover-mytaste--from-the-librarys-shelves--dark.png 6bb794060f2b151bbf680a3a0b4115c04cc03adb
 

@@ -1688,6 +1688,8 @@ export type NotifierToml = {
   formats?: string[];
   /** Whether the plugin answers `checkDeliverability` (a settings-page button). */
   deliverability_check?: boolean;
+  /** What `env.NOTIFY.report` may say later: `delivered`, `delayed`, `bounced`, `complaint`. */
+  delivery_reports?: string[];
   /** Fields of a personal destination's address. */
   address_fields?: NotifierAddressFieldToml[];
 };
@@ -1731,7 +1733,16 @@ const NOTIFIER_KEYS: ReadonlySet<string> = new Set([
   "account_mail",
   "formats",
   "deliverability_check",
+  "delivery_reports",
   "address_fields",
+]);
+
+/** Kinds `[notifier].delivery_reports` may name. */
+const DELIVERY_REPORT_KINDS: ReadonlySet<string> = new Set([
+  "delivered",
+  "delayed",
+  "bounced",
+  "complaint",
 ]);
 
 /** Keys a `[[notifier.address_fields]]` row may carry. */
@@ -1752,7 +1763,7 @@ const NOTIFICATION_TYPE_KEYS: ReadonlySet<string> = new Set([
  * @param m - Manifest under validation.
  * @throws {Error} When a `notifier` plugin has no table or another plugin has
  *   one, or the table has no, unknown or repeated destinations, formats
- *   without `text`, address fields that do not match `personal`, a bad,
+ *   without `text`, unknown or repeated delivery reports, address fields that do not match `personal`, a bad,
  *   repeated or unlabelled field, no required field, or `account_mail`
  *   without a required, non-secret `email` field.
  */
@@ -1804,6 +1815,17 @@ function validateNotifier(m: Manifest): void {
   }
   if (!formats.includes("text")) {
     throw new Error("plugin.toml: `[notifier].formats` must include `text`");
+  }
+  const reports = table.delivery_reports ?? [];
+  for (const kind of reports) {
+    if (!DELIVERY_REPORT_KINDS.has(kind)) {
+      throw new Error(
+        `plugin.toml: \`[notifier].delivery_reports\` names unknown kind \`${kind}\``,
+      );
+    }
+  }
+  if (new Set(reports).size !== reports.length) {
+    throw new Error("plugin.toml: `[notifier].delivery_reports` names a kind twice");
   }
   const fields = table.address_fields ?? [];
   const personal = destinations.includes("personal");
@@ -3258,7 +3280,11 @@ function validateBindings(m: Manifest): void {
   if (m.work_fs) named.push(["work_fs", m.work_fs.binding || "WORK_FS", 0]);
   if (m.oauth) named.push(["oauth", m.oauth.binding || "OAUTH", 0]);
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
-  if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
+  if ((m.notifications?.types ?? []).length > 0) {
+    named.push(["notifications", "NOTIFY", 0]);
+  } else if ((m.notifier?.delivery_reports ?? []).length > 0) {
+    named.push(["notifier.delivery_reports", "NOTIFY", 0]);
+  }
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
   for (const binding of [...SPLIT_BINDINGS, "patrons"] as const) {
     if (Object.keys(m.bindings?.[binding] ?? {}).length > 0) {

@@ -15016,7 +15016,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node.",
+        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node. Destinations and\nscopes the operator turned down in the plugin's earlier approval stay out,\nand destinations they added stay in, unless `reset` is set.",
         "operationId": "approve_plugin_version",
         "parameters": [
           {
@@ -15039,7 +15039,7 @@
           }
         ],
         "requestBody": {
-          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "description": "What to leave out; no body approves everything but what the earlier approval denied or refused.",
           "content": {
             "application/json": {
               "schema": {
@@ -15058,7 +15058,7 @@
                   },
                   "reset": {
                     "type": "boolean",
-                    "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+                    "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
                     "example": false
                   }
                 },
@@ -23102,6 +23102,15 @@
             }
           },
           {
+            "name": "plugin_instance_id",
+            "in": "query",
+            "description": "Only what this notifier instance sends.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "kind",
             "in": "query",
             "description": "Only deliveries to library channels (`channel`), or only those to\npatrons' own addresses (`personal`). Any other value is refused with a\nplain-text 400.",
@@ -23612,12 +23621,187 @@
         "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
       }
     },
+    "/api/notifications/account-mail/messages": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Pages the account mail of the last 30 days, newest first: invites,\nverification and reset links, and account notices, with what became of\neach.",
+        "description": "Access: the operator, an Owner or an Administrator.",
+        "operationId": "list_account_mail",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50), read as the delivery log's `limit` is.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of messages.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountMailPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "invalid page cursor"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: limit: invalid digit found in string"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can manage account mail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      }
+    },
     "/api/notifications/account-mail/test": {
       "post": {
         "tags": [
           "Notifications"
         ],
-        "summary": "Sends a test message to the caller's own email address through the\naccount-mail notifier. Its delivery marks the notifier tested, which\nself-service password reset requires.",
+        "summary": "Sends a test message to the caller's own email address through the\naccount-mail notifier. Its service taking the message marks the notifier\ntested, which self-service password reset requires.",
         "description": "Access: an Owner or an Administrator with an email address.",
         "operationId": "post_account_mail_test",
         "responses": {
@@ -76363,6 +76547,142 @@
           "abridged"
         ]
       },
+      "AccountMailJson": {
+        "type": "object",
+        "description": "One message in the account-mail log. It never holds the link the\nmessage carried.",
+        "required": [
+          "mail_id",
+          "kind",
+          "user_id",
+          "plugin_instance_id",
+          "state",
+          "attempts",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "mail_id": {
+            "type": "string",
+            "description": "Message id.",
+            "example": "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AccountMailKind"
+              }
+            ],
+            "description": "What it says."
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The user it is for.",
+            "example": 7
+          },
+          "user_name": {
+            "type": "string",
+            "description": "The user's name, sign-in name or address, the first one set.",
+            "example": "Sam Reader",
+            "nullable": true
+          },
+          "plugin_instance_id": {
+            "type": "string",
+            "description": "The notifier instance that sends it.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+          },
+          "state": {
+            "type": "string",
+            "description": "What sending it came to, as in the delivery log: `pending`,\n`accepted`, `delivered`, `ambiguous`, `failed` or `dropped`.",
+            "example": "accepted"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send attempts made.",
+            "example": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the last attempt failed, or why it was dropped.",
+            "example": "unavailable: the server could not be reached",
+            "nullable": true
+          },
+          "report": {
+            "description": "What the service said later, for a notifier with `delivery_reports`.",
+            "type": "object",
+            "required": [
+              "kind",
+              "at"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "`delivered` (the recipient's own service has it), `delayed`,\n`bounced` (returned for good) or `complaint` (reported as spam).",
+                "example": "bounced"
+              },
+              "code": {
+                "type": "string",
+                "description": "The service's short machine code, when it gave one.",
+                "example": "5.1.1",
+                "nullable": true
+              },
+              "at": {
+                "type": "string",
+                "description": "When it happened (RFC 3339).",
+                "example": "2026-11-21T10:05:00+00:00"
+              }
+            },
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When it was queued (RFC 3339).",
+            "example": "2026-11-23T10:00:00+00:00"
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "When it last changed (RFC 3339).",
+            "example": "2026-11-23T10:00:02+00:00"
+          }
+        }
+      },
+      "AccountMailKind": {
+        "type": "string",
+        "description": "What an account-mail message says.",
+        "enum": [
+          "test",
+          "invite",
+          "verify_email",
+          "password_reset",
+          "password_changed",
+          "recovery_started",
+          "recovery_completed",
+          "recovery_alert"
+        ]
+      },
+      "AccountMailPage": {
+        "type": "object",
+        "description": "One page of the account-mail log.",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountMailJson"
+            },
+            "description": "Newest first."
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Pass as `cursor` for the next page; `null` on the last page.",
+            "example": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMVQxMDowMDowMCswMDowMCIsImlkIjoiOWU4ZCJ9",
+            "nullable": true
+          }
+        }
+      },
       "AccountMailQueued": {
         "type": "object",
         "description": "The answer to a queued account mail.",
@@ -76424,7 +76744,7 @@
           "tested_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When a test message through this instance was last delivered.",
+            "description": "When this instance's service last took a test message.",
             "example": "2026-11-23T10:00:00Z",
             "nullable": true
           }
@@ -77437,6 +77757,12 @@
                 "description": "True when the email address was proven by a link mailed to it.",
                 "example": false
               },
+              "email_problem": {
+                "type": "string",
+                "description": "What the mail service reported about the address, by the newest\naccount mail to it: `bounced` (it takes no mail) or `complaint` (the\nmail was marked as spam); omitted from JSON when nothing was.",
+                "example": "bounced",
+                "nullable": true
+              },
               "has_avatar": {
                 "type": "boolean",
                 "description": "True when a JPEG avatar is stored under `files_dir/avatars/{id}.*`.",
@@ -77559,6 +77885,12 @@
             "type": "boolean",
             "description": "True when the email address was proven by a link mailed to it.",
             "example": false
+          },
+          "email_problem": {
+            "type": "string",
+            "description": "What the mail service reported about the address, by the newest\naccount mail to it: `bounced` (it takes no mail) or `complaint` (the\nmail was marked as spam); omitted from JSON when nothing was.",
+            "example": "bounced",
+            "nullable": true
           },
           "has_avatar": {
             "type": "boolean",
@@ -82255,6 +82587,7 @@
           "plugin_instance_id",
           "state",
           "attempts",
+          "recipients",
           "created_at",
           "updated_at"
         ],
@@ -82291,8 +82624,8 @@
           },
           "state": {
             "type": "string",
-            "description": "`pending`, `delivered`, `failed` or `dropped`.",
-            "example": "delivered"
+            "description": "What sending it came to: `pending`, `accepted` (the service took it;\nnot proof that it arrived), `delivered` (the recipient's own service\nhas it), `ambiguous` (no answer came, so it may or may not have been\nsent), `failed` or `dropped`.",
+            "example": "accepted"
           },
           "attempts": {
             "type": "integer",
@@ -82302,7 +82635,7 @@
           },
           "provider_id": {
             "type": "string",
-            "description": "The service's id for the delivered message.",
+            "description": "The service's id for the message.",
             "example": "1700000000.000200",
             "nullable": true
           },
@@ -82311,6 +82644,46 @@
             "description": "Where the message landed in the service, when its notifier says.",
             "example": "discord:channel:112233445566778899",
             "nullable": true
+          },
+          "message_id": {
+            "type": "string",
+            "description": "The id the notifier gave the message, such as an email's\n`Message-ID`.",
+            "example": "1b2c3d4e.8a7b6c5d@example.com",
+            "nullable": true
+          },
+          "report": {
+            "description": "What the service said later, for a notifier with `delivery_reports`.",
+            "type": "object",
+            "required": [
+              "kind",
+              "at"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "`delivered` (the recipient's own service has it), `delayed`,\n`bounced` (returned for good) or `complaint` (reported as spam).",
+                "example": "bounced"
+              },
+              "code": {
+                "type": "string",
+                "description": "The service's short machine code, when it gave one.",
+                "example": "5.1.1",
+                "nullable": true
+              },
+              "at": {
+                "type": "string",
+                "description": "When it happened (RFC 3339).",
+                "example": "2026-11-21T10:05:00+00:00"
+              }
+            },
+            "nullable": true
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRecipientJson"
+            },
+            "description": "Each recipient, for a destination that sends to several."
           },
           "reason": {
             "type": "string",
@@ -82349,6 +82722,85 @@
             "description": "Pass as `cursor` for the next page; `null` on the last page, where\npaging stops.",
             "example": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMVQxMDowMDowMCswMDowMCIsImlkIjoiOWU4ZCJ9",
             "nullable": true
+          }
+        }
+      },
+      "DeliveryRecipientJson": {
+        "type": "object",
+        "description": "What became of one recipient of a delivery to several.",
+        "required": [
+          "label",
+          "state"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Masked name of the recipient.",
+            "example": "o***@example.com"
+          },
+          "state": {
+            "type": "string",
+            "description": "`accepted`, `delivered`, `ambiguous`, `deferred` or `rejected`.",
+            "example": "rejected"
+          },
+          "code": {
+            "type": "string",
+            "description": "The service's short machine code, when it gave one.",
+            "example": "550 5.1.1",
+            "nullable": true
+          },
+          "report": {
+            "description": "What the service said later.",
+            "type": "object",
+            "required": [
+              "kind",
+              "at"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "`delivered` (the recipient's own service has it), `delayed`,\n`bounced` (returned for good) or `complaint` (reported as spam).",
+                "example": "bounced"
+              },
+              "code": {
+                "type": "string",
+                "description": "The service's short machine code, when it gave one.",
+                "example": "5.1.1",
+                "nullable": true
+              },
+              "at": {
+                "type": "string",
+                "description": "When it happened (RFC 3339).",
+                "example": "2026-11-21T10:05:00+00:00"
+              }
+            },
+            "nullable": true
+          }
+        }
+      },
+      "DeliveryReportJson": {
+        "type": "object",
+        "description": "What the service said about a message after it took it.",
+        "required": [
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`delivered` (the recipient's own service has it), `delayed`,\n`bounced` (returned for good) or `complaint` (reported as spam).",
+            "example": "bounced"
+          },
+          "code": {
+            "type": "string",
+            "description": "The service's short machine code, when it gave one.",
+            "example": "5.1.1",
+            "nullable": true
+          },
+          "at": {
+            "type": "string",
+            "description": "When it happened (RFC 3339).",
+            "example": "2026-11-21T10:05:00+00:00"
           }
         }
       },
@@ -91587,7 +92039,8 @@
           "channel",
           "personal",
           "address_fields",
-          "account_mail"
+          "account_mail",
+          "delivery_reports"
         ],
         "properties": {
           "plugin_instance_id": {
@@ -91626,6 +92079,17 @@
             "type": "boolean",
             "description": "Whether it can send account mail (invites, email verification and\npassword resets).",
             "example": false
+          },
+          "delivery_reports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it reports about messages after its service took them:\n`delivered`, `delayed`, `bounced` and `complaint`. Empty for one that\nhears nothing back, whose log can only say `accepted`.",
+            "example": [
+              "delivered",
+              "bounced"
+            ]
           }
         }
       },
@@ -99732,7 +100196,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
             "example": false
           }
         },
@@ -109722,6 +110186,12 @@
               "identities"
             ],
             "properties": {
+              "email_problem": {
+                "type": "string",
+                "description": "What the mail service reported about the user's address, by the\nnewest account mail to it: `bounced` (it takes no mail) or\n`complaint` (the mail was marked as spam). Null when nothing was.",
+                "example": "bounced",
+                "nullable": true
+              },
               "online": {
                 "type": "boolean",
                 "description": "Whether the user has a portal session that has not expired.",

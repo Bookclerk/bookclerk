@@ -106,6 +106,13 @@ import {
 import { changedAfter, parseChangedRequest } from "./feed-parts.ts";
 import { startFeedRun, type FeedRun } from "./feed-runs.ts";
 import { NOTICE_PATH, parseHubCall, readNotice, topicHash } from "./podcast-hubs.ts";
+import {
+  embedOne,
+  MAX_SIMILAR_BODY,
+  parseSimilarRequest,
+  similarPodcasts,
+} from "./podcast-similar.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
@@ -177,6 +184,9 @@ export const EPISODES_PATH = `${BASE_PATH}/v1/podcasts/episodes`;
 
 /** Path of the search over podcast episodes. */
 export const EPISODE_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/episodes/search`;
+
+/** Path of the podcasts most like one. */
+export const SIMILAR_PODCASTS_PATH = `${BASE_PATH}/v1/podcasts/similar`;
 
 /** Path of the search over podcasts. */
 export const PODCAST_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/search`;
@@ -294,6 +304,8 @@ export interface Env extends BucketEnv {
    * taken. Without it the contribution routes answer 503.
    */
   readonly INTAKE?: D1Database;
+  /** Embeds texts as the catalog's are (tools/search-words), bound where it is deployed. */
+  readonly TEXT_VECTORS?: TextVectorsService;
   /** The podcast feed checks, bound where they are deployed. */
   readonly PODCAST_FEEDS?: Workflow<FeedRun>;
   /** What the feeds' hubs say between two runs, bound where the checks are deployed. */
@@ -979,6 +991,50 @@ const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
   return searchPodcasts(text, limit, vector, set, readRange, showCache);
 });
 
+/** Longest the podcasts like one wait for that one's vector, in milliseconds. */
+const SHOW_VECTOR_MS = 4000;
+
+/**
+ * Answers the podcasts most like one. Which one is never logged.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Bucket, readers and clock.
+ * @returns The response; 404 for a show the catalog does not list, and 503
+ *   while the shows cannot be searched by meaning.
+ */
+async function similarShows(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SIMILAR_BODY);
+  if (body instanceof Response) return body;
+  const asked = parseSimilarRequest(body);
+  if (asked === undefined)
+    return json(
+      { error: 'expected {"show": <number>} or {"key": <index key>}, "limit"?: 1 to 50' },
+      400,
+    );
+  const { TEXT_VECTORS: service } = env;
+  const { bucket, readBlock, readRange } = deps;
+  const [podcasts, live] = await Promise.all([
+    livePodcastManifest(bucket, deps.now()),
+    liveEpisodeSets(bucket, deps.now()),
+  ]);
+  const set = live?.sets.find(({ name }) => name === SHOWS_SET);
+  if (service === undefined || podcasts === undefined || set === undefined)
+    return reply("search not loaded\n", 503);
+  const files = { podcasts, set, cache: showCache, readBlock, readRange, footers };
+  const found = await similarPodcasts(asked, files, async (text) => {
+    try {
+      return await inTime(embedOne(service, text), SHOW_VECTOR_MS);
+    } catch {
+      console.warn("similar podcasts: no vector");
+      return undefined;
+    }
+  });
+  if (found === "unknown") return reply("not a listed podcast\n", 404);
+  if (found === "no_vector") return reply("try again later\n", 503, { "retry-after": "60" });
+  return json({ podcasts: found }, 200);
+}
+
 /**
  * Checks a POST's token and counts it against the token's rate limit.
  *
@@ -1580,6 +1636,7 @@ const POST_ROUTES: ReadonlyMap<
   [NAMES_PATH, names],
   [CHANGED_PATH, changedPodcasts],
   [EPISODES_PATH, podcastEpisodes],
+  [SIMILAR_PODCASTS_PATH, similarShows],
   [EPISODE_SEARCH_PATH, episodeSearch],
   [PODCAST_SEARCH_PATH, showSearch],
   [RECORDS_PATH, records],

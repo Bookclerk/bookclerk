@@ -76,6 +76,10 @@ def arguments() -> argparse.ArgumentParser:
     step("second", "write the pairs of descriptions")
     step("general", "write the general text")
     step("phrases", "have a chat model write search phrases")
+    unseen = step("unseen", "write the test of descriptions in two languages")
+    unseen.add_argument(
+        "--find", action="store_true", help="list new works for it in data/unseen-works.jsonl"
+    )
     teach = step("teach", "save a teacher's vectors")
     teach.add_argument("teacher", nargs="*", help="names in the recipe; all when left out")
     trust = step("trust-vectors", "accept saved vectors that have no marks, unverified")
@@ -194,6 +198,10 @@ def run(environment: settings.Environment, recipe: settings.Recipe, given: Any) 
             from .phrases import phrases
 
             return phrases(environment, recipe), True
+        case "unseen":
+            from .unseen import unseen
+
+            return unseen(environment, recipe, given.find), True
         case "teach":
             from .teachers import teach
 

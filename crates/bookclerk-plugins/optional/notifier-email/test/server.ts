@@ -13,8 +13,12 @@ export interface ServerScript {
   readonly auth?: boolean;
   /** Wait for implicit TLS before the greeting. */
   readonly implicitTls?: boolean;
-  /** The reply to the final `.`; default `250 queued`. */
-  readonly accept?: string;
+  /** The reply to the final `.`; default `250 queued`; `null` drops the connection instead. */
+  readonly accept?: string | null;
+  /** Offer DSN. */
+  readonly dsn?: boolean;
+  /** The reply to `RCPT TO` for an address; `250 ok` for the others. */
+  readonly rcpt?: Readonly<Record<string, string>>;
 }
 
 /** What the server saw: commands (trimmed) and the message lines. */
@@ -49,6 +53,10 @@ export async function accepting(
       seen.data.push(line);
       if (line === ".\r\n") {
         inData = false;
+        if (script.accept === null) {
+          await conn.close();
+          return;
+        }
         await conn.write(`${script.accept ?? "250 queued"}\r\n`);
       }
       continue;
@@ -60,6 +68,7 @@ export async function accepting(
       const caps = ["250-mx.example.com", "250-SIZE 10000000"];
       if (script.starttls && !conn.tls) caps.push("250-STARTTLS");
       if (script.auth && (conn.tls || !script.starttls)) caps.push("250-AUTH PLAIN LOGIN");
+      if (script.dsn) caps.push("250-DSN");
       caps.push("250 8BITMIME");
       await conn.write(`${caps.join("\r\n")}\r\n`);
     } else if (verb === "STARTTLS") {
@@ -67,6 +76,9 @@ export async function accepting(
       await conn.waitForTls();
     } else if (verb === "AUTH") {
       await conn.write("235 ok\r\n");
+    } else if (verb === "RCPT") {
+      const address = /<([^>]*)>/.exec(line)?.[1] ?? "";
+      await conn.write(`${script.rcpt?.[address] ?? "250 ok"}\r\n`);
     } else if (verb === "DATA") {
       inData = true;
       await conn.write("354 go\r\n");

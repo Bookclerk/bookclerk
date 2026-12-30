@@ -2,7 +2,7 @@ api_version = 3
 id = "email"
 name = "Email (SMTP)"
 description = "Sends notifications by email through your mail server."
-version = "0.2.0"
+version = "0.3.0"
 logo = "assets/logo.svg"
 runtime = "workerd"
 entrypoints = ["notifier"]
@@ -80,6 +80,19 @@ key = "to"
 label = "Channel recipients"
 type = "string"
 description = "Where channel notifications go: up to 10 addresses separated by commas. Leave it empty when only patrons' own addresses are used."
+
+[[settings]]
+key = "bounce_address"
+label = "Bounce address"
+type = "string"
+description = "Optional. The mailbox your mail server returns undeliverable mail to, when it is not the from address. Your provider must accept it as a sender. Bookclerk doesn't read this mailbox."
+
+[[settings]]
+key = "delivery_notices"
+label = "Ask for delivery notices"
+type = "bool"
+default = false
+description = "Asks your mail server to email the bounce address (or the from address) when a message can't be delivered or is late. Servers without support for it send as usual. The notices are separate mail with the message's headers only; Bookclerk doesn't read them, so its delivery log doesn't change. Never asked for on mail that carries a sign-in link."
 
 [[settings]]
 key = "mail_tester_account"

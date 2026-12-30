@@ -338,6 +338,15 @@ pub mod raise {
     pub const NAME: &str = "raise";
 }
 
+/// Report what became of messages a notifier sent (Cap'n Proto
+/// `NotificationRaiser.report`).
+///
+/// Params: [`crate::NotifyReportParams`]. Result: [`crate::NotifyReported`].
+pub mod report {
+    /// Wire method name `"report"`.
+    pub const NAME: &str = "report";
+}
+
 /// List the models a plugin serves (Cap'n Proto `AiModels.models`).
 ///
 /// Result: [`crate::AiModelList`].

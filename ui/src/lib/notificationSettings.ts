@@ -5,6 +5,7 @@
  */
 
 import { parseJson } from "@/lib/api";
+import { outcomeWords, type DeliveryOutcomeView } from "@/lib/deliveries";
 import { liveFetch as fetch } from "@/lib/liveFetch";
 import type { NotificationSeverity } from "@/lib/notifications";
 
@@ -104,17 +105,13 @@ export interface NotificationOffer {
 }
 
 /** One send in the delivery log. */
-export interface Delivery {
+export interface Delivery extends DeliveryOutcomeView {
   /** Delivery id. */
   id: string;
   /** What it said. */
   title: string;
   /** Where it went. */
   destination_id: string;
-  /** How it ended, or `pending`. */
-  state: "pending" | "delivered" | "failed" | "dropped";
-  /** The last failure. */
-  reason: string | null;
   /** When it was made. */
   created_at: string;
 }
@@ -432,4 +429,72 @@ export function addressesInUse(kind: PatronKind, destinations: readonly Destinat
 export function namesInShort(names: readonly string[], none: string): string {
   if (names.length === 0) return none;
   return names.length <= 2 ? names.join(" and ") : `${names.length} places`;
+}
+
+/** How the page names the end of a send. */
+const STATES: Record<Delivery["state"], string> = {
+  pending: "On its way",
+  accepted: "Handed over",
+  delivered: "Sent",
+  ambiguous: "Not certain",
+  failed: "Failed",
+  dropped: "Not sent",
+};
+
+/**
+ * How a send fared, for the list of newest sends.
+ *
+ * @param delivery - The send.
+ * @returns What the service reported later, or else how the send ended, and
+ *   what follows it on the line: a full stop and the reason, if any.
+ */
+export function sendOutcome(delivery: Delivery): { label: string; detail: string } {
+  if (delivery.report) {
+    const words = outcomeWords(delivery);
+    return { label: words.label, detail: words.detail ? `.${because(words.detail)}` : "" };
+  }
+  return {
+    label: STATES[delivery.state],
+    detail: delivery.reason ? `.${because(delivery.reason)}` : "",
+  };
+}
+
+/**
+ * What the page says once a test has ended.
+ *
+ * @param delivery - The test's send, no longer pending.
+ * @param channel - The channel's name.
+ * @returns The notice or the error to show.
+ */
+export function testResult(
+  delivery: Delivery,
+  channel: string,
+): { error?: string; notice?: string } {
+  switch (delivery.state) {
+    case "delivered":
+      return { notice: `The test reached ${channel}.` };
+    case "accepted":
+      return {
+        notice: `The service behind ${channel} took the test. Look there to see that it arrived.`,
+      };
+    case "ambiguous":
+      return {
+        notice: `The service behind ${channel} did not answer, so the test may or may not have arrived. Look there before you send another.`,
+      };
+    case "pending":
+    case "failed":
+    case "dropped":
+      return { error: `The test did not reach ${channel}.${because(delivery.reason)}` };
+  }
+}
+
+/**
+ * A plugin's reason for something, as a sentence.
+ *
+ * @param reason - The reason, if it gave one.
+ * @returns The sentence.
+ */
+function because(reason: string | null): string {
+  if (!reason) return "";
+  return ` ${reason.charAt(0).toUpperCase()}${reason.slice(1).replace(/\.+$/, "")}.`;
 }

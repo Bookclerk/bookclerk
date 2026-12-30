@@ -369,3 +369,24 @@ fn an_update_asks_before_it_takes_a_new_permission() {
     assert!(holds_new(&versions[1].2), "{versions:?}");
     assert!(!holds_new(&versions[0].2), "0.1.0 keeps its own approval");
 }
+
+/// Approving an installed plugin again keeps what the operator turned down
+/// and says so; `--reset` takes the request as is.
+#[test]
+fn approving_again_says_what_stays_refused() {
+    const SCOPE: &str = "activity.progress:read";
+    let world = Updatable::new(OPTIONAL_ASK);
+    world.update(&["--allow-unverified-publisher"]);
+    let approve = |flags: &[&str]| {
+        let mut args = vec!["plugins", "approve", "fxcli", "--yes"];
+        args.extend_from_slice(flags);
+        let output = world.run(&args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let grant = world.versions().pop().unwrap().2;
+        let holds = grant["scopes"].to_string().contains(SCOPE);
+        (stdout(&output).contains("Refusing scopes: "), holds)
+    };
+    assert_eq!(approve(&["--refuse-scope", SCOPE]), (true, false));
+    assert_eq!(approve(&[]), (true, false));
+    assert_eq!(approve(&["--reset"]), (false, true));
+}

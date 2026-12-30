@@ -109,8 +109,9 @@ test("a send goes through the SDK's connect", async () => {
     await notifier(OPEN).send({
       message: MESSAGE,
       destination: { kind: "channel", destinationId: "c1", addressJson: "" },
+      recipients: [],
     }),
-    {},
+    { messageId: "n-1.c1@example.com", state: "accepted" },
   );
   assert.ok(s.commands.includes("RCPT TO:<ops@example.com>"));
   assert.ok(s.data.join("").includes("branded"));
@@ -135,6 +136,7 @@ test("health, validation and settings failures come back as plugin errors", asyn
     pending.send({
       message: MESSAGE,
       destination: { kind: "channel", destinationId: "c1", addressJson: "" },
+      recipients: [],
     }),
     (err: unknown) => err instanceof PluginError && err.code === "network_not_granted",
   );

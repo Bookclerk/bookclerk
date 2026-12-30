@@ -118,7 +118,7 @@ Each enum is a Rust enum matched exhaustively, a capnp enum on the wire, and a
 | --- | --- | --- |
 | `work_identifiers` | One external id of a work (an OpenLibrary work id, for example), shared by all its expressions and editions | `(scheme, value)` |
 | `edition_identifiers` | One external id of an edition: `scheme`, `value`, `marketplace` (empty for global schemes) and `strength` (see below) | `(scheme, value, marketplace)` for strong schemes only |
-| `contributors` | A person or organisation, with a sort name; one row per person, joined only by evidence, never by name alone ([series and contributor identity](entity-identity.md)) | Surrogate id |
+| `contributors` | A person or organisation, with a sort name; one row per person, joined by evidence or by name ([series and contributor identity](entity-identity.md)) | Surrogate id |
 | `contributor_identifiers`, `series_identifiers` | One store id of a contributor or series: `scheme` (the store's plugin key), `marketplace`, `value` | `(scheme, marketplace, value)` |
 | `entity_merges` | A series or contributor row a store id merged into another, or a work joined into another (`kind`, `loser_id`, `survivor_id`) | Surrogate id |
 | `credits` | A contributor's `role` on a work, expression or edition, with a position | `(target_kind, target_id, contributor_id, role)` |
