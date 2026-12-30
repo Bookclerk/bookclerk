@@ -253,6 +253,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Discover: searching the stores is what the demo is for.
   ["POST", "/api/discover/purchase-hints", "allow"],
   ["POST", "/api/discover/purchase-hints/batch", "allow"],
+  ["POST", "/api/discover/price-history", "allow"],
   ["GET", "/api/discover/recommendations", "allow"],
   ["POST", "/api/discover/refresh", "allow"],
   ["GET", "/api/discover/search", "allow"],

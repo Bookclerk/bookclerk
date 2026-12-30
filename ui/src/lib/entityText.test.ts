@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PurchaseHint, Recommendation } from "@/lib/api";
-import { countHeld, formatMoney, missingLine, storeNote } from "@/lib/entityText";
+import { countHeld, formatMoney, missingLine, personTitle, storeNote } from "@/lib/entityText";
 
 const hint = (source: string, price_cents: number | null): PurchaseHint => ({
   source,
@@ -15,6 +15,14 @@ const card = (over: Partial<Recommendation>) =>
   ({ title: "Emma", purchase_hints: [], ...over }) as Recommendation;
 
 describe("the words of series and person pages", () => {
+  it("calls a person what they do, the most first", () => {
+    expect(personTitle([])).toBe("");
+    expect(personTitle([["author"]])).toBe("Author");
+    expect(personTitle([["narrator"], ["narrator"]])).toBe("Narrator");
+    expect(personTitle([["author", "narrator"]])).toBe("Author and narrator");
+    expect(personTitle([["author"], ["narrator"], ["narrator"]])).toBe("Narrator and author");
+  });
+
   it("counts minor units as the currency has them", () => {
     expect(formatMoney(1500, "USD")).toMatch(/15\.00/);
     expect(formatMoney(1500, "JPY")).toMatch(/1,?500/);

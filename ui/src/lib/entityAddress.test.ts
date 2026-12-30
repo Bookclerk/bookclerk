@@ -5,6 +5,7 @@ describe("the address of a series or person page", () => {
   it("holds the recording and a genre or theme, and keeps other parameters", () => {
     const state = {
       recording: "narration:full:en",
+      format: "ebook",
       label: { kind: "theme", value: "found family" },
     } as const;
     const search = writeEntityAddress("?from=library&genre=old", state);
@@ -15,8 +16,9 @@ describe("the address of a series or person page", () => {
 
   it("is empty for a page as it opens", () => {
     expect(writeEntityAddress("?theme=x", {})).toBe("");
-    expect(readEntityAddress("?genre=&recording=")).toEqual({
+    expect(readEntityAddress("?genre=&recording=&format=scroll")).toEqual({
       recording: undefined,
+      format: undefined,
       label: undefined,
     });
   });

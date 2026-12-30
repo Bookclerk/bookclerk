@@ -16,10 +16,12 @@ mod error;
 /// The marketplace a browser's `Accept-Language` points to.
 mod languages;
 pub mod personal;
+mod price;
 mod public_meta;
 
 pub use error::{CatalogError, Result};
 pub use languages::{marketplace_for_languages, MARKETPLACES};
+pub use price::{parse_catalog_price, CatalogPrice};
 pub use public_meta::{
     catalog_origin, fetch_audible_catalog_rating, fetch_audible_catalog_reviews,
     fetch_audible_catalog_reviews_page, fetch_audible_catalog_reviews_page_at, fetch_contributor,

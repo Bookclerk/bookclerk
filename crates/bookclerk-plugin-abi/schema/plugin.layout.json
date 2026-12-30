@@ -3671,8 +3671,8 @@
     "CatalogHit": {
       "name": "CatalogHit",
       "file": "plugin.capnp",
-      "dataWords": 6,
-      "pointerCount": 18,
+      "dataWords": 9,
+      "pointerCount": 21,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -3948,6 +3948,70 @@
             "kind": "text"
           },
           "offset": 17
+        },
+        {
+          "name": "regularPriceCents",
+          "codeOrder": 28,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 6
+        },
+        {
+          "name": "regularPriceLabel",
+          "codeOrder": 29,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 18
+        },
+        {
+          "name": "saleEndsAt",
+          "codeOrder": 30,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 19
+        },
+        {
+          "name": "creditPrice",
+          "codeOrder": 31,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 7
+        },
+        {
+          "name": "creditSale",
+          "codeOrder": 32,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "CreditSale"
+          },
+          "offset": 23
+        },
+        {
+          "name": "memberPriceCents",
+          "codeOrder": 33,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 8
+        },
+        {
+          "name": "memberPriceLabel",
+          "codeOrder": 34,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 20
         }
       ]
     },
@@ -13874,7 +13938,7 @@
           "discriminantValue": null,
           "type": {
             "kind": "enum",
-            "name": "ActivityFollowKind"
+            "name": "LibraryNameKind"
           },
           "offset": 0
         },
@@ -17405,7 +17469,7 @@
           "discriminantValue": null,
           "type": {
             "kind": "enum",
-            "name": "ActivityFollowKind"
+            "name": "LibraryNameKind"
           },
           "offset": 0
         },
@@ -22960,8 +23024,8 @@
     "PurchaseHint": {
       "name": "PurchaseHint",
       "file": "plugin.capnp",
-      "dataWords": 3,
-      "pointerCount": 7,
+      "dataWords": 6,
+      "pointerCount": 9,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -23054,6 +23118,52 @@
             "kind": "text"
           },
           "offset": 6
+        },
+        {
+          "name": "regularPriceCents",
+          "codeOrder": 10,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 3
+        },
+        {
+          "name": "regularPriceLabel",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 7
+        },
+        {
+          "name": "saleEndsAt",
+          "codeOrder": 12,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 8
+        },
+        {
+          "name": "creditPrice",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 4
+        },
+        {
+          "name": "creditSale",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "CreditSale"
+          },
+          "offset": 20
         }
       ]
     },
@@ -29482,8 +29592,7 @@
       "file": "plugin.capnp",
       "enumerants": [
         "series",
-        "author",
-        "narrator"
+        "person"
       ]
     },
     "ActivityKind": {
@@ -29587,6 +29696,15 @@
         "host",
         "cast",
         "adaptor"
+      ]
+    },
+    "CreditSale": {
+      "name": "CreditSale",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unknown",
+        "accepted",
+        "refused"
       ]
     },
     "DbResultSelection": {
@@ -29773,6 +29891,15 @@
         "atomicBatch",
         "nestedSavepoint",
         "consistentSnapshot"
+      ]
+    },
+    "LibraryNameKind": {
+      "name": "LibraryNameKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "series",
+        "author",
+        "narrator"
       ]
     },
     "LinkCodeKind": {

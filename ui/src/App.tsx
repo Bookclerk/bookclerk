@@ -295,7 +295,7 @@ export default function App() {
   const [stepUpProblem, setStepUpProblem] = useState(() =>
     readStepUpProblem(window.location.search),
   );
-  // A series, author or narrator page, shown inside the view it was
+  // A series or person page, shown inside the view it was
   // opened from.
   const [entity, setEntity] = useState<EntityRoute | null>(() =>
     entityFromPath(window.location.pathname),
@@ -585,7 +585,7 @@ export default function App() {
     navigate("library");
   };
 
-  /** Opens a series, author or narrator page inside the current view. */
+  /** Opens a series or person page inside the current view. */
   function openEntity(route: EntityRoute) {
     const from = view === "library" ? "?from=library" : "";
     window.history.pushState(null, "", `${pathForEntity(route)}${from}`);

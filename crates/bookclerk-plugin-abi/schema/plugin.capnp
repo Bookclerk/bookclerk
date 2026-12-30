@@ -904,9 +904,10 @@ struct PluginDescribe {
   media @14 :MediaSupport;
 }
 
-# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`)
-# means "absent". SDK projections surface it as optional (`?` / `NotRequired`
-# / `Option`) and codecs map the zero value both ways.
+# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`,
+# or the first member of an enum when that is `unknown`) means "absent". SDK
+# projections surface it as optional (`?` / `NotRequired` / `Option`) and
+# codecs map the zero value both ways.
 annotation optional @0xc4d1e2f3a5b60718 (field) :Void;
 
 # Marks a `UInt64` field whose values pass 2^53, the largest whole number a
@@ -4070,6 +4071,16 @@ enum Abridgement {
   abridged @2;
 }
 
+# Whether a store sells an edition for its membership credits.
+enum CreditSale {
+  # The storefront did not say, or has no credits.
+  unknown @0;
+  # The edition can be bought with credits.
+  accepted @1;
+  # The store has credits, but does not take them for this edition.
+  refused @2;
+}
+
 # Whether an edition is marked as explicit (adult) content. A patron scope
 # can hide explicit editions; `unknown` and `clean` editions stay visible.
 enum Explicitness {
@@ -4108,7 +4119,8 @@ struct CatalogHit {
   genres @10 :List(GenreLabel);
   # Content language code when known.
   language @11 :Text $optional;
-  # Current price in minor units (cents).
+  # What someone without an account at the store pays now, in minor units of
+  # `currency`: cents for most, whole yen for `JPY`, which has none.
   priceCents @12 :Int64 $optional;
   # ISO currency code for `priceCents`.
   currency @13 :Text $optional;
@@ -4150,6 +4162,25 @@ struct CatalogHit {
   # `media = audio` and re-encoded in the media worker. Empty when the store
   # has none.
   sampleUrl @27 :Text $optional;
+  # What `priceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @28 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @29 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @30 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @31 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @32 :CreditSale $optional;
+  # Member or cart price in minor units, when the store tells it apart from
+  # `priceCents`.
+  memberPriceCents @33 :Int64 $optional;
+  # Pre-formatted member price.
+  memberPriceLabel @34 :Text $optional;
 }
 
 # Success payload of the catalog list methods.
@@ -4391,13 +4422,15 @@ struct PurchaseHint {
   title @1 :Text $optional;
   # Purchase or product-page URL.
   url @2 :Text $optional;
-  # Current price in minor units.
+  # Current price in minor units of `currency`: cents for most, whole yen
+  # for `JPY`, which has none.
   priceCents @3 :Int64 $optional;
   # ISO currency code for price fields.
   currency @4 :Text $optional;
   # Pre-formatted current price.
   priceLabel @5 :Text $optional;
-  # List / MSRP price in minor units.
+  # What someone without an account at the store pays, in minor units: the
+  # sale price while a sale open to everyone runs.
   listPriceCents @6 :Int64 $optional;
   # Pre-formatted list price.
   listPriceLabel @7 :Text $optional;
@@ -4405,6 +4438,20 @@ struct PurchaseHint {
   memberPriceCents @8 :Int64 $optional;
   # Pre-formatted member price.
   memberPriceLabel @9 :Text $optional;
+  # What `listPriceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @10 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @11 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @12 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @13 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @14 :CreditSale $optional;
 }
 
 # Success payload of `ContentSource.purchaseHint`.
@@ -6173,7 +6220,7 @@ struct AiRunReply {
 enum ActivityKind {
   # A wish for a book (`activity.wishlist`).
   wish @0;
-  # A followed series, author or narrator (`activity.follows`).
+  # A followed series or person (`activity.follows`).
   follow @1;
   # How far a patron is in an edition (`activity.progress`).
   progress @2;
@@ -6189,10 +6236,8 @@ enum ActivityKind {
 enum ActivityFollowKind {
   # A series.
   series @0;
-  # A person, as an author.
-  author @1;
-  # A person, as a narrator.
-  narrator @2;
+  # A person, for everything they write, host or read.
+  person @1;
 }
 
 # Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
@@ -6230,7 +6275,7 @@ struct WishAdd {
 
 # One followed series or person.
 struct ActivityFollowRef {
-  # What it is followed as.
+  # Whether it is a series or a person.
   kind @0 :ActivityFollowKind;
   # The library's series or person id, as events carry it.
   id @1 :Text;
@@ -6315,7 +6360,7 @@ struct ActivityChange {
     addWish @0 :WishAdd;
     # Stop wishing for a book (`activity.wishlist:write`).
     removeWish @1 :BookRef;
-    # Follow a series, author or narrator (`activity.follows:write`).
+    # Follow a series or a person (`activity.follows:write`).
     addFollow @2 :ActivityFollowRef;
     # Stop following one (`activity.follows:write`).
     removeFollow @3 :ActivityFollowRef;
@@ -7829,11 +7874,22 @@ struct LibraryEdition {
   coverUrl @8 :Text $optional;
 }
 
+# What a name of the library's books is the name of.
+enum LibraryNameKind {
+  # A series.
+  series @0;
+  # A person credited as an author, or as a podcast's host.
+  author @1;
+  # A person credited as a narrator.
+  narrator @2;
+}
+
 # A series, author or narrator.
 struct LibraryName {
   # What it is.
-  kind @0 :ActivityFollowKind;
-  # The library's id for it, as `ActivityFollowRef` takes it.
+  kind @0 :LibraryNameKind;
+  # The library's id for it, as `ActivityFollowRef` takes it. A person has one
+  # id, whether they are named as an author or as a narrator.
   id @1 :Text;
   # Its name.
   name @2 :Text;
@@ -7876,7 +7932,7 @@ struct LibraryBookReply {
 # Params of `Library.names`.
 struct NameQuery {
   # Series, authors or narrators.
-  kind @0 :ActivityFollowKind;
+  kind @0 :LibraryNameKind;
   # Only what this patron may see; a patron that is disabled or does not
   # exist is refused. Absent means everything in the library.
   forPatron @1 :Text $optional;

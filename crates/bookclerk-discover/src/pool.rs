@@ -14,10 +14,7 @@ use bookclerk_source::CatalogHit;
 use chrono::{DateTime, Utc};
 
 use crate::candidates::StorefrontCandidate;
-
-/// How long a stored price counts as current. An older one is left off the
-/// candidate, so the fetch asks the store again (the daily refresh).
-pub(crate) const OFFER_MAX_AGE: chrono::Duration = chrono::Duration::hours(24);
+use crate::stored_prices::{is_current, member_terms, named_offer, OFFER_MAX_AGE};
 
 /// A candidate together with the pool listing it was read from.
 #[derive(Debug, Clone)]
@@ -32,7 +29,7 @@ pub(crate) struct PooledCandidate {
 ///
 /// A price on the hit (search answers sometimes carry one) is what someone
 /// without an account pays, so it becomes the listing's `non_member`
-/// offer, quoted `now`.
+/// offer, quoted `now`; a member price becomes its `member` offer.
 ///
 /// # Arguments
 ///
@@ -50,21 +47,27 @@ pub fn catalog_listing(
     let hit = hit.clone().decode_html_entities();
     let mut draft = bookclerk_source::listing::catalog_hit_draft(&hit, marketplace);
     draft.plugin_key = plugin_key.to_string();
-    let offer = ListingOffer {
+    let everyone = ListingOffer {
         audience: OfferAudience::NonMember,
         price_cents: hit.price_cents,
         price_label: hit.price_label.clone(),
         currency: hit.currency.clone(),
+        terms: hit.terms.clone(),
         observed_at: now,
     };
+    let member = ListingOffer {
+        audience: OfferAudience::Member,
+        price_cents: hit.member_price_cents,
+        price_label: hit.member_price_label.clone(),
+        currency: hit.currency.clone(),
+        terms: member_terms(&everyone, &hit.terms),
+        observed_at: now,
+    };
+    let offers = [everyone, member];
     CatalogListing {
         draft,
         detail: ListingDetail::of_catalog_hit(&hit),
-        offers: if offer.is_empty() {
-            Vec::new()
-        } else {
-            vec![offer]
-        },
+        offers: offers.into_iter().filter(|o| !o.is_empty()).collect(),
     }
 }
 
@@ -73,7 +76,8 @@ pub fn catalog_listing(
 ///
 /// The price is the listing's current `non_member` offer (Discover shows
 /// what someone without an account pays); an offer older than
-/// [`OFFER_MAX_AGE`] is left off so the store is asked again.
+/// [`OFFER_MAX_AGE`], or of a sale that ended, is left off so the store is
+/// asked again.
 ///
 /// # Arguments
 ///
@@ -86,9 +90,8 @@ pub(crate) fn candidate_from_listing(
     now: DateTime<Utc>,
 ) -> StorefrontCandidate {
     let detail = &listing.detail;
-    let price = listing
-        .offer(OfferAudience::NonMember)
-        .filter(|o| o.observed_at + OFFER_MAX_AGE > now);
+    let price = named_offer(&listing.offers, OfferAudience::NonMember)
+        .filter(|offer| is_current(offer, OFFER_MAX_AGE, now));
     StorefrontCandidate {
         source: source.to_string(),
         product_id: listing.product_id.clone(),
@@ -156,6 +159,7 @@ pub(crate) fn candidate_from_stored(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_library::OfferTerms;
 
     fn record(offer_age: chrono::Duration) -> CatalogListingRecord {
         let now = Utc::now();
@@ -183,13 +187,15 @@ mod tests {
                     price_cents: Some(999),
                     price_label: None,
                     currency: Some("USD".into()),
-                    observed_at: now,
+                    terms: OfferTerms::default(),
+                    observed_at: now - offer_age,
                 },
                 ListingOffer {
                     audience: OfferAudience::NonMember,
                     price_cents: Some(2499),
                     price_label: Some("$24.99".into()),
                     currency: Some("USD".into()),
+                    terms: OfferTerms::default(),
                     observed_at: now - offer_age,
                 },
             ],
@@ -233,6 +239,29 @@ mod tests {
         assert_eq!(l.detail.description.as_deref(), Some("A & B"));
         assert_eq!(l.offers.len(), 1);
         assert_eq!(l.offers[0].audience, OfferAudience::NonMember);
+        let member = CatalogHit {
+            member_price_cents: Some(999),
+            ..hit.clone()
+        };
+        let offers = catalog_listing("audible", "us", &member, Utc::now()).offers;
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].price_cents, Some(1499));
+        assert_eq!(offers[1].audience, OfferAudience::Member);
+        assert_eq!(offers[1].price_cents, Some(999));
+        // With no price for everyone the member's keeps the credits.
+        let credits = OfferTerms {
+            credit_price: Some(1),
+            ..OfferTerms::default()
+        };
+        let alone = CatalogHit {
+            price_cents: None,
+            price_label: None,
+            terms: credits.clone(),
+            ..member
+        };
+        let offers = catalog_listing("audible", "us", &alone, Utc::now()).offers;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].terms, credits);
         let unpriced = CatalogHit {
             product_id: "B1".into(),
             title: "X".into(),

@@ -32,7 +32,7 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::{RequestStatus, WorkFormat, WorkPageQuery, WorkScope};
 
-/// The role a person page lists a contributor in.
+/// What a contributor did in a work, as far as a page about them tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PersonRole {
     /// Credited as an author (a host, for a podcast).
@@ -42,6 +42,9 @@ pub enum PersonRole {
 }
 
 impl PersonRole {
+    /// Both roles.
+    pub const ALL: [Self; 2] = [Self::Author, Self::Narrator];
+
     /// The `credits.role` spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -173,11 +176,40 @@ pub struct SeriesPageRows {
 pub struct PersonPageRows {
     /// The person (the survivor, when the id asked for was merged).
     pub person: EntityRef,
-    /// The works credited to them in the role (on the work, one of its
-    /// recordings or one of its editions), by work id.
-    pub work_ids: Vec<String>,
+    /// The works credited to them (on the work, one of its recordings or one
+    /// of its editions), by work id, each with what they did in it: an
+    /// author who reads their own book has both roles in one work.
+    pub works: BTreeMap<String, BTreeSet<PersonRole>>,
     /// What the stores said about them.
     pub store: EntityStoreText,
+}
+
+impl PersonPageRows {
+    /// Every work's id, in id order.
+    #[must_use]
+    pub fn work_ids(&self) -> Vec<String> {
+        self.works.keys().cloned().collect()
+    }
+}
+
+/// The role a person is listed and compared in when only one fits: the one
+/// with more works, author when both have as many.
+///
+/// # Arguments
+///
+/// * `works` - Their roles in each work.
+#[must_use]
+pub fn main_role<'a>(works: impl IntoIterator<Item = &'a BTreeSet<PersonRole>>) -> PersonRole {
+    let (mut wrote, mut read) = (0_usize, 0_usize);
+    for roles in works {
+        wrote += usize::from(roles.contains(&PersonRole::Author));
+        read += usize::from(roles.contains(&PersonRole::Narrator));
+    }
+    if read > wrote {
+        PersonRole::Narrator
+    } else {
+        PersonRole::Author
+    }
 }
 
 /// Longest browse cursor token accepted, in bytes.
@@ -191,7 +223,8 @@ pub const MAX_BROWSE_CURSOR_FIELD_BYTES: usize = 1024;
 #[serde(deny_unknown_fields)]
 pub struct EntityBrowseCursor {
     /// `name_key` of the last row read; absent when it is too long for a
-    /// token, and then read again from the row `id` names.
+    /// token or hidden from the caller, and then read again from the row
+    /// `id` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_key: Option<String>,
     /// Its id.
@@ -517,7 +550,7 @@ impl LibraryStore {
         }))
     }
 
-    /// What a person page reads, for the person `id` names, in `role`.
+    /// What a person page reads, for the person `id` names, in every role.
     ///
     /// # Returns
     ///
@@ -529,7 +562,6 @@ impl LibraryStore {
     pub async fn person_page_rows(
         &self,
         id: &str,
-        role: PersonRole,
     ) -> Result<Option<PersonPageRows>> {
         let Some(person) = self.resolve_contributor(id).await? else {
             return Ok(None);
@@ -538,31 +570,38 @@ impl LibraryStore {
         let credited = find_chunked_paged(
             self,
             &one,
-            &[credits::Column::TargetKind, credits::Column::TargetId],
+            // The role too: somebody may have written and read one work.
+            &[
+                credits::Column::TargetKind,
+                credits::Column::TargetId,
+                credits::Column::Role,
+            ],
             |chunk| {
                 credits::Entity::find()
                     .filter(credits::Column::ContributorId.is_in(chunk.iter().cloned()))
-                    .filter(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
+                    .filter(credits::Column::Role.is_in(
+                        PersonRole::ALL.iter().flat_map(|r| r.credit_roles().iter().copied()),
+                    ))
                     .filter(credits::Column::TargetKind.is_in(CREDIT_LEVELS))
             },
         )
         .await?;
-        let mut targets: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for credit in &credited {
-            targets
-                .entry(credit.target_kind.as_str())
-                .or_default()
-                .push(credit.target_id.clone());
+        let mut works: BTreeMap<String, BTreeSet<PersonRole>> = BTreeMap::new();
+        for role in PersonRole::ALL {
+            let targets = |level: &str| -> Vec<String> {
+                credited
+                    .iter()
+                    .filter(|c| c.target_kind == level)
+                    .filter(|c| role.credit_roles().contains(&c.role.as_str()))
+                    .map(|c| c.target_id.clone())
+                    .collect()
+            };
+            let (own, recordings, released) =
+                (targets("work"), targets("expression"), targets("edition"));
+            for work in self.works_of_targets(&own, &recordings, &released).await? {
+                works.entry(work).or_default().insert(role);
+            }
         }
-        let work_ids = self
-            .works_of_targets(
-                targets.get("work").map_or(&[][..], Vec::as_slice),
-                targets.get("expression").map_or(&[][..], Vec::as_slice),
-                targets.get("edition").map_or(&[][..], Vec::as_slice),
-            )
-            .await?
-            .into_iter()
-            .collect();
         let keys: Vec<StoreEntityKey> = find_chunked_paged(
             self,
             &one,
@@ -589,7 +628,7 @@ impl LibraryStore {
         let store = self.entity_store_text(keys).await?;
         Ok(Some(PersonPageRows {
             person,
-            work_ids,
+            works,
             store,
         }))
     }
@@ -1282,10 +1321,25 @@ impl LibraryStore {
         let fetched = u64::try_from(entities.len()).unwrap_or(u64::MAX);
         let more = fetched > limit || (probe == limit && fetched == limit);
         entities.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        // The caller leaves out a row whose name the scope hides, so its
+        // cursor does not spell the name either.
+        let hidden = |name: &str| {
+            scope.is_some_and(|scope| match kind {
+                BrowseKind::Series => scope.hides_series(name),
+                BrowseKind::Person(_) => scope.hides_person(name),
+            })
+        };
         let next = more.then(|| {
-            entities
-                .last()
-                .map(|(id, _, key)| EntityBrowseCursor::after(key, id))
+            entities.last().map(|(id, name, key)| {
+                if hidden(name) {
+                    EntityBrowseCursor {
+                        name_key: None,
+                        id: id.clone(),
+                    }
+                } else {
+                    EntityBrowseCursor::after(key, id)
+                }
+            })
         });
         let ids: Vec<String> = entities.iter().map(|(id, _, _)| id.clone()).collect();
         let held = self

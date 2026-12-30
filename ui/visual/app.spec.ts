@@ -224,25 +224,44 @@ const PAGES: AppPage[] = [
       await main.evaluate((el) => el.parentElement?.scrollTo({ top: 0 }));
     },
   },
+  { name: "book-page-store", viewer: "owner", path: "/books/libro/p-sign" },
   { name: "library-series", viewer: "owner", path: "/library?browse=series" },
   { name: "library-narrators", viewer: "owner", path: "/library?browse=narrators" },
   { name: "series-page", viewer: "owner", path: "/series/ser-sherlock-holmes?from=library" },
-  { name: "author-page", viewer: "owner", path: "/authors/ctb-h-g-wells" },
+  { name: "author-page", viewer: "owner", path: "/people/ctb-h-g-wells" },
   {
     name: "author-page-languages",
     viewer: "owner",
-    path: "/authors/ctb-arthur-conan-doyle",
+    path: "/people/ctb-arthur-conan-doyle",
   },
   {
     name: "author-page-language-open",
     viewer: "owner",
-    path: "/authors/ctb-arthur-conan-doyle",
+    path: "/people/ctb-arthur-conan-doyle",
     prepare: async (page) => {
       await page.getByRole("heading", { name: "In German" }).click();
       await expect(page.getByText("Das Tal der Angst")).toBeVisible();
     },
   },
-  { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
+  { name: "narrator-page", viewer: "owner", path: "/people/ctb-theo-marsh" },
+  {
+    name: "person-page-formats",
+    viewer: "owner",
+    path: "/people/ctb-ada-quill",
+    scenario: "formats",
+  },
+  {
+    name: "person-page-one-format",
+    viewer: "owner",
+    path: "/people/ctb-ada-quill",
+    scenario: "formats",
+    prepare: async (page) => {
+      const tabs = page.getByRole("group", { name: "Format" });
+      await tabs.getByRole("button", { name: "Podcasts" }).click();
+      await expect(page.getByText("Behind the Microphone")).toBeVisible();
+      await expect(page.getByText("Dracula")).toBeHidden();
+    },
+  },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
   {
@@ -1239,13 +1258,13 @@ test("similar authors come from the server again while it still reads books", as
     })),
   ];
   let reads = 0;
-  await page.route(`**${path}?role=author`, (route) => {
+  await page.route(`**${path}`, (route) => {
     reads += 1;
     return route.fulfill({
       json: { ...sample, pending: true, similar: authors.slice(0, reads) },
     });
   });
-  await page.goto(APP_ORIGIN + "/authors/ctb-h-g-wells");
+  await page.goto(APP_ORIGIN + "/people/ctb-h-g-wells");
   const similar = page.getByRole("region", { name: "Similar authors" });
   await expect(similar.getByRole("listitem")).toHaveCount(1);
   // The page sets its next timer when an answer arrives, so each answer is
@@ -1258,18 +1277,51 @@ test("similar authors come from the server again while it still reads books", as
   await page.clock.fastForward(60_000);
   expect(reads).toBe(4);
   await similar.getByRole("link", { name: /Jules Verne/ }).click();
-  await expect(page).toHaveURL(/\/authors\/ctb-jules-verne$/);
+  await expect(page).toHaveURL(/\/people\/ctb-jules-verne$/);
+});
+
+test("a person's page keeps to a format, and their older addresses lead to it", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner", "formats");
+  await page.goto(APP_ORIGIN + "/narrators/ctb-ada-quill?from=library");
+  await expect(page).toHaveURL(/\/people\/ctb-ada-quill\?from=library$/);
+  const main = page.getByRole("main");
+  await expect(main.getByText("Narrator and author")).toBeVisible();
+  // A book they wrote and read themselves is one of their books only.
+  const books = main.getByRole("region", { name: /^Books/ });
+  await expect(books.getByRole("listitem")).toHaveCount(1);
+  await expect(books).toContainText("The Quiet Between Words");
+  await expect(main.getByRole("region", { name: /^Reads/ })).toContainText("Dracula");
+  await expect(main.getByRole("region", { name: /^Comics/ })).toContainText("Quill & Lantern");
+  await expect(main.getByRole("region", { name: /^Podcasts/ })).toContainText("Microphone");
+
+  const tabs = main.getByRole("group", { name: "Format" });
+  await tabs.getByRole("button", { name: "Comics" }).click();
+  await expect(page).toHaveURL(/\?from=library&format=comic$/);
+  // Among them The Time Machine, which also comes as a comic.
+  await expect(main.getByText("Quill & Lantern")).toBeVisible();
+  await expect(main.getByText("The Time Machine")).toBeVisible();
+  await expect(main.getByText("Behind the Microphone")).toBeHidden();
+  await page.reload();
+  await expect(tabs.getByRole("button", { name: "Comics" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await tabs.getByRole("button", { name: "All" }).click();
+  await expect(page).toHaveURL(/\?from=library$/);
+  await expect(main.getByText("Behind the Microphone")).toBeVisible();
 });
 
 test("an administrator writes and removes this library's biography", async ({ page }) => {
   await serveSamples(page, "owner");
   const path = "/api/contributors/ctb-theo-marsh";
-  const sample = answer("owner", "GET", path, null, undefined, "role=narrator")!.json as {
+  const sample = answer("owner", "GET", path)!.json as {
     about: object;
   };
   let written: string | null = null;
   let refuse = true;
-  await page.route(`**${path}?**`, (route) =>
+  await page.route(`**${path}`, (route) =>
     route.fulfill({
       json: {
         ...sample,
@@ -1286,7 +1338,7 @@ test("an administrator writes and removes this library's biography", async ({ pa
     return route.fulfill({ status: 204 });
   });
 
-  await page.goto(APP_ORIGIN + "/narrators/ctb-theo-marsh");
+  await page.goto(APP_ORIGIN + "/people/ctb-theo-marsh");
   const about = page.getByRole("region", { name: "About Theo Marsh" });
   await expect(about).toContainText("No biography of Theo Marsh yet.");
   await about.getByRole("button", { name: "Write one" }).click();
@@ -4570,7 +4622,7 @@ test("a wish made on a book's page shows on the narrator's page behind it", asyn
     wish = { ...mine, work_id: "", work_key: "", store_editions: sent.store_editions };
     return route.fulfill({ status: 201, json: wish });
   });
-  await page.goto(APP_ORIGIN + "/narrators/ctb-theo-marsh");
+  await page.goto(APP_ORIGIN + "/people/ctb-theo-marsh");
   const main = page.getByRole("main");
   const card = main.getByRole("listitem").filter({ hasText: "Kidnapped" });
   await expect(card).toBeVisible();
@@ -4665,7 +4717,7 @@ test("a store search's names open their pages once the store's record is read", 
   await main.getByRole("button", { name: "Theo Marsh" }).first().click();
   await expect(page).toHaveURL(/\/books\/echo\/p-new$/);
   answerStore();
-  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh$/);
+  await expect(page).toHaveURL(/\/people\/ctb-theo-marsh$/);
   // The page still leads to everything the stores have.
   await page.getByRole("link", { name: "Search the stores for more read by Theo Marsh" }).click();
   await expect(page).toHaveURL(/\/discover\?q=Theo\+Marsh&field=narrator&narrator=Theo\+Marsh$/);
@@ -4673,7 +4725,7 @@ test("a store search's names open their pages once the store's record is read", 
   await page.goBack();
   await expect(main.getByRole("link", { name: "A.B. Newcomer" }).first()).toHaveAttribute(
     "href",
-    "/authors/ctb-new",
+    "/people/ctb-new",
   );
 });
 
@@ -4782,6 +4834,28 @@ test("a dramatised edition can be wished for beside a held narration", async ({ 
   await expect(button).toHaveCount(0);
 });
 
+test("a store's sale, its credits and its price history are on a book's page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/books/libro/p-sign");
+  const main = page.getByRole("main", { name: "The Sign of the Four" });
+  const offers = main.getByRole("region", { name: "Where to get it" });
+  await expect(offers.getByText("$19.99")).toBeVisible();
+  await expect(offers.getByText("or 1 credit")).toBeVisible();
+  await expect(offers.getByText("Sale ends Jan 3")).toBeVisible();
+  const history = main.getByRole("region", { name: "Price history", exact: true });
+  await expect(history.getByText(/Lowest seen: \$4\.99 at .*, Jul 1, 2025\./)).toBeVisible();
+  // The arrow keys read each change, the last day first.
+  const chart = history.getByRole("group", { name: /^Price history/ });
+  await chart.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(chart.getByText("Nov 30, 2025").last()).toBeVisible();
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowLeft");
+  await expect(chart.getByText("Jul 1, 2025")).toBeVisible();
+  await expect(chart.getByText(/\$4\.99/)).toBeVisible();
+  await history.getByText("Show as a table").click();
+  await expect(history.getByRole("row")).toHaveCount(5);
+});
+
 /** Serves a store of free books, whose book 47 the library holds as `held` says. */
 async function serveFreeBook(page: Page, held: () => { work: boolean; recording: boolean }) {
   const list = answer("owner", "GET", "/api/portal/sources")!.json as { sources: object[] };
@@ -4861,7 +4935,7 @@ test("a book's address opens it, and its links go on from there", async ({ page 
   await page.goBack();
   // A name opens the person's page.
   await page.getByRole("link", { name: "Theo Marsh" }).first().click();
-  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh\?from=library$/);
+  await expect(page).toHaveURL(/\/people\/ctb-theo-marsh\?from=library$/);
   // Opened at its own address, Back leads to the view it names.
   await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
   await page.getByRole("button", { name: "Back", exact: true }).click();

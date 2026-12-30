@@ -2,20 +2,20 @@ import { CoverStack } from "@/components/CoverFan";
 import { EntityLinkButton } from "@/components/EntityLinkButton";
 import { PersonPortrait } from "@/components/PersonAbout";
 import { TasteMatch } from "@/components/TasteMatch";
-import type { EntityKind, SimilarEntity } from "@/lib/api";
+import type { PersonRole, SimilarEntity } from "@/lib/api";
 import { countHeld } from "@/lib/entityText";
 
-/** What the section is called and how it is ordered, by kind of page. */
-const WORDS: Record<EntityKind, { title: string; order: string }> = {
+/** What the section is called and how it is ordered, by what is compared. */
+const WORDS: Record<"series" | PersonRole, { title: string; order: string }> = {
   series: {
     title: "Similar series",
     order: "From your library and your stores, closest first",
   },
-  authors: {
+  author: {
     title: "Similar authors",
     order: "They write the same kinds of books, closest first",
   },
-  narrators: {
+  narrator: {
     title: "Similar narrators",
     order: "They read the same kinds of books, closest first",
   },
@@ -27,13 +27,14 @@ const WORDS: Record<EntityKind, { title: string; order: string }> = {
  * wide window. The cards of a row are as tall as the tallest of them. Renders
  * nothing when there are none.
  *
- * @param props - The kind of page and the ones to list, closest first.
+ * @param props - What is compared, a series or a person in the role they are
+ *   best known for, and the ones to list, closest first.
  */
 export function SimilarEntities({
   kind,
   similar,
 }: {
-  kind: EntityKind;
+  kind: "series" | PersonRole;
   similar: readonly SimilarEntity[];
 }) {
   if (similar.length === 0) return null;
@@ -60,7 +61,7 @@ export function SimilarEntities({
             }
           >
             <EntityLinkButton
-              route={{ kind, id: entity.id }}
+              route={{ kind: kind === "series" ? "series" : "people", id: entity.id }}
               className="group flex h-full w-full flex-col gap-3 rounded-xl bg-card p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal min-[152rem]:flex-row min-[152rem]:items-center min-[152rem]:gap-5"
             >
               {kind === "series" ? (

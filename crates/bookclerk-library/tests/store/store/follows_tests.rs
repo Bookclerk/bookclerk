@@ -234,7 +234,7 @@ async fn a_followed_series_lists_its_works_and_finds_the_new_ones() {
             .unwrap();
         assert_eq!(by_seen.len(), 1, "{profile:?}");
         assert!(store
-            .followed_works(FollowKind::Author, "nope")
+            .followed_works(FollowKind::Person, "nope")
             .await
             .unwrap()
             .is_none());
@@ -257,7 +257,7 @@ async fn a_person_keeps_a_bounded_number_of_follows() {
         .map(|i| crate::entities::patron_follows::ActiveModel {
             subject_key: Set(subject.key()),
             identity_id: Set(Some(4)),
-            entity_kind: Set("author".into()),
+            entity_kind: Set("person".into()),
             entity_id: Set(format!("person-{i}")),
             notify: Set(1),
             wish_track: Set(None),

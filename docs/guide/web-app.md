@@ -91,7 +91,7 @@ Bookclerk remembers your choice on every device you sign in on.
 
 **Titles**, **Series**, **Authors** and **Narrators** browse the library, or
 the format you picked, by each of those; a tile opens its
-[page](discover.md#series-author-and-narrator-pages). Formats you read have no
+[page](discover.md#series-and-person-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
 have only **Shows** and **Hosts**. When the page has format tabs, these are a
 second row of tabs under them.
@@ -176,7 +176,8 @@ Below that, the page has:
 - what it is about, its genres and its details; **What the stores say** lists
   each store's own words;
 - a button for each store that sells it, which opens the store in a new tab,
-  and its prices when you came from Discover, the wishlist or **My taste**;
+  and its prices, with their history, when you came from Discover, the
+  wishlist or **My taste**;
 - **Included in series**, with how many of the series you have;
 - [how it fits your taste](discover.md#how-a-book-fits-your-taste);
 - **Your tags**, which only you see;

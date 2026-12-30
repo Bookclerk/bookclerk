@@ -182,12 +182,30 @@ test("inlineLogo keeps the wordmark recolorable and drops editor attributes", ()
   assert.ok(!svg.includes('id="title"'));
 });
 
+test("no page of the website names Audible", () => {
+  for (const env of [
+    { ...PRE, ...DEMO },
+    { ...REL, ...DEMO },
+  ]) {
+    const site = built(env);
+    try {
+      for (const stem of ["index", "download", "developers", "principles", "privacy", "404"])
+        for (const name of [`${stem}.html`, `${stem}.md`])
+          assert.doesNotMatch(site.page(name), /audible/i, name);
+    } finally {
+      site.done();
+    }
+  }
+});
+
 test("a pre-release build says so on every page", () => {
   const site = built(PRE);
   try {
     for (const name of [
       "index.html",
       "download.html",
+      "developers.html",
+      "principles.html",
       "privacy.html",
       "security.html",
       "404.html",
@@ -212,6 +230,8 @@ test("a release build drops the pre-release notices", () => {
     for (const name of [
       "index.html",
       "download.html",
+      "developers.html",
+      "principles.html",
       "privacy.html",
       "security.html",
       "404.html",
@@ -255,6 +275,8 @@ test("a build without a demo links to none", () => {
       for (const name of [
         "index.html",
         "download.html",
+        "developers.html",
+        "principles.html",
         "privacy.html",
         "security.html",
         "404.html",
@@ -330,6 +352,10 @@ test("the build publishes pages, styles, headers and brand assets", () => {
     for (const name of [
       "index.html",
       "download.html",
+      "developers.html",
+      "developers.md",
+      "principles.html",
+      "principles.md",
       "privacy.html",
       "privacy.md",
       "security.html",
@@ -501,7 +527,7 @@ test("pages carry search and preview metadata", () => {
     // The page body only: the JSON-LD itself sits in <head>.
     const text = plainText(home.slice(home.indexOf("<main"), home.indexOf("</main>")));
     const questions = ldNode(ld, "FAQPage").mainEntity ?? [];
-    assert.equal(questions.length, 6);
+    assert.equal(questions.length, 7);
     for (const q of questions) {
       assert.ok(text.includes(q.name), q.name);
       assert.ok(text.includes(q.acceptedAnswer.text), q.acceptedAnswer.text);
@@ -563,8 +589,8 @@ test("crawler and agent files list the site", () => {
     assert.match(llms, /^## Optional$/m);
     assert.ok(llms.includes("unstable development version"));
     assert.ok(llms.includes("https://bookclerk.app/security.md"));
-    assert.ok(llms.includes("- **One library for every store.** Search, tag and rate"));
-    assert.ok(llms.includes("- **Which stores are supported?** Audible, Libro.fm"));
+    assert.ok(llms.includes("- **One wishlist for every store.** Wish for a book once"));
+    assert.ok(llms.includes("- **Which stores are supported?** Libro.fm, Chirp"));
     // No headings between the summary and the first link section.
     assert.doesNotMatch(llms.slice(0, llms.indexOf("\n## ")), /\n#/);
     assert.match(
@@ -581,13 +607,15 @@ test("crawler and agent files list the site", () => {
   }
 });
 
-test("home, download, privacy and security pages have Markdown versions that keep their sections", () => {
+test("home, download, developers, principles, privacy and security pages have Markdown versions that keep their sections", () => {
   for (const env of [PRE, REL, { ...PRE, ...DEMO }, { ...REL, ...DEMO }]) {
     const site = built(env);
     try {
       for (const [html, md] of [
         ["index.html", "index.md"],
         ["download.html", "download.md"],
+        ["developers.html", "developers.md"],
+        ["principles.html", "principles.md"],
         ["privacy.html", "privacy.md"],
         ["security.html", "security.md"],
       ] as const) {

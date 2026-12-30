@@ -39019,6 +39019,206 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/discover/price-history": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Returns what one title cost at each store since the library first saw a\nprice for it.",
+        "description": "Reads only prices the library kept, so no store is asked. Prices are the\nones the caller pays: a member's where they have an account at the store.",
+        "operationId": "discover_price_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseHintsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One history per store; none when the caller may not see prices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, isbn, or candidate_product_id is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `title` at line 1 column 2"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/discover/search": {
       "get": {
         "tags": [
@@ -46394,8 +46594,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Follows a series, author or narrator, or changes how.",
-        "description": "A new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
+        "summary": "Follows a series or a person, or changes how.",
+        "description": "A person is followed for everything they write, host or read.\n\nA new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
         "operationId": "put_follow",
         "parameters": [
           {
@@ -46439,7 +46639,7 @@
             }
           },
           "400": {
-            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series` or `person`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46635,7 +46835,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Stops following a series, author or narrator.",
+        "summary": "Stops following a series or a person.",
         "operationId": "delete_follow",
         "parameters": [
           {
@@ -46662,13 +46862,13 @@
             "description": "The follow is gone."
           },
           "400": {
-            "description": "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.",
+            "description": "A `kind` that is not `series` or `person`, refused as plain text.",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
-                "example": "Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`"
+                "example": "Invalid URL: unknown variant `editor`, expected `series` or `person`"
               }
             }
           },
@@ -47075,20 +47275,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
-            }
           }
         ],
         "responses": {
@@ -47099,17 +47285,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/PersonPageJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -47252,8 +47427,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Lists the authors or narrators most like one, and what their books are\nknown for.",
-        "description": "Two people are alike when the books they wrote (or read) are, taken\ntogether, as the library's embedding model reads them. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
+        "summary": "Lists the people most like one, and what their books are known for.",
+        "description": "Two people are alike when the books they wrote are, taken together, as\nthe library's embedding model reads them. Someone with more books read\nthan written is measured by the ones they read, against other\nnarrators; `role` says which, and what they are known for is told from\nthe same books. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
         "operationId": "get_similar_people",
         "parameters": [
           {
@@ -47263,20 +47438,6 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
             }
           }
         ],
@@ -47288,17 +47449,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/SimilarEntitiesJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -85552,8 +85702,7 @@
         "description": "What a follow follows.",
         "enum": [
           "series",
-          "author",
-          "narrator"
+          "person"
         ]
       },
       "FollowRequest": {
@@ -85604,7 +85753,7 @@
       },
       "GenreRowJson": {
         "type": "object",
-        "description": "One genre row of a narrator page.",
+        "description": "One genre row of a narrator's page.",
         "required": [
           "name",
           "work_ids"
@@ -95830,7 +95979,6 @@
         "required": [
           "id",
           "name",
-          "role",
           "store",
           "about",
           "held",
@@ -95838,7 +95986,9 @@
           "others",
           "other_languages",
           "recordings",
-          "collaborators",
+          "works",
+          "read_by",
+          "reads",
           "genres"
         ],
         "properties": {
@@ -95851,14 +96001,6 @@
             "type": "string",
             "description": "Display name.",
             "example": "James S. A. Corey"
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoleParam"
-              }
-            ],
-            "description": "The role the page lists books in."
           },
           "store": {
             "allOf": [
@@ -95911,22 +96053,36 @@
             },
             "description": "What the works of `held` and `others` are recorded as, by work id:\neach work is listed once above, whatever forms it comes in. A work\nwhose recordings are of no known kind is left out."
           },
-          "collaborators": {
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonWorkJson"
+            },
+            "description": "What they did in each work of `held` and `others`, and the formats it\ncomes in, by work id. A page sorts its books by these: what someone\nwrote, what they only read, and their comics and podcasts."
+          },
+          "read_by": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CollaboratorJson"
             },
-            "description": "Who they make books with, most books first, without themselves: on an\nauthor page the narrators of their books, on a narrator page the\nauthors they read."
+            "description": "The narrators of the works they wrote, most works first, without\nthemselves."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaboratorJson"
+            },
+            "description": "The authors of the works they read, most works first, without\nthemselves."
           },
           "genres": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GenreRowJson"
             },
-            "description": "On a narrator page, the top genres of `others`."
+            "description": "The top genres of `others`, for someone who reads more than they\nwrite; empty for anyone else."
           },
           "follow": {
-            "description": "The caller's follow of the person in this role; absent when they do\nnot follow them.",
+            "description": "The caller's follow of the person; absent when they do not follow\nthem.",
             "type": "object",
             "required": [
               "kind",
@@ -96007,6 +96163,14 @@
           }
         }
       },
+      "PersonRoleJson": {
+        "type": "string",
+        "description": "What a person did in a work.",
+        "enum": [
+          "author",
+          "narrator"
+        ]
+      },
       "PersonSeriesJson": {
         "type": "object",
         "description": "A series on a person page.",
@@ -96035,6 +96199,36 @@
             "example": [
               "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
             ]
+          }
+        }
+      },
+      "PersonWorkJson": {
+        "type": "object",
+        "description": "A person's part in one work of their page.",
+        "required": [
+          "work_id",
+          "roles",
+          "formats"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work, one of `held` or `others`.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonRoleJson"
+            },
+            "description": "What they did in it; both for an author who reads their own book."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFormatJson"
+            },
+            "description": "The formats the library or a store has it in, in the order of the\nformat tabs; empty when none is known."
           }
         }
       },
@@ -100817,6 +101011,70 @@
           }
         }
       },
+      "PriceHistory": {
+        "type": "object",
+        "description": "What a title cost at the stores since the library first saw a price.",
+        "required": [
+          "stores"
+        ],
+        "properties": {
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorePriceHistory"
+            },
+            "description": "One history per store, in the order the library lists its stores. A\nstore no price is known from is left out."
+          }
+        }
+      },
+      "PricePeriod": {
+        "type": "object",
+        "description": "A stretch of time in which a store's price stayed the same.",
+        "required": [
+          "from",
+          "until",
+          "price_cents",
+          "price_label"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store was first seen asking this.",
+            "example": "2026-11-24T09:00:00Z"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was last seen asking this. Between this and the next period's\n`from` nobody looked.",
+            "example": "2026-12-01T21:00:00Z"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price in minor units of the currency; `0` is free.",
+            "example": 499
+          },
+          "price_label": {
+            "type": "string",
+            "description": "The price as text.",
+            "example": "$4.99"
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The usual price while this was a sale, in minor units.",
+            "example": 1999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The usual price as text.",
+            "example": "$19.99",
+            "nullable": true
+          }
+        }
+      },
       "ProfileChanged": {
         "type": "object",
         "description": "JSON body after `PATCH /api/auth/profile`.",
@@ -101283,6 +101541,46 @@
             "description": "Human-readable member price from the storefront.",
             "example": "$14.99",
             "nullable": true
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+            "example": 2999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The store's text for the usual price.",
+            "example": "$29.99",
+            "nullable": true
+          },
+          "sale_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the sale ends, when the store says.",
+            "example": "2027-01-02T23:59:59Z",
+            "nullable": true
+          },
+          "credit_price": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the title costs in the store's credits, when it states that.",
+            "example": 1,
+            "nullable": true
+          },
+          "credits_accepted": {
+            "type": "boolean",
+            "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+            "example": true,
+            "nullable": true
+          },
+          "priced_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store quoted these prices.",
+            "example": "2026-12-27T17:30:00Z",
+            "nullable": true
           }
         }
       },
@@ -101469,6 +101767,46 @@
                 "type": "string",
                 "description": "Human-readable member price from the storefront.",
                 "example": "$14.99",
+                "nullable": true
+              },
+              "regular_price_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+                "example": 2999,
+                "nullable": true
+              },
+              "regular_price_label": {
+                "type": "string",
+                "description": "The store's text for the usual price.",
+                "example": "$29.99",
+                "nullable": true
+              },
+              "sale_ends_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the sale ends, when the store says.",
+                "example": "2027-01-02T23:59:59Z",
+                "nullable": true
+              },
+              "credit_price": {
+                "type": "integer",
+                "format": "int64",
+                "description": "What the title costs in the store's credits, when it states that.",
+                "example": 1,
+                "nullable": true
+              },
+              "credits_accepted": {
+                "type": "boolean",
+                "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+                "example": true,
+                "nullable": true
+              },
+              "priced_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the store quoted these prices.",
+                "example": "2026-12-27T17:30:00Z",
                 "nullable": true
               }
             },
@@ -103937,14 +104275,6 @@
             "nullable": true
           }
         }
-      },
-      "RoleParam": {
-        "type": "string",
-        "description": "The role a person page lists.",
-        "enum": [
-          "author",
-          "narrator"
-        ]
       },
       "RouteJson": {
         "type": "object",
@@ -106486,6 +106816,16 @@
           "similar"
         ],
         "properties": {
+          "role": {
+            "description": "What a person is compared as: the role with more of their books,\nauthor when both have as many. Absent for a series.",
+            "type": "string",
+            "enum": [
+              "author",
+              "narrator",
+              null
+            ],
+            "nullable": true
+          },
           "known_for": {
             "allOf": [
               {
@@ -107383,6 +107723,46 @@
             "example": [
               "Science Fiction & Fantasy > Fantasy > Epic"
             ]
+          }
+        }
+      },
+      "StorePriceHistory": {
+        "type": "object",
+        "description": "What one store asked for a title over time.",
+        "required": [
+          "source",
+          "product_id",
+          "member",
+          "currency",
+          "periods"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Storefront id.",
+            "example": "libro"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "The store's product the prices are for.",
+            "example": "9780441478125"
+          },
+          "member": {
+            "type": "boolean",
+            "description": "Whether these are the prices the caller pays with their account at the\nstore: a member's, and everyone's while the store had no member price.",
+            "example": false
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code of every price here.",
+            "example": "USD"
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricePeriod"
+            },
+            "description": "The prices, oldest first, each for the time nothing changed."
           }
         }
       },

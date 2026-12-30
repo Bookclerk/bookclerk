@@ -31,6 +31,8 @@ fn recording(track: RecordingTrack, held: bool, listings: &[&str]) -> WorkRecord
         titles: Vec::new(),
         published_at: None,
         evidence: BTreeSet::new(),
+        kind: Some(bookclerk_resolve::ExpressionKind::Narration),
+        media: BTreeSet::from([bookclerk_resolve::MediaKind::Audio]),
     }
 }
 

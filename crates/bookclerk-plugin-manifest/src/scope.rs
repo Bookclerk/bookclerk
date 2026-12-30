@@ -51,7 +51,7 @@ pub enum ScopeArea {
     LibraryListings,
     /// `activity.wishlist`: wishes.
     ActivityWishlist,
-    /// `activity.follows`: followed series, authors and narrators.
+    /// `activity.follows`: followed series and people.
     ActivityFollows,
     /// `activity.progress`: progress and reading status.
     ActivityProgress,
@@ -536,7 +536,7 @@ impl Scope {
                 "See the wishlist and when it changes".into()
             }
             (ScopeArea::ActivityFollows, ScopeAccess::Read) => {
-                "Know which series, authors and narrators are followed".into()
+                "Know which series and people are followed".into()
             }
             (ScopeArea::ActivityProgress, ScopeAccess::Read) => {
                 "Know which books are started, finished or \
@@ -551,7 +551,7 @@ impl Scope {
                 "Add and remove wishes for any patron".into()
             }
             (ScopeArea::ActivityFollows, ScopeAccess::Write) => {
-                "Follow and unfollow series, authors and narrators for any patron".into()
+                "Follow and unfollow series and people for any patron".into()
             }
             (ScopeArea::ActivityProgress, ScopeAccess::Write) => {
                 "Change how far any patron is in a book, and which shelf it is on".into()

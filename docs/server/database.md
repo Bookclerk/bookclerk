@@ -1499,7 +1499,10 @@ library holds as works, expressions and editions:
   the title it lists, writing only a field that changed; a cover in a
   store's text also becomes the cover of the edition the listing sells
   when that edition has none, so the first store to report one sets it),
-  `listing_offers` (its price per audience, `non_member` or `member`) and
+  `listing_offers` (its price per audience, `non_member` or `member`, with
+  the usual price and end of a sale and the price in credits),
+  `listing_price_history` (what it cost before: one row per stretch of time
+  the price stayed the same, kept for two years) and
   `holdings` (who holds each listing: an account or a branch library, in
   typed columns whose foreign keys drop the holding with its account or
   node; a holding a scan no longer lists, of a revoked account, or of a
@@ -1750,7 +1753,7 @@ library holds as works, expressions and editions:
   it, if it still carries the token the refresh read first, in the batch
   that writes the row, so a mark left behind means that refresh failed;
   the heartbeat refreshes those works. Derived data.
-- `patron_follows`: the series, authors and narrators a person follows,
+- `patron_follows`: the series and people a person follows,
   keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
   key, with whether they are notified, the series track new entries are
   wished in, since when the entries the series had at the start are still

@@ -459,7 +459,6 @@ async fn a_series_and_a_person_show_the_average_of_their_books() {
         State(state.clone()),
         HeaderMap::new(),
         AxumPath(tile["id"].as_str().unwrap().into()),
-        query("role=author"),
     )
     .await
     .unwrap();

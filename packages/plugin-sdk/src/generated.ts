@@ -40,6 +40,7 @@ import type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -67,6 +68,7 @@ import type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -104,6 +106,7 @@ export type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -131,6 +134,7 @@ export type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -4173,7 +4177,8 @@ export interface CatalogHit {
    */
   language?: string;
   /**
-   * Current price in minor units (cents).
+   * What someone without an account at the store pays now, in minor units of
+   * `currency`: cents for most, whole yen for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4238,6 +4243,46 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   sampleUrl?: string;
+  /**
+   * What `priceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
+  /**
+   * Member or cart price in minor units, when the store tells it apart from
+   * `priceCents`.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceCents?: bigint;
+  /**
+   * Pre-formatted member price.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceLabel?: string;
 }
 
 /** Success payload of the catalog list methods. */
@@ -4514,7 +4559,8 @@ export interface PurchaseHint {
    */
   url?: string;
   /**
-   * Current price in minor units.
+   * Current price in minor units of `currency`: cents for most, whole yen
+   * for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4529,7 +4575,8 @@ export interface PurchaseHint {
    */
   priceLabel?: string;
   /**
-   * List / MSRP price in minor units.
+   * What someone without an account at the store pays, in minor units: the
+   * sale price while a sale open to everyone runs.
    * Omitted when absent (wire zero value).
    */
   listPriceCents?: bigint;
@@ -4548,6 +4595,35 @@ export interface PurchaseHint {
    * Omitted when absent (wire zero value).
    */
   memberPriceLabel?: string;
+  /**
+   * What `listPriceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
 }
 
 /** Success payload of `ContentSource.purchaseHint`. */
@@ -6509,7 +6585,7 @@ export interface WishAdd {
 
 /** One followed series or person. */
 export interface ActivityFollowRef {
-  /** What it is followed as. */
+  /** Whether it is a series or a person. */
   kind: ActivityFollowKind;
   /** The library's series or person id, as events carry it. */
   id: string;
@@ -6635,7 +6711,7 @@ export interface ActivityRemove {
 export type ActivityChange =
   | { kind: "addWish"; value: WishAdd } // Wish for a book (`activity.wishlist:write`).
   | { kind: "removeWish"; value: BookRef } // Stop wishing for a book (`activity.wishlist:write`).
-  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series, author or narrator (`activity.follows:write`).
+  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series or a person (`activity.follows:write`).
   | { kind: "removeFollow"; value: ActivityFollowRef } // Stop following one (`activity.follows:write`).
   | { kind: "setPosition"; value: PositionSet } // Set how far the patron is (`activity.progress:write`).
   | { kind: "setFinished"; value: FinishedSet } // Mark a book finished or not (`activity.progress:write`).
@@ -8300,8 +8376,11 @@ export interface LibraryEdition {
 /** A series, author or narrator. */
 export interface LibraryName {
   /** What it is. */
-  kind: ActivityFollowKind;
-  /** The library's id for it, as `ActivityFollowRef` takes it. */
+  kind: LibraryNameKind;
+  /**
+   * The library's id for it, as `ActivityFollowRef` takes it. A person has one
+   * id, whether they are named as an author or as a narrator.
+   */
   id: string;
   /** Its name. */
   name: string;
@@ -8349,7 +8428,7 @@ export type LibraryBookReply =
 /** Params of `Library.names`. */
 export interface NameQuery {
   /** Series, authors or narrators. */
-  kind: ActivityFollowKind;
+  kind: LibraryNameKind;
   /**
    * Only what this patron may see; a patron that is disabled or does not
    * exist is refused. Absent means everything in the library.
