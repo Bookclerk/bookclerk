@@ -51,6 +51,18 @@ export const MAX_REVIEW_TITLE_BYTES = 256 as const;
 /** Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`). */
 export const MAX_REVIEW_TEXT_BYTES = 8192 as const;
 
+/** Most customer reviews one `listReviews` page may carry. */
+export const MAX_CUSTOMER_REVIEWS = 50 as const;
+
+/** Longest text of one customer review, in UTF-8 bytes. */
+export const MAX_CUSTOMER_REVIEW_TEXT_BYTES = 32768 as const;
+
+/**
+ * Longest id, headline, writer's name or date of one customer review, in
+ * UTF-8 bytes.
+ */
+export const MAX_CUSTOMER_REVIEW_FIELD_BYTES = 512 as const;
+
 /** Maximum identifiers on one `PersonalTitleRef`. */
 export const MAX_PERSONAL_TITLE_IDENTIFIERS = 16 as const;
 
@@ -1123,6 +1135,16 @@ export const EXPLICITNESSS = ["unknown", "clean", "explicit"] as const;
 
 /** Union of `EXPLICITNESSS` wire names. */
 export type Explicitness = (typeof EXPLICITNESSS)[number];
+
+/**
+ * Order of `ContentSource.listReviews`.
+ *
+ * Ordinal-ordered `CustomerReviewSort` wire names (index = Cap'n Proto ordinal).
+ */
+export const CUSTOMER_REVIEW_SORTS = ["mostHelpful", "mostRecent"] as const;
+
+/** Union of `CUSTOMER_REVIEW_SORTS` wire names. */
+export type CustomerReviewSort = (typeof CUSTOMER_REVIEW_SORTS)[number];
 
 /**
  * What kind of list a feed is, so the host can word and place its shelf.

@@ -87,6 +87,14 @@ impl ContentSource for FakeSource {
         true
     }
 
+    fn answers_catalog_detail_by_asin(&self) -> bool {
+        true
+    }
+
+    fn answers_customer_reviews(&self) -> bool {
+        true
+    }
+
     fn answers_price_by_isbn(&self) -> bool {
         true
     }
@@ -183,17 +191,6 @@ impl ContentSource for FakeSource {
         }))
     }
 
-    async fn inspect_title(
-        &self,
-        _scope: &SourceScope,
-        _account_id: &str,
-        title_id: &str,
-        _opts: &FetchOptions,
-    ) -> bookclerk_source::Result<serde_json::Value> {
-        self.answered();
-        Ok(serde_json::json!({ "title": title_id }))
-    }
-
     async fn catalog_detail(
         &self,
         product_id: &str,
@@ -210,6 +207,25 @@ impl ContentSource for FakeSource {
         isbn: &str,
     ) -> bookclerk_source::Result<Option<CatalogHit>> {
         self.catalog_detail(isbn).await
+    }
+
+    async fn catalog_detail_by_asin(
+        &self,
+        asin: &str,
+        _region: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        self.catalog_detail(asin).await
+    }
+
+    async fn customer_reviews(
+        &self,
+        query: &bookclerk_plugin_sdk::ListReviewsParams,
+    ) -> bookclerk_source::Result<bookclerk_plugin_sdk::CustomerReviews> {
+        self.answered();
+        Ok(bookclerk_plugin_sdk::CustomerReviews {
+            next_page: Some(query.page + 1),
+            ..Default::default()
+        })
     }
 
     async fn purchase_hint(
@@ -349,6 +365,8 @@ async fn a_sleeping_storefront_keeps_its_identity_and_lists_accounts_without_wak
     assert_eq!(proxy.sort_key(), 7);
     assert!(proxy.answers_catalog_detail_by_isbn());
     assert!(proxy.answers_catalog_detail_by_product_id());
+    assert!(proxy.answers_catalog_detail_by_asin());
+    assert!(proxy.answers_customer_reviews());
     assert!(proxy.answers_price_by_isbn());
     assert!(!proxy.answers_price_by_asin());
     assert!(proxy.answers_feeds());
@@ -407,13 +425,6 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
         .fetch_store_records(&scope, "acct", "title-1", &opts)
         .await
         .expect("records");
-    assert_eq!(
-        proxy
-            .inspect_title(&scope, "acct", "title-1", &opts)
-            .await
-            .expect("inspect")["title"],
-        "title-1"
-    );
     assert!(proxy
         .catalog_detail("B0001")
         .await
@@ -424,6 +435,16 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
         .await
         .expect("isbn")
         .is_some());
+    let by_asin = proxy.catalog_detail_by_asin("B000000001", "us").await;
+    assert!(by_asin.expect("asin").is_some());
+    let reviews = proxy
+        .customer_reviews(&bookclerk_plugin_sdk::ListReviewsParams {
+            page: 1,
+            ..Default::default()
+        })
+        .await
+        .expect("reviews");
+    assert_eq!(reviews.next_page, Some(2));
     assert!(proxy
         .purchase_hint(&PurchaseHintOpts::default())
         .await
@@ -460,7 +481,7 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
     assert_eq!(proxy.wakes(), 1);
     let guests = started.lock().expect("started").clone();
     assert_eq!(guests.len(), 1);
-    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 17);
+    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 18);
     assert_eq!(ContentSource::guest_pid(proxy.as_ref()), Some(5150));
     assert_eq!(proxy.idle_timeout(), Duration::from_millis(30));
 }

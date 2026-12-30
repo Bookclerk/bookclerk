@@ -5,7 +5,7 @@
 auto_acquire = false
 scan_interval_minutes = 60
 # After scan, enrich non-Audible library rows from public Audible catalog + Audnexus.
-enrich_from_audible = true
+match_editions = true
 enrich_min_confidence = 90
 # When matching storage, relocate matched audio + sidecars onto the naming-profile layout.
 # fix_storage_layout = false

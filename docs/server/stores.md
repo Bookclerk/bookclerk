@@ -245,18 +245,24 @@ library follows the answer given in the library. The question is on the
 Accounts page there even when the store's plugin runs only on the other
 one.
 
-### Matching to Audible's catalog
+### Matching books to an ASIN
 
-Books from other stores, and [uploaded](uploads.md) ones, can get an
-Audible ASIN from Audible's public catalog search. This needs no Audible
-account, and no store account at all, but it does need a
-[metadata provider](integrations.md#open-library-audnexus-and-hardcover)
-that knows ASINs, such as `audnexus`.
+An ASIN is Amazon's product id for an audiobook. Chapter layouts and many
+details are looked up by it. Books from other stores, and
+[uploaded](uploads.md) ones, often have none, so Bookclerk asks every
+installed plugin that knows ASINs: the Audible store plugin, and
+[metadata providers](integrations.md#open-library-audnexus-and-hardcover)
+such as `hardcover` and `catalog`. This needs no Audible account, and no
+store account at all.
+
+> [!NOTE]
+> With fewer of these plugins, fewer books get an ASIN. A book without one
+> gets no chapters from Audnexus, and keeps the ones its files have.
 
 The match runs after each scan, after each upload or drop folder import
 (for its books), and once a day. It also runs about ten minutes after
-Bookclerk starts or a metadata provider is deployed. A book that
-found no match is searched again after a week, or once another provider is
+Bookclerk starts or one of these plugins is deployed. A book that
+found no match is searched again after a week, or once another plugin is
 deployed or the confidence is changed.
 
 The match is made per edition: every held edition that has no ASIN yet
@@ -268,12 +274,12 @@ has stays with that edition, and the marked edition is not matched again.
 An edition that already has an ASIN, such as one an Audible scan
 reported with its ASIN, is skipped.
 
-Genres from Audible's catalog are its genre categories (such as *Science
+Genres from Audible are its genre categories (such as *Science
 Fiction & Fantasy*, *Fantasy*, *Epic*). The subject keywords the catalog
 also sends are never used: they mix a few subjects with Audible's internal
 labels, such as `AI_edition_inclusion`.
 
-- It is on while `library.enrich_from_audible = true` (the default).
+- It is on while `library.match_editions = true` (the default).
 - `library.enrich_min_confidence` sets how sure a match must be (default
   `90`).
 - A title that is itself an ASIN (`B0` and eight letters or digits, or an

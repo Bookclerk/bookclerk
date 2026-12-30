@@ -462,6 +462,17 @@ pub struct CatalogHit {
     /// Number of star ratings backing [`Self::rating_overall`] when known.
     #[serde(default)]
     pub rating_count: Option<i64>,
+    /// Community rating of the narration alone (0–5) when the storefront
+    /// rates it apart.
+    #[serde(default)]
+    pub rating_performance: Option<f64>,
+    /// Community rating of the story alone (0–5) when the storefront rates
+    /// it apart.
+    #[serde(default)]
+    pub rating_story: Option<f64>,
+    /// Number of written customer reviews when known.
+    #[serde(default)]
+    pub review_count: Option<i64>,
     /// `Some(true)` when the storefront marks the title abridged; `Some(false)`
     /// for unabridged; `None` when unknown.
     #[serde(default)]

@@ -182,6 +182,8 @@ export default class GraphicAudioPlugin extends BookclerkEntrypoint<Env> {
         wantedTitles: false,
         openTitles: false,
         storeRecords: false,
+        detailByAsin: false,
+        customerReviews: false,
         ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });

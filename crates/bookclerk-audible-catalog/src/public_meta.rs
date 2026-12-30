@@ -13,7 +13,7 @@ use bookclerk_plugin_sdk::http::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
 use crate::error::{CatalogError, Result};
-use crate::is_valid_asin;
+use crate::{is_valid_asin, normalize_region, region_tld};
 
 /// Timeout for unauthenticated Audible catalog HTTP (15 seconds).
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -33,53 +33,6 @@ struct GenreCategoryNode {
     path: String,
     /// Hop count from the Genres root (path length; deeper nodes score higher).
     depth: usize,
-}
-
-/// Map marketplace / region code to Audible API TLD (AudioBookshelf `regionMap`).
-///
-/// # Arguments
-///
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-///
-/// # Returns
-///
-/// `&'static str` result.
-#[must_use]
-pub fn region_tld(region: &str) -> &'static str {
-    match region.trim().to_ascii_lowercase().as_str() {
-        "ca" => ".ca",
-        "uk" | "gb" => ".co.uk",
-        "au" => ".com.au",
-        "fr" => ".fr",
-        "de" => ".de",
-        "jp" => ".co.jp",
-        "it" => ".it",
-        "in" => ".in",
-        "es" => ".es",
-        "br" => ".com.br",
-        _ => ".com",
-    }
-}
-
-/// Normalize a marketplace string to an Audible / Audnexus `region` value.
-///
-/// # Arguments
-///
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-///
-/// # Returns
-///
-/// String result for this operation.
-#[must_use]
-pub fn normalize_region(region: &str) -> String {
-    match region.trim().to_ascii_lowercase().as_str() {
-        "gb" => "uk".into(),
-        "" => "us".into(),
-        "us" | "ca" | "uk" | "au" | "fr" | "de" | "jp" | "it" | "in" | "es" | "br" => {
-            region.trim().to_ascii_lowercase()
-        }
-        _ => "us".into(),
-    }
 }
 
 /// Shared HTTP client for public metadata calls.
@@ -194,6 +147,12 @@ pub struct CatalogProduct {
     pub rating_overall: Option<f64>,
     /// Count of star ratings (`rating.num_ratings`) when present.
     pub rating_count: Option<i64>,
+    /// Community rating of the narration alone, when present.
+    pub rating_performance: Option<f64>,
+    /// Community rating of the story alone, when present.
+    pub rating_story: Option<f64>,
+    /// Count of written reviews (`rating.num_reviews`) when present.
+    pub review_count: Option<i64>,
     /// Audible's adult flag (`is_adult_product`, in `product_attrs`):
     /// `Some(true)` for explicit content, `None` when the reply omits it.
     pub is_explicit: Option<bool>,
@@ -207,64 +166,6 @@ pub struct CatalogProduct {
     pub author_asins: Vec<(String, String)>,
 }
 
-/// Search the public Audible catalog by title/author; returns ASINs (relevance order).
-///
-/// # Arguments
-///
-/// * `http` - `http` input for this call.
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-/// * `title` - Display title.
-/// * `author` - String `author` for this call.
-///
-/// # Returns
-///
-/// On success, the inner `Vec<String>` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn search_catalog_asins(
-    http: &Client,
-    region: &str,
-    title: &str,
-    author: Option<&str>,
-) -> Result<Vec<String>> {
-    Ok(search_catalog_products(http, region, title, author, None)
-        .await?
-        .into_iter()
-        .map(|p| p.asin)
-        .collect())
-}
-
-/// Keyword catalog search (e.g. ISBN) — useful when title search misses a hit.
-///
-/// # Arguments
-///
-/// * `http` - `http` input for this call.
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-/// * `keywords` - String `keywords` for this call.
-///
-/// # Returns
-///
-/// On success, the inner `Vec<String>` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn search_catalog_keywords(
-    http: &Client,
-    region: &str,
-    keywords: &str,
-) -> Result<Vec<String>> {
-    Ok(
-        search_catalog_products(http, region, "", None, Some(keywords))
-            .await?
-            .into_iter()
-            .map(|p| p.asin)
-            .collect(),
-    )
-}
-
 /// Lean response groups for expand / enrich (identity, blurb, runtime and genres).
 ///
 /// `category_ladders` is the only source of a title's genres, and Discover
@@ -276,9 +177,9 @@ const CATALOG_RESPONSE_GROUPS: &str =
 
 /// Groups for by-ASIN lookups: the lean groups plus `sample`, the only
 /// group that carries a title's `sample_url` (`media` does not), for the
-/// sample control of a title's details.
+/// sample control of a title's details, and `rating` for its ratings.
 const DETAIL_RESPONSE_GROUPS: &str = "product_attrs,product_desc,contributors,series,\
-product_extended_attrs,media,category_ladders,sample";
+product_extended_attrs,media,category_ladders,sample,rating";
 
 /// Richer groups for user-facing catalog search (includes list price).
 const CATALOG_RESPONSE_GROUPS_RICH: &str = "product_attrs,product_desc,contributors,series,\
@@ -1424,8 +1325,6 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
     let genre_roots = genre_roots_from_catalog_product(p);
     let genre_ladders = genre_ladders(p);
     let rating = parse_catalog_rating(p);
-    let rating_overall = rating.as_ref().and_then(|r| r.overall);
-    let rating_count = rating.as_ref().and_then(|r| r.num_ratings);
     Some(CatalogProduct {
         asin: asin.to_string(),
         title,
@@ -1447,8 +1346,11 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
         isbn,
         is_abridged,
         price: p.get("price").and_then(crate::parse_catalog_price),
-        rating_overall,
-        rating_count,
+        rating_overall: rating.overall,
+        rating_count: rating.num_ratings,
+        rating_performance: rating.performance,
+        rating_story: rating.story,
+        review_count: rating.num_reviews,
         is_explicit: p.get("is_adult_product").and_then(Value::as_bool),
         sample_url: product_sample_url(p),
         author_asins: named_asins(p.get("authors")),
@@ -1945,22 +1847,20 @@ fn join_named_people(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Community ratings from a single Audible catalog product (`response_groups=rating`).
-///
-/// Kept off bulk Discover catalog calls (see `CATALOG_RESPONSE_GROUPS`); use from
-/// title-detail paths only.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CatalogRating {
+/// Community ratings of one Audible catalog product (its `rating` response
+/// group); all `None` for a product without them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CatalogRating {
     /// Aggregate star rating across listeners.
-    pub overall: Option<f64>,
+    overall: Option<f64>,
     /// Narration / performance sub-score.
-    pub performance: Option<f64>,
+    performance: Option<f64>,
     /// Story / content sub-score.
-    pub story: Option<f64>,
+    story: Option<f64>,
     /// Total number of ratings contributing to the averages.
-    pub num_ratings: Option<i64>,
+    num_ratings: Option<i64>,
     /// Total number of written reviews when distinct from ratings.
-    pub num_reviews: Option<i64>,
+    num_reviews: Option<i64>,
 }
 
 /// One customer review from Audible's public catalog reviews endpoint.
@@ -1982,60 +1882,6 @@ pub struct CatalogReview {
     pub story_rating: Option<i64>,
     /// When the review was submitted (storefront timestamp string).
     pub submitted_at: Option<String>,
-}
-
-/// Fetch Audible community ratings for one ASIN (public catalog; no account).
-///
-/// # Arguments
-///
-/// * `http` - `http` input for this call.
-/// * `asin` - Optional Audible / Amazon ASIN.
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-///
-/// # Returns
-///
-/// On success, the inner `Option<CatalogRating>` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn fetch_audible_catalog_rating(
-    http: &Client,
-    asin: &str,
-    region: &str,
-) -> Result<Option<CatalogRating>> {
-    let asin = asin.trim().to_ascii_uppercase();
-    if !is_valid_asin(&asin) {
-        return Ok(None);
-    }
-    let region = normalize_region(region);
-    let url = format!(
-        "https://api.audible{}/1.0/catalog/products/{}",
-        region_tld(&region),
-        asin
-    );
-    let response = http
-        .get(&url)
-        .query(&[("response_groups", "rating")])
-        .send()
-        .await
-        .map_err(|err| CatalogError::Http(err.to_string()))?;
-    if response.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !response.status().is_success() {
-        tracing::debug!(
-            asin = %asin,
-            status = %response.status(),
-            "audible catalog rating fetch non-success"
-        );
-        return Ok(None);
-    }
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|err| CatalogError::Http(err.to_string()))?;
-    Ok(parse_catalog_rating(body.get("product").unwrap_or(&body)))
 }
 
 /// Audible catalog reviews sort (`MostHelpful` or `MostRecent`).
@@ -2090,81 +1936,7 @@ pub struct CatalogReviewsPage {
     pub sort_by: CatalogReviewsSort,
 }
 
-/// Fetch a short list of helpful Audible customer reviews (public; no account).
-///
-/// Convenience wrapper around [`fetch_audible_catalog_reviews_page`] (page 1).
-/// `limit` is clamped to `1..=50` (Audible's reviews endpoint max).
-///
-/// # Arguments
-///
-/// * `http` - `http` input for this call.
-/// * `asin` - Optional Audible / Amazon ASIN.
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-/// * `limit` - Maximum number of results to return.
-///
-/// # Returns
-///
-/// On success, the inner `Vec<CatalogReview>` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn fetch_audible_catalog_reviews(
-    http: &Client,
-    asin: &str,
-    region: &str,
-    limit: usize,
-) -> Result<Vec<CatalogReview>> {
-    Ok(fetch_audible_catalog_reviews_page(
-        http,
-        asin,
-        region,
-        1,
-        limit,
-        CatalogReviewsSort::MostHelpful,
-    )
-    .await?
-    .reviews)
-}
-
-/// Paginated Audible catalog reviews (`page` is 1-based).
-///
-/// # Arguments
-///
-/// * `http` - `http` input for this call.
-/// * `asin` - Optional Audible / Amazon ASIN.
-/// * `region` - Marketplace / region code (`us`, `uk`, …).
-/// * `page` - Numeric `page` value for this call.
-/// * `page_size` - Maximum items to return in this page.
-/// * `sort_by` - `sort_by` input for this call.
-///
-/// # Returns
-///
-/// On success, the inner `CatalogReviewsPage` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn fetch_audible_catalog_reviews_page(
-    http: &Client,
-    asin: &str,
-    region: &str,
-    page: u32,
-    page_size: usize,
-    sort_by: CatalogReviewsSort,
-) -> Result<CatalogReviewsPage> {
-    fetch_audible_catalog_reviews_page_at(
-        http,
-        &catalog_origin(region),
-        asin,
-        page,
-        page_size,
-        sort_by,
-    )
-    .await
-}
-
-/// [`fetch_audible_catalog_reviews_page`] against the catalog at `origin`.
+/// One page of a title's customer reviews from the catalog at `origin`.
 ///
 /// # Arguments
 ///
@@ -2230,21 +2002,7 @@ pub async fn fetch_audible_catalog_reviews_page_at(
             sort_by,
         });
     }
-    if !response.status().is_success() {
-        tracing::debug!(
-            asin = %asin,
-            status = %response.status(),
-            "audible catalog reviews fetch non-success"
-        );
-        return Ok(CatalogReviewsPage {
-            reviews: Vec::new(),
-            page,
-            page_size,
-            has_more: false,
-            sort_by,
-        });
-    }
-    let body: Value = response
+    let body: Value = checked(response)?
         .json()
         .await
         .map_err(|err| CatalogError::Http(err.to_string()))?;
@@ -2264,31 +2022,18 @@ pub async fn fetch_audible_catalog_reviews_page_at(
 }
 
 /// Reads overall/performance/story averages and counts from a product `rating` object.
-fn parse_catalog_rating(product: &Value) -> Option<CatalogRating> {
-    let rating = product.get("rating")?;
-    let overall = dist_average(rating.get("overall_distribution"));
-    let performance = dist_average(rating.get("performance_distribution"));
-    let story = dist_average(rating.get("story_distribution"));
-    let num_ratings = rating
-        .get("overall_distribution")
-        .and_then(|d| d.get("num_ratings"))
-        .and_then(json_i64);
-    let num_reviews = rating.get("num_reviews").and_then(json_i64);
-    if overall.is_none()
-        && performance.is_none()
-        && story.is_none()
-        && num_ratings.is_none()
-        && num_reviews.is_none()
-    {
-        return None;
+fn parse_catalog_rating(product: &Value) -> CatalogRating {
+    let rating = product.get("rating");
+    let part = |name: &str| rating.and_then(|r| r.get(name));
+    CatalogRating {
+        overall: dist_average(part("overall_distribution")),
+        performance: dist_average(part("performance_distribution")),
+        story: dist_average(part("story_distribution")),
+        num_ratings: part("overall_distribution")
+            .and_then(|d| d.get("num_ratings"))
+            .and_then(json_i64),
+        num_reviews: part("num_reviews").and_then(json_i64),
     }
-    Some(CatalogRating {
-        overall,
-        performance,
-        story,
-        num_ratings,
-        num_reviews,
-    })
 }
 
 /// Parses up to `limit` customer reviews from a catalog reviews body.
@@ -2811,7 +2556,7 @@ mod tests {
                 }
             }
         });
-        let r = parse_catalog_rating(&product).unwrap();
+        let r = parse_catalog_rating(&product);
         assert!((r.overall.unwrap() - 4.789).abs() < 0.001);
         assert!((r.performance.unwrap() - 4.898).abs() < 0.001);
         assert!((r.story.unwrap() - 4.8).abs() < 0.001);

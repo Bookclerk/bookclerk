@@ -52,6 +52,7 @@ pub const METHOD_NAMES: &[&str] = &[
     list_deals::NAME,
     list_series::NAME,
     list_contributor::NAME,
+    list_reviews::NAME,
     list_feeds::NAME,
     read_feed::NAME,
     read_personal_state::NAME,
@@ -534,6 +535,14 @@ pub mod list_contributor {
     pub const NAME: &str = "listContributor";
 }
 
+/// List what a store's customers wrote about one book.
+///
+/// Params: [`crate::ListReviewsParams`]. Result: [`crate::CustomerReviews`].
+pub mod list_reviews {
+    /// Wire method name `"listReviews"`.
+    pub const NAME: &str = "listReviews";
+}
+
 /// List the feeds (ranked book lists) a storefront offers.
 ///
 /// Result: [`crate::FeedList`].
@@ -712,6 +721,8 @@ pub mod names {
     pub use super::list_deals::NAME as LIST_DEALS;
     /// Alias of [`super::list_feeds::NAME`] (`"listFeeds"`).
     pub use super::list_feeds::NAME as LIST_FEEDS;
+    /// Alias of [`super::list_reviews::NAME`] (`"listReviews"`).
+    pub use super::list_reviews::NAME as LIST_REVIEWS;
     /// Alias of [`super::list_series::NAME`] (`"listSeries"`).
     pub use super::list_series::NAME as LIST_SERIES;
     /// Alias of [`super::list_wanted_titles::NAME`] (`"listWantedTitles"`).

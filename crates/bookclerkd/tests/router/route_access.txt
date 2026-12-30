@@ -313,7 +313,6 @@ GET /api/plugins/names OperatorOrAdministrator require_operator_or_administrator
 GET /api/plugins/{id}/consent Operator require_operator_auth
 POST /api/plugins/{id}/consent Operator require_operator_auth
 GET /api/plugins/{kind}/{id}/logo Operator require_operator_auth
-POST /api/portal/audible/start Public -
 GET /api/portal/connections Public -
 POST /api/portal/libro/login Public -
 POST /api/portal/login/integration Public -

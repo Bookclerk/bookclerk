@@ -383,6 +383,12 @@ class Storefront extends StorefrontEntrypoint {
       nextCursor: "p2",
     };
   }
+  async listReviews(params) {
+    return {
+      reviews: [{ body: `${params.productId} ${params.sort}`, ratingStory: 4 }],
+      nextPage: params.page + 1,
+    };
+  }
   async listSeries(params) {
     calls.storefront.push(["listSeries", params.storeSeriesId, params.page]);
     return {
@@ -1657,6 +1663,19 @@ function decodeReply(reply, resultsCodec, caps) {
   );
   assert.equal(unsupported.kind, "err");
   assert.equal(unsupported.value.code, "unsupported");
+}
+
+{
+  const reviews = decodeReply(
+    await invoke("ContentSource", "listReviews", W.ContentSourceListReviewsParamsCodec, {
+      params: { productId: "P1", region: "us", page: 1, limit: 2, sort: "mostRecent" },
+    }),
+    W.ContentSourceListReviewsResultsCodec,
+  );
+  assert.equal(reviews.kind, "ok");
+  assert.equal(reviews.value.reviews[0].body, "P1 mostRecent");
+  assert.equal(reviews.value.reviews[0].ratingStory, 4);
+  assert.equal(reviews.value.nextPage, 2);
 }
 
 {

@@ -2664,8 +2664,9 @@ title is **not** in the household library.
   sends stay on the wish's own rows, so one person's wish never changes
   what anyone else's Discover shows. `GET /api/wishlist` / request-queue merge those rows for the richest
   blurb and multi-store Where-to-buy links (legacy thin rows still fall back to
-  provider title-meta). Title detail loads Audible reviews via paginated
-  `POST /api/discover/title-reviews` (`sort_by=MostHelpful|MostRecent`,
+  provider title-meta). Title detail loads customers' reviews via paginated
+  `POST /api/discover/title-reviews`, answered by the first store that declares
+  `catalog.customerReviews` and has some (Audible) (`sort_by=MostHelpful|MostRecent`,
   infinite scroll seeds helpful then continues recent); title-meta carries
   ratings/counts only. Every answer names its language as a code (`en`,
   not `english`) and resolves its genre text to the library's genre
@@ -2678,7 +2679,9 @@ title is **not** in the household library.
   none, so the Library's rows and later lookups use it without asking
   again. A found cover is kept only on a listing whose product id is an
   ASIN or ISBN of the record the cover came from, not one a storefront
-  record filled in later. When the provider record is missing or sparse,
+  record filled in later. An ASIN is asked for first, of the metadata providers and of the stores
+  that declare `catalog.detailByAsin` (Audible), whose record brings the
+  listeners' ratings. When that record is missing or sparse,
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that
@@ -2884,8 +2887,8 @@ Library current in the navigation.
   list (`GET /api/portal/sources`) says which stores are open
   (`open_titles`). See [Open stores](../plugins/abi.md#open-stores).
 - **Combined ratings.** `POST /api/discover/title-ratings` takes the
-  title-meta body and answers one rating for each source: Audible by ASIN,
-  every listing store, and the metadata providers by ASIN and ISBN, asked
+  title-meta body and answers one rating for each source: the stores that
+  declare `catalog.detailByAsin` (Audible) by ASIN, every listing store, and the metadata providers by ASIN and ISBN, asked
   together for at most 6 s each, so a slow one is missing without holding up
   the others. A source counts only when it says how many
   people rated, because the page weighs each by that number. An answer is

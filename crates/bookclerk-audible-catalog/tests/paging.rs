@@ -4,8 +4,8 @@
 #![allow(clippy::missing_panics_doc)]
 
 use bookclerk_audible_catalog::{
-    fetch_audible_catalog_reviews_page, fetch_audible_catalog_reviews_page_at, public_http_client,
-    search_catalog_products_paged, search_catalog_products_paged_at, CatalogReviewsSort,
+    fetch_audible_catalog_reviews_page_at, public_http_client, search_catalog_products_paged,
+    search_catalog_products_paged_at, CatalogReviewsSort,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -125,10 +125,16 @@ async fn nothing_to_look_up_asks_audible_nothing() {
     .await
     .expect("no request");
     assert!(found.is_empty());
-    let page =
-        fetch_audible_catalog_reviews_page(&http, "us", " ", 0, 3, CatalogReviewsSort::MostHelpful)
-            .await
-            .expect("no request");
+    let page = fetch_audible_catalog_reviews_page_at(
+        &http,
+        "http://127.0.0.1:9",
+        " ",
+        0,
+        3,
+        CatalogReviewsSort::MostHelpful,
+    )
+    .await
+    .expect("no request");
     assert!(page.reviews.is_empty());
     assert!(!page.has_more);
     assert_eq!(page.page, 1, "page 0 reads as the first");

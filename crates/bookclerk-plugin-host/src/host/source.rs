@@ -431,6 +431,10 @@ pub struct ExternalSource {
     sort_key: u32,
     /// Declared `CatalogCapabilities.detailByIsbn` from `describe()`.
     detail_by_isbn: bool,
+    /// Declared `CatalogCapabilities.detailByAsin` from `describe()`.
+    detail_by_asin: bool,
+    /// Declared `CatalogCapabilities.customerReviews` from `describe()`.
+    customer_reviews: bool,
     /// Declared `CatalogCapabilities.detailByProductId` from `describe()`.
     detail_by_product_id: bool,
     /// Declared `CatalogCapabilities.priceByIsbn` from `describe()`.
@@ -1080,6 +1084,10 @@ pub(crate) struct SourceFacts {
     pub(crate) sort_key: u32,
     /// Whether catalog detail answers ISBN lookups.
     pub(crate) detail_by_isbn: bool,
+    /// Whether catalog detail answers ASIN lookups.
+    pub(crate) detail_by_asin: bool,
+    /// Whether the store lists what its customers wrote about a book.
+    pub(crate) customer_reviews: bool,
     /// Whether catalog detail answers the store's own product ids.
     pub(crate) detail_by_product_id: bool,
     /// Whether purchase hints price by exact ISBN.
@@ -1147,6 +1155,8 @@ impl SourceFacts {
             describe.sort_key
         };
         let detail_by_isbn = describe.catalog.detail_by_isbn;
+        let detail_by_asin = describe.catalog.detail_by_asin;
+        let customer_reviews = describe.catalog.customer_reviews;
         let detail_by_product_id = describe.catalog.detail_by_product_id;
         let price_by_isbn = describe.catalog.price_by_isbn;
         let price_by_asin = describe.catalog.price_by_asin;
@@ -1192,6 +1202,8 @@ impl SourceFacts {
             aliases,
             sort_key,
             detail_by_isbn,
+            detail_by_asin,
+            customer_reviews,
             detail_by_product_id,
             price_by_isbn,
             price_by_asin,
@@ -1251,6 +1263,8 @@ impl ExternalSource {
             aliases,
             sort_key,
             detail_by_isbn,
+            detail_by_asin,
+            customer_reviews,
             detail_by_product_id,
             price_by_isbn,
             price_by_asin,
@@ -1277,6 +1291,8 @@ impl ExternalSource {
             aliases,
             sort_key,
             detail_by_isbn,
+            detail_by_asin,
+            customer_reviews,
             detail_by_product_id,
             price_by_isbn,
             price_by_asin,
@@ -1600,7 +1616,7 @@ impl ExternalSource {
         self.session
             .storefront_lookup(crate::rpc_session::LookupKind::Titles, call)
             .await
-            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))
+            .map_err(lookup_error)
     }
 
     /// True when the guest must not refresh `account_id`'s sign-in
@@ -2112,6 +2128,31 @@ impl ContentSource for ExternalSource {
 
     fn answers_catalog_detail_by_isbn(&self) -> bool {
         self.detail_by_isbn
+    }
+
+    fn answers_catalog_detail_by_asin(&self) -> bool {
+        self.detail_by_asin
+    }
+
+    fn answers_customer_reviews(&self) -> bool {
+        self.customer_reviews
+    }
+
+    async fn customer_reviews(
+        &self,
+        query: &bookclerk_plugin_abi::ListReviewsParams,
+    ) -> bookclerk_source::Result<bookclerk_plugin_abi::CustomerReviews> {
+        if !self.customer_reviews || query.product_id.trim().is_empty() {
+            return Ok(bookclerk_plugin_abi::CustomerReviews::default());
+        }
+        let params = query.clone();
+        let mut reply = self
+            .cs_lookup(move |src| async move { src.list_reviews(params).await })
+            .await?;
+        bookclerk_plugin_abi::validate_customer_reviews(&reply, query.page, query.limit)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        reply.next_page = reply.next_page.filter(|n| *n != 0);
+        Ok(reply)
     }
 
     fn answers_catalog_detail_by_product_id(&self) -> bool {
@@ -2892,7 +2933,25 @@ impl ContentSource for ExternalSource {
     ) -> bookclerk_source::Result<Option<CatalogHit>> {
         self.catalog_detail_call(CatalogDetailParams {
             product_id: product_id.to_string(),
-            isbn: None,
+            ..CatalogDetailParams::default()
+        })
+        .await
+    }
+
+    async fn catalog_detail_by_asin(
+        &self,
+        asin: &str,
+        region: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        if !self.detail_by_asin {
+            return Ok(None);
+        }
+        // The capability contract: a bare ASIN travels in both fields.
+        self.catalog_detail_call(CatalogDetailParams {
+            product_id: asin.to_string(),
+            asin: Some(asin.to_string()),
+            region: Some(region.to_string()),
+            ..CatalogDetailParams::default()
         })
         .await
     }
@@ -2908,6 +2967,7 @@ impl ContentSource for ExternalSource {
         self.catalog_detail_call(CatalogDetailParams {
             product_id: isbn.to_string(),
             isbn: Some(isbn.to_string()),
+            ..CatalogDetailParams::default()
         })
         .await
     }
@@ -3135,19 +3195,28 @@ impl ExternalSource {
     ///
     /// # Errors
     ///
-    /// [`bookclerk_source::SourceError::Api`] when the guest call fails or
-    /// the guest reports an error.
+    /// [`bookclerk_source::SourceError::RateLimited`] when the store asked to
+    /// slow down, [`bookclerk_source::SourceError::Api`] when the guest call
+    /// fails or the guest reports another error.
     async fn catalog_detail_call(
         &self,
         params: CatalogDetailParams,
     ) -> bookclerk_source::Result<Option<CatalogHit>> {
-        match self
+        let hit = self
             .cs_lookup(move |src| async move { src.catalog_detail(params).await })
-            .await
-        {
-            Ok(hit) => Ok(hit.and_then(|hit| self.catalog_hits(vec![hit]).pop())),
-            Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
+            .await?;
+        Ok(hit.and_then(|hit| self.catalog_hits(vec![hit]).pop()))
+    }
+}
+
+/// A failed search or title lookup as the host's callers read it: a store
+/// that asked to slow down keeps the wait it named.
+fn lookup_error(err: crate::PluginError) -> bookclerk_source::SourceError {
+    match err {
+        crate::PluginError::RateLimited { retry_after, .. } => {
+            bookclerk_source::SourceError::RateLimited(retry_after)
         }
+        err => bookclerk_source::SourceError::api(err.to_string()),
     }
 }
 

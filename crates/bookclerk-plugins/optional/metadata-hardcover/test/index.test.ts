@@ -155,6 +155,8 @@ test("describe names the plugin", async () => {
         wantedTitles: true,
         openTitles: false,
         storeRecords: false,
+        detailByAsin: false,
+        customerReviews: false,
       },
     },
   );

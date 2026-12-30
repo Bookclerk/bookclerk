@@ -4599,6 +4599,7 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "refreshCredentials",
     "listSeries",
     "listContributor",
+    "listReviews",
     "listFeeds",
     "readFeed",
     "readPersonalState",
@@ -4819,6 +4820,16 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raises unsupported (``ListContributorParams`` → ``EntityListing``).
         """
         raise _unsupported("listContributor")
+
+    async def listReviews(self, _params: abi.ListReviewsParams) -> abi.CustomerReviews:
+        """One page of what the store's customers wrote about a book.
+
+        Asked by the store's own product id, or by ASIN when ``asin`` is
+        set; no account is involved. The host asks only a store that
+        declares ``catalog.customerReviews``; the default raises unsupported
+        (``ListReviewsParams`` → ``CustomerReviews``).
+        """
+        raise _unsupported("listReviews")
 
     async def listFeeds(self) -> abi.FeedList:
         """The feeds this install offers, given its settings.

@@ -152,7 +152,6 @@ pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
         .routes(routes!(source_oauth_start))
         // Legacy aliases kept for older SPA / smoke clients.
         .routes(routes!(libro_login_legacy))
-        .routes(routes!(audible_start))
         .routes(routes!(connections))
         .routes(routes!(revoke_connection))
         .routes(routes!(set_connection_pace))
@@ -1094,36 +1093,6 @@ async fn libro_login_legacy(
     Json(body): Json<PasswordLoginBody>,
 ) -> Result<Json<SourceConnected>, PortalError> {
     source_password_login(State(state), headers, Path("libro".into()), Json(body)).await
-}
-
-/// Legacy `POST /audible/start` alias that forwards to Audible OAuth start.
-#[utoipa::path(
-    operation_id = "portal_audible_start",
-    post,
-    path = "/audible/start",
-    security(("portalSession" = [])),
-    responses(
-        (status = 200, description = "The browser login URL.", body = OAuthStartUrl),
-        (status = 400, description = "The Audible source is not deployed here, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.", body = PortalErrorBody, examples(
-            ("not_deployed" = (summary = "The Audible source is not deployed on this host.", value = json!({"error": "unknown source"}))),
-            ("url_timeout" = (summary = "The store produced no login URL within five seconds.", value = json!({"error": "timed out waiting for OAuth login URL"}))),
-            ("login_stopped" = (summary = "The store login failed before it produced a URL.", value = json!({"error": "OAuth login URL channel closed"}))),
-            ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
-        )),
-        (status = 403, description = "The library's administrator has not allowed the caller to connect store accounts here.", body = PortalErrorBody, example = json!({"error": "this library's administrator hasn't allowed you to connect store accounts here"})),
-        (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
-            ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
-            ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
-        )),
-        (status = 503, description = "The desktop app's window asked, and the app serves no address on this computer for the browser to open.", body = PortalErrorBody, example = json!({"error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"})),
-    ),
-)]
-#[deprecated(note = "legacy alias; call the `/sources/{id}/...` route instead")]
-async fn audible_start(
-    State(state): State<PortalState>,
-    headers: HeaderMap,
-) -> Result<Json<OAuthStartUrl>, PortalError> {
-    source_oauth_start(State(state), headers, Path("audible".into())).await
 }
 
 /// Start interactive OAuth via [`ContentSource::login_with_oauth_progress`].

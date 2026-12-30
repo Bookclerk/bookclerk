@@ -3,14 +3,19 @@
 //! Uses [`bookclerk_audible_catalog`] public catalog HTTP — no account required.
 
 use bookclerk_audible_catalog::{
-    catalog_origin, fetch_contributor, fetch_products_by_asins, fetch_series_listing,
-    is_valid_asin, normalize_region, parse_catalog_price, public_http_client, region_tld,
-    search_catalog_by_genre_name, search_catalog_by_narrator, search_catalog_by_series_asin,
-    search_catalog_products, search_catalog_products_paged, search_catalog_products_paged_at,
-    search_catalog_storefront, search_category_bestsellers_at, search_similar_products,
-    CatalogError, CatalogPrice, CatalogProduct, ContributorProfile, GenreRung,
+    catalog_origin, fetch_audible_catalog_reviews_page_at, fetch_contributor,
+    fetch_products_by_asins, fetch_series_listing, is_valid_asin, normalize_region,
+    parse_catalog_price, public_http_client, region_tld, search_catalog_by_genre_name,
+    search_catalog_by_narrator, search_catalog_by_series_asin, search_catalog_products,
+    search_catalog_products_paged, search_catalog_products_paged_at, search_catalog_storefront,
+    search_category_bestsellers_at, search_similar_products, CatalogError, CatalogPrice,
+    CatalogProduct, CatalogReview, CatalogReviewsSort, ContributorProfile, GenreRung,
 };
-use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
+use bookclerk_plugin_sdk::{
+    CustomerReview, CustomerReviewSort, CustomerReviews, GenreLabel, GenreLabelPiece,
+    ListReviewsParams, MAX_CUSTOMER_REVIEWS, MAX_CUSTOMER_REVIEW_FIELD_BYTES,
+    MAX_CUSTOMER_REVIEW_TEXT_BYTES, MAX_STAR_RATING,
+};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_storefront::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, ExpandSeed, PricedAnswer, PricedListing,
@@ -155,7 +160,7 @@ pub async fn search_catalog(
             .await
         }
     }
-    .map_err(|e| bookclerk_storefront::SourceError::api(e.to_string()))?;
+    .map_err(catalog_error)?;
 
     let mut hits: Vec<CatalogHit> = products
         .into_iter()
@@ -996,43 +1001,66 @@ const DETAIL_REGIONS: [&str; 11] = [
 /// Longest a detail lookup spends trying marketplaces.
 const DETAIL_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// The public catalog record for one ASIN (`catalogDetail` by product id):
-/// its bibliographic fields, cover and audio sample.
+/// The public catalog record for one ASIN (`catalogDetail` by product id or
+/// ASIN): its bibliographic fields, cover, ratings and audio sample.
 ///
 /// # Arguments
 ///
-/// * `product_id` - The ASIN.
+/// * `asin` - The ASIN.
+/// * `region` - The marketplace to ask; `None` tries each one in turn, for
+///   an id nobody named a marketplace for.
 ///
 /// # Returns
 ///
-/// `None` when `product_id` is not an ASIN, or every marketplace answered
+/// `None` when `asin` is not an ASIN, or every marketplace asked answered
 /// within eight seconds and none lists it.
 ///
 /// # Errors
 ///
-/// Returns an error when no HTTP client can be built, or when no
-/// marketplace listed the product and one of them failed or the eight
-/// seconds ran out first, so the product's absence is not settled.
-pub async fn catalog_detail(product_id: &str) -> bookclerk_storefront::Result<Option<CatalogHit>> {
-    let asin = product_id.trim().to_ascii_uppercase();
+/// Returns [`SourceError::RateLimited`] when Audible asked to slow down, and
+/// another error when no HTTP client can be built, or when no marketplace
+/// listed the product and one of them failed or the eight seconds ran out
+/// first, so the product's absence is not settled.
+pub async fn catalog_detail(
+    asin: &str,
+    region: Option<&str>,
+) -> bookclerk_storefront::Result<Option<CatalogHit>> {
+    let http = public_http_client().map_err(|err| SourceError::Api(err.to_string()))?;
+    match region.map(normalize_region) {
+        Some(region) => detail_in(&http, asin, &[&region], catalog_origin).await,
+        None => detail_in(&http, asin, &DETAIL_REGIONS, catalog_origin).await,
+    }
+}
+
+/// [`catalog_detail`] in each of `regions`, whose catalog is at `origin`.
+///
+/// # Errors
+///
+/// As [`catalog_detail`].
+async fn detail_in(
+    http: &bookclerk_plugin_sdk::http::Client,
+    asin: &str,
+    regions: &[&str],
+    origin: impl Fn(&str) -> String,
+) -> bookclerk_storefront::Result<Option<CatalogHit>> {
+    let asin = asin.trim().to_ascii_uppercase();
     if !is_valid_asin(&asin) {
         return Ok(None);
     }
-    let http = public_http_client().map_err(|err| SourceError::Api(err.to_string()))?;
     let deadline = tokio::time::Instant::now() + DETAIL_BUDGET;
     let asins = [asin.as_str()];
     // A marketplace that fails or runs out of time leaves the answer open:
     // the lookup then errs instead of reporting the product absent, so
     // nobody caches a failure as "not listed".
     let mut failed = None;
-    for region in DETAIL_REGIONS {
-        let origin = catalog_origin(region);
-        let lookup = fetch_products_by_asins(&http, &origin, &asins);
+    for region in regions {
+        let origin = origin(region);
+        let lookup = fetch_products_by_asins(http, &origin, &asins);
         let Ok(found) = tokio::time::timeout_at(deadline, lookup).await else {
             failed = Some(format!("catalog detail ran out of time before {region}"));
             break;
         };
-        match found {
+        match found.map_err(catalog_error) {
             Ok(products) => {
                 if let Some(product) = products
                     .into_iter()
@@ -1041,6 +1069,7 @@ pub async fn catalog_detail(product_id: &str) -> bookclerk_storefront::Result<Op
                     return Ok(Some(product_to_hit(product, "detail".to_owned())));
                 }
             }
+            Err(limited @ SourceError::RateLimited(_)) => return Err(limited),
             Err(err) => failed = Some(format!("catalog detail in {region}: {err}")),
         }
     }
@@ -1048,6 +1077,84 @@ pub async fn catalog_detail(product_id: &str) -> bookclerk_storefront::Result<Op
         Some(reason) => Err(SourceError::Api(reason)),
         None => Ok(None),
     }
+}
+
+/// One page of what Audible's customers wrote about a book (`listReviews`).
+///
+/// # Arguments
+///
+/// * `params` - The book's ASIN, marketplace, page and order.
+///
+/// # Returns
+///
+/// The reviews; none for an id that is not an ASIN or a book without any.
+///
+/// # Errors
+///
+/// Returns [`SourceError::RateLimited`] when Audible asked to slow down, and
+/// another error when the request fails.
+pub async fn list_reviews(
+    params: &ListReviewsParams,
+) -> bookclerk_storefront::Result<CustomerReviews> {
+    let http = public_http_client().map_err(|err| SourceError::Api(err.to_string()))?;
+    reviews_at(&http, &catalog_origin(&params.region), params).await
+}
+
+/// [`list_reviews`] against the catalog at `origin`.
+///
+/// # Errors
+///
+/// As [`list_reviews`].
+async fn reviews_at(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    params: &ListReviewsParams,
+) -> bookclerk_storefront::Result<CustomerReviews> {
+    let asin = params.asin.as_deref().unwrap_or(&params.product_id);
+    let limit = match usize::try_from(params.limit) {
+        Ok(0) | Err(_) => MAX_CUSTOMER_REVIEWS,
+        Ok(limit) => limit.min(MAX_CUSTOMER_REVIEWS),
+    };
+    let sort = match params.sort {
+        CustomerReviewSort::MostHelpful => CatalogReviewsSort::MostHelpful,
+        CustomerReviewSort::MostRecent => CatalogReviewsSort::MostRecent,
+    };
+    let page = params.page.max(1);
+    let found = fetch_audible_catalog_reviews_page_at(http, origin, asin, page, limit, sort)
+        .await
+        .map_err(catalog_error)?;
+    Ok(CustomerReviews {
+        reviews: found.reviews.into_iter().map(customer_review).collect(),
+        next_page: found.has_more.then(|| page.saturating_add(1)),
+    })
+}
+
+/// A review within the interface's bounds: longer text is cut, a longer id
+/// or date and a rating outside zero to five stars are left out.
+fn customer_review(review: CatalogReview) -> CustomerReview {
+    let short = |text: Option<String>| text.map(|t| clipped(t, MAX_CUSTOMER_REVIEW_FIELD_BYTES));
+    let whole = |text: Option<String>| text.filter(|t| t.len() <= MAX_CUSTOMER_REVIEW_FIELD_BYTES);
+    let stars = |rating: Option<i64>| {
+        rating
+            .and_then(|r| u32::try_from(r).ok())
+            .filter(|r| *r <= MAX_STAR_RATING)
+    };
+    CustomerReview {
+        review_id: whole(review.id),
+        title: short(review.title),
+        body: clipped(review.body, MAX_CUSTOMER_REVIEW_TEXT_BYTES),
+        author_name: short(review.author_name),
+        rating_overall: stars(review.overall_rating),
+        rating_performance: stars(review.performance_rating),
+        rating_story: stars(review.story_rating),
+        submitted_at: whole(review.submitted_at),
+    }
+}
+
+/// `text`, cut after the last whole character within `most` bytes.
+fn clipped(mut text: String, most: usize) -> String {
+    text.truncate(text.floor_char_boundary(most));
+    text
 }
 
 /// Default books per entity page when the host sends no page size.
@@ -1429,6 +1536,9 @@ fn product_to_hit(p: CatalogProduct, origin: String) -> CatalogHit {
         terms: price.terms,
         rating_overall: p.rating_overall,
         rating_count: p.rating_count,
+        rating_performance: p.rating_performance,
+        rating_story: p.rating_story,
+        review_count: p.review_count,
         is_explicit: p.is_explicit,
         sample_url: p.sample_url,
         work_kind: bookclerk_storefront::records::WorkKind::Book,
@@ -1748,7 +1858,10 @@ mod tests {
             is_abridged: None,
             price: None,
             rating_overall: None,
+            rating_performance: None,
+            rating_story: None,
             rating_count: None,
+            review_count: None,
             is_explicit: None,
             sample_url: None,
             author_asins: Vec::new(),
@@ -2545,5 +2658,153 @@ mod tests {
         assert_eq!(member.price_cents, None);
         assert_eq!(member.member_price_cents, Some(749));
         assert_eq!(hit(None).currency, None);
+    }
+
+    /// A by-ASIN detail carries every listener rating of the marketplace
+    /// that lists the book, and later marketplaces are not asked.
+    #[tokio::test]
+    async fn detail_by_asin_carries_the_listener_ratings() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param("asins", "B0DETAIL01"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [{
+                    "asin": "B0DETAIL01",
+                    "title": "Rated",
+                    "rating": {
+                        "num_reviews": 7,
+                        "overall_distribution": { "average_rating": 4.5, "num_ratings": 20 },
+                        "performance_distribution": { "average_rating": 4.7 },
+                        "story_distribution": { "average_rating": 4.1 }
+                    }
+                }]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let http = public_http_client().unwrap();
+        let hit = detail_in(&http, " b0detail01 ", &["us", "uk"], |_| server.uri())
+            .await
+            .unwrap()
+            .expect("listed");
+        assert_eq!(hit.product_id, "B0DETAIL01");
+        assert_eq!(hit.rating_overall, Some(4.5));
+        assert_eq!(hit.rating_performance, Some(4.7));
+        assert_eq!(hit.rating_story, Some(4.1));
+        assert_eq!(hit.rating_count, Some(20));
+        assert_eq!(hit.review_count, Some(7));
+        // Not an ASIN: nothing is asked.
+        let none = detail_in(&http, "nope", &["us"], |_| server.uri()).await;
+        assert!(none.unwrap().is_none());
+    }
+
+    /// A rate limit ends a detail or a reviews lookup as a rate limit with
+    /// the wait Audible sent; any other failure is not "no such book".
+    #[tokio::test]
+    async fn lookups_keep_a_rate_limit_apart_from_other_failures() {
+        let http = public_http_client().unwrap();
+        for (status, limited) in [(429, true), (500, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30"))
+                .mount(&server)
+                .await;
+            let detail = detail_in(&http, "B0DETAIL01", &["us"], |_| server.uri())
+                .await
+                .expect_err("failed");
+            let reviews = reviews_at(&http, &server.uri(), &reviews_of("B0DETAIL01", 1))
+                .await
+                .expect_err("failed");
+            for err in [detail, reviews] {
+                assert_eq!(
+                    matches!(err, SourceError::RateLimited(Some(_))),
+                    limited,
+                    "{status}: {err}"
+                );
+            }
+        }
+    }
+
+    /// A `listReviews` call for page `page` of two reviews.
+    fn reviews_of(asin: &str, page: u32) -> ListReviewsParams {
+        ListReviewsParams {
+            product_id: asin.into(),
+            asin: Some(asin.into()),
+            region: "us".into(),
+            page,
+            limit: 2,
+            sort: CustomerReviewSort::MostRecent,
+        }
+    }
+
+    /// A page of reviews maps Audible's fields, asks in the wanted order and
+    /// names the next page only after a full one.
+    #[tokio::test]
+    async fn reviews_are_mapped_a_page_at_a_time() {
+        let server = MockServer::start().await;
+        let review = |id: &str| {
+            json!({
+                "id": id, "title": "Good", "body": "Very good.", "author_name": "Reader",
+                "submission_date": "2026-01-02T03:04:05Z",
+                "ratings": { "overall_rating": 5, "performance_rating": 4, "story_rating": 9 }
+            })
+        };
+        for (page, reviews) in [
+            ("0", json!([review("R1"), review("R2")])),
+            ("1", json!([review("R3")])),
+        ] {
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path(
+                    "/1.0/catalog/products/B0DETAIL01/reviews",
+                ))
+                .and(query_param("page", page))
+                .and(query_param("sort_by", "MostRecent"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "customer_reviews": reviews })),
+                )
+                .mount(&server)
+                .await;
+        }
+        let http = public_http_client().unwrap();
+        let first = reviews_at(&http, &server.uri(), &reviews_of("B0DETAIL01", 1))
+            .await
+            .unwrap();
+        assert_eq!(first.next_page, Some(2));
+        assert_eq!(first.reviews.len(), 2);
+        let review = &first.reviews[0];
+        assert_eq!(review.review_id.as_deref(), Some("R1"));
+        assert_eq!(review.author_name.as_deref(), Some("Reader"));
+        assert_eq!(review.rating_overall, Some(5));
+        assert_eq!(review.rating_performance, Some(4));
+        assert_eq!(review.rating_story, None, "nine stars is no rating");
+        let last = reviews_at(&http, &server.uri(), &reviews_of("B0DETAIL01", 2))
+            .await
+            .unwrap();
+        assert_eq!((last.reviews.len(), last.next_page), (1, None));
+    }
+
+    /// A review past the interface's bounds is cut on a character, not
+    /// refused with the rest of its page.
+    #[test]
+    fn long_reviews_are_cut_to_the_interface_bounds() {
+        let long = customer_review(CatalogReview {
+            id: Some("i".repeat(MAX_CUSTOMER_REVIEW_FIELD_BYTES + 1)),
+            title: Some("t".repeat(MAX_CUSTOMER_REVIEW_FIELD_BYTES + 1)),
+            body: "\u{00e9}".repeat(MAX_CUSTOMER_REVIEW_TEXT_BYTES),
+            author_name: None,
+            overall_rating: Some(-1),
+            performance_rating: None,
+            story_rating: None,
+            submitted_at: None,
+        });
+        assert_eq!(long.review_id, None);
+        assert_eq!(
+            long.title.map(|t| t.len()),
+            Some(MAX_CUSTOMER_REVIEW_FIELD_BYTES)
+        );
+        assert!(long.body.len() <= MAX_CUSTOMER_REVIEW_TEXT_BYTES);
+        assert!(long.body.len() + 1 >= MAX_CUSTOMER_REVIEW_TEXT_BYTES);
+        assert_eq!(long.rating_overall, None);
     }
 }

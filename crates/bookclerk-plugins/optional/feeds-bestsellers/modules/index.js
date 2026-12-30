@@ -285,6 +285,8 @@ export default class BestsellersPlugin extends BookclerkEntrypoint {
                 wantedTitles: false,
                 openTitles: false,
                 storeRecords: false,
+                detailByAsin: false,
+                customerReviews: false,
                 ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },
         });

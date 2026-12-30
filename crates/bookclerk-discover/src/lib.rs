@@ -84,7 +84,7 @@ pub use catalog_search::{
 pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use edition_match::{
     match_editions, EditionMatchOptions, EditionMatchScope, EditionMatchTurn, MatchedEdition,
-    AUDIBLE_RETRY_AFTER,
+    MATCH_RETRY_AFTER,
 };
 pub use embed::{
     bytes_to_vector, cosine, embed_dirty_works, embed_dirty_works_from, embed_text,

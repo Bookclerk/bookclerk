@@ -1885,6 +1885,9 @@ pub(crate) mod tests {
         pub(crate) by_isbn: bool,
         /// True when the store declared `detailByProductId`.
         pub(crate) by_product_id: bool,
+        /// True when the store declared `detailByAsin` and
+        /// `customerReviews`.
+        pub(crate) by_asin: bool,
         /// Record every lookup returns; `None` answers "not found".
         pub(crate) answer: Option<CatalogHit>,
         /// When true every lookup fails, as a broken store would.
@@ -1970,6 +1973,42 @@ pub(crate) mod tests {
             self.by_product_id
         }
 
+        fn answers_catalog_detail_by_asin(&self) -> bool {
+            self.by_asin
+        }
+
+        async fn catalog_detail_by_asin(
+            &self,
+            asin: &str,
+            region: &str,
+        ) -> bookclerk_source::Result<Option<CatalogHit>> {
+            self.record(format!("asin:{region}:{asin}"))
+        }
+
+        fn answers_customer_reviews(&self) -> bool {
+            self.by_asin
+        }
+
+        async fn customer_reviews(
+            &self,
+            query: &bookclerk_plugin_sdk::ListReviewsParams,
+        ) -> bookclerk_source::Result<bookclerk_plugin_sdk::CustomerReviews> {
+            let call = format!("reviews:{}:{}", query.product_id, query.page);
+            let found = self.record(call)?;
+            Ok(bookclerk_plugin_sdk::CustomerReviews {
+                reviews: found
+                    .and_then(|hit| hit.description)
+                    .map(|body| bookclerk_plugin_sdk::CustomerReview {
+                        body,
+                        rating_overall: Some(5),
+                        ..Default::default()
+                    })
+                    .into_iter()
+                    .collect(),
+                next_page: (query.page == 1).then_some(2),
+            })
+        }
+
         async fn search_catalog(
             &self,
             opts: &CatalogSearchOpts,
@@ -2025,6 +2064,7 @@ pub(crate) mod tests {
             id,
             by_isbn: true,
             by_product_id: true,
+            by_asin: false,
             answer,
             fails,
             hangs: false,
@@ -2041,6 +2081,7 @@ pub(crate) mod tests {
             id,
             by_isbn: true,
             by_product_id: false,
+            by_asin: false,
             answer: None,
             fails: false,
             hangs: false,
@@ -2143,6 +2184,7 @@ pub(crate) mod tests {
             id,
             by_isbn: false,
             by_product_id: false,
+            by_asin: false,
             answer: None,
             fails,
             hangs: false,
@@ -2726,6 +2768,7 @@ pub(crate) mod tests {
             id: "graphicaudio",
             by_isbn: false,
             by_product_id: true,
+            by_asin: false,
             answer: Some(CatalogHit {
                 product_id: "1716".into(),
                 title: "Mistborn".into(),

@@ -44,7 +44,7 @@ checks), or **minor headless polish** listed under
 | `scan` | ✅ | `library scan` |
 | `liberate` | ✅ | `library acquire` (Bookclerk verb) — `--pdf`, `--force`, positional ASINs; queued for `bookclerkd`. Libation's preloaded-license (`--license`) and per-run setting-override (`-o key=value`) flags were removed (never implemented; use `config set` for settings) |
 | `set-status` | ✅ | `library set-status` — probe-based match; `--downloaded` / `--not-downloaded` / `--force` / `--fix-layout` + ASINs |
-| `get-license` | ✅ | `library get-license --json` (summary) / `--full` (raw API JSON) |
+| `get-license` | ❌ | Removed: a license is Audible's own, so only the Audible plugin asks for one, during an acquire |
 | `search` | ✅ | `library search` (+ `--filter` saved quick filters) |
 | `export` | ✅ | `library export --csv\|--json\|--xlsx` |
 | `convert` | ✅ | `library convert --to FORMAT:QUALITY` adds a copy beside the stored book (also in the web app) |

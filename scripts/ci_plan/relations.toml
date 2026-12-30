@@ -218,6 +218,8 @@ paths = [
     "fuzz/oracles/account_permission.rs",
     "fuzz/corpus/quality_offers/**",
     "fuzz/oracles/quality_offers.rs",
+    "fuzz/corpus/customer_reviews/**",
+    "fuzz/oracles/customer_reviews.rs",
     "fuzz/corpus/entity_listing/**",
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",

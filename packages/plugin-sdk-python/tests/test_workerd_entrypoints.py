@@ -349,6 +349,18 @@ class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
                 {"storeContributorId": "A1", "region": "us", "page": 1, "limit": 20}
             )
         self.assertEqual(ctx.exception.code, "unsupported")
+        self.assertIn("listReviews", workerd_module.STOREFRONT_METHODS)
+        with self.assertRaises(PluginError) as ctx:
+            await store.listReviews(
+                {
+                    "productId": "P1",
+                    "region": "us",
+                    "page": 1,
+                    "limit": 20,
+                    "sort": "mostHelpful",
+                }
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
 
 
 class FeedDefaultTests(unittest.IsolatedAsyncioTestCase):

@@ -63,6 +63,13 @@ const maxPersonalStateBatch :UInt32 = 50;
 const maxReviewTitleBytes :UInt32 = 256;
 # Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`).
 const maxReviewTextBytes :UInt32 = 8192;
+# Most customer reviews one `listReviews` page may carry.
+const maxCustomerReviews :UInt32 = 50;
+# Longest text of one customer review, in UTF-8 bytes.
+const maxCustomerReviewTextBytes :UInt32 = 32768;
+# Longest id, headline, writer's name or date of one customer review, in
+# UTF-8 bytes.
+const maxCustomerReviewFieldBytes :UInt32 = 512;
 # Maximum identifiers on one `PersonalTitleRef`.
 const maxPersonalTitleIdentifiers :UInt32 = 16;
 # Maximum bytes of a store's own reference for a title
@@ -2303,6 +2310,13 @@ interface ContentSource {
   listWantedTitles @24 (
       params :ListWantedTitlesParams  # Account, credential, page.
   ) -> (result :WantedTitlesReply);
+  # What the store's customers wrote about one book, a page at a time; no
+  # account is involved. Asked only of a store that declares
+  # `CatalogCapabilities.customerReviews`; the SDK default answers
+  # `unsupported`.
+  listReviews @25 (
+      params :ListReviewsParams  # Book, marketplace, page and order.
+  ) -> (result :CustomerReviewsReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2885,6 +2899,16 @@ struct CatalogCapabilities {
   # the store only for the records. A store that leaves it false is never
   # sent `recordsOnly`.
   storeRecords @15 :Bool;
+  # True when the store knows its books by Amazon ASIN: `catalogDetail`
+  # resolves a bare ASIN (sent in both `productId` and `asin`) in the
+  # marketplace of `region`, and `searchCatalog` hits name the ASIN of the
+  # edition they list. The host then asks this store, beside the metadata
+  # providers, for the ASIN of a book another store sold, and for what its
+  # readers rate a book it knows by ASIN.
+  detailByAsin @16 :Bool;
+  # True when `listReviews` answers what the store's customers wrote about a
+  # book. The host asks only stores that declare it.
+  customerReviews @17 :Bool;
 }
 
 # How `readPersonalState` and `writePersonalState` name titles.
@@ -3766,14 +3790,11 @@ struct FetchOptions {
   # When true, hand back the account's clips and bookmarks for the title as
   # an `annotations` file when the store keeps them.
   downloadClipsBookmarks @4 :Bool;
-  # Retired: hosts always send false and guests ignore it. A kept encrypted
-  # download plays only with its keys, which the host does not store.
-  retainAaxFile @5 :Bool;
   # Fetch speed cap in KB/s (`0` = unlimited).
-  downloadSpeedLimitKbps @6 :UInt32;
+  downloadSpeedLimitKbps @5 :UInt32;
   # When true, hand back the store's catalog record of the title as a
   # `catalogRecord` file.
-  saveMetadataJson @7 :Bool;
+  saveMetadataJson @6 :Bool;
   # When true, hand back only the records `saveMetadataJson` and
   # `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
   # `PlainFetch.files` then holds at most one `catalogRecord` and one
@@ -3782,7 +3803,7 @@ struct FetchOptions {
   # other file is refused. Answer with an error when the store did not
   # answer, so the host can tell that from a title without records. Sent
   # only to a storefront that declares `CatalogCapabilities.storeRecords`.
-  recordsOnly @8 :Bool;
+  recordsOnly @7 :Bool;
 }
 
 # Params of `ContentSource.fetchTitle`. The plugin answers with plain
@@ -4034,6 +4055,12 @@ struct CatalogDetailParams {
   productId @0 :Text;
   # ISBN when it differs from `productId`.
   isbn @1 :Text $optional;
+  # Set, to the same value as `productId`, when the host asks a
+  # `detailByAsin` store for an Amazon ASIN.
+  asin @2 :Text $optional;
+  # Marketplace code to answer for (`us`, `uk`, ...); absent for the
+  # store's default.
+  region @3 :Text $optional;
 }
 
 # Params of `ContentSource.revokeAccount`. The host sends the credentials it
@@ -4166,6 +4193,14 @@ struct CatalogHit {
   memberPriceCents @33 :Int64 $optional;
   # Pre-formatted member price.
   memberPriceLabel @34 :Text $optional;
+  # Average rating of the narration alone, on the scale of `ratingOverall`,
+  # when the store rates it apart.
+  ratingPerformance @35 :Float64 $optional;
+  # Average rating of the story alone, on the scale of `ratingOverall`, when
+  # the store rates it apart.
+  ratingStory @36 :Float64 $optional;
+  # Number of written customer reviews when known.
+  reviewCount @37 :Int64 $optional;
 }
 
 # Success payload of the catalog list methods.
@@ -4197,6 +4232,74 @@ struct CatalogDetailReply {
   union {
     # Success: detail record or not-found marker.
     ok @0 :CatalogDetail;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Order of `ContentSource.listReviews`.
+enum CustomerReviewSort {
+  # The reviews the store's customers found most helpful first.
+  mostHelpful @0;
+  # Newest first.
+  mostRecent @1;
+}
+
+# Params of `ContentSource.listReviews`.
+struct ListReviewsParams {
+  # The store's own id for the book; never empty. An Amazon ASIN when `asin`
+  # is set.
+  productId @0 :Text;
+  # Set, to the same value as `productId`, when the host asks a
+  # `detailByAsin` store for an Amazon ASIN.
+  asin @1 :Text $optional;
+  # Storefront region / marketplace code; empty means the guest default.
+  region @2 :Text;
+  # 1-based page; 0 means the first.
+  page @3 :UInt32;
+  # Maximum reviews per page (at most `maxCustomerReviews`); 0 means the
+  # storefront default.
+  limit @4 :UInt32;
+  # Order wanted.
+  sort @5 :CustomerReviewSort;
+}
+
+# One review a customer of the store wrote about a book.
+struct CustomerReview {
+  # The store's id for the review. This and the other short texts are at
+  # most `maxCustomerReviewFieldBytes` each.
+  reviewId @0 :Text $optional;
+  # Headline, plain text.
+  title @1 :Text $optional;
+  # The review, plain text; never empty, at most
+  # `maxCustomerReviewTextBytes`.
+  body @2 :Text;
+  # The name the store shows for the writer.
+  authorName @3 :Text $optional;
+  # Whole stars overall, 1 to 5; 0 when the writer gave none.
+  ratingOverall @4 :UInt32 $optional;
+  # Whole stars for the narration, 1 to 5; 0 when the writer gave none.
+  ratingPerformance @5 :UInt32 $optional;
+  # Whole stars for the story, 1 to 5; 0 when the writer gave none.
+  ratingStory @6 :UInt32 $optional;
+  # When it was written, as the store prints the date.
+  submittedAt @7 :Text $optional;
+}
+
+# Success payload of `ContentSource.listReviews`.
+struct CustomerReviews {
+  # One page of reviews, in the order asked for; empty when the store has
+  # none or does not know the book.
+  reviews @0 :List(CustomerReview);
+  # The next page to ask for; 0 when this is the last.
+  nextPage @1 :UInt32 $optional;
+}
+
+# Result union of `ContentSource.listReviews`.
+struct CustomerReviewsReply {
+  union {
+    # Success: one page of reviews.
+    ok @0 :CustomerReviews;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

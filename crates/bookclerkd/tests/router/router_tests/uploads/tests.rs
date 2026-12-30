@@ -1032,10 +1032,7 @@ async fn an_upload_is_matched_with_no_store_account() {
     let summary = crate::edition_match::run_edition_match(&state, &JobPayload::default(), None)
         .await
         .unwrap();
-    assert!(
-        summary.ends_with("no metadata provider runs here"),
-        "{summary}"
-    );
+    assert!(summary.ends_with("no plugin to ask runs here"), "{summary}");
 
     state
         .integrations
@@ -1054,7 +1051,7 @@ async fn an_upload_is_matched_with_no_store_account() {
         .unwrap();
     assert_eq!(
         summary,
-        "asked about 1 edition(s): 1 matched to Audible, 0 given missing details"
+        "asked about 1 edition(s): 1 matched to an ASIN, 0 given missing details"
     );
     let page = library.enrich_candidates_page(None, 10).await.unwrap();
     let book = page
@@ -1070,6 +1067,156 @@ async fn an_upload_is_matched_with_no_store_account() {
         align[0].payload.title.as_deref(),
         Some(book.edition_id.as_str())
     );
+}
+
+/// A storefront that knows [`KNOWN_ASIN`] and one review of it.
+struct AsinShop;
+
+#[async_trait::async_trait]
+impl bookclerk_source::ContentSource for AsinShop {
+    fn id(&self) -> &str {
+        "asinshop"
+    }
+
+    fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+        bookclerk_source::PortalAuthMode::None
+    }
+
+    fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+        bookclerk_source::SourceBrand {
+            id: "asinshop",
+            name: "Shop",
+            bg: "#000000",
+            fg: "#ffffff",
+            accent: "#111111",
+            icon_url: "https://example.invalid/icon",
+        }
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::LoginOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+        Err(bookclerk_source::SourceError::api("not in this test"))
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::ScanOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+        Err(bookclerk_source::SourceError::api("not in this test"))
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &bookclerk_source::FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+        Err(bookclerk_source::SourceError::api("not in this test"))
+    }
+
+    fn answers_catalog_detail_by_asin(&self) -> bool {
+        true
+    }
+
+    async fn catalog_detail_by_asin(
+        &self,
+        asin: &str,
+        _region: &str,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CatalogHit>> {
+        Ok((asin == KNOWN_ASIN).then(|| bookclerk_source::CatalogHit {
+            product_id: KNOWN_ASIN.into(),
+            title: KNOWN_ASIN.into(),
+            length_minutes: Some(75),
+            media_kind: bookclerk_plugin_abi::MediaKind::Audio,
+            ..Default::default()
+        }))
+    }
+
+    fn answers_customer_reviews(&self) -> bool {
+        true
+    }
+
+    async fn customer_reviews(
+        &self,
+        query: &bookclerk_plugin_abi::ListReviewsParams,
+    ) -> bookclerk_source::Result<bookclerk_plugin_abi::CustomerReviews> {
+        Ok(bookclerk_plugin_abi::CustomerReviews {
+            reviews: vec![bookclerk_plugin_abi::CustomerReview {
+                body: format!("About {}", query.product_id),
+                ..Default::default()
+            }],
+            next_page: None,
+        })
+    }
+}
+
+/// With no metadata provider, a storefront that knows ASINs matches an
+/// upload while `library.match_editions` is on, and its customers' reviews
+/// are served.
+#[tokio::test]
+async fn a_storefront_alone_matches_an_upload() {
+    use bookclerk_library::JobKind;
+    bookclerk_media::replace_pool(bookclerk_codecs::in_process_pool());
+    let (state, app, library) = phase2_harness(TOKEN).await;
+    let files = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        cfg.uploads.free_disk_floor_percent = 0;
+        cfg.library.match_editions = false;
+    }
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    state
+        .sources
+        .write()
+        .await
+        .register(std::sync::Arc::new(AsinShop));
+
+    // A storefront only names ASINs, so with matching off nobody is asked.
+    upload_books(&state, &app, &["Unasked".to_string()], 30).await;
+    assert!(jobs_of(&library, JobKind::EditionMatch).await.is_empty());
+    let mut sweep = crate::edition_match::MatchSweep::default();
+    let now = std::time::Instant::now();
+    assert!(!sweep.pass(&state, now).await.unwrap());
+
+    state.config.write().await.library.match_editions = true;
+    upload_books(&state, &app, &[KNOWN_ASIN.to_string()], 75).await;
+    let queued = jobs_of(&library, JobKind::EditionMatch).await;
+    assert_eq!(queued.len(), 1);
+    let summary = crate::edition_match::run_edition_match(&state, &queued[0].payload, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        summary,
+        "asked about 1 edition(s): 1 matched to an ASIN, 0 given missing details"
+    );
+    let page = library.enrich_candidates_page(None, 10).await.unwrap();
+    let book = page.candidates.iter().find(|book| book.title == KNOWN_ASIN);
+    assert_eq!(book.unwrap().asin.as_deref(), Some(KNOWN_ASIN));
+
+    let (status, reviews) = send(
+        &app,
+        operator("POST", "/api/discover/title-reviews")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "asin": KNOWN_ASIN }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reviews}");
+    assert_eq!(reviews["reviews"][0]["body"], format!("About {KNOWN_ASIN}"));
 }
 
 /// The sweep matches the library once per set of providers and once a day,

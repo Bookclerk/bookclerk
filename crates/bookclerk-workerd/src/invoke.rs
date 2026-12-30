@@ -155,6 +155,7 @@ const INTERFACES: &[InterfaceEntry] = &[
             "readPersonalState",
             "writePersonalState",
             "listWantedTitles",
+            "listReviews",
         ],
     },
     InterfaceEntry {
@@ -1302,7 +1303,11 @@ mod tests {
             method_headers(content_source, 24),
             Some(("ContentSource", "listWantedTitles"))
         );
-        assert_eq!(method_headers(content_source, 25), None);
+        assert_eq!(
+            method_headers(content_source, 25),
+            Some(("ContentSource", "listReviews"))
+        );
+        assert_eq!(method_headers(content_source, 26), None);
         let source = <plugin_capnp::source::Client as HasTypeId>::TYPE_ID;
         assert_eq!(
             method_headers(source, 0),

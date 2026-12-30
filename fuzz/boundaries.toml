@@ -224,6 +224,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.customer_reviews]
+crate = "bookclerk-plugin-abi"
+boundary = "One ContentSource.listReviews reply: no more reviews than the page asked for, a next page past the one asked for, and each review with text, within its byte bounds and at most five stars"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.entity_listing]
 crate = "bookclerk-plugin-abi"
 boundary = "One ContentSource.listSeries / listContributor reply: no more books than the page asked for, none when not found, a next page past the one asked for, and a profile within its byte bounds with https links only"

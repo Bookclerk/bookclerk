@@ -2300,6 +2300,8 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_bool(9, v["wantedTitles"])
     s.set_bool(10, v["openTitles"])
     s.set_bool(11, v["storeRecords"])
+    s.set_bool(12, v["detailByAsin"])
+    s.set_bool(13, v["customerReviews"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2320,6 +2322,8 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "wantedTitles": s.get_bool(9),
         "openTitles": s.get_bool(10),
         "storeRecords": s.get_bool(11),
+        "detailByAsin": s.get_bool(12),
+        "customerReviews": s.get_bool(13),
     }
 
 
@@ -3389,10 +3393,9 @@ def _write_fetch_options(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["coverSize"])
     s.set_text(1, v["chapterLayout"])
     s.set_bool(2, v["downloadClipsBookmarks"])
-    s.set_bool(3, v["retainAaxFile"])
     s.set_u32(1, v["downloadSpeedLimitKbps"])
-    s.set_bool(4, v["saveMetadataJson"])
-    s.set_bool(5, v["recordsOnly"])
+    s.set_bool(3, v["saveMetadataJson"])
+    s.set_bool(4, v["recordsOnly"])
 
 
 def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
@@ -3402,10 +3405,9 @@ def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
         "coverSize": s.get_text(0),
         "chapterLayout": s.get_text(1),
         "downloadClipsBookmarks": s.get_bool(2),
-        "retainAaxFile": s.get_bool(3),
         "downloadSpeedLimitKbps": s.get_u32(1),
-        "saveMetadataJson": s.get_bool(4),
-        "recordsOnly": s.get_bool(5),
+        "saveMetadataJson": s.get_bool(3),
+        "recordsOnly": s.get_bool(4),
     }
 
 
@@ -3697,6 +3699,10 @@ def _write_catalog_detail_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     s.set_text(0, v["productId"])
     if v.get("isbn") is not None:
         s.set_text(1, v["isbn"])
+    if v.get("asin") is not None:
+        s.set_text(2, v["asin"])
+    if v.get("region") is not None:
+        s.set_text(3, v["region"])
 
 
 def _read_catalog_detail_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3706,11 +3712,17 @@ def _read_catalog_detail_params(s: _StructReader, caps: _CapTable) -> Any:
     isbn = s.get_text(1)
     if not (isbn == ""):
         out["isbn"] = isbn
+    asin = s.get_text(2)
+    if not (asin == ""):
+        out["asin"] = asin
+    region = s.get_text(3)
+    if not (region == ""):
+        out["region"] = region
     return out
 
 
-_catalog_detail_params_codec = _Codec(0, 2, _write_catalog_detail_params, _read_catalog_detail_params)
-"""Wire codec for ``CatalogDetailParams`` (0 data words, 2 pointers)."""
+_catalog_detail_params_codec = _Codec(0, 4, _write_catalog_detail_params, _read_catalog_detail_params)
+"""Wire codec for ``CatalogDetailParams`` (0 data words, 4 pointers)."""
 
 
 def _write_revoke_account_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3800,6 +3812,12 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_i64(8, v["memberPriceCents"])
     if v.get("memberPriceLabel") is not None:
         s.set_text(20, v["memberPriceLabel"])
+    if v.get("ratingPerformance") is not None:
+        s.set_f64(9, v["ratingPerformance"])
+    if v.get("ratingStory") is not None:
+        s.set_f64(10, v["ratingStory"])
+    if v.get("reviewCount") is not None:
+        s.set_i64(11, v["reviewCount"])
 
 
 def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
@@ -3886,22 +3904,31 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
     member_price_label = s.get_text(20)
     if not (member_price_label == ""):
         out["memberPriceLabel"] = member_price_label
+    rating_performance = s.get_f64(9)
+    if not (rating_performance == 0):
+        out["ratingPerformance"] = rating_performance
+    rating_story = s.get_f64(10)
+    if not (rating_story == 0):
+        out["ratingStory"] = rating_story
+    review_count = s.get_i64(11)
+    if not (review_count == 0):
+        out["reviewCount"] = review_count
     return out
 
 
-_catalog_hit_codec = _Codec(9, 21, _write_catalog_hit, _read_catalog_hit)
-"""Wire codec for ``CatalogHit`` (9 data words, 21 pointers)."""
+_catalog_hit_codec = _Codec(12, 21, _write_catalog_hit, _read_catalog_hit)
+"""Wire codec for ``CatalogHit`` (12 data words, 21 pointers)."""
 
 
 def _write_catalog_hits(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["hits"]), 9, 21)
+    items = s.init_struct_list(0, len(v["hits"]), 12, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
 
 
 def _read_catalog_hits(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 9, 21)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 12, 21)],
     }
 
 
@@ -3937,13 +3964,13 @@ _catalog_hits_reply_codec = _Codec(1, 1, _write_catalog_hits_reply, _read_catalo
 def _write_catalog_detail(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 12, 21), v["hit"], caps)
 
 
 def _read_catalog_detail(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "found": s.get_bool(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 12, 21), caps),
     }
 
 
@@ -3974,6 +4001,131 @@ def _read_catalog_detail_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _catalog_detail_reply_codec = _Codec(1, 1, _write_catalog_detail_reply, _read_catalog_detail_reply)
 """Wire codec for ``CatalogDetailReply`` (1 data words, 1 pointers)."""
+
+
+def _write_list_reviews_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["productId"])
+    if v.get("asin") is not None:
+        s.set_text(1, v["asin"])
+    s.set_text(2, v["region"])
+    s.set_u32(0, v["page"])
+    s.set_u32(1, v["limit"])
+    s.set_u16(4, _ord(A.CUSTOMER_REVIEW_SORTS, v["sort"], "CustomerReviewSort"))
+
+
+def _read_list_reviews_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "productId": s.get_text(0),
+        "region": s.get_text(2),
+        "page": s.get_u32(0),
+        "limit": s.get_u32(1),
+        "sort": _from_ord(A.CUSTOMER_REVIEW_SORTS, s.get_u16(4), "CustomerReviewSort"),
+    }
+    asin = s.get_text(1)
+    if not (asin == ""):
+        out["asin"] = asin
+    return out
+
+
+_list_reviews_params_codec = _Codec(2, 3, _write_list_reviews_params, _read_list_reviews_params)
+"""Wire codec for ``ListReviewsParams`` (2 data words, 3 pointers)."""
+
+
+def _write_customer_review(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("reviewId") is not None:
+        s.set_text(0, v["reviewId"])
+    if v.get("title") is not None:
+        s.set_text(1, v["title"])
+    s.set_text(2, v["body"])
+    if v.get("authorName") is not None:
+        s.set_text(3, v["authorName"])
+    if v.get("ratingOverall") is not None:
+        s.set_u32(0, v["ratingOverall"])
+    if v.get("ratingPerformance") is not None:
+        s.set_u32(1, v["ratingPerformance"])
+    if v.get("ratingStory") is not None:
+        s.set_u32(2, v["ratingStory"])
+    if v.get("submittedAt") is not None:
+        s.set_text(4, v["submittedAt"])
+
+
+def _read_customer_review(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "body": s.get_text(2),
+    }
+    review_id = s.get_text(0)
+    if not (review_id == ""):
+        out["reviewId"] = review_id
+    title = s.get_text(1)
+    if not (title == ""):
+        out["title"] = title
+    author_name = s.get_text(3)
+    if not (author_name == ""):
+        out["authorName"] = author_name
+    rating_overall = s.get_u32(0)
+    if not (rating_overall == 0):
+        out["ratingOverall"] = rating_overall
+    rating_performance = s.get_u32(1)
+    if not (rating_performance == 0):
+        out["ratingPerformance"] = rating_performance
+    rating_story = s.get_u32(2)
+    if not (rating_story == 0):
+        out["ratingStory"] = rating_story
+    submitted_at = s.get_text(4)
+    if not (submitted_at == ""):
+        out["submittedAt"] = submitted_at
+    return out
+
+
+_customer_review_codec = _Codec(2, 5, _write_customer_review, _read_customer_review)
+"""Wire codec for ``CustomerReview`` (2 data words, 5 pointers)."""
+
+
+def _write_customer_reviews(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["reviews"]), 2, 5)
+    for item, elem in zip(items, v["reviews"], strict=True):
+        _customer_review_codec.write(item, elem, caps)
+    if v.get("nextPage") is not None:
+        s.set_u32(0, v["nextPage"])
+
+
+def _read_customer_reviews(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "reviews": [_customer_review_codec.read(item, caps) for item in s.get_struct_list(0, 2, 5)],
+    }
+    next_page = s.get_u32(0)
+    if not (next_page == 0):
+        out["nextPage"] = next_page
+    return out
+
+
+_customer_reviews_codec = _Codec(1, 1, _write_customer_reviews, _read_customer_reviews)
+"""Wire codec for ``CustomerReviews`` (1 data words, 1 pointers)."""
+
+
+def _write_customer_reviews_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _customer_reviews_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown CustomerReviewsReply union member: {kind}")
+
+
+def _read_customer_reviews_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _customer_reviews_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown CustomerReviewsReply union member: {disc}")
+
+
+_customer_reviews_reply_codec = _Codec(1, 1, _write_customer_reviews_reply, _read_customer_reviews_reply)
+"""Wire codec for ``CustomerReviewsReply`` (1 data words, 1 pointers)."""
 
 
 def _write_list_series_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -4067,7 +4219,7 @@ def _write_entity_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("profile") is not None:
         _entity_profile_codec.write(s.init_struct(0, 0, 4), v["profile"], caps)
-    items = s.init_struct_list(1, len(v["hits"]), 9, 21)
+    items = s.init_struct_list(1, len(v["hits"]), 12, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
     if v.get("nextPage") is not None:
@@ -4080,7 +4232,7 @@ def _read_entity_listing(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "found": s.get_bool(0),
         "profile": _entity_profile_codec.read(s.get_struct(0, 0, 4), caps),
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 9, 21)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 12, 21)],
     }
     next_page = s.get_u32(1)
     if not (next_page == 0):
@@ -4246,13 +4398,13 @@ def _write_feed_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("weeksOnList") is not None:
         s.set_u32(2, v["weeksOnList"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 12, 21), v["hit"], caps)
 
 
 def _read_feed_entry(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "rank": s.get_u32(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 12, 21), caps),
     }
     previous_rank = s.get_u32(1)
     if not (previous_rank == 0):
@@ -4429,14 +4581,14 @@ _purchase_hint_result_codec = _Codec(1, 2, _write_purchase_hint_result, _read_pu
 
 def _write_priced_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("record") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["record"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 12, 21), v["record"], caps)
     if v.get("hint") is not None:
         _purchase_hint_codec.write(s.init_struct(1, 6, 9), v["hint"], caps)
 
 
 def _read_priced_record(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "record": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
+        "record": _catalog_hit_codec.read(s.get_struct(0, 12, 21), caps),
         "hint": _purchase_hint_codec.read(s.get_struct(1, 6, 9), caps),
     }
 
@@ -14901,12 +15053,12 @@ _content_source_diagnose_results_codec = _Codec(0, 1, _write_content_source_diag
 
 def _write_content_source_catalog_detail_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _catalog_detail_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _catalog_detail_params_codec.write(s.init_struct(0, 0, 4), v["params"], caps)
 
 
 def _read_content_source_catalog_detail_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _catalog_detail_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _catalog_detail_params_codec.read(s.get_struct(0, 0, 4), caps),
     }
 
 
@@ -15284,6 +15436,36 @@ def _read_content_source_list_wanted_titles_results(s: _StructReader, caps: _Cap
 
 _content_source_list_wanted_titles_results_codec = _Codec(0, 1, _write_content_source_list_wanted_titles_results, _read_content_source_list_wanted_titles_results)
 """Wire codec for ``ContentSourceListWantedTitlesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_reviews_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _list_reviews_params_codec.write(s.init_struct(0, 2, 3), v["params"], caps)
+
+
+def _read_content_source_list_reviews_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _list_reviews_params_codec.read(s.get_struct(0, 2, 3), caps),
+    }
+
+
+_content_source_list_reviews_params_codec = _Codec(0, 1, _write_content_source_list_reviews_params, _read_content_source_list_reviews_params)
+"""Wire codec for ``ContentSourceListReviewsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_reviews_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _customer_reviews_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_reviews_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _customer_reviews_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_reviews_results_codec = _Codec(0, 1, _write_content_source_list_reviews_results, _read_content_source_list_reviews_results)
+"""Wire codec for ``ContentSourceListReviewsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

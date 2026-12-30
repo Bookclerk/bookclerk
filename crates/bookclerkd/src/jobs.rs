@@ -271,18 +271,20 @@ pub async fn run_scan(
             "scan skipped ambiguous plugin keys"
         );
     }
-    if cfg.library.enrich_from_audible {
+    if cfg.library.match_editions {
         let providers = state.integrations.read().await.clone();
+        let stores = bookclerk_enrich::asin_stores(&*state.sources.read().await);
         // Matched here rather than by the job below, so a download queued
         // after the scan already knows the ASIN whose chapters it takes.
         let opts = bookclerk_discover::EditionMatchOptions {
-            audible_min_confidence: Some(cfg.library.enrich_min_confidence),
+            match_min_confidence: Some(cfg.library.enrich_min_confidence),
             fill_gaps: false,
             max_editions: None,
             min_interval: std::time::Duration::ZERO,
         };
         let turn = bookclerk_discover::match_editions(
             &library,
+            &stores,
             &providers,
             &opts,
             bookclerk_discover::EditionMatchScope::Library,
@@ -292,7 +294,7 @@ pub async fn run_scan(
         .await;
         crate::edition_match::align_matched(state, &turn.matched).await;
         if let Some(err) = turn.failure {
-            warn!(error = %err, "Audible enrichment failed");
+            warn!(error = %err, "matching the scanned books failed");
         }
     }
     // New titles can show that people or books held in several rows are one.

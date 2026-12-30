@@ -1,6 +1,6 @@
 [package]
 name = "bookclerk-enrich"
-description = "Source-agnostic Audible metadata enrichment (catalog search, metadata providers, confidence scoring)"
+description = "Source-agnostic metadata enrichment (ASIN matching through plugins, metadata providers, confidence scoring)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,11 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-bookclerk-audible-catalog.workspace = true
 chrono.workspace = true
 bookclerk-library.workspace = true
-bookclerk-plugin-sdk = { workspace = true, features = ["http"] }
+bookclerk-plugin-sdk.workspace = true
+bookclerk-source.workspace = true
+bookclerk-storefront.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

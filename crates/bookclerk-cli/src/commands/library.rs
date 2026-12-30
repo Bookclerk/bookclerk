@@ -1,7 +1,7 @@
-//! `bookclerk library` — scan, acquire, accounts, set-status, get-license, search, export.
+//! `bookclerk library` — scan, acquire, accounts, set-status, search, export.
 
 use bookclerk_acquire::{match_storage_to_library, AcquireRequest, MatchStorageOptions};
-use bookclerk_config::{AudioQuality, Config};
+use bookclerk_config::Config;
 use bookclerk_control_plane::{
     library_collections, set_library_collections, ConfigActor, LibraryCollection,
     LibraryCollections,
@@ -9,7 +9,7 @@ use bookclerk_control_plane::{
 use bookclerk_library::{AcquireStatus, AcquireTitle, LibraryStore, WorkTagSource};
 use bookclerk_plugin_host::HostControlPlane;
 use bookclerk_search::WorkSearchIndex;
-use bookclerk_source::{source_scope, DownloadOptions, FetchOptions};
+use bookclerk_source::{source_scope, DownloadOptions};
 use bookclerk_storage::StorageBackend;
 use clap::Subcommand;
 
@@ -214,20 +214,6 @@ pub enum LibraryCommand {
         #[arg(value_name = "ASIN")]
         /// Title ids to update (UUID, ASIN, ISBN, or product id); empty means all matching the account filter.
         asins: Vec<String>,
-    },
-    /// Fetch a content license for an ASIN.
-    GetLicense {
-        /// Title id to resolve to an Audible ASIN (UUID, ASIN, ISBN, or product id).
-        asin: String,
-        #[arg(long)]
-        /// Audible account when the title is missing or owned on multiple accounts.
-        account: Option<String>,
-        /// Emit full license summary as JSON.
-        #[arg(long)]
-        json: bool,
-        /// Emit full license API response JSON (not summary).
-        #[arg(long, conflicts_with = "json")]
-        full: bool,
     },
     /// Search the library's works by title, people, series, store id or description.
     Search {
@@ -677,109 +663,6 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                 "matched {}\trelocated {}\tcleared {}\tunchanged {}",
                 summary.matched, summary.relocated, summary.cleared, summary.unchanged
             );
-            Ok(())
-        }
-        LibraryCommand::GetLicense {
-            asin,
-            account,
-            json,
-            full,
-        } => {
-            let registry = sources(&host).await?;
-            let source = resolve_source(&registry, "audible", None)?;
-            let (account_key, license_asin) =
-                resolve_license_target(&store, &asin, account.as_deref()).await?;
-            let mut download = DownloadOptions::from(config);
-            download.quality = instance_audio_quality(&store, source.as_ref()).await;
-            let inspected = source
-                .inspect_title(
-                    &source_scope(&store, source.as_ref()),
-                    &account_key,
-                    &license_asin,
-                    &FetchOptions {
-                        download,
-                        cache_dir: paths.cache_dir.clone(),
-                        budget: None,
-                        cancel: None,
-                        resume_dir: None,
-                    },
-                )
-                .await?;
-            if full {
-                let full_json = inspected
-                    .get("full")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                println!("{}", serde_json::to_string_pretty(&full_json)?);
-                return Ok(());
-            }
-            let summary = inspected
-                .get("summary")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&summary)?);
-                return Ok(());
-            }
-            println!(
-                "asin\t{}",
-                summary
-                    .get("asin")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&license_asin)
-            );
-            println!(
-                "status\t{}",
-                summary
-                    .get("status_code")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-")
-            );
-            println!(
-                "drm_type\t{}",
-                summary
-                    .get("drm_type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-")
-            );
-            println!(
-                "content_format\t{}",
-                summary
-                    .get("content_format")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("-")
-            );
-            println!(
-                "content_size\t{}",
-                summary
-                    .get("content_size")
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".into())
-            );
-            println!(
-                "granted\t{}",
-                summary
-                    .get("granted")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            );
-            println!(
-                "has_voucher\t{}",
-                summary
-                    .get("has_voucher")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            );
-            println!(
-                "offline_url\t{}",
-                summary
-                    .get("offline_url_present")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            );
-            if let Some(msg) = summary.get("denial_message").and_then(|v| v.as_str()) {
-                println!("denial\t{msg}");
-            }
             Ok(())
         }
         LibraryCommand::Search {
@@ -1399,77 +1282,6 @@ fn yes_no(v: bool) -> &'static str {
     }
 }
 
-/// Resolve an account + Audible ASIN for `library get-license`.
-///
-/// Accepts uuid / product_id / isbn / asin. Never sends a Libro ISBN or library
-/// UUID as the license title id. Enriched non-Audible rows may supply an ASIN,
-/// but the account must still be an Audible auth identity.
-async fn resolve_license_target(
-    store: &LibraryStore,
-    id: &str,
-    account: Option<&str>,
-) -> anyhow::Result<(String, String)> {
-    let matches = store.acquire_titles_named(None, id).await?;
-
-    if matches.is_empty() {
-        let Some(account) = account else {
-            anyhow::bail!("ASIN {id} not in library — pass --account or run library scan");
-        };
-        // Raw ASIN + explicit account (classic path when the title is not scanned).
-        return Ok((account.to_string(), id.to_string()));
-    }
-
-    // Prefer an Audible ownership row when several match (e.g. shared ISBN).
-    let book = matches
-        .iter()
-        .find(|b| b.source.eq_ignore_ascii_case("audible"))
-        .or_else(|| matches.first())
-        .expect("matches non-empty");
-
-    let license_asin = book.asin.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "title {id} has no Audible ASIN (source={}); enrich via ISBN or use an Audible library id",
-            book.source
-        )
-    })?;
-
-    if let Some(account) = account {
-        return Ok((account.to_string(), license_asin.to_string()));
-    }
-
-    if book.source.eq_ignore_ascii_case("audible") {
-        return Ok((book.account_id.clone(), license_asin.to_string()));
-    }
-
-    // Libro (or other) row with an enriched ASIN — find an Audible account that
-    // owns the same ASIN, otherwise require --account.
-    let audible_owners: Vec<_> = store
-        .acquire_titles_named(None, license_asin)
-        .await?
-        .into_iter()
-        .filter(|b| {
-            b.source.eq_ignore_ascii_case("audible")
-                && b.asin
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(license_asin))
-        })
-        .collect();
-    match audible_owners.as_slice() {
-        [one] => Ok((one.account_id.clone(), license_asin.to_string())),
-        [] => anyhow::bail!(
-            "title {id} is not on an Audible account; pass --account with an Audible login"
-        ),
-        many => anyhow::bail!(
-            "ASIN {license_asin} exists on {} Audible accounts; pass --account ({})",
-            many.len(),
-            many.iter()
-                .map(|b| b.account_id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 /// Every title the library's store accounts hold (all of them, or those of
 /// `account`), walked in keyset pages
 /// ([`LibraryStore::acquire_titles_page`]).
@@ -1556,34 +1368,6 @@ async fn storage_and_options_for_host(
     let options = acquire.primary_destination().options.clone();
     let storage = acquire.into_listing_backend()?;
     Ok((storage, options))
-}
-
-/// The routed source's `bitrate` setting as an [`AudioQuality`]: `normal`
-/// lowers the license request, anything else (or no instance document)
-/// keeps the default high quality.
-async fn instance_audio_quality(
-    store: &LibraryStore,
-    source: &dyn bookclerk_source::ContentSource,
-) -> AudioQuality {
-    use bookclerk_control_plane::{load_instance_config, PluginInstanceId, SettingValue};
-    let Some(instance_id) = source
-        .plugin_instance_id()
-        .and_then(|id| PluginInstanceId::parse(id).ok())
-    else {
-        return AudioQuality::High;
-    };
-    match load_instance_config(store, &instance_id).await {
-        Ok(document) => match document.body.settings.get("bitrate") {
-            Some(SettingValue::String(text)) if text.eq_ignore_ascii_case("normal") => {
-                AudioQuality::Normal
-            }
-            _ => AudioQuality::High,
-        },
-        Err(err) => {
-            tracing::warn!(error = %err, "instance document unreadable; using high quality");
-            AudioQuality::High
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1681,41 +1465,6 @@ mod tests {
         assert_eq!(title_label(&title), "9780000000001");
         title.isbn = None;
         assert_eq!(title_label(&title), title.product_id.as_str());
-    }
-
-    /// A license is fetched for an Audible title's account, for a Libro.fm
-    /// title through the Audible account that owns its ASIN, and for an
-    /// unscanned ASIN only with an explicit account.
-    #[tokio::test]
-    async fn license_targets_resolve_to_an_audible_account() {
-        let store = library().await;
-        assert_eq!(
-            resolve_license_target(&store, "B0LIST0002", None)
-                .await
-                .unwrap(),
-            ("acct".to_string(), "B0LIST0002".to_string())
-        );
-        assert_eq!(
-            resolve_license_target(&store, "B0LIST0002", Some("other"))
-                .await
-                .unwrap(),
-            ("other".to_string(), "B0LIST0002".to_string())
-        );
-        assert_eq!(
-            resolve_license_target(&store, "9780000000001", None)
-                .await
-                .unwrap(),
-            ("owner".to_string(), "B0SHARED01".to_string())
-        );
-        assert!(resolve_license_target(&store, "B0MISSING1", None)
-            .await
-            .is_err());
-        assert_eq!(
-            resolve_license_target(&store, "B0MISSING1", Some("acct"))
-                .await
-                .unwrap(),
-            ("acct".to_string(), "B0MISSING1".to_string())
-        );
     }
 
     /// Each flag combination asks for the override it names, and no flag

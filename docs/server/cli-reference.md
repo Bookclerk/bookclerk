@@ -68,7 +68,6 @@ Commands:
 - [`bookclerk library acquire`](#bookclerk-library-acquire): Download + decrypt + store titles: queues one acquire job per title id and account it is in (or one for every pending title) for a bookclerkd node to run, and waits for them. `--dry-run` only prints planned keys, here
 - [`bookclerk library upload`](#bookclerk-library-upload): Upload files, folders or ZIP / tar archives to a running bookclerkd as one upload, then wait for the ingest job
 - [`bookclerk library set-status`](#bookclerk-library-set-status): Match storage files to library rows and update acquire status
-- [`bookclerk library get-license`](#bookclerk-library-get-license): Fetch a content license for an ASIN
 - [`bookclerk library search`](#bookclerk-library-search): Search the library's works by title, people, series, store id or description
 - [`bookclerk library export`](#bookclerk-library-export): Export library titles as CSV / JSON / XLSX (alias of `export library`): the whole library, or with `--user` that person's view
 - [`bookclerk library list`](#bookclerk-library-list): List books in the local library DB
@@ -260,24 +259,6 @@ Options:
 - `--not-downloaded`: Only clear Acquired status when the file is missing
 - `-f, --force`: Force status without checking storage
 - `--fix-layout`: Relocate matched audio + accompanying sidecars onto the configured naming-profile layout (`library.fix_storage_layout`)
-
-### `bookclerk library get-license`
-
-Fetch a content license for an ASIN
-
-```text
-bookclerk library get-license [OPTIONS] <ASIN>
-```
-
-Arguments:
-
-- `<ASIN>`: Title id to resolve to an Audible ASIN (UUID, ASIN, ISBN, or product id)
-
-Options:
-
-- `--account <ACCOUNT>`: Audible account when the title is missing or owned on multiple accounts
-- `--json`: Emit full license summary as JSON
-- `--full`: Emit full license API response JSON (not summary)
 
 ### `bookclerk library search`
 

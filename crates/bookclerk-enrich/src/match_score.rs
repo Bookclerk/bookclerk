@@ -396,7 +396,7 @@ pub fn levenshtein_similarity(a: &str, b: &str) -> f64 {
     }
 }
 
-pub use bookclerk_audible_catalog::is_valid_asin;
+pub use bookclerk_storefront::is_valid_asin;
 
 /// True when a title field holds an Audible ASIN rather than a real title.
 ///

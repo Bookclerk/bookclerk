@@ -390,28 +390,29 @@ Reserved classes (no worker in this release): `media`, `transcription`,
 
 ### Edition matches
 
-`edition_match` asks the metadata providers about held editions, whoever
-holds them, so a library with no store account is matched too. Three things
-queue it, each only when a metadata provider is deployed on a node that holds
-the library database:
+`edition_match` asks the plugins that know ASINs (storefronts that declare
+`catalog.detailByAsin`, and the metadata providers) about held editions,
+whoever holds them, so a library with no store account is matched too. Three
+things queue it, each only when a metadata provider is deployed on a node that
+holds the library database, or such a storefront is on this node and
+`library.match_editions` is on:
 
 - the end of an `ingest_batch` that stored a book, for that batch's
   editions (`payload.ingest_batch`);
 - the end of a `scan`, for the whole library. The scan has already searched
-  for the ASINs by then when `library.enrich_from_audible` is on, so a download
+  for the ASINs by then when `library.match_editions` is on, so a download
   queued behind it knows those it found;
-- a sweep on each node with a provider, for the whole library: about ten
-  minutes after starting, when the providers deployed there change, and once a
-  day.
+- a sweep on each node with such a plugin, for the whole library: about ten
+  minutes after starting, when the plugins asked there change, and once a day.
 
 A turn asks about 25 editions, 400 ms apart. Then the job is suspended for a
-minute with its place as its checkpoint, so other jobs run and the providers
-see a low, steady rate. The checkpoint names the providers asked, and the
-match starts over when they change. A step (the Audible match, or the missing
+minute with its place as its checkpoint, so other jobs run and the plugins
+see a low, steady rate. The checkpoint names the plugins asked, and the
+match starts over when they change. A step (the ASIN match, or the missing
 details) that gets no answer for three editions in a row is given up for the
 turn. With every step given up the job ends, and the daily sweep asks again.
 
-A provider that asks to be called less often ends the turn, even when another
+A plugin that asks to be called less often ends the turn, even when another
 one answered. The job waits as long as it asked, then goes on with the same
 edition; the sixth such pause in a row that brought nothing ends the job. A
 batch's job leaves the wait to a match of the whole library, which it queues
@@ -420,7 +421,9 @@ that match is running right now, or when the queue has no room. A match that
 took several turns makes another pass at its end, for the books that came in
 behind it.
 
-A node that runs no provider passes the job on up to ten times.
+A node that runs no provider passes the job on up to ten times while another
+node has one. After that it asks the storefronts it runs, or ends the job when
+it has none.
 
 An ask that followed only what a Member's branch or upload says counts for
 nothing when the library comes to vouch for the title meanwhile: nothing is
@@ -428,10 +431,10 @@ written or recorded, and the next match asks again (see
 [Whose word counts](../adr/library-data-model.md#whose-word-counts)).
 
 An edition whose ask left it unmatched is recorded in
-`edition_enrich_attempts` under the enricher and the providers asked (such
-as `audible@90:audnexus,catalog`), and waits 7 days for the Audible match and
-30 days for missing details. When some provider failed, the wait is 1 day and
-7 days; when all of them did, nothing is recorded. Deploying another provider
+`edition_enrich_attempts` under the enricher and the plugins asked (such
+as `asin@90[audible]:audnexus,catalog`), and waits 7 days for the ASIN match and
+30 days for missing details. When some plugin failed, the wait is 1 day and
+7 days; when all of them did, nothing is recorded. Deploying another plugin
 or changing `library.enrich_min_confidence` (the `90`) changes the name, so
 the editions are asked about again.
 

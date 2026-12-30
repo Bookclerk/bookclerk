@@ -95,7 +95,6 @@ const VISITOR_WRITES = [
   "allow PUT /api/playback/bookmarks/{id}",
   "allow PUT /api/playback/progress/{edition_id}",
   "allow PUT /api/playback/queue",
-  "signin POST /api/portal/audible/start",
   "signin POST /api/portal/libro/login",
   "signin POST /api/portal/sources/{id}/login",
   "signin POST /api/portal/sources/{id}/oauth/start",
@@ -248,9 +247,8 @@ describe("route list", () => {
   });
 
   it("counts browser sign-in starts and serves their pages", () => {
-    for (const p of ["/api/portal/audible/start", "/api/portal/sources/audible/oauth/start"]) {
-      assert.equal(classify("POST", p).verdict, "signin", p);
-    }
+    const start = "/api/portal/sources/audible/oauth/start";
+    assert.equal(classify("POST", start).verdict, "signin");
     const page = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
     for (const p of [page, `${page}/`, `${page}/ap/signin`, `${page}/ap/mfa/new-otp/`]) {
       assert.equal(classify("GET", p).verdict, "allow", p);

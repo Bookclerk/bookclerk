@@ -376,8 +376,8 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
         "library.save_podcasts_to_parent_folder" => {
             config.library.save_podcasts_to_parent_folder = parse_bool(v).unwrap_or(false);
         }
-        "library.enrich_from_audible" => {
-            config.library.enrich_from_audible = parse_bool(v).unwrap_or(true);
+        "library.match_editions" => {
+            config.library.match_editions = parse_bool(v).unwrap_or(true);
         }
         "library.enrich_min_confidence" => {
             if let Ok(n) = v.parse::<u8>() {
@@ -623,7 +623,7 @@ mod tests {
         ("library.import_plus_titles", "false"),
         ("library.download_episodes", "false"),
         ("library.save_podcasts_to_parent_folder", "true"),
-        ("library.enrich_from_audible", "false"),
+        ("library.match_editions", "false"),
         ("library.enrich_min_confidence", "77"),
         ("library.fix_storage_layout", "true"),
         ("library.scan_interval_minutes", "77"),
@@ -964,13 +964,13 @@ mod tests {
     }
 
     #[test]
-    fn enrich_from_audible_defaults_true_and_override() {
+    fn match_editions_defaults_true_and_override() {
         let cfg = Config::default();
-        assert!(cfg.library.enrich_from_audible);
+        assert!(cfg.library.match_editions);
         assert_eq!(cfg.library.enrich_min_confidence, 90);
         let mut cfg = Config::default();
-        apply_setting_overrides(&mut cfg, &[("library.enrich_from_audible", "false")]);
-        assert!(!cfg.library.enrich_from_audible);
+        apply_setting_overrides(&mut cfg, &[("library.match_editions", "false")]);
+        assert!(!cfg.library.match_editions);
         apply_setting_overrides(&mut cfg, &[("library.enrich_min_confidence", "85")]);
         assert_eq!(cfg.library.enrich_min_confidence, 85);
     }

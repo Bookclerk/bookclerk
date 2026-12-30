@@ -11,8 +11,8 @@ use bookclerk_resolve as resolve;
 
 use super::*;
 
-/// The ASIN the provider knows. A book titled with an ASIN is scored
-/// without a search of the public catalog, so these tests stay offline.
+/// The ASIN the provider knows. A book titled with an ASIN is looked up as
+/// it is, without a search.
 const ASIN: &str = "B00TEST001";
 
 /// Metadata providers that know [`ASIN`] and one title, and note each ask.
@@ -178,7 +178,7 @@ async fn turn(
     scope: EditionMatchScope<'_>,
     after: Option<&str>,
 ) -> EditionMatchTurn {
-    let done = match_editions(store, providers, &opts(max), scope, after, &|| false).await;
+    let done = match_editions(store, &[], providers, &opts(max), scope, after, &|| false).await;
     assert!(done.failure.is_none(), "{:?}", done.failure);
     done
 }
@@ -347,12 +347,12 @@ async fn a_pause_ends_the_turn_and_keeps_the_place() {
     providers.pause = Some(Duration::from_secs(90));
     for fill_gaps in [false, true] {
         let opts = EditionMatchOptions {
-            audible_min_confidence: (!fill_gaps).then_some(90),
+            match_min_confidence: (!fill_gaps).then_some(90),
             fill_gaps,
             ..opts(9)
         };
         let scope = EditionMatchScope::Library;
-        let done = match_editions(&store, &providers, &opts, scope, None, &|| false).await;
+        let done = match_editions(&store, &[], &providers, &opts, scope, None, &|| false).await;
         assert_eq!((done.asked, done.pause), (0, providers.pause));
         assert_eq!(done.next.as_deref(), Some(""));
     }
@@ -370,11 +370,11 @@ async fn a_pause_beside_a_fill_keeps_the_place_too() {
     providers.down = 1;
     providers.pause = Some(Duration::from_secs(90));
     let opts = EditionMatchOptions {
-        audible_min_confidence: None,
+        match_min_confidence: None,
         ..opts(9)
     };
     let scope = EditionMatchScope::Library;
-    let done = match_editions(&store, &providers, &opts, scope, None, &|| false).await;
+    let done = match_editions(&store, &[], &providers, &opts, scope, None, &|| false).await;
     assert_eq!((done.filled, done.pause), (1, providers.pause));
     assert_eq!(done.next.as_deref(), Some(""));
     let book = store.enrich_candidates_of(&editions).await.unwrap();
@@ -390,7 +390,7 @@ async fn a_pause_beside_a_match_keeps_both() {
     providers.down = 1;
     providers.pause = Some(Duration::from_secs(90));
     let scope = EditionMatchScope::Library;
-    let done = match_editions(&store, &providers, &opts(9), scope, None, &|| false).await;
+    let done = match_editions(&store, &[], &providers, &opts(9), scope, None, &|| false).await;
     assert_eq!((done.matched.len(), done.pause), (1, providers.pause));
     assert_eq!(done.next.as_deref(), Some(""));
 }
@@ -402,12 +402,12 @@ async fn another_confidence_asks_again() {
     let providers = Known::new(&["catalog"]);
     for (confidence, asked) in [(90, 1), (90, 0), (70, 1)] {
         let opts = EditionMatchOptions {
-            audible_min_confidence: Some(confidence),
+            match_min_confidence: Some(confidence),
             fill_gaps: false,
             ..opts(9)
         };
         let scope = EditionMatchScope::Library;
-        let done = match_editions(&store, &providers, &opts, scope, None, &|| false).await;
+        let done = match_editions(&store, &[], &providers, &opts, scope, None, &|| false).await;
         assert_eq!(done.asked, asked, "at {confidence}");
     }
 }
@@ -427,15 +427,16 @@ async fn a_match_whose_asin_is_taken_is_not_repeated() {
     sold.asin = Some(ASIN.into());
     store.upsert_book(&sold).await.unwrap();
     let providers = Known::new(&["catalog"]);
-    let audible_only = EditionMatchOptions {
+    let match_only = EditionMatchOptions {
         fill_gaps: false,
         ..opts(9)
     };
     for matched in [1, 0] {
         let done = match_editions(
             &store,
+            &[],
             &providers,
-            &audible_only,
+            &match_only,
             EditionMatchScope::Library,
             None,
             &|| false,
@@ -456,6 +457,7 @@ async fn no_provider_ends_a_turn_and_a_stop_leaves_the_rest() {
     let providers = Known::new(&["catalog"]);
     let stopped = match_editions(
         &store,
+        &[],
         &providers,
         &opts(9),
         EditionMatchScope::Library,
@@ -529,7 +531,8 @@ async fn a_book_confirmed_during_an_ask_is_asked_about_again() {
         providers.vouch(false).await;
         let run = || async {
             let scope = EditionMatchScope::Library;
-            let done = match_editions(&store, &providers, &opts(5), scope, None, &|| false).await;
+            let done =
+                match_editions(&store, &[], &providers, &opts(5), scope, None, &|| false).await;
             assert!(done.failure.is_none(), "{:?}", done.failure);
             (done, providers.known.take_asks())
         };
@@ -542,4 +545,78 @@ async fn a_book_confirmed_during_an_ask_is_asked_about_again() {
         let (_, asks) = run().await;
         assert!(asks.is_empty(), "{title} {during}: {asks:?}");
     }
+}
+
+/// Stores alone match a book, for a library with no metadata provider, and
+/// the attempt remembers which stores were asked.
+#[tokio::test]
+async fn stores_alone_match_a_book() {
+    use crate::catalog_search::tests::DetailStore;
+    use bookclerk_source::CatalogHit;
+
+    const TITLE: &str = "The Long Road";
+    let (library, editions) = uploads(&[TITLE, "Unknown Elsewhere"]).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let credit = |name: &str, role| Credit {
+        name: name.into(),
+        role,
+        ..Credit::default()
+    };
+    let store: Arc<dyn ContentSource> = Arc::new(DetailStore {
+        id: "bigstore",
+        by_isbn: false,
+        by_product_id: false,
+        by_asin: true,
+        answer: None,
+        fails: false,
+        hangs: false,
+        calls: calls.clone(),
+        listed: vec![CatalogHit {
+            product_id: ASIN.into(),
+            title: TITLE.into(),
+            length_minutes: Some(320),
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            credits: vec![
+                credit("Ann Author", CreditRole::Author),
+                credit("Ned Reader", CreditRole::Narrator),
+            ],
+            identifiers: vec![Identifier {
+                scheme: IdentifierScheme::Asin,
+                value: ASIN.into(),
+                marketplace: None,
+            }],
+            ..CatalogHit::default()
+        }],
+    });
+    let stores = [store];
+    let nobody = Known::new(&[]);
+    let scope = EditionMatchScope::Library;
+    let done = match_editions(&library, &stores, &nobody, &opts(5), scope, None, &|| false).await;
+    assert!(done.failure.is_none(), "{:?}", done.failure);
+    assert_eq!(done.asked, 2);
+    assert_eq!(done.filled, 0, "a store fills no gaps");
+    let matched: Vec<_> = done.matched.iter().map(|m| m.edition_id.as_str()).collect();
+    assert_eq!(matched, [editions[0].as_str()]);
+    let books = library.enrich_candidates_of(&editions[..1]).await.unwrap();
+    assert_eq!(books[0].asin.as_deref(), Some(ASIN));
+    assert!(nobody.take_asks().is_empty());
+
+    // The one without a match waits, until another store can answer.
+    calls.lock().unwrap().clear();
+    let again = match_editions(&library, &stores, &nobody, &opts(5), scope, None, &|| false).await;
+    assert_eq!(again.asked, 0);
+    assert!(calls.lock().unwrap().is_empty());
+    let other: [Arc<dyn ContentSource>; 1] = [Arc::new(DetailStore {
+        id: "otherstore",
+        by_isbn: false,
+        by_product_id: false,
+        by_asin: true,
+        answer: None,
+        fails: false,
+        hangs: false,
+        calls,
+        listed: Vec::new(),
+    })];
+    let asked = match_editions(&library, &other, &nobody, &opts(5), scope, None, &|| false).await;
+    assert_eq!(asked.asked, 1);
 }

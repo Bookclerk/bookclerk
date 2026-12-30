@@ -1320,6 +1320,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceListSeriesResultsCodec,
       okPass,
     ),
+    listReviews: withParams(
+      "storefront",
+      "listReviews",
+      W.ContentSourceListReviewsParamsCodec,
+      W.ContentSourceListReviewsResultsCodec,
+      okPass,
+    ),
     listContributor: withParams(
       "storefront",
       "listContributor",

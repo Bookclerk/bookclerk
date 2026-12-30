@@ -76,6 +76,10 @@ struct Identity {
     config_options: &'static [SourceConfigOption],
     /// Whether catalog detail answers ISBN lookups.
     answers_catalog_detail_by_isbn: bool,
+    /// The guest resolves an ASIN to a full catalog record.
+    answers_catalog_detail_by_asin: bool,
+    /// The guest lists what its customers wrote about a book.
+    answers_customer_reviews: bool,
     /// Whether catalog detail answers the store's own product ids.
     answers_catalog_detail_by_product_id: bool,
     /// Whether purchase hints price by exact ISBN.
@@ -118,6 +122,8 @@ impl Identity {
             sort_key: guest.sort_key(),
             config_options: guest.config_options(),
             answers_catalog_detail_by_isbn: guest.answers_catalog_detail_by_isbn(),
+            answers_catalog_detail_by_asin: guest.answers_catalog_detail_by_asin(),
+            answers_customer_reviews: guest.answers_customer_reviews(),
             answers_catalog_detail_by_product_id: guest.answers_catalog_detail_by_product_id(),
             answers_price_by_isbn: guest.answers_price_by_isbn(),
             answers_price_by_asin: guest.answers_price_by_asin(),
@@ -156,6 +162,8 @@ impl Identity {
             sort_key: facts.sort_key,
             config_options: &[],
             answers_catalog_detail_by_isbn: facts.detail_by_isbn,
+            answers_catalog_detail_by_asin: facts.detail_by_asin,
+            answers_customer_reviews: facts.customer_reviews,
             answers_catalog_detail_by_product_id: facts.detail_by_product_id,
             answers_price_by_isbn: facts.price_by_isbn,
             answers_price_by_asin: facts.price_by_asin,
@@ -445,17 +453,6 @@ impl ContentSource for OnDemandSource {
         self.identity.config_options
     }
 
-    async fn inspect_title(
-        &self,
-        scope: &SourceScope,
-        account_id: &str,
-        title_id: &str,
-        opts: &FetchOptions,
-    ) -> bookclerk_source::Result<serde_json::Value> {
-        let (guest, _busy) = self.awake().await?;
-        guest.inspect_title(scope, account_id, title_id, opts).await
-    }
-
     async fn search_catalog(
         &self,
         opts: &CatalogSearchOpts,
@@ -474,6 +471,31 @@ impl ContentSource for OnDemandSource {
 
     fn answers_catalog_detail_by_isbn(&self) -> bool {
         self.identity.answers_catalog_detail_by_isbn
+    }
+
+    fn answers_catalog_detail_by_asin(&self) -> bool {
+        self.identity.answers_catalog_detail_by_asin
+    }
+
+    async fn catalog_detail_by_asin(
+        &self,
+        asin: &str,
+        region: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.catalog_detail_by_asin(asin, region).await
+    }
+
+    fn answers_customer_reviews(&self) -> bool {
+        self.identity.answers_customer_reviews
+    }
+
+    async fn customer_reviews(
+        &self,
+        query: &bookclerk_plugin_abi::ListReviewsParams,
+    ) -> bookclerk_source::Result<bookclerk_plugin_abi::CustomerReviews> {
+        let (guest, _busy) = self.awake().await?;
+        guest.customer_reviews(query).await
     }
 
     fn answers_catalog_detail_by_product_id(&self) -> bool {

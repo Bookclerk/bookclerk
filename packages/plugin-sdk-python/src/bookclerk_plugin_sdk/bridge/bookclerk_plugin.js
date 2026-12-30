@@ -593,6 +593,7 @@ var PRICE_LOOKUPS = ["unspecified", "product", "isbn", "asin", "title"];
 var ABRIDGEMENTS = ["unknown", "unabridged", "abridged"];
 var CREDIT_SALES = ["unknown", "accepted", "refused"];
 var EXPLICITNESSS = ["unknown", "clean", "explicit"];
+var CUSTOMER_REVIEW_SORTS = ["mostHelpful", "mostRecent"];
 var FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "award"];
 var OFFERED_CODECS = ["unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4"];
 var OFFERED_AAC_PROFILES = ["unknown", "lc", "he", "heV2", "xhe"];
@@ -4593,10 +4594,9 @@ var FetchOptionsCodec = {
     s.setText(0, v.coverSize ?? "");
     s.setText(1, v.chapterLayout ?? "");
     s.setBool(2, v.downloadClipsBookmarks ?? false);
-    s.setBool(3, v.retainAaxFile ?? false);
     s.setUint32(1, v.downloadSpeedLimitKbps ?? 0);
-    s.setBool(4, v.saveMetadataJson ?? false);
-    s.setBool(5, v.recordsOnly ?? false);
+    s.setBool(3, v.saveMetadataJson ?? false);
+    s.setBool(4, v.recordsOnly ?? false);
   },
   read(s, caps) {
     void caps;
@@ -4606,10 +4606,9 @@ var FetchOptionsCodec = {
       coverSize: s.getText(0),
       chapterLayout: s.getText(1),
       downloadClipsBookmarks: s.getBool(2),
-      retainAaxFile: s.getBool(3),
       downloadSpeedLimitKbps: s.getUint32(1),
-      saveMetadataJson: s.getBool(4),
-      recordsOnly: s.getBool(5)
+      saveMetadataJson: s.getBool(3),
+      recordsOnly: s.getBool(4)
     };
   }
 };
@@ -4942,12 +4941,18 @@ var ListDealsParamsCodec = {
 };
 var CatalogDetailParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 4,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.productId ?? "");
     if (v.isbn !== void 0) {
       s.setText(1, v.isbn ?? "");
+    }
+    if (v.asin !== void 0) {
+      s.setText(2, v.asin ?? "");
+    }
+    if (v.region !== void 0) {
+      s.setText(3, v.region ?? "");
     }
   },
   read(s, caps) {
@@ -4958,6 +4963,14 @@ var CatalogDetailParamsCodec = {
     const isbnValue = s.getText(1);
     if (!(isbnValue === "")) {
       out.isbn = isbnValue;
+    }
+    const asinValue = s.getText(2);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const regionValue = s.getText(3);
+    if (!(regionValue === "")) {
+      out.region = regionValue;
     }
     return out;
   }
@@ -4985,7 +4998,7 @@ var RevokeAccountParamsCodec = {
   }
 };
 var CatalogHitCodec = {
-  dataWords: 9,
+  dataWords: 12,
   pointerCount: 21,
   write(s, v, caps) {
     s.setText(0, v.productId ?? "");
@@ -5092,6 +5105,15 @@ var CatalogHitCodec = {
     }
     if (v.memberPriceLabel !== void 0) {
       s.setText(20, v.memberPriceLabel ?? "");
+    }
+    if (v.ratingPerformance !== void 0) {
+      s.setFloat64(9, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== void 0) {
+      s.setFloat64(10, v.ratingStory ?? 0);
+    }
+    if (v.reviewCount !== void 0) {
+      s.setInt64(11, v.reviewCount ?? 0);
     }
   },
   read(s, caps) {
@@ -5201,6 +5223,18 @@ var CatalogHitCodec = {
     if (!(memberPriceLabelValue === "")) {
       out.memberPriceLabel = memberPriceLabelValue;
     }
+    const ratingPerformanceValue = s.getFloat64(9);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getFloat64(10);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const reviewCountValue = s.getInt64(11);
+    if (!(reviewCountValue === 0n)) {
+      out.reviewCount = reviewCountValue;
+    }
     return out;
   }
 };
@@ -5210,7 +5244,7 @@ var CatalogHitsCodec = {
   write(s, v, caps) {
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(0, list.length, 9, 21);
+      const items = s.initStructList(0, list.length, 12, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5218,7 +5252,7 @@ var CatalogHitsCodec = {
   },
   read(s, caps) {
     return {
-      hits: s.getStructList(0, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(0, 12, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
   }
 };
@@ -5261,13 +5295,13 @@ var CatalogDetailCodec = {
   write(s, v, caps) {
     s.setBool(0, v.found ?? false);
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps)
     };
   }
 };
@@ -5301,6 +5335,159 @@ var CatalogDetailReplyCodec = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("CatalogDetailReply", disc);
+    }
+  }
+};
+var ListReviewsParamsCodec = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    if (v.asin !== void 0) {
+      s.setText(1, v.asin ?? "");
+    }
+    s.setText(2, v.region ?? "");
+    s.setUint32(0, v.page ?? 0);
+    s.setUint32(1, v.limit ?? 0);
+    s.setUint16(4, ord(CUSTOMER_REVIEW_SORTS, v.sort ?? CUSTOMER_REVIEW_SORTS[0], "CustomerReviewSort"));
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      productId: s.getText(0),
+      region: s.getText(2),
+      page: s.getUint32(0),
+      limit: s.getUint32(1),
+      sort: fromOrd(CUSTOMER_REVIEW_SORTS, s.getUint16(4), "CustomerReviewSort")
+    };
+    const asinValue = s.getText(1);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    return out;
+  }
+};
+var CustomerReviewCodec = {
+  dataWords: 2,
+  pointerCount: 5,
+  write(s, v, caps) {
+    void caps;
+    if (v.reviewId !== void 0) {
+      s.setText(0, v.reviewId ?? "");
+    }
+    if (v.title !== void 0) {
+      s.setText(1, v.title ?? "");
+    }
+    s.setText(2, v.body ?? "");
+    if (v.authorName !== void 0) {
+      s.setText(3, v.authorName ?? "");
+    }
+    if (v.ratingOverall !== void 0) {
+      s.setUint32(0, v.ratingOverall ?? 0);
+    }
+    if (v.ratingPerformance !== void 0) {
+      s.setUint32(1, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== void 0) {
+      s.setUint32(2, v.ratingStory ?? 0);
+    }
+    if (v.submittedAt !== void 0) {
+      s.setText(4, v.submittedAt ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      body: s.getText(2)
+    };
+    const reviewIdValue = s.getText(0);
+    if (!(reviewIdValue === "")) {
+      out.reviewId = reviewIdValue;
+    }
+    const titleValue = s.getText(1);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const authorNameValue = s.getText(3);
+    if (!(authorNameValue === "")) {
+      out.authorName = authorNameValue;
+    }
+    const ratingOverallValue = s.getUint32(0);
+    if (!(ratingOverallValue === 0)) {
+      out.ratingOverall = ratingOverallValue;
+    }
+    const ratingPerformanceValue = s.getUint32(1);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getUint32(2);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const submittedAtValue = s.getText(4);
+    if (!(submittedAtValue === "")) {
+      out.submittedAt = submittedAtValue;
+    }
+    return out;
+  }
+};
+var CustomerReviewsCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.reviews ?? [];
+      const items = s.initStructList(0, list.length, 2, 5);
+      for (let i = 0; i < items.length; i++) {
+        CustomerReviewCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.nextPage !== void 0) {
+      s.setUint32(0, v.nextPage ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      reviews: s.getStructList(0, 2, 5).map((item) => CustomerReviewCodec.read(item, caps))
+    };
+    const nextPageValue = s.getUint32(0);
+    if (!(nextPageValue === 0)) {
+      out.nextPage = nextPageValue;
+    }
+    return out;
+  }
+};
+var CustomerReviewsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          CustomerReviewsCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("CustomerReviewsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: CustomerReviewsCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("CustomerReviewsReply", disc);
     }
   }
 };
@@ -5412,7 +5599,7 @@ var EntityListingCodec = {
     }
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(1, list.length, 9, 21);
+      const items = s.initStructList(1, list.length, 12, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5428,7 +5615,7 @@ var EntityListingCodec = {
     const out = {
       found: s.getBool(0),
       profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
-      hits: s.getStructList(1, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(1, 12, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
     const nextPageValue = s.getUint32(1);
     if (!(nextPageValue === 0)) {
@@ -5620,13 +5807,13 @@ var FeedEntryCodec = {
       s.setUint32(2, v.weeksOnList ?? 0);
     }
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     const out = {
       rank: s.getUint32(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps)
     };
     const previousRankValue = s.getUint32(1);
     if (!(previousRankValue === 0)) {
@@ -5849,7 +6036,7 @@ var PricedRecordCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.record != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.record, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.record, caps);
     }
     if (v.hint != null) {
       PurchaseHintCodec.write(s.initStruct(1, 6, 9), v.hint, caps);
@@ -5857,7 +6044,7 @@ var PricedRecordCodec = {
   },
   read(s, caps) {
     return {
-      record: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
+      record: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps),
       hint: PurchaseHintCodec.read(s.getStruct(1, 6, 9), caps)
     };
   }
@@ -13052,12 +13239,12 @@ var ContentSourceCatalogDetailParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      CatalogDetailParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      CatalogDetailParamsCodec.write(s.initStruct(0, 0, 4), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: CatalogDetailParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: CatalogDetailParamsCodec.read(s.getStruct(0, 0, 4), caps)
     };
   }
 };
@@ -13408,6 +13595,34 @@ var ContentSourceListWantedTitlesResultsCodec = {
   read(s, caps) {
     return {
       result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceListReviewsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListReviewsParamsCodec.write(s.initStruct(0, 2, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListReviewsParamsCodec.read(s.getStruct(0, 2, 3), caps)
+    };
+  }
+};
+var ContentSourceListReviewsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      CustomerReviewsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: CustomerReviewsReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -18147,6 +18362,7 @@ var METHODS = {
     qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass),
     refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass),
     listSeries: withParams("storefront", "listSeries", ContentSourceListSeriesParamsCodec, ContentSourceListSeriesResultsCodec, okPass),
+    listReviews: withParams("storefront", "listReviews", ContentSourceListReviewsParamsCodec, ContentSourceListReviewsResultsCodec, okPass),
     listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass),
     listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okFeedList),
     readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage),
@@ -20785,6 +21001,7 @@ var STOREFRONT_METHODS = Object.freeze([
   "refreshCredentials",
   "listSeries",
   "listContributor",
+  "listReviews",
   "listFeeds",
   "readFeed",
   "readPersonalState",
@@ -21064,6 +21281,19 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   listContributor(_params) {
     return Promise.reject(unsupported("listContributor"));
+  }
+  /**
+   * One page of what the store's customers wrote about a book, by the
+   * store's own product id (or by ASIN, when `asin` is set). No account is
+   * involved. The host asks only a store that declares
+   * `catalog.customerReviews` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Product id, region, page, page size and order.
+   * @returns The page's reviews and the next page.
+   */
+  listReviews(_params) {
+    return Promise.reject(unsupported("listReviews"));
   }
   /**
    * The feeds this install offers, given its settings: ranked lists of books

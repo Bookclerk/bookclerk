@@ -198,6 +198,9 @@ Explicitness = Literal["unknown", "clean", "explicit"]
 can hide explicit editions; `unknown` and `clean` editions stay visible.
 """
 
+CustomerReviewSort = Literal["mostHelpful", "mostRecent"]
+"""Order of `ContentSource.listReviews`."""
+
 FeedKind = Literal["unspecified", "bestseller", "deals", "editorial", "award"]
 """What kind of list a feed is, so the host can word and place its shelf."""
 
@@ -3739,6 +3742,20 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def list_reviews(self, params: ListReviewsParams) -> CustomerReviewsReply:
+        """What the store's customers wrote about one book, a page at a time; no
+        account is involved. Asked only of a store that declares
+        `CatalogCapabilities.customerReviews`; the SDK default answers
+        `unsupported`.
+
+        Args:
+            params: Book, marketplace, page and order.
+
+        Returns:
+            ``CustomerReviewsReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4586,6 +4603,14 @@ class CatalogCapabilities(TypedDict):
             audio. The host then takes the audio from a copy it can reach and asks the
             store only for the records. A store that leaves it false is never sent
             `recordsOnly`.
+        detailByAsin: True when the store knows its books by Amazon ASIN:
+            `catalogDetail` resolves a bare ASIN (sent in both `productId` and `asin`)
+            in the marketplace of `region`, and `searchCatalog` hits name the ASIN of
+            the edition they list. The host then asks this store, beside the metadata
+            providers, for the ASIN of a book another store sold, and for what its
+            readers rate a book it knows by ASIN.
+        customerReviews: True when `listReviews` answers what the store's customers
+            wrote about a book. The host asks only stores that declare it.
     """
 
     detailByIsbn: bool
@@ -4604,6 +4629,8 @@ class CatalogCapabilities(TypedDict):
     wantedTitles: bool
     openTitles: bool
     storeRecords: bool
+    detailByAsin: bool
+    customerReviews: bool
 
 
 class RatingScale(TypedDict):
@@ -5607,8 +5634,6 @@ class FetchOptions(TypedDict):
         chapterLayout: Preferred chapter API layout when fetching (`tree` or `flat`).
         downloadClipsBookmarks: When true, hand back the account's clips and bookmarks
             for the title as an `annotations` file when the store keeps them.
-        retainAaxFile: Retired: hosts always send false and guests ignore it. A kept
-            encrypted download plays only with its keys, which the host does not store.
         downloadSpeedLimitKbps: Fetch speed cap in KB/s (`0` = unlimited).
         saveMetadataJson: When true, hand back the store's catalog record of the title
             as a `catalogRecord` file.
@@ -5627,7 +5652,6 @@ class FetchOptions(TypedDict):
     coverSize: str
     chapterLayout: str
     downloadClipsBookmarks: bool
-    retainAaxFile: bool
     downloadSpeedLimitKbps: int
     saveMetadataJson: bool
     recordsOnly: bool
@@ -5858,10 +5882,16 @@ class CatalogDetailParams(TypedDict):
         productId: Store product id (Libro ISBN or ISBN-slug).
         isbn: ISBN when it differs from `productId`. Omitted when absent (wire zero
             value).
+        asin: Set, to the same value as `productId`, when the host asks a `detailByAsin`
+            store for an Amazon ASIN. Omitted when absent (wire zero value).
+        region: Marketplace code to answer for (`us`, `uk`, ...); absent for the store's
+            default. Omitted when absent (wire zero value).
     """
 
     productId: str
     isbn: NotRequired[str]
+    asin: NotRequired[str]
+    region: NotRequired[str]
 
 
 class RevokeAccountParams(TypedDict):
@@ -5949,6 +5979,13 @@ class CatalogHit(TypedDict):
             apart from `priceCents`. Omitted when absent (wire zero value).
         memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
             value).
+        ratingPerformance: Average rating of the narration alone, on the scale of
+            `ratingOverall`, when the store rates it apart. Omitted when absent (wire
+            zero value).
+        ratingStory: Average rating of the story alone, on the scale of `ratingOverall`,
+            when the store rates it apart. Omitted when absent (wire zero value).
+        reviewCount: Number of written customer reviews when known. Omitted when absent
+            (wire zero value).
     """
 
     productId: str
@@ -5986,6 +6023,9 @@ class CatalogHit(TypedDict):
     creditSale: NotRequired[CreditSale]
     memberPriceCents: NotRequired[int]
     memberPriceLabel: NotRequired[str]
+    ratingPerformance: NotRequired[float]
+    ratingStory: NotRequired[float]
+    reviewCount: NotRequired[int]
 
 
 class CatalogHits(TypedDict):
@@ -6078,6 +6118,109 @@ CatalogDetailReply = Union[
     CatalogDetailReplyErr,
 ]
 """Result union of `ContentSource.catalogDetail`."""
+
+
+class ListReviewsParams(TypedDict):
+    """Params of `ContentSource.listReviews`.
+
+    Attributes:
+        productId: The store's own id for the book; never empty. An Amazon ASIN when
+            `asin` is set.
+        asin: Set, to the same value as `productId`, when the host asks a `detailByAsin`
+            store for an Amazon ASIN. Omitted when absent (wire zero value).
+        region: Storefront region / marketplace code; empty means the guest default.
+        page: 1-based page; 0 means the first.
+        limit: Maximum reviews per page (at most `maxCustomerReviews`); 0 means the
+            storefront default.
+        sort: Order wanted.
+    """
+
+    productId: str
+    asin: NotRequired[str]
+    region: str
+    page: int
+    limit: int
+    sort: CustomerReviewSort
+
+
+class CustomerReview(TypedDict):
+    """One review a customer of the store wrote about a book.
+
+    Attributes:
+        reviewId: The store's id for the review. This and the other short texts are at
+            most `maxCustomerReviewFieldBytes` each. Omitted when absent (wire zero
+            value).
+        title: Headline, plain text. Omitted when absent (wire zero value).
+        body: The review, plain text; never empty, at most `maxCustomerReviewTextBytes`.
+        authorName: The name the store shows for the writer. Omitted when absent (wire
+            zero value).
+        ratingOverall: Whole stars overall, 1 to 5; 0 when the writer gave none. Omitted
+            when absent (wire zero value).
+        ratingPerformance: Whole stars for the narration, 1 to 5; 0 when the writer gave
+            none. Omitted when absent (wire zero value).
+        ratingStory: Whole stars for the story, 1 to 5; 0 when the writer gave none.
+            Omitted when absent (wire zero value).
+        submittedAt: When it was written, as the store prints the date. Omitted when
+            absent (wire zero value).
+    """
+
+    reviewId: NotRequired[str]
+    title: NotRequired[str]
+    body: str
+    authorName: NotRequired[str]
+    ratingOverall: NotRequired[int]
+    ratingPerformance: NotRequired[int]
+    ratingStory: NotRequired[int]
+    submittedAt: NotRequired[str]
+
+
+class CustomerReviews(TypedDict):
+    """Success payload of `ContentSource.listReviews`.
+
+    Attributes:
+        reviews: One page of reviews, in the order asked for; empty when the store has
+            none or does not know the book.
+        nextPage: The next page to ask for; 0 when this is the last. Omitted when absent
+            (wire zero value).
+    """
+
+    reviews: list[CustomerReview]
+    nextPage: NotRequired[int]
+
+
+class CustomerReviewsReplyOk(TypedDict):
+    """``CustomerReviewsReply`` member ``ok``.
+
+    Success: one page of reviews.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: one page of reviews.
+    """
+
+    kind: Literal["ok"]
+    value: CustomerReviews
+
+
+class CustomerReviewsReplyErr(TypedDict):
+    """``CustomerReviewsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+CustomerReviewsReply = Union[
+    CustomerReviewsReplyOk,
+    CustomerReviewsReplyErr,
+]
+"""Result union of `ContentSource.listReviews`."""
 
 
 class ListSeriesParams(TypedDict):
@@ -15139,6 +15282,7 @@ __all__ = [
     "Abridgement",
     "CreditSale",
     "Explicitness",
+    "CustomerReviewSort",
     "FeedKind",
     "OfferedCodec",
     "OfferedAacProfile",
@@ -15439,6 +15583,12 @@ __all__ = [
     "CatalogDetailReplyOk",
     "CatalogDetailReplyErr",
     "CatalogDetailReply",
+    "ListReviewsParams",
+    "CustomerReview",
+    "CustomerReviews",
+    "CustomerReviewsReplyOk",
+    "CustomerReviewsReplyErr",
+    "CustomerReviewsReply",
     "ListSeriesParams",
     "ListContributorParams",
     "EntityProfile",
