@@ -200,6 +200,8 @@ class FeedReader {
     found = false;
     /** Episodes in document order. */
     episodes = [];
+    /** Those of them without an id of their own. */
+    #unnamed = [];
     /** Names of the open elements, outermost first. */
     #path = [];
     /** The item being read. */
@@ -384,14 +386,17 @@ class FeedReader {
             return undefined;
         const title = line(text.get("title")) ?? line(text.get("itunes:title"));
         const kind = text.get("itunes:episodetype")?.trim().toLowerCase();
+        const guid = line(text.get("guid"));
         const episode = {
-            guid: line(text.get("guid")) ?? `${audio.url.host}${audio.url.pathname}`,
+            guid: guid ?? `${audio.url.host}${audio.url.pathname}`,
             title: title ?? "Untitled episode",
             audio: audio.url,
             type: audio.type,
             kind: kind === "trailer" || kind === "bonus" ? kind : "full",
             people: item.people,
         };
+        if (guid === undefined)
+            this.#unnamed.push(episode);
         const set = (key, value) => {
             if (value !== undefined)
                 episode[key] = value;
@@ -432,6 +437,7 @@ class FeedReader {
         const title = line(text.get("title")) ?? line(text.get("itunes:title"));
         if (!this.found || title === undefined)
             return undefined;
+        tellApart(this.#unnamed);
         const feed = {
             title,
             categories: this.channel.categories,
@@ -456,6 +462,23 @@ class FeedReader {
         set("ttlMinutes", this.#ttl());
         set("frequency", this.channel.frequency);
         return feed;
+    }
+}
+/**
+ * Gives episodes without an id of their own that share an audio path, such
+ * as `/audio.php?id=1`, their query too. Any other keeps its path alone:
+ * many sites put a key or a time in the query that changes at each read.
+ *
+ * @param unnamed - The episodes known by their audio's address.
+ */
+function tellApart(unnamed) {
+    const queries = new Map();
+    for (const { guid, audio } of unnamed) {
+        queries.set(guid, (queries.get(guid) ?? new Set()).add(audio.search));
+    }
+    for (const episode of unnamed) {
+        if ((queries.get(episode.guid)?.size ?? 0) > 1)
+            episode.guid += episode.audio.search;
     }
 }
 /**

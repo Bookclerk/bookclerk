@@ -84,6 +84,18 @@ test("a namespace is known by its address, whatever its prefix", () => {
   );
 });
 
+test("episodes without an id are known by their audio's address", () => {
+  const bare = (url: string) =>
+    `<item><title>One</title><enclosure url="https://a.example.com${url}" type="audio/mpeg"/></item>`;
+  const ids = (...urls: string[]) => read(rss(urls.map(bare))).episodes.map(({ guid }) => guid);
+  assert.deepEqual(ids("/play?id=2", "/play?id=1", "/x.mp3?at=5"), [
+    "a.example.com/play?id=2",
+    "a.example.com/play?id=1",
+    "a.example.com/x.mp3",
+  ]);
+  assert.deepEqual(ids("/x.mp3?at=6", "/x.mp3?at=6"), ["a.example.com/x.mp3"]);
+});
+
 test("flags that stop a feed being read or listed", () => {
   const feed = read(
     rss(
