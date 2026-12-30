@@ -1,8 +1,8 @@
 # Bookclerk documentation
 
-Bookclerk gathers the audiobooks you bought from several stores into one
-library that you control: it syncs what you own, downloads your copies, saves
-them where you choose, and connects to library servers such as Audiobookshelf.
+Bookclerk is your personal book clerk: it gives every reader the freedom to
+discover, buy, organize and enjoy books across formats, stores and devices,
+starting with audiobooks.
 
 The docs are grouped by what you want to do. Start with the first group; the
 others go deeper.
@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
+- [Stores](guide/stores.md): Libro.fm, Chirp, GraphicAudio, LibriVox and others
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
