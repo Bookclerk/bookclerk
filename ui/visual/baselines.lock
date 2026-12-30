@@ -28,13 +28,13 @@ desktop/app--account-menu-operator--dark.png 3b63cc3e6877c318fca308fafe42743d1d7
 
 desktop/app--account-menu-operator--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-desktop/app--accounts--dark.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+desktop/app--accounts--dark.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-desktop/app--accounts--light.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+desktop/app--accounts--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-desktop/app--accounts--sideways--light.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+desktop/app--accounts--sideways--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-desktop/app--accounts--wide--light.png cff80258d1d800869f4294237f6338661b7a489b
+desktop/app--accounts--wide--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
 desktop/app--accounts-clerk--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
@@ -1104,13 +1104,13 @@ phone/app--account-menu-operator--full--light.png 3b63cc3e6877c318fca308fafe4274
 
 phone/app--account-menu-operator--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-phone/app--accounts--dark.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+phone/app--accounts--dark.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-phone/app--accounts--full--dark.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+phone/app--accounts--full--dark.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-phone/app--accounts--full--light.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+phone/app--accounts--full--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-phone/app--accounts--light.png b74552c2eb12d4eb00f396d7040dd5b46711f963
+phone/app--accounts--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
 phone/app--accounts-clerk--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
@@ -1682,9 +1682,9 @@ phone/app--settings-linked--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
 phone/app--settings-output--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
-phone/app--settings-output--full--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-output--full--dark.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
-phone/app--settings-output--full--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
+phone/app--settings-output--full--light.png a2c5ff151fceffb14a48926d0e3d2186894beb45
 
 phone/app--settings-output--light.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
