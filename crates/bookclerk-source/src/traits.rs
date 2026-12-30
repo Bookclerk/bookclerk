@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
-use bookclerk_library::{secret_kind, LibraryStore, SourceScope};
+use bookclerk_library::{LibraryStore, SourceScope};
 
 use crate::SourceBrand;
 use crate::{
@@ -17,6 +17,19 @@ use crate::{
     SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords,
 };
 use crate::{Result, SourceError};
+
+/// One outside service a storefront may ask an account's owner to allow, in
+/// the plugin's own words (`[[account_permissions]]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredAccountPermission {
+    /// Key the guest names in its errors and the owner's answer is kept
+    /// under.
+    pub key: bookclerk_plugin_abi::PermissionKey,
+    /// What the service is for, as a heading.
+    pub title: String,
+    /// What the service would be sent, for the account's owner.
+    pub description: String,
+}
 
 /// How the connect portal authenticates this source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +177,7 @@ pub trait ContentSource: Send + Sync {
     /// Delete stored credentials for `account_id` (books / account rows kept).
     ///
     /// Default: removes `{account}.plugin.auth`, any other `source_auth` secrets
-    /// for the account, common legacy name patterns, and a Widevine `{id}.wvd`.
+    /// for the account, and common legacy name patterns.
     async fn revoke_credentials(&self, scope: &SourceScope, account_id: &str) -> Result<()> {
         revoke_credentials_default(scope, account_id).await
     }
@@ -178,8 +191,7 @@ pub trait ContentSource: Send + Sync {
     /// Fetch everything needed to acquire one title (no storage writes).
     ///
     /// `title_id` is the source-native product id (Audible ASIN or Libro ISBN).
-    /// Auth is loaded through `scope`; `opts.files_dir` carries the
-    /// `BOOKCLERK_FILES_DIR` path for CDM / Widevine resolution.
+    /// Auth is loaded through `scope`.
     async fn fetch_title(
         &self,
         scope: &SourceScope,
@@ -392,6 +404,14 @@ pub trait ContentSource: Send + Sync {
     /// Default: no budget, no gap, the host's default cool-down.
     fn acquire_pace(&self) -> bookclerk_library::pacing::AcquirePace {
         bookclerk_library::pacing::AcquirePace::default()
+    }
+
+    /// The outside services this storefront may ask an account's owner to
+    /// allow (the manifest's `[[account_permissions]]`).
+    ///
+    /// Default: none.
+    fn account_permissions(&self) -> &[DeclaredAccountPermission] {
+        &[]
     }
 
     /// [`Self::purchase_hints`] with each query's title-search records
@@ -684,11 +704,6 @@ pub async fn revoke_credentials_default(scope: &SourceScope, account_id: &str) -
             }
         }
     }
-
-    let wvd = format!("{account_id}.wvd");
-    let _ = scope
-        .delete_secret(secret_kind::WIDEVINE, account_id, &wvd)
-        .await;
 
     Ok(())
 }

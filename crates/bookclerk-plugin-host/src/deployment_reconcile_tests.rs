@@ -1959,6 +1959,7 @@ async fn a_host_local_tree_older_than_the_pinned_schema_is_retired_and_not_spawn
             package_version: "0.9.0",
             schema: &fixture_schema(),
             families: &[],
+            account_permissions: &[],
             node_id: "host-b",
         },
     )
@@ -2027,6 +2028,7 @@ async fn an_operator_package_older_than_the_pin_is_not_activated() {
             package_version: "0.9.0",
             schema: &fixture_schema(),
             families: &[],
+            account_permissions: &[],
             node_id: "host-b",
         },
     )
@@ -3328,7 +3330,6 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
     let opts = bookclerk_source::FetchOptions {
         download: bookclerk_source::DownloadOptions::default(),
         cache_dir: files.join("cache"),
-        files_dir: files.to_path_buf(),
         budget: None,
         cancel: None,
         resume_dir: None,

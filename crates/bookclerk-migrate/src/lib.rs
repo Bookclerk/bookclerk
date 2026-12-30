@@ -188,8 +188,6 @@ pub async fn migrate(opts: MigrateOptions) -> Result<MigrateSummary> {
                 }
                 match bookclerk_plugin_host::enroll_node(&cfg, &dest_store.store).await {
                     Ok(enrolled) => {
-                        // Bootstrap seeds the portable form (CDM path relative
-                        // to the files directory); compare against the same.
                         // Bootstrap imports a seed leniently (an out-of-range
                         // field becomes its default), so compare the same form.
                         let (seeded, _) =
@@ -237,6 +235,21 @@ pub async fn migrate(opts: MigrateOptions) -> Result<MigrateSummary> {
                     Err(err) => summary
                         .warnings
                         .push(format!("audible bitrate not written: {err}")),
+                }
+            }
+            for (key, on) in &plugin_settings.audible_switches {
+                match seed_instance_setting(
+                    &dest_store.store,
+                    &opts.audible_plugin_key,
+                    key,
+                    &on.to_string(),
+                )
+                .await
+                {
+                    Ok(()) => summary.plugin_settings += 1,
+                    Err(err) => summary
+                        .warnings
+                        .push(format!("audible setting `{key}` not written: {err}")),
                 }
             }
         }

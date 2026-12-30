@@ -294,7 +294,7 @@ pub async fn revoke_account_link(
         // asked again.
         batch::exec(
             &format!(
-                "DELETE FROM account_cdm_consent \
+                "DELETE FROM account_permissions \
                  WHERE plugin_key = ? AND account_id = ? AND {LINKED}"
             ),
             with_linked(vec![text(plugin_key), text(account_id)]),

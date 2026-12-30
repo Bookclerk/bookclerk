@@ -10,6 +10,8 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
+use crate::account_permission::AccountPermission;
+
 /// Result alias for ABI operations that fail as [`PluginError`].
 pub type Result<T> = std::result::Result<T, PluginError>;
 
@@ -144,10 +146,9 @@ impl<'de> Deserialize<'de> for PluginErrorCode {
 pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
 
 /// `details.reason` of the `forbidden` error a storefront answers when a
-/// download needs an outside service that hands out Widevine device files
-/// and the account's owner has not allowed it
-/// ([`PluginError::cdm_service_not_allowed`]).
-pub const CDM_SERVICE_NOT_ALLOWED: &str = "cdm_service_not_allowed";
+/// download needs an outside service the account's owner has not allowed
+/// ([`PluginError::account_permission_needed`]).
+pub const ACCOUNT_PERMISSION_NEEDED: &str = "account_permission_needed";
 
 /// RPC / plugin failure payload returned to the host.
 ///
@@ -357,38 +358,51 @@ impl PluginError {
     }
 
     /// The [`PluginErrorCode::Forbidden`] error a storefront answers when a
-    /// download needs a Widevine device file and the host sent no
-    /// `FetchOptions.widevineCdmProvider`: the account's owner has not
-    /// allowed the service, so nothing was sent to it and the host asks the
-    /// owner. `details.reason` is [`CDM_SERVICE_NOT_ALLOWED`].
+    /// download needs an outside service that is not among
+    /// `FetchTitleParams.accountPermissions`: nothing was sent to it, and the
+    /// host asks the account's owner. `details` holds `reason`
+    /// ([`ACCOUNT_PERMISSION_NEEDED`]), `permission` and `service`.
     ///
     /// # Arguments
     ///
-    /// * `message` - Human-readable explanation.
+    /// * `message` - Human-readable explanation; never a key of the service.
+    /// * `needed` - The declared permission and the service.
     #[must_use]
-    pub fn cdm_service_not_allowed(message: impl Into<String>) -> Self {
+    pub fn account_permission_needed(
+        message: impl Into<String>,
+        needed: &AccountPermission,
+    ) -> Self {
         let mut err = Self::new(PluginErrorCode::Forbidden, message);
         err.details = Some(
-            std::iter::once((
-                String::from("reason"),
-                serde_json::Value::from(CDM_SERVICE_NOT_ALLOWED),
-            ))
+            [
+                ("reason", ACCOUNT_PERMISSION_NEEDED),
+                ("permission", needed.permission.as_str()),
+                ("service", needed.service.as_str()),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), serde_json::Value::from(value)))
             .collect(),
         );
         err
     }
 
-    /// True for a [`Self::cdm_service_not_allowed`] error: `forbidden` with
-    /// `details.reason` [`CDM_SERVICE_NOT_ALLOWED`].
+    /// The permission a [`Self::account_permission_needed`] error asks for.
+    ///
+    /// # Returns
+    ///
+    /// `None` for every other error, and when the guest named no valid
+    /// permission key or service.
     #[must_use]
-    pub fn is_cdm_service_not_allowed(&self) -> bool {
-        self.code == PluginErrorCode::Forbidden
-            && self
-                .details
-                .as_ref()
-                .and_then(|d| d.get("reason"))
-                .and_then(serde_json::Value::as_str)
-                == Some(CDM_SERVICE_NOT_ALLOWED)
+    pub fn needed_account_permission(&self) -> Option<AccountPermission> {
+        if self.code != PluginErrorCode::Forbidden {
+            return None;
+        }
+        let details = self.details.as_ref()?;
+        let text = |name: &str| details.get(name).and_then(serde_json::Value::as_str);
+        if text("reason") != Some(ACCOUNT_PERMISSION_NEEDED) {
+            return None;
+        }
+        AccountPermission::parse(text("permission")?, text("service")?)
     }
 
     /// Convenience for [`PluginErrorCode::PayloadTooLarge`].
@@ -597,15 +611,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cdm_service_not_allowed_is_forbidden_with_its_reason() {
-        let err = PluginError::cdm_service_not_allowed("ask the owner");
+    fn a_needed_account_permission_survives_the_wire() {
+        let needed = AccountPermission::parse("device_service", "covers.example").unwrap();
+        let err = PluginError::account_permission_needed("ask the owner", &needed);
         let wire = serde_json::to_value(&err).unwrap();
         assert_eq!(wire["code"], "forbidden");
-        assert_eq!(wire["details"]["reason"], CDM_SERVICE_NOT_ALLOWED);
+        assert_eq!(
+            wire["details"],
+            serde_json::json!({
+                "reason": ACCOUNT_PERMISSION_NEEDED,
+                "permission": "device_service",
+                "service": "covers.example",
+            })
+        );
         let back: PluginError = serde_json::from_value(wire).unwrap();
-        assert!(back.is_cdm_service_not_allowed());
+        assert_eq!(back.needed_account_permission(), Some(needed));
         assert!(!back.is_refresh_kept_elsewhere());
-        assert!(!PluginError::new(PluginErrorCode::Forbidden, "x").is_cdm_service_not_allowed());
+
+        // Another code, a missing half or a service that is a URL asks for
+        // nothing.
+        let mut other = PluginError::internal("x");
+        other.details = err.details.clone();
+        assert_eq!(other.needed_account_permission(), None);
+        for (name, value) in [
+            ("permission", serde_json::Value::Null),
+            ("service", "https://covers.example/?key=1".into()),
+            ("reason", "other".into()),
+        ] {
+            let mut bad = err.clone();
+            bad.details.as_mut().unwrap().insert(name.into(), value);
+            assert_eq!(bad.needed_account_permission(), None, "{name}");
+        }
+        assert_eq!(
+            PluginError::forbidden("x").needed_account_permission(),
+            None
+        );
     }
 
     #[test]

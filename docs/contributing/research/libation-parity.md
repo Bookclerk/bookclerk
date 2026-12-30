@@ -70,8 +70,8 @@ checks), or **minor headless polish** listed under
 | `Books` | ✅ | `local` plugin setting `root` (`bookclerk plugins config set local root …`) |
 | `FileDownloadQuality` | ✅ | `audible` plugin setting `bitrate` |
 | `DecryptToLossy` | ✅ | `output.format = "single_mp3"` or `"enriched_m4b"` |
-| `UseWidevine` | ✅ | `output.widevine` |
-| `Request_xHE_AAC` | ✅ | `output.xhe_aac` |
+| `UseWidevine` | ✅ | `audible` plugin setting `widevine` |
+| `Request_xHE_AAC` | ✅ | `audible` plugin setting `xhe_aac` |
 | `FolderTemplate` / `FileTemplate` | ✅ | Libation NamingTemplate port (`bookclerk-naming`) + `config template preview`; defaults from `naming_profile` |
 | `MaxFilenameLength` (255) | ✅ | `output.max_filename_length` + S3 full-key budget in acquire naming |
 | `DownloadCoverArt` | ✅ | `output.download_cover` |
@@ -91,7 +91,7 @@ checks), or **minor headless polish** listed under
 | `MinimumFileDuration` | ✅ | `output.minimum_file_duration_minutes` |
 | `CombineNestedChapterTitles` | ✅ | `output.combine_nested_chapter_titles` |
 | `MergeOpeningAndEndCredits` | ✅ | `output.merge_opening_and_end_credits` |
-| `StripUnabridged` / `StripAudibleBrandAudio` | ✅ | `output.strip_unabridged` / `strip_audible_brand_audio` (brand audio is trimmed from the media using chapter `brand_intro`/`brand_outro` durations; titles are scrubbed too) |
+| `StripUnabridged` / `StripAudibleBrandAudio` | ✅ | `output.strip_unabridged` / `audible` plugin setting `strip_brand_audio` (brand audio is trimmed from the media using chapter `brand_intro`/`brand_outro` durations; titles are scrubbed too) |
 | `DownloadClipsBookmarks` | ✅ | `output.download_clips_bookmarks` (`<name>.clips.json` beside the audio) |
 | `ClipsBookmarksFileFormat` | ⚠️ | Always JSON; classic also offers CSV/XLSX |
 | `RetainAaxFile` | ❌ | Not offered: Audible now sends AAXC or Widevine downloads, which play only with their keys, and Bookclerk does not store keys |

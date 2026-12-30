@@ -44,7 +44,7 @@ pub const MAX_INSTANCE_SECRET_REFS: usize = 16;
 pub const MAX_INSTANCE_SETTING_BYTES: usize = 1024;
 
 /// Maximum UTF-8 size of one secret: room for a small key file in base64,
-/// such as a Widevine device file. As a JSON string it may be twice this
+/// such as a device or certificate file. As a JSON string it may be twice this
 /// ([`replace_instance_config_and_secrets`]), so [`MAX_INSTANCE_SECRET_REFS`] of the largest
 /// still fit in one node frame, whatever characters they escape.
 pub const MAX_INSTANCE_SECRET_BYTES: usize = 16 * 1024;

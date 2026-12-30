@@ -910,7 +910,7 @@ pub async fn withdraw_person_account(
 /// each statement guarded on no link holding the account. It also forgets
 /// which branch kept it for this library (its `node:` shares and their
 /// sign-in revisions), so a later connection picks its keeper afresh, and
-/// the owner's answer about the Widevine device service; the
+/// the owner's answers about outside services; the
 /// shares this install recorded with libraries it joined (`link:`) stay,
 /// so a disconnect-everywhere retried later still reaches them.
 fn revoke_unlinked_statements(plugin_key: &str, account_id: &str) -> Vec<TypedDbStatement> {
@@ -937,7 +937,7 @@ fn revoke_unlinked_statements(plugin_key: &str, account_id: &str) -> Vec<TypedDb
         forget_keeper("account_shares"),
         batch::exec(
             &format!(
-                "DELETE FROM account_cdm_consent \
+                "DELETE FROM account_permissions \
                  WHERE plugin_key = ? AND account_id = ? AND {UNLINKED}"
             ),
             vec![

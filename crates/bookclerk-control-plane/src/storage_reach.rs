@@ -123,6 +123,7 @@ mod tests {
                 package_version: "0.1.0",
                 schema: &bookclerk_plugin_abi::SettingsSchema::default(),
                 families: &[PluginFamily::Source],
+                account_permissions: &[],
                 node_id: "node-a",
             },
         )

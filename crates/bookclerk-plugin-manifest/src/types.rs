@@ -2520,6 +2520,11 @@ pub struct PluginManifest {
     /// optional, storefronts only; see [`AcquireManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acquire: Option<AcquireManifest>,
+    /// Outside services an account's owner may be asked to allow
+    /// (`[[account_permissions]]`): optional, storefronts only; see
+    /// [`crate::account_permissions`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_permissions: Vec<crate::AccountPermissionManifest>,
     /// Metadata file dialects (`[metadata_files]`): required for plugins
     /// that export the `metadataFiles` entrypoint and forbidden for every
     /// other plugin; see [`MetadataFilesManifest`].
@@ -4293,6 +4298,10 @@ impl PluginManifest {
         self.validate_media()?;
         self.validate_source_ids()?;
         self.validate_acquire()?;
+        crate::account_permissions::validate_account_permissions(
+            &self.account_permissions,
+            self.has_entrypoint(Entrypoint::Storefront),
+        )?;
         self.validate_metadata()?;
         crate::validate_webhooks(&self.webhooks, |key| {
             self.settings

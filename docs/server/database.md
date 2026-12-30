@@ -1092,7 +1092,8 @@ method is an `async fn` returning `Result<…>`.
   connection with the host schema, or
   `bookclerk_db_testkit_store::sqlite::open_store_memory` /
   `open_store` (a dev-dependency on `bookclerk-db-testkit-store`) for a
-  `LibraryStore`.
+  `LibraryStore`. All of them refuse a statement outside the SQL contract
+  (see [Testing against the limits](../plugins/database-limits.md#testing-against-the-limits)).
 
 CRUD runs on typed **SeaORM entities** (see
 [`crate::entities`](../../crates/bookclerk-library-schema/src/entities)): one
@@ -1787,13 +1788,13 @@ library holds as works, expressions and editions:
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
   the last error. Removed with its account.
-- `account_cdm_consent`: per store account (`plugin_key`, `account_id`),
-  the outside service a download needed for a
-  [Widevine device file](stores.md#the-widevine-cdm) and the owner's answer
-  (null until they give one), with the id of the question, new for each
-  service, and the portal identity that answered. An
-  answer counts only while that identity is linked to the account. Removed
-  with its account, or when the account is revoked.
+- `account_permissions`: per store account (`plugin_key`, `account_id`) and
+  permission its plugin declares, the
+  [outside service](stores.md#outside-services) a download needed, by name
+  and never by URL, and the owner's answer (null until they give one), with
+  the id of the question, new for each service, and the portal identity
+  that answered. An answer counts only while that identity is linked to the
+  account. Removed with its account, or when the account is revoked.
 - `store_personal_baseline`: per store account and product id, the
   position, finished mark, ratings, review, reading status and dates both
   sides last agreed on, and the store's own reference for a store matched

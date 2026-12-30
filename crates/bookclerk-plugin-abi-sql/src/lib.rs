@@ -45,7 +45,7 @@ pub(crate) use bookclerk_plugin_abi_wire::plugin_capnp;
 /// `bookclerk-plugin-abi`.
 pub(crate) use bookclerk_plugin_abi_wire::plugin_capnp::MAX_SCALAR_BYTES;
 pub use bookclerk_plugin_abi_wire::{
-    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    LimitExceeded, PluginError, PluginErrorCode, Result, ACCOUNT_PERMISSION_NEEDED,
     REFRESH_KEPT_ELSEWHERE,
 };
 

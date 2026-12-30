@@ -10,9 +10,10 @@
 //! [`SchemaPinChange::Stale`] and must not spawn. Equality is the
 //! fingerprint of the normalized schema, not the manifest bytes, so line
 //! endings or comments never flip the pin. The row also records the families
-//! the pinned version provides (a change of families re-pins too), so a
-//! write that only makes sense for storage can refuse an instance of a
-//! storefront. Every write is a compare-and-swap
+//! the pinned version provides, so a write that only makes sense for storage
+//! can refuse an instance of a storefront, and its `[[account_permissions]]`,
+//! so a node that does not run the plugin can put its questions to an
+//! account's owner; a change of either re-pins too. Every write is a compare-and-swap
 //! on the row that was read, so two nodes pinning at once cannot leave an
 //! older version on top of a newer one. The row records which node wrote it.
 
@@ -21,7 +22,7 @@ use std::cmp::Ordering;
 
 use bookclerk_plugin_abi::package_version::{package_version_order, parse_package_version};
 use bookclerk_plugin_abi::{SettingsSchema, SETTINGS_SCHEMA_VERSION};
-pub use bookclerk_plugin_manifest::PluginFamily;
+pub use bookclerk_plugin_manifest::{AccountPermissionManifest, PluginFamily};
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -48,6 +49,9 @@ pub struct PinnedPluginSchema {
     /// [`PluginFamily::Output`]), so a write that only makes sense for one
     /// family can refuse an instance of another.
     pub families: Vec<PluginFamily>,
+    /// Outside services the pinned version may ask an account's owner for,
+    /// in the manifest's order.
+    pub account_permissions: Vec<AccountPermissionManifest>,
     /// RFC 3339 time of the last pin.
     pub recorded_at: String,
     /// Node that recorded the last pin.
@@ -67,6 +71,8 @@ pub struct SchemaPin<'a> {
     pub schema: &'a SettingsSchema,
     /// Families the version provides (`PluginManifest::families`).
     pub families: &'a [PluginFamily],
+    /// The version's `[[account_permissions]]`.
+    pub account_permissions: &'a [AccountPermissionManifest],
     /// Node recording the pin.
     pub node_id: &'a str,
 }
@@ -178,6 +184,8 @@ async fn pin_schema(
     families.dedup();
     let families_json = serde_json::to_string(&families)
         .map_err(|err| LibraryError::Other(anyhow::anyhow!("encode plugin families: {err}")))?;
+    let account_permissions_json = serde_json::to_string(pin.account_permissions)
+        .map_err(|err| LibraryError::Other(anyhow::anyhow!("encode account permissions: {err}")))?;
     for _ in 0..PIN_ATTEMPTS {
         let existing = load_plugin_schema(store, pin.plugin_key).await?;
         let Some(existing) = existing else {
@@ -189,6 +197,7 @@ async fn pin_schema(
                 schema_version: Set(i64::from(SETTINGS_SCHEMA_VERSION)),
                 settings_json: Set(settings_json.clone()),
                 families_json: Set(families_json.clone()),
+                account_permissions_json: Set(account_permissions_json.clone()),
                 recorded_at: Set(Utc::now().to_rfc3339()),
                 recorded_by_node: Set(pin.node_id.to_string()),
             };
@@ -232,6 +241,7 @@ async fn pin_schema(
                     && existing.manifest_id == pin.manifest_id
                     && existing.package_version == local_version
                     && existing.families == families
+                    && existing.account_permissions == pin.account_permissions
                 {
                     return Ok(SchemaPinOutcome {
                         schema: existing,
@@ -249,6 +259,7 @@ async fn pin_schema(
             schema_version: Set(i64::from(SETTINGS_SCHEMA_VERSION)),
             settings_json: Set(settings_json.clone()),
             families_json: Set(families_json.clone()),
+            account_permissions_json: Set(account_permissions_json.clone()),
             recorded_at: Set(Utc::now().to_rfc3339()),
             recorded_by_node: Set(pin.node_id.to_string()),
         };
@@ -413,6 +424,13 @@ fn schema_from_model(row: plugin_schemas::Model) -> Result<PinnedPluginSchema> {
         .iter()
         .filter_map(|name| PluginFamily::parse(name))
         .collect();
+    let account_permissions =
+        serde_json::from_str(&row.account_permissions_json).map_err(|err| {
+            LibraryError::Schema(format!(
+                "account permissions for `{}` are not decodable: {err}",
+                row.plugin_key
+            ))
+        })?;
     Ok(PinnedPluginSchema {
         plugin_key: row.plugin_key,
         manifest_id: row.manifest_id,
@@ -420,6 +438,7 @@ fn schema_from_model(row: plugin_schemas::Model) -> Result<PinnedPluginSchema> {
         package_version: row.package_version,
         schema,
         families,
+        account_permissions,
         recorded_at: row.recorded_at,
         recorded_by_node: row.recorded_by_node,
     })

@@ -1,11 +1,16 @@
-# Cloudflare Worker that turns search words into a vector for the global
-# catalog (docs/adr/global-catalog.md#search-words-to-a-vector). Other Workers
-# of ours bind its SearchWords entrypoint; it has no address of its own.
+# Cloudflare Worker that turns search words, and the texts of books and
+# episodes that changed, into vectors for the global catalog
+# (docs/adr/global-catalog.md#search-words-to-a-vector). Other Workers of ours
+# bind its SearchWords or TextVectors entrypoint; it has no address of its own.
 name = "bookclerk-search-words"
 main = "worker.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
+
+# A full batch (batch.ts) takes about a minute and a half.
+[limits]
+cpu_ms = 300_000
 
 # The model, as `<MODEL>/<MODEL_SHA256>/<file>` in the bucket. MODEL_SHA256
 # is the digest of its model.json, which lists every other file's digest.
@@ -15,7 +20,7 @@ preview_urls = false
 MODEL = "bookclerk-a8m-1"
 MODEL_SHA256 = "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1"
 
-# Not created yet: nothing deploys this Worker.
+# The deploy creates the bucket and fills it (scripts/publish-model.ts).
 [[r2_buckets]]
 binding = "MODELS"
 bucket_name = "bookclerk-models"

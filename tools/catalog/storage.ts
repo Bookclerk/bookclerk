@@ -259,6 +259,46 @@ export function blockFile(path: string, size: number, readBlock: BlockReader): A
 export type Defer = (work: Promise<unknown>) => void;
 
 /**
+ * How long a request's file reads took. Sums are of reads that ran side by
+ * side, so they may pass the request's own time.
+ */
+export class ReadTimes {
+  /** Blocks the cache held, and the milliseconds its answers took, misses included. */
+  readonly cache = { count: 0, ms: 0 };
+  /** Blocks read from the bucket, and their milliseconds. */
+  readonly bucket = { count: 0, ms: 0 };
+  /** The slowest bucket read, in milliseconds. */
+  slowest = 0;
+
+  /**
+   * Counts one bucket read.
+   *
+   * @param ms - How long it took.
+   */
+  addBucketRead(ms: number): void {
+    this.bucket.count++;
+    this.bucket.ms += ms;
+    this.slowest = Math.max(this.slowest, ms);
+  }
+
+  /**
+   * The times as a Server-Timing header.
+   *
+   * @param total - The whole request's milliseconds.
+   * @returns The header's value.
+   */
+  header(total: number): string {
+    const { cache, bucket, slowest } = this;
+    return [
+      `total;dur=${total}`,
+      `cache;dur=${cache.ms};desc="${cache.count}"`,
+      `bucket;dur=${bucket.ms};desc="${bucket.count}"`,
+      `slowest;dur=${slowest}`,
+    ].join(", ");
+  }
+}
+
+/**
  * A block reader backed by the catalog bucket and Cloudflare's cache.
  * Files under a generation never change, so blocks are cached for a year.
  * Reads of one block share one bucket read until the cache holds it, which
@@ -269,9 +309,15 @@ export type Defer = (work: Promise<unknown>) => void;
  * @param cache - The cache to keep blocks in (`caches.default`).
  * @param defer - Finishes writing to the cache after the answer; left out,
  *   a read waits for the write.
+ * @param times - Counts the reads and how long they took.
  * @returns The reader.
  */
-export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer): BlockReader {
+export function bucketBlocks(
+  bucket: CatalogBucket,
+  cache: Cache,
+  defer?: Defer,
+  times: ReadTimes = new ReadTimes(),
+): BlockReader {
   const running = new Map<string, Promise<Uint8Array>>();
   const read = async (
     url: string,
@@ -281,10 +327,18 @@ export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer)
   ): Promise<Uint8Array> => {
     let keeping = false;
     try {
+      const asked = Date.now();
       const hit = await cache.match(url);
-      if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+      const held = hit === undefined ? undefined : new Uint8Array(await hit.arrayBuffer());
+      const missed = Date.now();
+      times.cache.ms += missed - asked;
+      if (held !== undefined) {
+        times.cache.count++;
+        return held;
+      }
       const offset = index * BLOCK;
       const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+      times.addBucketRead(Date.now() - missed);
       if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
       const kept = cache.put(
         url,
@@ -730,7 +784,7 @@ export async function readRecord(
  * @returns The entries, in key order, and whether the read stopped at
  *   its budget with entries possibly left unread.
  */
-async function readPrefixEntries(
+export async function readPrefixEntries(
   files: readonly NameFile[],
   key: string,
   groups: number,
@@ -820,8 +874,9 @@ export interface PrefixVectors {
 
 /**
  * Answers a batch of 20-bit work id prefixes from one model's vector
- * files: every vector whose work id starts with each prefix. Each prefix
- * reads at most VECTOR_GROUPS_PER_PREFIX row groups of its own.
+ * files: every vector whose work id starts with each prefix, a newer one
+ * from the model's changes in place of the base's. Each prefix reads at most
+ * VECTOR_GROUPS_PER_PREFIX row groups of its own in each of the two.
  *
  * @param prefixes - Validated prefixes, the first 20 bits of work ids.
  * @param model - The model's files.
@@ -836,21 +891,53 @@ export async function lookupVectors(
   footers: FooterCache,
 ): Promise<Map<number, PrefixVectors>> {
   return eachPrefix(prefixes, async (prefix) => {
-    const budget: ReadBudget = { groups: VECTOR_GROUPS_PER_PREFIX };
     const key = formatPrefix(prefix);
-    const vectors: VectorRow[] = [];
-    for (const i of prefixFiles(model.files, key)) {
-      if (budget.groups <= 0) {
-        budget.stopped = true;
-        break;
-      }
-      const listed = model.files[i];
-      if (listed === undefined) continue;
-      const file = blockFile(listed.path, listed.size, readBlock);
-      const metadata = await footers.get(listed.path, file);
-      for (const row of await readVectorPrefix(file, metadata, key, model.dims, budget))
-        vectors.push(row);
-    }
-    return { vectors, truncated: budget.stopped === true };
+    const read = (files: readonly NameFile[]) =>
+      readPrefixVectors(files, key, VECTOR_GROUPS_PER_PREFIX, model.dims, readBlock, footers);
+    const [base, changed] = await Promise.all([
+      read(model.files),
+      read(model.changes?.files ?? []),
+    ]);
+    const rows = new Map([...base.vectors, ...changed.vectors].map((row) => [row.key, row]));
+    return {
+      vectors: [...rows.values()].sort((a, b) => (a.key < b.key ? -1 : 1)),
+      truncated: base.truncated || changed.truncated,
+    };
   });
+}
+
+/**
+ * Reads every vector whose work id starts with some digits from a set of
+ * vector files.
+ *
+ * @param files - The files, in key order.
+ * @param key - The id's first hex digits.
+ * @param groups - Row groups the read may decode.
+ * @param dims - The model's dimensions.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The vectors, in key order, and whether the read was cut short.
+ */
+export async function readPrefixVectors(
+  files: readonly NameFile[],
+  key: string,
+  groups: number,
+  dims: number,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<PrefixVectors> {
+  const budget: ReadBudget = { groups };
+  const vectors: VectorRow[] = [];
+  for (const i of prefixFiles(files, key)) {
+    if (budget.groups <= 0) {
+      budget.stopped = true;
+      break;
+    }
+    const listed = files[i];
+    if (listed === undefined) continue;
+    const file = blockFile(listed.path, listed.size, readBlock);
+    const metadata = await footers.get(listed.path, file);
+    for (const row of await readVectorPrefix(file, metadata, key, dims, budget)) vectors.push(row);
+  }
+  return { vectors, truncated: budget.stopped === true };
 }

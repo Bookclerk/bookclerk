@@ -285,6 +285,9 @@ pub struct HostJobError {
     pub kind: String,
     /// Operator-facing message.
     pub message: String,
+    /// The outside service the job needed and its account's owner has not
+    /// allowed, with [`bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED`].
+    pub account_permission: Option<bookclerk_node_proto::AccountPermissionGrant>,
 }
 
 impl HostJobError {
@@ -294,6 +297,7 @@ impl HostJobError {
         Self {
             kind: kind.into(),
             message: message.into(),
+            account_permission: None,
         }
     }
 }

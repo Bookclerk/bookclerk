@@ -80,7 +80,7 @@ const VISITOR_WRITES = [
   "allow POST /api/portal/sources/{source}/connections/{account_id}/personal-sync",
   "allow POST /api/portal/sources/{source}/connections/{account_id}/revoke",
   "allow POST /api/portal/sources/{source}/connections/{account_id}/scan",
-  "allow POST /api/portal/sources/{source}/connections/{account_id}/widevine-device",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/permissions/{permission}",
   "allow POST /api/series/{id}/wish",
   "allow POST /api/wishlist",
   "allow PUT /api/contributors/{id}/biography",
