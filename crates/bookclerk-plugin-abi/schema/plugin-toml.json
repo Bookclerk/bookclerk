@@ -513,10 +513,9 @@
       "properties": {
         "reason": {
           "type": "string",
-          "description": "One line for the operator on what the card is used for. Not blank, and no control characters.",
+          "description": "One line for the operator on what the card is used for: 1 to 300 characters without control characters, not counting white space around it.",
           "minLength": 1,
-          "maxLength": 300,
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$"
+          "pattern": "^\\s*[^\\s\\x00-\\x1f\\x7f-\\x9f]([^\\x00-\\x1f\\x7f-\\x9f]{0,298}[^\\s\\x00-\\x1f\\x7f-\\x9f])?\\s*$"
         }
       }
     },

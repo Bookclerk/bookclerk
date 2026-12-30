@@ -619,6 +619,8 @@ function nodeStatus(id: string, cpu: number, guests: number) {
     cache_budget_bytes: 10 * 2 ** 30,
     cache_swept_ms: NOW_MS - 3_600_000,
     public_origin: null,
+    gpu_model: null,
+    gpu_offered: false,
   };
 }
 
