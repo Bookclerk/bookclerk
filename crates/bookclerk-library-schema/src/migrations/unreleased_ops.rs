@@ -4266,7 +4266,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         next_check_at TEXT NOT NULL,
         checked_at TEXT,
         failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
-        problem TEXT NOT NULL DEFAULT '' CHECK (problem IN ('', 'not_found', 'sign_in', 'unavailable')),
+        problem TEXT NOT NULL DEFAULT '' CHECK (problem IN ('', 'not_found', 'sign_in', 'personal', 'unavailable')),
         ended INTEGER NOT NULL DEFAULT 0 CHECK (ended IN (0, 1)),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,

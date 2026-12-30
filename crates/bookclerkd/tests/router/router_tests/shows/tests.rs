@@ -54,6 +54,8 @@ enum Mode {
     Gone = 3,
     /// Answers its first page only.
     Breaks = 4,
+    /// Answers, and has moved to a member's feed.
+    Personal = 5,
 }
 
 /// A store that reads one show by address, with as many episodes as the
@@ -200,7 +202,10 @@ impl ContentSource for Feeds {
             next_cursor: if last { String::new() } else { to.to_string() },
             token: if last { token } else { String::new() },
             next_check_ms: 3_600_000,
-            personal: address.contains("member"),
+            personal: address.contains("member") || self.is(Mode::Personal),
+            moved_to: self
+                .is(Mode::Personal)
+                .then(|| format!("https://member.example.org/{KEY}")),
             ..EpisodePage::default()
         })
     }
@@ -522,6 +527,42 @@ async fn a_feed_that_fails_waits() {
     h.refresh(true).await;
     let show = h.show().await;
     assert_eq!((show.failures, show.problem), (0, None));
+}
+
+/// A followed show that becomes one member's own is left as it was: nothing
+/// new is kept, downloaded or announced, and its address stays. It goes on
+/// where it was once it is open again.
+#[tokio::test]
+async fn a_show_that_becomes_a_members_own_is_left_alone() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let h = harness(4).await;
+    h.follow(ADDRESS, json!({})).await;
+    h.refresh(true).await;
+    let before = h.show().await;
+    let newest = h.library.newest_episode_at(&before.id).await.unwrap();
+    let address = h.library.show_address(&before).await.unwrap();
+    let jobs = h.jobs(JobKind::Acquire).await.len();
+
+    h.feeds.set(Mode::Personal);
+    h.feeds.episodes.store(6, Ordering::SeqCst);
+    h.refresh(true).await;
+    let show = h.show().await;
+    assert_eq!(
+        (show.failures, show.problem),
+        (1, Some(ShowProblem::Personal))
+    );
+    assert_eq!((&show.token, &show.site), (&before.token, &before.site));
+    assert_eq!(h.library.show_address(&show).await.unwrap(), address);
+    let now = h.library.newest_episode_at(&show.id).await.unwrap();
+    assert_eq!(now, newest);
+    assert_eq!(h.jobs(JobKind::Acquire).await.len(), jobs);
+    assert!(h.notices().await.is_empty());
+
+    h.feeds.set(Mode::Up);
+    h.refresh(true).await;
+    assert_eq!(h.show().await.problem, None);
+    let now = h.library.newest_episode_at(&show.id).await.unwrap();
+    assert!(now > newest);
 }
 
 /// What cannot be followed is refused and leaves nothing behind.

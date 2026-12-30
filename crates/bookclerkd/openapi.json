@@ -105385,6 +105385,7 @@
         "enum": [
           "not_found",
           "sign_in",
+          "personal",
           "unavailable"
         ]
       },

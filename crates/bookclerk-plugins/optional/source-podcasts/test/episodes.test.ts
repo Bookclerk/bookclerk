@@ -146,6 +146,44 @@ test("a member's feed is marked, and its sign-in goes only to its own site", asy
   assert.equal((await listEpisodes(asked())).personal, true);
 });
 
+test("a member's feed is marked wherever an address leads to it", async () => {
+  const member = "https://member.supercast.com/private/listener-key";
+  const ways: ((url: URL) => Response | string)[] = [
+    () => redirect(302, member),
+    () => redirect(301, member),
+    // Through a member's address to one that looks like any other.
+    (url) =>
+      url.pathname === "/feed"
+        ? redirect(307, "https://tides.example.com/f?token=hunter2")
+        : redirect(302, "https://cdn.example.com/f"),
+    () => `<html><link rel="alternate" type="application/rss+xml" href="${member}"></html>`,
+    () => rss([], `<itunes:new-feed-url>${member}</itunes:new-feed-url>`),
+  ];
+  for (const way of ways) {
+    resetClient();
+    serve((url) =>
+      url.href === member || url.hostname === "cdn.example.com" ? rss([item(1)]) : way(url),
+    );
+    assert.equal((await listEpisodes(asked())).personal, true, String(way));
+  }
+});
+
+test("an unchanged feed is marked once a member's address answers for it", async () => {
+  const feed = () => new Response(rss([item(1)]), { headers: { etag: '"1"' } });
+  serve(feed);
+  const { token, personal } = await listEpisodes(asked());
+  assert.equal(personal, false);
+  for (const answer of [() => new Response(null, { status: 304 }), feed]) {
+    serve((url) =>
+      url.hostname === "tides.example.com"
+        ? redirect(302, "https://member.supercast.com/private/listener-key")
+        : answer(),
+    );
+    const page = await listEpisodes(asked({ token, showId: "kept" }));
+    assert.deepEqual([page.unchanged, page.personal], [true, true]);
+  }
+});
+
 test("failures say which site and never the address", async () => {
   const secret = "https://tides.example.com/feed?token=hunter2";
   const refused = async (answer: () => Response | string, code: string) => {
@@ -288,6 +326,16 @@ test("an episode that came out since the last reading is found, one taken down i
   assert.equal((await fetchTitle(wanted("ep-2"))).files.length, 1);
   await assert.rejects(fetchTitle(wanted("ep-3")), { code: "not_found" });
   await assert.rejects(fetchTitle({ ...wanted("ep-1"), showId: "" }), { code: "not_found" });
+});
+
+test("no episode is downloaded once the feed is a member's own", async () => {
+  const seen = serve((url) =>
+    url.hostname === "tides.example.com"
+      ? redirect(302, "https://member.supercast.com/private/listener-key")
+      : rss([item(1)]),
+  );
+  await assert.rejects(fetchTitle(wanted("ep-1")), { code: "unsupported" });
+  assert.equal(seen.urls.length, 2, "neither audio nor picture was asked for");
 });
 
 test("the store says what it can do", async () => {

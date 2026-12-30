@@ -953,7 +953,7 @@ async fn refresh_show(
                 .min(MAX_RETRY_WAIT)
     };
     let problem = match err {
-        EpisodeListError::RateLimited(wait) => {
+        Stopped::Failed(EpisodeListError::RateLimited(wait)) => {
             let wait = wait
                 .and_then(|wait| chrono::Duration::from_std(wait).ok())
                 .unwrap_or(RATE_WAIT)
@@ -961,9 +961,10 @@ async fn refresh_show(
             library.defer_show(&show.id, Utc::now() + wait).await?;
             return Ok(None);
         }
-        EpisodeListError::NotFound(_) => ShowProblem::NotFound,
-        EpisodeListError::SignInNeeded(_) => ShowProblem::SignIn,
-        EpisodeListError::Failed(_) => ShowProblem::Unavailable,
+        Stopped::Failed(EpisodeListError::NotFound(_)) => ShowProblem::NotFound,
+        Stopped::Failed(EpisodeListError::SignInNeeded(_)) => ShowProblem::SignIn,
+        Stopped::Failed(EpisodeListError::Failed(_)) => ShowProblem::Unavailable,
+        Stopped::Personal => ShowProblem::Personal,
     };
     info!(show_id = %show.id, site = %show.site, problem = problem.as_str(), "a show could not be read");
     library
@@ -972,13 +973,21 @@ async fn refresh_show(
     Ok(None)
 }
 
+/// Why a followed show's reading stopped before its end.
+enum Stopped {
+    /// Its store could not read it.
+    Failed(EpisodeListError),
+    /// It is one member's own now, so nothing of it is kept.
+    Personal,
+}
+
 /// Reads every page of `show`, keeping its episodes as they come, and
 /// records the reading once it is whole.
 ///
 /// # Arguments
 ///
 /// * `new` - Takes the episodes the library did not have, also when the
-///   reading fails part way.
+///   reading fails part way; empty when the show is one member's own.
 ///
 /// # Returns
 ///
@@ -992,14 +1001,14 @@ async fn read_pages(
     store: &dyn ContentSource,
     show: &FollowedShow,
     new: &mut Vec<ShowEpisode>,
-) -> anyhow::Result<Result<(), EpisodeListError>> {
+) -> anyhow::Result<Result<(), Stopped>> {
     let address = library
         .show_address(show)
         .await?
         .and_then(|address| ShowAddress::parse(&address));
     if address.is_none() && store.show_support() == ShowSupport::ByAddress {
-        return Ok(Err(EpisodeListError::NotFound(String::from(
-            "the show's address is gone",
+        return Ok(Err(Stopped::Failed(EpisodeListError::NotFound(
+            String::from("the show's address is gone"),
         ))));
     }
     let mut query = EpisodeQuery {
@@ -1012,8 +1021,14 @@ async fn read_pages(
     for _ in 0..MAX_PAGES {
         let mut page = match store.list_episodes(&query).await {
             Ok(page) => page,
-            Err(err) => return Ok(Err(err)),
+            Err(err) => return Ok(Err(Stopped::Failed(err))),
         };
+        // The address was open to anyone when the show was added; the site
+        // can have sent it to a member's feed since.
+        if page.personal {
+            new.clear();
+            return Ok(Err(Stopped::Personal));
+        }
         let episodes = stored_episodes(&std::mem::take(&mut page.episodes));
         let added: BTreeSet<String> = library
             .save_show_episodes(&show.id, &episodes)

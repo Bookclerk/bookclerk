@@ -2492,8 +2492,10 @@ An `EpisodePage` has:
 - `ended`: the show publishes nothing more.
 - `movedTo`: the show's new address, when it moved for good.
 - `website`: the show's own page.
-- `personal`: the show asks not to be listed, or its address looks like one
-  member's own.
+- `personal`: the show asks not to be listed, or its address, or one it
+  redirects to, looks like one member's own. The host refuses to follow such a
+  show, and keeps nothing of a followed one that becomes so. Say it on an
+  `unchanged` page too.
 
 `fetchTitle` for an episode carries `showId` and, for a store that finds shows
 by address, `showAddress`.

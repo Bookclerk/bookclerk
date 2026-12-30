@@ -79,13 +79,21 @@ pub enum ShowProblem {
     NotFound,
     /// The show asks who is reading.
     SignIn,
+    /// It has become one member's own, which is not kept in a library its
+    /// other patrons can hear.
+    Personal,
     /// Its site did not answer, or answered with something unreadable.
     Unavailable,
 }
 
 impl ShowProblem {
     /// Every problem, in the order of the `problem` CHECK list.
-    pub const ALL: [Self; 3] = [Self::NotFound, Self::SignIn, Self::Unavailable];
+    pub const ALL: [Self; 4] = [
+        Self::NotFound,
+        Self::SignIn,
+        Self::Personal,
+        Self::Unavailable,
+    ];
 
     /// The stored spelling.
     #[must_use]
@@ -93,6 +101,7 @@ impl ShowProblem {
         match self {
             Self::NotFound => "not_found",
             Self::SignIn => "sign_in",
+            Self::Personal => "personal",
             Self::Unavailable => "unavailable",
         }
     }

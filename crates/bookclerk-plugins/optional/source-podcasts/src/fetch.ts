@@ -111,8 +111,9 @@ async function picture(address: URL | undefined): Promise<FetchedFile | undefine
  *
  * @param params - The host's fetch request, with the show's address and id.
  * @returns Its audio in one file, and its own picture or the show's.
- * @throws `not_found` when the feed lists the episode no more, and as the
- *   sites answer otherwise.
+ * @throws `not_found` when the feed lists the episode no more, `unsupported`
+ *   when the feed has become one member's own, and as the sites answer
+ *   otherwise.
  */
 export async function fetchTitle(params: FetchTitleParams): Promise<StreamedFetch> {
   const show = params.showId ?? "";
@@ -124,8 +125,12 @@ export async function fetchTitle(params: FetchTitleParams): Promise<StreamedFetc
   let episode = find(read, show, params.titleId);
   if (episode === undefined) {
     // The kept copy may be from just before the episode came out.
-    read = (await readFeed(address, {})) ?? read;
+    const now = await readFeed(address, {});
+    if (now.feed !== undefined) read = now;
     episode = find(read, show, params.titleId);
+  }
+  if (read.personal) {
+    throw PluginError.fromWire("unsupported", "the show's feed is now made for one person");
   }
   if (episode === undefined) {
     throw PluginError.fromWire("not_found", "the show's feed no longer lists this episode");

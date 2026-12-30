@@ -108371,6 +108371,7 @@
             "enum": [
               "not_found",
               "sign_in",
+              "personal",
               "unavailable",
               null
             ],
@@ -108389,6 +108390,7 @@
         "enum": [
           "not_found",
           "sign_in",
+          "personal",
           "unavailable"
         ]
       },

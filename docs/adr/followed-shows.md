@@ -98,6 +98,12 @@ address looks like one member's. Those are refused for now: an episode of one
 would be in a library its other patrons can hear. They need a holder of their
 own, which is a later step.
 
+Every address on the way to a feed counts, a temporary redirect's too. A show
+that becomes personal after it was followed stops there: the reading keeps
+none of its episodes, downloads and announces nothing, and does not take a new
+address. What the library already has stays. The show says so (`personal`) and
+is tried again later, in case it is open again.
+
 ### 7. A show is its address, not its name
 
 A show's id is worked out from its address. Two shows with one name stay two.

@@ -5,7 +5,7 @@
  * here says more of it than the site's name.
  */
 import { PluginError } from "@bookclerk/plugin-sdk/workerd";
-import { webAddress } from "./address.js";
+import { looksPersonal, webAddress } from "./address.js";
 import { feedLink, parseFeed } from "./feed.js";
 import { VERSION } from "./version.js";
 /** Longest a site may take for one feed. */
@@ -89,6 +89,7 @@ async function ask(address, token) {
     let from = address;
     let settled = address;
     let permanent = true;
+    let personal = looksPersonal(address);
     for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
         const headers = new Headers({
             accept: "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5",
@@ -121,13 +122,13 @@ async function ask(address, token) {
             throw PluginError.fromWire("unavailable", `${from.hostname} could not be reached`);
         }
         if (response.status === 304)
-            return { response, from, settled };
+            return { response, from, settled, personal };
         if (![301, 302, 303, 307, 308].includes(response.status)) {
             if (!response.ok) {
                 await response.body?.cancel();
                 throw refusal(from.hostname, response);
             }
-            return { response, from, settled };
+            return { response, from, settled, personal };
         }
         await response.body?.cancel();
         const next = webAddress(response.headers.get("location") ?? undefined, from.href);
@@ -136,6 +137,7 @@ async function ask(address, token) {
         }
         permanent &&= response.status === 301 || response.status === 308;
         from = next;
+        personal ||= looksPersonal(next);
         if (permanent)
             settled = next;
     }
@@ -222,19 +224,21 @@ function validator(raw) {
  *
  * @param address - The address.
  * @param token - What the last read left; empty to read it whatever it says.
- * @returns The feed; `undefined` when it has not changed since `token`.
+ * @returns The feed, or that it has not changed since `token`.
  * @throws `not_found` when there is no podcast feed, `unauthorized` when the
  *   site asks for a sign-in, `rate_limited` when it asks to slow down, and
  *   `unavailable` or `unsupported` for any other failure.
  */
 export async function readFeed(address, token) {
     let page;
+    let personal = false;
     let at = address;
     for (;;) {
-        const { response, from, settled } = await ask(at, page === undefined ? token : {});
+        const { response, from, settled, ...way } = await ask(at, page === undefined ? token : {});
+        personal ||= way.personal;
         const site = from.hostname;
         if (response.status === 304)
-            return undefined;
+            return { personal };
         const bytes = await boundedBody(site, response);
         const text = documentText(bytes, response.headers.get("content-type"));
         const feed = parseFeed(text, from.href);
@@ -249,7 +253,7 @@ export async function readFeed(address, token) {
         }
         const hash = await hashOf(text);
         if (token.hash === hash)
-            return undefined;
+            return { personal };
         const next = { hash };
         const etag = validator(response.headers.get("etag"));
         const modified = validator(response.headers.get("last-modified"));
@@ -257,7 +261,13 @@ export async function readFeed(address, token) {
             next.etag = etag;
         if (modified !== undefined)
             next.modified = modified;
-        const read = { feed, address: settled, token: next, askedMs: freshMs(response.headers) };
+        const read = {
+            feed,
+            address: settled,
+            token: next,
+            askedMs: freshMs(response.headers),
+            personal: personal || feed.blocked,
+        };
         keep(address.href, read);
         return read;
     }
@@ -290,7 +300,7 @@ export async function recentFeed(address) {
     if (held !== undefined && held.until > Date.now())
         return held.read;
     const read = await readFeed(address, {});
-    if (read === undefined) {
+    if (read.feed === undefined) {
         throw PluginError.fromWire("unavailable", `${address.hostname} sent no feed`);
     }
     return read;

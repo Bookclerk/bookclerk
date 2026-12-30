@@ -32,8 +32,8 @@ pub struct Model {
     pub checked_at: Option<String>,
     /// Readings that failed since one succeeded.
     pub failures: i64,
-    /// Why the last reading failed: `not_found`, `sign_in`, `unavailable`,
-    /// or '' when it did not.
+    /// Why the last reading failed: `not_found`, `sign_in`, `personal`,
+    /// `unavailable`, or '' when it did not.
     pub problem: String,
     /// 1 when the show says it publishes nothing more.
     pub ended: i64,
