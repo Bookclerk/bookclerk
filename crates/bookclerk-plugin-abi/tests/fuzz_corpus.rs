@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `account_permission`, `quality_offers`, `entity_listing`, `feed_reply`, `listening_history_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -443,15 +443,15 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
 const SCAN_PAGE_SELECTOR: u16 = 42;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u16 = 57;
+const CATALOG_HITS_SELECTOR: u16 = 58;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u16 = 124;
+const METADATA_RECORDS_SELECTOR: u16 = 125;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u16 = 127;
+const METADATA_CHAPTERS_SELECTOR: u16 = 128;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u16 = 143;
+const COVER_FETCH_PARAMS_SELECTOR: u16 = 144;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u16 = 146;
+const COVER_IMAGES_SELECTOR: u16 = 147;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -909,11 +909,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 274;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 275;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 275;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 276;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 276;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 277;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -1682,6 +1682,29 @@ fn entity_listing_seeds_are_current() {
             path.display()
         );
     }
+}
+
+#[path = "../../../fuzz/oracles/account_permission.rs"]
+mod account_permission_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/account_permission.rs` with the shared oracle:
+/// a seed is refused exactly when its name says so.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_account_permission_holds_invariants() {
+    let (mut read, mut refused) = (0, 0);
+    for path in corpus_files("account_permission") {
+        let ok = account_permission_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert_eq!(ok, !name.starts_with("refused_"), "{name}");
+        if ok {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
 }
 
 #[path = "../../../fuzz/oracles/quality_offers.rs"]

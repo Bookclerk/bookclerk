@@ -102,6 +102,7 @@ import { MAX_OFFER_BODY, parseOfferRequest, type Offer } from "./fingerprint-off
 import { answerOffers, registerKey, registeredDay, takePrint } from "./intake.ts";
 import { HASH_MICROS, MAX_CLIP_BODY, MAX_PRINT_BODY, parseClip, parsePrint } from "./prints.ts";
 import type { CatalogClaims } from "./claims.ts";
+import { cleanUp, cleanupMode } from "./cleanup.ts";
 import {
   answerApple,
   MAX_APPLE_BODY,
@@ -123,6 +124,8 @@ import type { TranscriptMessage } from "./transcript-embed.ts";
 import { textEmbedder, type TextEmbedder } from "./text-embedder.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
+import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {
   FINGERPRINT_MANIFEST_KEY,
@@ -167,6 +170,7 @@ import {
   parseManifest,
   bucketBlocks,
   bucketRanges,
+  ReadTimes,
   type BlockReader,
   type Manifest,
   manifestVersion,
@@ -262,6 +266,9 @@ export const FEED_CRON = "5 * * * *";
 /** wrangler.toml's cron that looks for a new Open Library dump (ol-schedule.ts). */
 export const OPEN_LIBRARY_CRON = "41 5 * * *";
 
+/** wrangler.toml's cron that looks for files nothing uses any more (cleanup.ts). */
+export const CLEANUP_CRON = "23 3 * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -305,8 +312,17 @@ export interface Env extends BucketEnv {
    * (import-switch.ts). Unset or empty, none does.
    */
   readonly SCHEDULED_IMPORTS?: string;
+  /**
+   * `delete` lets the daily cleanup delete the files it finds unused
+   * (cleanup.ts). Unset, empty or `report`, it only logs them.
+   */
+  readonly CLEANUP?: string;
   /** The Open Library import (import-workflow.ts), bound where it is deployed. */
   readonly OL_IMPORT?: Workflow;
+  /** The embedding of changed works (embed-workflow.ts), bound where it is deployed. */
+  readonly EMBEDDING?: Workflow;
+  /** The Worker that embeds texts; without it no embedding starts. */
+  readonly TEXT_VECTORS?: TextVectorsService;
   /**
    * The intake database (migrations/), bound where contributions are
    * taken. Without it the contribution routes answer 503.
@@ -1708,17 +1724,18 @@ let deployed: { settings: string; bucket: CatalogBucket } | undefined;
  * @param env - Bindings.
  * @param ctx - The request's context, which lets a block be written to the
  *   cache after the answer.
+ * @param times - Counts the block reads and how long they took.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
-function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Deps {
+function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?: ReadTimes): Deps {
   const config = bucketConfig(env);
   const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
   if (deployed?.settings !== settings) deployed = { settings, bucket: b2Bucket(config) };
   const { bucket } = deployed;
   return {
     bucket,
-    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work)),
+    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     readRange: bucketRanges(bucket, caches.default),
     now: () => Math.floor(Date.now() / 1000),
   };
@@ -1802,11 +1819,13 @@ export async function handle(
  * @param env - Bindings.
  * @param bucket - The catalog bucket; the deployed Worker's when left out.
  * @param fetcher - fetch; tests replace it.
+ * @param embedded - What scheduleEmbedding answered.
  */
 export async function scheduleOpenLibrary(
   env: Pick<Env, "OL_IMPORT" | "SCHEDULED_IMPORTS"> & BucketEnv,
   bucket?: CatalogBucket,
   fetcher: typeof fetch = fetch,
+  embedded?: string,
 ): Promise<void> {
   if (env.OL_IMPORT === undefined) return;
   if (!importEnabled(env.SCHEDULED_IMPORTS, "openlibrary")) {
@@ -1820,14 +1839,82 @@ export async function scheduleOpenLibrary(
     console.error(JSON.stringify({ import: "openlibrary", error: "no manifest" }));
     return;
   }
-  const outcome = await startOpenLibrary(env.OL_IMPORT as ImportStarter, manifest, fetcher);
+  const outcome = await startOpenLibrary(
+    env.OL_IMPORT as ImportStarter,
+    manifest,
+    fetcher,
+    embedded,
+  );
   const log = outcome.state === "failed" ? console.error : console.log;
   log(JSON.stringify({ import: "openlibrary", ...outcome }));
 }
 
+/**
+ * Starts the embedding of works Open Library changed, when they have no
+ * vectors yet and SCHEDULED_IMPORTS names `vectors`. What came of it goes to
+ * the log.
+ *
+ * @param env - Bindings.
+ * @param bucket - The catalog bucket; the deployed Worker's when left out.
+ * @returns The record changes that have vectors, `none` when none have, or
+ *   undefined when vectors are not kept current.
+ */
+export async function scheduleEmbedding(
+  env: Pick<Env, "EMBEDDING" | "TEXT_VECTORS" | "SCHEDULED_IMPORTS"> & BucketEnv,
+  bucket?: CatalogBucket,
+): Promise<string | undefined> {
+  if (env.EMBEDDING === undefined) return undefined;
+  const on = importEnabled(env.SCHEDULED_IMPORTS, "vectors");
+  if (!on || env.TEXT_VECTORS === undefined) {
+    const log = on ? console.error : console.log;
+    log(
+      JSON.stringify({ import: "vectors", started: false, bound: env.TEXT_VECTORS !== undefined }),
+    );
+    return undefined;
+  }
+  let found: Awaited<ReturnType<typeof startEmbedding>>;
+  try {
+    found = await startEmbedding(
+      env.EMBEDDING as ImportStarter<EmbedParams>,
+      bucket ?? b2Bucket(bucketConfig(env)),
+    );
+  } catch (error) {
+    // The import of Open Library goes on; only a new base waits.
+    console.error(JSON.stringify({ import: "vectors", started: false, error: String(error) }));
+    return "none";
+  }
+  const { outcome, embedded } = found;
+  const log = outcome.state === "failed" ? console.error : console.log;
+  log(JSON.stringify({ import: "vectors", ...outcome }));
+  return embedded;
+}
+
+/**
+ * Looks for files no generation in use needs, and logs them and what was
+ * deleted.
+ *
+ * @param env - Bindings.
+ * @param deps - The bucket and the clock.
+ * @throws Error when CLEANUP is set to an unknown word.
+ */
+export async function runCleanup(
+  env: Pick<Env, "CLEANUP">,
+  deps: Pick<Deps, "bucket" | "now">,
+): Promise<void> {
+  const result = await cleanUp(deps.bucket, cleanupMode(env.CLEANUP), deps.now());
+  const log = result.unreadable.length > 0 ? console.error : console.log;
+  log(JSON.stringify({ cleanup: result }));
+}
+
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handle(request, env, () => deployedDeps(env, ctx));
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const times = new ReadTimes();
+    const start = Date.now();
+    const response = await handle(request, env, () => deployedDeps(env, ctx, times));
+    // What a slow answer waited for shows in the answer, not in a log.
+    if (times.cache.count + times.bucket.count > 0)
+      response.headers.set("server-timing", times.header(Date.now() - start));
+    return response;
   },
   // The import's cron fires every four months and starts a run only when
   // SCHEDULED_IMPORTS names the source; the object ignores a start while a
@@ -1877,8 +1964,13 @@ export default {
       console.log(JSON.stringify({ import: "episode-search", outcome }));
       return;
     }
+    if (controller.cron === CLEANUP_CRON) {
+      await runCleanup(env, deployedDeps(env, ctx));
+      return;
+    }
     if (controller.cron === OPEN_LIBRARY_CRON) {
-      await scheduleOpenLibrary(env);
+      const embedded = await scheduleEmbedding(env);
+      await scheduleOpenLibrary(env, undefined, fetch, embedded);
       return;
     }
     if (env.WIKIDATA_IMPORT === undefined) return;
@@ -2027,6 +2119,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
 export { EpisodeSearch } from "./episode-import.ts";
 export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
+export { TextEmbedding } from "./embed-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { PodcastImport } from "./podcast-import.ts";
 export { PodcastNotices } from "./podcast-notices.ts";

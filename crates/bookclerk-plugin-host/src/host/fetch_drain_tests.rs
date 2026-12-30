@@ -24,7 +24,6 @@ fn options(
     FetchOptions {
         download: bookclerk_source::DownloadOptions::default(),
         cache_dir: cache.to_path_buf(),
-        files_dir: cache.to_path_buf(),
         budget: max.map(|max| {
             Arc::new(bookclerk_source::FixedScratch(max))
                 as Arc<dyn bookclerk_source::ScratchBudget>

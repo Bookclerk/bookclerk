@@ -150,6 +150,29 @@ export class PluginError extends Error {
   }
 
   /**
+   * Builds the `forbidden` error a storefront answers when a download needs
+   * an outside service that is not among `FetchTitleParams.accountPermissions`.
+   * Send the service nothing before; the host asks the account's owner.
+   *
+   * @param message - Operator-facing error text; never a key of the service.
+   * @param permission - Key of the `[[account_permissions]]` entry.
+   * @param service - The service as the owner is shown it: a host name or a
+   *   product name, never a URL.
+   * @returns Typed plugin error.
+   */
+  static accountPermissionNeeded(
+    message: string,
+    permission: string,
+    service: string,
+  ): PluginError {
+    return new PluginError("forbidden", message, {
+      reason: "account_permission_needed",
+      permission,
+      service,
+    });
+  }
+
+  /**
    * The exceeded cap when this is a `limit_exceeded` error.
    *
    * @returns The cap from `details` first, then from the canonical message;

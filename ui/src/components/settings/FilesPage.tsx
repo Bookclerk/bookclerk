@@ -69,8 +69,6 @@ const SAVED_WITH: readonly Switch[] = [
 ];
 
 const AUDIO: readonly Switch[] = [
-  ["output.widevine", "Prefer Widevine", "Audible's other delivery, often better quality"],
-  ["output.xhe_aac", "Prefer xHE-AAC with Widevine"],
   [
     "output.keep_codec_in_m4b",
     "Keep unusual audio as it is in M4B",

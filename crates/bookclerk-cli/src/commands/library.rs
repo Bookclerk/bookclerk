@@ -699,7 +699,6 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     &FetchOptions {
                         download,
                         cache_dir: paths.cache_dir.clone(),
-                        files_dir: paths.files_dir.clone(),
                         budget: None,
                         cancel: None,
                         resume_dir: None,

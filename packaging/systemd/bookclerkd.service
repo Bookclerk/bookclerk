@@ -57,7 +57,6 @@ SystemCallArchitectures=native
 StateDirectory=bookclerk
 StateDirectoryMode=0700
 # Decrypt/encode/fixup/split are native Rust — no ffmpeg binary required.
-# Widevine L3 CDMs auto-provision (Android auth); optional BYO .wvd under Accounts/.
 # Auth password: LoadCredentialEncrypted=bookclerk-auth-password (read from
 # $CREDENTIALS_DIRECTORY), or BOOKCLERK_AUTH_PASSWORD / BOOKCLERK_AUTH_PASSWORD_FILE.
 # systemd 256+: set [auth].key_store = "systemd-creds" in config.toml to seal

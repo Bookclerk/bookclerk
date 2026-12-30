@@ -5200,7 +5200,9 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     let db1 = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .unwrap();
-    let db2 = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let db2 = bookclerk_plugin_database_sqlite::open_library(&path)
+        .await
+        .unwrap();
     let store1 = LibraryStore::from_connection(db1.clone());
     let created = persist_outbox_event(
         &store1,
@@ -5253,8 +5255,11 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     super::event_outbox::set_snapshot_claim_barrier(None);
     ra.expect("join a").expect("dispatch a");
     rb.expect("join b").expect("dispatch b");
-    let store =
-        LibraryStore::from_connection(bookclerk_plugin_database_sqlite::open(&path).await.unwrap());
+    let store = LibraryStore::from_connection(
+        bookclerk_plugin_database_sqlite::open_library(&path)
+            .await
+            .unwrap(),
+    );
     let has_alpha = store
         .get_event_delivery(&format!("{id}:alpha"))
         .await

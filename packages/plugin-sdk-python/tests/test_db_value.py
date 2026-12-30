@@ -493,6 +493,18 @@ class DbValueGoldens(unittest.TestCase):
             ctx.exception.details, {"limit": "maxResultBytes", "cap": 262144, "used": 300000}
         )
         self.assertEqual(ctx.exception.limit, limit)
+        # A storefront names the outside service its account's owner must allow.
+        needed = PluginError.account_permission_needed("ask first", "covers", "covers.example")
+        read = PluginError.from_wire(needed.wire_code, str(needed), needed.details_text)
+        self.assertEqual(read.code, "forbidden")
+        self.assertEqual(
+            read.details,
+            {
+                "reason": "account_permission_needed",
+                "permission": "covers",
+                "service": "covers.example",
+            },
+        )
         # Malformed details are dropped, never fatal.
         self.assertIsNone(PluginError.from_wire("internal", "x", "[1]").details)
         self.assertIsNone(PluginError.from_wire("internal", "x", "{nope").details)

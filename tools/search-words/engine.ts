@@ -15,13 +15,19 @@ interface Exports {
   /** Takes one part of a model. */
   readonly words_load: (part: number) => number;
   /** Answers the blocks a text needs. */
-  readonly words_plan: () => number;
+  readonly words_plan: (role: number) => number;
   /** Answers a text's vector. */
-  readonly words_vector: () => number;
+  readonly words_vector: (role: number) => number;
 }
 
 /** The parts of a model `words_load` takes, by number. */
 const PART = { manifest: 0, rowsStart: 1, rowsHead: 2, tokenizer: 3, graph: 4, finish: 5 } as const;
+
+/** What a text is to the model, by the number the calls take. */
+const ROLE = { query: 0, document: 1 } as const;
+
+/** What a text is to the model: search words, or a text to be found. */
+export type Role = keyof typeof ROLE;
 
 /** Bytes at the start of the base rows that say how long their head is. */
 export const ROWS_START_BYTES = 16;
@@ -164,28 +170,32 @@ export class Engine {
   }
 
   /**
-   * The blocks of the base rows some words need.
+   * The blocks of the base rows a text needs.
    *
-   * @param words - The words.
+   * @param words - The text.
+   * @param role - What it is.
    * @returns The blocks, each once, in file order.
    */
-  plan(words: string): Block[] {
-    const answer = this.#call([utf8.encode(words)], () => this.#exports.words_plan());
+  plan(words: string, role: Role): Block[] {
+    const answer = this.#call([utf8.encode(words)], () => this.#exports.words_plan(ROLE[role]));
     return JSON.parse(text8.decode(answer)) as Block[];
   }
 
   /**
-   * The vector of some words.
+   * The vector of a text.
    *
-   * @param words - The words, as `plan` got them.
+   * @param words - The text, as `plan` got it.
+   * @param role - What it is, as `plan` got it.
    * @param blocks - The bytes of the blocks `plan` named, in its order.
    * @returns The vector, of length one.
    */
-  vector(words: string, blocks: readonly Uint8Array[]): Float32Array<ArrayBuffer> {
+  vector(words: string, role: Role, blocks: readonly Uint8Array[]): Float32Array<ArrayBuffer> {
     const text = utf8.encode(words);
     const length = new Uint8Array(4);
     new DataView(length.buffer).setUint32(0, text.length, true);
-    const answer = this.#call([length, text, ...blocks], () => this.#exports.words_vector());
+    const answer = this.#call([length, text, ...blocks], () =>
+      this.#exports.words_vector(ROLE[role]),
+    );
     // Workers run on little-endian machines, as Wasm memory is.
     return new Float32Array(answer.buffer);
   }

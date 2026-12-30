@@ -15,10 +15,10 @@ use crate::master_key::{master_key_path, master_key_test_lock_async};
 use crate::store::LibraryStore;
 
 /// A seed config whose `[output]` differs from the defaults in two fields.
-fn output_seed(widevine: bool, profile: NamingProfile) -> Config {
+fn output_seed(create_cue: bool, profile: NamingProfile) -> Config {
     Config {
         output: OutputConfig {
-            widevine,
+            create_cue,
             naming_profile: profile,
             ..OutputConfig::default()
         },
@@ -41,7 +41,7 @@ async fn output_is_imported_once_and_later_seeds_are_ignored() {
     assert_eq!(session.output.revision, 1);
     assert_eq!(session.output.schema_version, OUTPUT_SCHEMA_VERSION);
     assert_eq!(session.output.updated_by, "bootstrap");
-    assert!(session.output.body.widevine);
+    assert!(session.output.body.create_cue);
     assert_eq!(session.output.body.naming_profile, NamingProfile::Classic);
 
     // A later TOML/environment value, even an invalid one, neither replaces
@@ -59,7 +59,7 @@ async fn output_is_imported_once_and_later_seeds_are_ignored() {
     let mut config = later.clone();
     config.output.in_progress = Some("/host/scratch".into());
     overlay_core_documents(&mut config, &again);
-    assert!(config.output.widevine);
+    assert!(config.output.create_cue);
     assert_eq!(config.output.naming_profile, NamingProfile::Classic);
     assert_eq!(config.output.cover_size, "500");
     assert_eq!(
@@ -92,7 +92,7 @@ async fn output_first_import_defaults_an_out_of_range_seed_field() {
         &ConfigActor::Bootstrap,
         &OutputConfig {
             split_mp3_max_mb: 0,
-            widevine: true,
+            create_cue: true,
             ..OutputConfig::default()
         },
         "legacy-output-seed",
@@ -101,7 +101,7 @@ async fn output_first_import_defaults_an_out_of_range_seed_field() {
     .expect("an out-of-range seed field does not stop the import");
     let defaults = OutputConfig::default();
     assert_eq!(stored.body.split_mp3_max_mb, defaults.split_mp3_max_mb);
-    assert!(stored.body.widevine, "valid seed values are imported");
+    assert!(stored.body.create_cue, "valid seed values are imported");
     assert_eq!(load_output(&store).await.unwrap().body, stored.body);
 }
 
@@ -221,7 +221,7 @@ async fn assert_two_connections_share_output(store_a: &LibraryStore, store_b: &L
     assert_eq!(session_a.library_id, session_b.library_id);
     assert_ne!(session_a.node.node_id, session_b.node.node_id);
     assert_eq!(session_a.output, session_b.output);
-    assert!(session_b.output.body.widevine);
+    assert!(session_b.output.body.create_cue);
 
     let stale = session_b.output.revision;
     let mut from_a = session_a.output.body.clone();
@@ -240,7 +240,7 @@ async fn assert_two_connections_share_output(store_a: &LibraryStore, store_b: &L
     let audits = audit_count(store_b, OUTPUT_NAMESPACE).await.unwrap();
     let changes = change_count(store_b, OUTPUT_NAMESPACE).await.unwrap();
     let mut from_b = session_b.output.body.clone();
-    from_b.set("output.create_cue", "true").unwrap();
+    from_b.set("output.save_metadata_json", "true").unwrap();
     let lost = replace_output(store_b, &operator(), stale, &from_b, "output-b")
         .await
         .unwrap();
@@ -260,7 +260,7 @@ async fn assert_two_connections_share_output(store_a: &LibraryStore, store_b: &L
     );
     let after = load_output(store_a).await.unwrap();
     assert_eq!(after, *doc_a);
-    assert!(!after.body.create_cue);
+    assert!(!after.body.save_metadata_json);
     assert_eq!(
         after.body.multi_destination,
         MultiDestinationMode::RefetchAll
@@ -294,8 +294,8 @@ fn a_legacy_seed_keeps_valid_values_and_defaults_out_of_range_ones() {
         max_filename_length: 2048,
         split_mp3_max_mb: 0,
         cover_size: "huge".into(),
-        widevine: true,
         create_cue: true,
+        save_metadata_json: true,
         ..OutputConfig::default()
     };
     assert!(OutputSettingsV1::from_config(&seed).is_err());
@@ -310,7 +310,7 @@ fn a_legacy_seed_keeps_valid_values_and_defaults_out_of_range_ones() {
     assert_eq!(settings.split_mp3_max_mb, defaults.split_mp3_max_mb);
     assert_eq!(settings.cover_size, defaults.cover_size);
     assert!(
-        settings.widevine && settings.create_cue,
+        settings.create_cue && settings.save_metadata_json,
         "valid values are kept"
     );
 

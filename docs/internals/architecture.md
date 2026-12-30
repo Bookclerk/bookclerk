@@ -232,7 +232,8 @@ in the schema crate.
 The database test kits follow the same line. `bookclerk-db-testkit` (the
 binding database, the adapter conformance suite, fixtures and the capability
 profiles) and `bookclerk-db-guest` depend on the schema crate, and the sqlite
-plugin's `host-helpers` feature (`open_memory`) only applies the host schema,
+plugin's `host-helpers` feature (`open_memory`) only applies the host schema
+and checks statements against it,
 so none of them rebuild when the store changes. Anything that needs a
 `LibraryStore` (the profile store `TestDatabase`, and the in-process sqlite
 store openers `sqlite::open_store` / `open_store_memory`) is in
@@ -256,7 +257,7 @@ Its layout:
 ```text
 BookclerkFiles/
   config.toml
-  library.db          # incl. encrypted_secrets (auth + Widevine CDM + S3 keys)
+  library.db          # incl. encrypted_secrets (store sign-ins + S3 keys)
   cache/
   search_index_works/
   plugins/            # host-local trees (immutable to guests)
@@ -272,7 +273,7 @@ BookclerkFiles/
 ```
 
 Runtime credentials are **not** stored as files under the files dir:
-Audible/Libro.fm/Chirp/GraphicAudio auth, Widevine CDM blobs, and S3 destination
+Audible/Libro.fm/Chirp/GraphicAudio auth (with whatever a plugin seals beside it) and S3 destination
 keys live in the `encrypted_secrets` DB table; bootstrap secrets (passphrase,
 DB/API tokens) come from the environment. There is no `Accounts/` directory.
 

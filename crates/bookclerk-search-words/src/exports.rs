@@ -15,6 +15,8 @@
 
 use std::cell::RefCell;
 
+use bookclerk_text_model::text::Role;
+
 use crate::model::{Loading, SearchModel, WordsError};
 
 /// Bytes of the text length that starts the input of [`words_vector`].
@@ -49,6 +51,16 @@ impl Part {
             5 => Self::Finish,
             _ => return None,
         })
+    }
+}
+
+/// What a text is to the model, by number: 0 search words, 1 a text to be
+/// found.
+fn role(number: u32) -> Result<Role, WordsError> {
+    match number {
+        0 => Ok(Role::Query),
+        1 => Ok(Role::Document),
+        _ => Err(WordsError::Input),
     }
 }
 
@@ -109,20 +121,20 @@ impl State {
     }
 
     /// The blocks the text in the input needs, as JSON.
-    fn plan(&self, input: &[u8]) -> Result<Vec<u8>, WordsError> {
+    fn plan(&self, role: Role, input: &[u8]) -> Result<Vec<u8>, WordsError> {
         let text = std::str::from_utf8(input).map_err(|_| WordsError::Input)?;
-        json(&self.model()?.plan(text)?)
+        json(&self.model()?.plan(text, role)?)
     }
 
     /// The vector of the text in the input, as little-endian floats.
-    fn vector(&self, input: &[u8]) -> Result<Vec<u8>, WordsError> {
+    fn vector(&self, role: Role, input: &[u8]) -> Result<Vec<u8>, WordsError> {
         let (length, rest) = input
             .split_first_chunk::<LENGTH_BYTES>()
             .ok_or(WordsError::Input)?;
         let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| WordsError::Input)?;
         let (text, blocks) = rest.split_at_checked(length).ok_or(WordsError::Input)?;
         let text = std::str::from_utf8(text).map_err(|_| WordsError::Input)?;
-        let vector = self.model()?.vector(text, blocks)?;
+        let vector = self.model()?.vector(text, role, blocks)?;
         Ok(vector.iter().flat_map(|n| n.to_le_bytes()).collect())
     }
 }
@@ -190,24 +202,25 @@ pub extern "C" fn words_load(part: u32) -> u32 {
 }
 
 /// Answers the blocks of the base rows the text in the input needs, as JSON
-/// `[{"offset", "bytes"}]`.
+/// `[{"offset", "bytes"}]`. `as_role` is 0 for search words, 1 for a text to
+/// be found.
 ///
 /// # Returns
 ///
-/// 0, or 1 when there is no model or the input is not UTF-8.
+/// 0, or 1 when there is no model, no such role or the input is not UTF-8.
 #[no_mangle]
-pub extern "C" fn words_plan() -> u32 {
-    answer(|state, input| state.plan(&input))
+pub extern "C" fn words_plan(as_role: u32) -> u32 {
+    answer(|state, input| state.plan(role(as_role)?, &input))
 }
 
 /// Answers a text's vector as little-endian 32-bit floats. The input is the
 /// text's length in bytes as a little-endian `u32`, the text, then the
-/// blocks [`words_plan`] named, in its order.
+/// blocks [`words_plan`] named for the same role, in its order.
 ///
 /// # Returns
 ///
 /// 0, or 1 when the input is not that or the model fails.
 #[no_mangle]
-pub extern "C" fn words_vector() -> u32 {
-    answer(|state, input| state.vector(&input))
+pub extern "C" fn words_vector(as_role: u32) -> u32 {
+    answer(|state, input| state.vector(role(as_role)?, &input))
 }

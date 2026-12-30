@@ -94,10 +94,6 @@ pub struct FetchOptions {
     pub download: DownloadOptions,
     /// Absolute directory for scratch downloads for this fetch.
     pub cache_dir: PathBuf,
-    /// Root files directory (`BOOKCLERK_FILES_DIR`). Used for CDM / Widevine path
-    /// resolution by Audible. Non-auth operations only; auth is loaded from the
-    /// [`bookclerk_library::LibraryStore`] passed directly to the trait method.
-    pub files_dir: PathBuf,
     /// What bounds the bytes the fetch holds in scratch, when bounded: the
     /// drained files, and while the guest's call runs, what it downloads
     /// into its own scratch first.

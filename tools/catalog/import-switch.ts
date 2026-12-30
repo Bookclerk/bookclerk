@@ -4,6 +4,7 @@
 /**
  * The sources that have a scheduled import. `podcast-transcripts` is a part of
  * `podcast-feeds` that can be left out: what is said in their episodes.
+ * `vectors` embeds what Open Library changed.
  */
 export const IMPORT_SOURCES = [
   "openlibrary",
@@ -11,6 +12,7 @@ export const IMPORT_SOURCES = [
   "podcast-index",
   "podcast-feeds",
   "podcast-transcripts",
+  "vectors",
 ] as const;
 
 /** A source with a scheduled import. */

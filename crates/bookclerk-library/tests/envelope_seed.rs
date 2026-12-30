@@ -135,13 +135,15 @@ async fn seed_books(store: &LibraryStore) {
     // The works index reads acquire state per edition, as an acquire job
     // records it with `set_acquire_status`; one statement here instead of
     // 10,000 calls. Every tenth title failed, the next was never acquired
-    // and the rest were.
-    let recorded = sea_orm::ConnectionTrait::execute_raw(
-        store.db(),
-        sea_orm::Statement::from_string(
-            backend,
-            format!(
-                "INSERT OR IGNORE INTO edition_acquisitions \
+    // and the rest were. SQLite's own SQL, which no plugin serves, so it runs
+    // outside the host SQL check.
+    let recorded =
+        bookclerk_library_schema::test_support::uncapped(sea_orm::ConnectionTrait::execute_raw(
+            store.db(),
+            sea_orm::Statement::from_string(
+                backend,
+                format!(
+                    "INSERT OR IGNORE INTO edition_acquisitions \
                     (edition_id, status, storage_key, error_message, holding_id, updated_at) \
                  SELECT l.edition_id, CASE \
                     WHEN (CAST(substr(l.product_id, 2) AS INTEGER) % 10) = 0 THEN 'error' \
@@ -149,12 +151,12 @@ async fn seed_books(store: &LibraryStore) {
                     ELSE 'acquired' END, NULL, NULL, h.id, '{}' \
                  FROM holdings h JOIN store_listings l ON l.id = h.listing_id \
                  WHERE h.holder_kind = 'account'",
-                chrono::Utc::now().to_rfc3339()
+                    chrono::Utc::now().to_rfc3339()
+                ),
             ),
-        ),
-    )
-    .await
-    .unwrap();
+        ))
+        .await
+        .unwrap();
     assert_eq!(
         recorded.rows_affected(),
         10_000,

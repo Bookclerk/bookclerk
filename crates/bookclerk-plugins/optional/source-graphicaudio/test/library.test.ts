@@ -119,7 +119,7 @@ function fetchParams(over: Partial<FetchTitleParams> = {}): FetchTitleParams {
     titleId: "99",
     credentials: blob(),
     sourceConfig: { schemaVersion: 1, mediaType: "application/json", payload: new Uint8Array() },
-    fetch: { widevine: false, xheAac: false, downloadCover: true, downloadPdf: false },
+    fetch: { downloadCover: true, downloadPdf: false },
     refreshKeptElsewhere: false,
     resume: [],
     ...over,

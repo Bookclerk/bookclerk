@@ -17,6 +17,9 @@
 //!   outside the caller's span, so hours of its lines are not filed under
 //!   whichever request or startup step happened to start it. That work opens
 //!   a root span ([`root_span!`](crate::root_span)) for each unit it handles.
+//!
+//! [`boxed`] starts nothing: it keeps a large awaited future out of its
+//! caller's stack frame.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -25,6 +28,27 @@ use std::task::{Context, Poll};
 use tokio::runtime::Handle;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tracing::Instrument as _;
+
+/// Boxes the future `make` builds, building it in a stack frame of its own.
+///
+/// `Box::pin(call(..))` written inside an async function leaves room for the
+/// whole unboxed future in that function's frame in a debug build, for as long
+/// as the function runs, and so does a plain `call(..).await`. A function that
+/// awaits many large futures (one per message kind, say), or several such
+/// functions nested, can need most of a 2 MiB thread stack that way. Here that
+/// room goes when this returns.
+///
+/// # Arguments
+///
+/// * `make` - Builds the future; called once, at once.
+///
+/// # Returns
+///
+/// The future on the heap, not yet polled.
+#[inline(never)]
+pub fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
+}
 
 /// Spawns `future` on the current Tokio runtime inside the caller's current
 /// span.

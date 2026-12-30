@@ -2758,7 +2758,9 @@ async fn a_claim_whose_plugin_keys_cannot_be_read_is_given_back() {
         "UPDATE plugin_instances SET display_name = X'FF' WHERE plugin_instance_id = '{}'",
         instance.id.as_str()
     );
-    w.store.db().execute_unprepared(&corrupt).await.unwrap();
+    bookclerk_db_exec::begin_gate::with_uncapped_reads(w.store.db().execute_unprepared(&corrupt))
+        .await
+        .unwrap();
 
     claim_remote_job(&w.store, HOST, JobResourceClass::Network, SETTINGS, None)
         .await

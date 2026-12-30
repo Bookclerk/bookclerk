@@ -478,6 +478,33 @@ class PluginError(RuntimeError):
         """
         return cls("limit_exceeded", limit_exceeded_message(limit), limit_exceeded_details(limit))
 
+    @classmethod
+    def account_permission_needed(cls, message: str, permission: str, service: str) -> PluginError:
+        """Build the ``forbidden`` error for a service the owner has not allowed.
+
+        A storefront raises it when a download needs an outside service that
+        is not among ``FetchTitleParams.accountPermissions``. Send the service
+        nothing before; the host asks the account's owner.
+
+        Args:
+            message: Operator-facing error text; never a key of the service.
+            permission: Key of the ``[[account_permissions]]`` entry.
+            service: The service as the owner is shown it: a host name or a
+                product name, never a URL.
+
+        Returns:
+            A ``PluginError`` with code ``forbidden``.
+        """
+        return cls(
+            "forbidden",
+            message,
+            {
+                "reason": "account_permission_needed",
+                "permission": permission,
+                "service": service,
+            },
+        )
+
     @property
     def limit(self) -> LimitExceeded | None:
         """The exceeded cap when this is a ``limit_exceeded`` error.

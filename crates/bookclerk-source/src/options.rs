@@ -21,12 +21,6 @@ pub struct DownloadOptions {
     pub quality: AudioQuality,
     /// Post-download packaging format (M4B / MP3 / passthrough).
     pub format: OutputFormat,
-    /// Prefer Widevine/CENC download when the store offers it.
-    pub widevine: bool,
-    /// Prefer xHE-AAC on the Widevine path when offered.
-    pub xhe_aac: bool,
-    /// Remote L3 CDM provider URL (`None` = classic Libation AudibleCdm; empty/`off` = disable).
-    pub widevine_cdm_provider: Option<String>,
     /// Path-template profile; per-field template overrides win when set.
     pub naming_profile: NamingProfile,
     /// Optional folder-path template override; `None` uses the naming profile.
@@ -104,8 +98,6 @@ pub struct DownloadOptions {
     pub merge_opening_and_end_credits: bool,
     /// When true, strip an "Unabridged" suffix from titles used in naming.
     pub strip_unabridged: bool,
-    /// When true, trim Audible brand intro/outro from the remux window.
-    pub strip_audible_brand_audio: bool,
     /// When true, download Audible clips/bookmarks sidecars when offered.
     pub download_clips_bookmarks: bool,
     /// Fetch speed cap in KB/s (`0` = unlimited).
@@ -140,9 +132,6 @@ impl From<&OutputConfig> for DownloadOptions {
         Self {
             quality: AudioQuality::High,
             format: cfg.effective_format(),
-            widevine: cfg.widevine,
-            xhe_aac: cfg.xhe_aac,
-            widevine_cdm_provider: cfg.widevine_cdm_provider.clone(),
             naming_profile: cfg.naming_profile,
             folder_template: cfg.folder_template.clone(),
             file_template: cfg.file_template.clone(),
@@ -169,7 +158,6 @@ impl From<&OutputConfig> for DownloadOptions {
             combine_nested_chapter_titles: cfg.combine_nested_chapter_titles,
             merge_opening_and_end_credits: cfg.merge_opening_and_end_credits,
             strip_unabridged: cfg.strip_unabridged,
-            strip_audible_brand_audio: cfg.strip_audible_brand_audio,
             download_clips_bookmarks: cfg.download_clips_bookmarks,
             download_speed_limit_kbps: cfg.download_speed_limit_kbps,
             lame: cfg.lame.clone(),
