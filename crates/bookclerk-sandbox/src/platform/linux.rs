@@ -872,8 +872,13 @@ fn filesystem_status(ruleset: &RulesetStatus, abi: ABI) -> LayerStatus {
 ///
 /// Never more than a driver needs: no execute, no truncate, and nothing that
 /// only means something on a directory.
-fn device_access() -> landlock::BitFlags<AccessFs> {
-    AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev
+///
+/// Sending `ioctl` requests is a right of its own from ABI 5. Before that
+/// the kernel has no such right and allows `ioctl` on any file a process
+/// may open, so the right is left out: a rule may only name rights the
+/// ruleset handles.
+fn device_access(abi: ABI) -> landlock::BitFlags<AccessFs> {
+    (AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev) & AccessFs::from_all(abi)
 }
 
 /// Apply the Landlock ruleset at the lower of `kernel` and [`VETTED_ABI`].
@@ -932,10 +937,8 @@ fn apply_landlock(
             AccessFs::from_all(abi) & !AccessFs::ResolveUnix,
         ))?;
         // A graphics card's device files: opened both ways and sent ioctl
-        // requests, which is its own right from ABI 5. Before that the
-        // kernel has no such right and allows ioctl on any file a process
-        // may open.
-        created = created.add_rules(path_beneath_rules(devices, device_access()))?;
+        // requests.
+        created = created.add_rules(path_beneath_rules(devices, device_access(abi)))?;
         created.restrict_self()
     })()
     .map_err(|err| SandboxError::backend(policy.label(), err))?;
@@ -1502,11 +1505,19 @@ mod tests {
 
     #[test]
     fn a_device_file_gets_no_right_a_driver_does_not_need() {
-        let access = device_access();
+        let access = device_access(VETTED_ABI);
         assert!(access.contains(AccessFs::IoctlDev));
         for refused in [AccessFs::Execute, AccessFs::Truncate, AccessFs::RemoveFile] {
             assert!(!access.contains(refused), "{refused:?}");
         }
+        // A kernel without the ioctl right is not asked for it: a rule may
+        // only name rights its ruleset handles.
+        for abi in [ABI::V1, ABI::V4] {
+            let access = device_access(abi);
+            assert_eq!(access, AccessFs::ReadFile | AccessFs::WriteFile);
+            assert!(AccessFs::from_all(abi).contains(access));
+        }
+        assert!(device_access(ABI::V5).contains(AccessFs::IoctlDev));
     }
 
     #[test]
@@ -1560,9 +1571,20 @@ mod tests {
         let policy = Policy::new("test-old-kernel")
             .read(dir.join("install"))
             .write(dir.join("data"))
+            // A device rule on a kernel with no ioctl right must still be
+            // one the ruleset takes.
+            .gpu(Some(crate::GpuAccess {
+                devices: vec!["/dev/zero".into()],
+                listen_socket: false,
+            }))
             .enforcement(crate::Enforcement::Required);
         let report = confine_at(&policy, ABI::V1).expect("confine");
         report.require_enforced().expect("required passes");
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/zero")
+            .expect("the granted device opens both ways");
 
         for path in ["master.key", "install/plugin.toml"] {
             for (how, result) in try_to_truncate(&dir.join(path)) {

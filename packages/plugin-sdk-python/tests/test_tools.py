@@ -1916,6 +1916,33 @@ def test_own_user_agent_table_is_validated(own: Any, message: str) -> None:
         _validate_own_user_agent({"mode": "outbound", "own_user_agent": own})
 
 
+@pytest.mark.parametrize(
+    ("runtime", "gpu", "message"),
+    [
+        ("workerd", {"reason": "r"}, 'needs runtime = "native"'),
+        ("native", "yes", "capabilities.gpu must be a table"),
+        ("native", {}, "reason must be one line"),
+        ("native", {"reason": " "}, "reason must be one line"),
+        ("native", {"reason": "two\nlines"}, "reason must be one line"),
+        ("native", {"reason": "x" * 301}, "reason must be one line"),
+        ("native", {"reason": "r", "devices": ["/dev/sda"]}, "unknown field `devices`"),
+    ],
+)
+def test_a_graphics_card_table_is_validated(runtime: str, gpu: Any, message: str) -> None:
+    from bookclerk_plugin_sdk.tools import _validate_gpu
+
+    with pytest.raises(ValueError, match=message):
+        _validate_gpu({"runtime": runtime}, {"gpu": gpu})
+
+
+def test_a_native_plugin_may_ask_for_a_graphics_card() -> None:
+    from bookclerk_plugin_sdk.tools import _validate_gpu
+
+    _validate_gpu({"runtime": "workerd"}, {})
+    _validate_gpu({}, {"gpu": {"reason": "Runs the model on the card."}})
+    _validate_gpu({"runtime": "native"}, {"gpu": {"reason": "Runs the model on the card."}})
+
+
 def test_own_user_agent_needs_outbound_mode() -> None:
     from bookclerk_plugin_sdk.tools import _validate_own_user_agent
 

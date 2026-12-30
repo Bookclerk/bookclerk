@@ -328,6 +328,13 @@ fn character_device_number(path: &Path) -> Option<DeviceNumber> {
         .then(|| DeviceNumber::from_rdev(metadata.rdev()))
 }
 
+/// No path is a graphics card's device file on a system other than Linux,
+/// so the search finds no card there.
+#[cfg(not(target_os = "linux"))]
+fn character_device_number(_path: &Path) -> Option<DeviceNumber> {
+    None
+}
+
 /// The graphics cards of this node that a plugin's jail could be given.
 ///
 /// Looks afresh on every call: a card can leave a node, and a driver can be
@@ -341,18 +348,11 @@ fn character_device_number(path: &Path) -> Option<DeviceNumber> {
 /// its set-user-id helper, which a jail does not allow.
 #[must_use]
 pub fn find() -> Option<NodeGpu> {
-    #[cfg(target_os = "linux")]
-    {
-        find_under(
-            Path::new("/proc"),
-            Path::new("/dev"),
-            character_device_number,
-        )
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    find_under(
+        Path::new("/proc"),
+        Path::new("/dev"),
+        character_device_number,
+    )
 }
 
 /// The jail grant for a plugin, or `None` when it gets no graphics card.

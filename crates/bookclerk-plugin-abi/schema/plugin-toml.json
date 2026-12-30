@@ -284,7 +284,10 @@
         "properties": { "runtime": { "const": "workerd" } },
         "required": ["runtime"]
       },
-      "then": { "required": ["workerd"], "properties": { "work_fs": false } }
+      "then": {
+        "required": ["workerd"],
+        "properties": { "work_fs": false, "capabilities": { "properties": { "gpu": false } } }
+      }
     },
     {
       "if": {
@@ -510,10 +513,10 @@
       "properties": {
         "reason": {
           "type": "string",
-          "description": "One line for the operator on what the card is used for.",
+          "description": "One line for the operator on what the card is used for. Not blank, and no control characters.",
           "minLength": 1,
           "maxLength": 300,
-          "pattern": "^[^\\r\\n]+$"
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$"
         }
       }
     },

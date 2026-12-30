@@ -90970,7 +90970,7 @@
           },
           "gpu": {
             "type": "boolean",
-            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it.",
+            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it. A change holds for\nplugins started after the node's next heartbeat; a plugin that is\nalready running keeps what it has until it restarts.",
             "example": true
           }
         }
@@ -101260,7 +101260,7 @@
           },
           "gpu": {
             "type": "boolean",
-            "description": "False keeps the node's graphics card out of every plugin's jail.",
+            "description": "False keeps the node's graphics card out of every plugin's jail.\nA change holds for plugins started after the node's next\nheartbeat; a plugin that is already running keeps the card until\nit restarts.",
             "example": true,
             "nullable": true
           }

@@ -1004,6 +1004,19 @@ mod linux {
             devices: vec!["/dev/zero".into()],
             listen_socket: true,
         }));
+        // Landlock withholds `ioctl` on a device from its fifth version on
+        // (Linux 6.10). Asked before confinement, which may refuse the call.
+        // SAFETY: a null attribute and size 0 with the version flag (1)
+        // only reads the kernel's Landlock version.
+        let landlock_version = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<libc::c_void>(),
+                0usize,
+                1u32,
+            )
+        };
+        let withholds_ioctl = landlock_version >= 5;
         let report = policy
             .confine_current_process()
             .map_err(|err| format!("confinement failed: {err}"))?;
@@ -1035,10 +1048,17 @@ mod linux {
         let other = std::fs::File::open("/dev/urandom")
             .map_err(|err| format!("read a system device: {err}"))?;
         match terminal_ioctl_error(&other) {
-            Some(libc::EACCES) => {}
-            // Before Linux 6.10 Landlock has no ioctl right to withhold.
-            Some(libc::ENOTTY) => eprintln!("this kernel does not refuse ioctl on a device"),
-            errno => return Err(format!("ioctl outside the grant: {errno:?}")),
+            Some(libc::EACCES) if withholds_ioctl => {}
+            // An older kernel has no ioctl right to withhold; on a newer
+            // one, reaching the device means the right was given away.
+            Some(libc::ENOTTY) if !withholds_ioctl => {
+                eprintln!("this kernel does not refuse ioctl on a device");
+            }
+            errno => {
+                return Err(format!(
+                    "ioctl outside the grant: {errno:?} with Landlock version {landlock_version}"
+                ))
+            }
         }
 
         // The driver's socket: created, bound, listening.

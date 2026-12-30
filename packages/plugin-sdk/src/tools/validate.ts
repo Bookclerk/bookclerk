@@ -3016,8 +3016,8 @@ function validateHostGrants(m: Manifest): void {
  * plugin may ask for a graphics card, and it says why in one line.
  *
  * @param m - Manifest under validation.
- * @throws {Error} When the table is present on a workerd plugin or its
- *   reason is malformed.
+ * @throws {Error} When the table is present on a workerd plugin, holds a
+ *   key other than `reason`, or its reason is malformed.
  */
 function validateGpu(m: Manifest): void {
   const gpu = m.capabilities?.gpu as Record<string, unknown> | undefined;
@@ -3027,6 +3027,14 @@ function validateGpu(m: Manifest): void {
     throw new Error(
       `${field} needs runtime = "native"; a workerd plugin cannot use a graphics card`,
     );
+  }
+  if (typeof gpu !== "object" || gpu === null || Array.isArray(gpu)) {
+    throw new Error(`${field} must be a table`);
+  }
+  for (const key of Object.keys(gpu).sort()) {
+    if (key !== "reason") {
+      throw new Error(`${field}: unknown field \`${key}\` (expected reason)`);
+    }
   }
   validateConsentReason(field, gpu.reason);
 }

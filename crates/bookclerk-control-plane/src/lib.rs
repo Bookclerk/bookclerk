@@ -581,7 +581,9 @@ pub struct NodeRuntimeSettingsV1 {
     pub cache_budget_bytes: Option<u64>,
     /// False keeps this node's graphics card out of every plugin's jail,
     /// so plugins here compute on the processor. True offers the card to a
-    /// plugin that asks for one and is allowed it.
+    /// plugin that asks for one and is allowed it. A change holds for
+    /// plugins started after the node's next heartbeat; a plugin that is
+    /// already running keeps what it has until it restarts.
     #[serde(default = "default_gpu")]
     #[schema(example = true)]
     pub gpu: bool,

@@ -1219,8 +1219,8 @@ def _validate_gpu(m: dict[str, Any], caps: dict[str, Any]) -> None:
         caps: Its ``[capabilities]`` table.
 
     Raises:
-        ValueError: When the table is present on a workerd plugin or its
-            reason is malformed.
+        ValueError: When the table is present on a workerd plugin, holds a
+            key other than ``reason``, or its reason is malformed.
     """
     gpu = caps.get("gpu")
     if gpu is None:
@@ -1230,7 +1230,12 @@ def _validate_gpu(m: dict[str, Any], caps: dict[str, Any]) -> None:
         raise ValueError(
             f'{field} needs runtime = "native"; a workerd plugin cannot use a graphics card'
         )
-    _validate_consent_reason(field, gpu.get("reason") if isinstance(gpu, dict) else None)
+    if not isinstance(gpu, dict):
+        raise ValueError(f"{field} must be a table")
+    unknown = sorted(set(gpu) - {"reason"})
+    if unknown:
+        raise ValueError(f"{field}: unknown field `{unknown[0]}` (expected reason)")
+    _validate_consent_reason(field, gpu.get("reason"))
 
 
 _MEDIA_WORK_KINDS = ("unspecified", "book", "podcast")

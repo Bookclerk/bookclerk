@@ -153,6 +153,35 @@ export function bindingLabel(
   return { label: token };
 }
 
+/** What a compact list of bindings shows for one token. */
+export interface BindingText {
+  /** The words to show. */
+  text: string;
+  /** Whether `text` is a name or token, set in the monospace face. */
+  mono: boolean;
+}
+
+/**
+ * The one-line form of a binding token for a list with no room for both
+ * the label and its detail.
+ *
+ * @param token - A grant `bindings` entry.
+ * @param pluginId - The manifest `id`, used to name the host variable.
+ * @param metricsBlobs - Blob names per metrics dataset binding, from the grant.
+ * @returns The detail where the token has one, the label where it has
+ *   wording of its own and nothing to name (the graphics card), and
+ *   otherwise the token itself.
+ */
+export function bindingText(
+  token: string,
+  pluginId: string | undefined,
+  metricsBlobs?: Record<string, string[]> | null,
+): BindingText {
+  const { label, detail } = bindingLabel(token, pluginId, metricsBlobs);
+  if (detail !== undefined) return { text: detail, mono: true };
+  return { text: label, mono: label === token };
+}
+
 /**
  * The plugin's reasons for the host values and media hosts it asks for, one
  * line each.

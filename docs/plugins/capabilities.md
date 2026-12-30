@@ -497,8 +497,11 @@ reason = "Transcribes a book many times faster than the processor."
 - Only a `runtime = "native"` plugin may ask; a `workerd` plugin with the
   table fails `plugin check`.
 - The grant is optional by nature. A plugin gets no card on a node that has
-  none, on a node whose operator [turned cards off](../server/plugins.md#graphics-cards),
-  and until the operator approves the token. It must work on the processor
+  none and on a node whose operator [turned cards off](../server/plugins.md#graphics-cards).
+  A plugin other than a verified first-party model plugin also gets none
+  until the operator approves the token; a verified first-party model
+  plugin needs no approval, and the node's switch holds for it all the
+  same. The plugin must work on the processor
   in each of those cases, and it finds out by trying: nothing in its
   environment promises a card.
 - The plugin names no device. The host finds the card and opens only its

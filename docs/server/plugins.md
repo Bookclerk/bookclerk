@@ -608,7 +608,7 @@ processor.
   switch for the branch does not reach it. Set the switch on the branch's
   own install; it holds for every plugin that runs on that computer.
 
-> [!NOTE]
+> [!WARNING]
 > A plugin with the card reaches the card's driver, which is a large
 > interface into the kernel, and nothing limits how much of the card it
 > uses. Turn the switch off on a node where you do not accept that. The
