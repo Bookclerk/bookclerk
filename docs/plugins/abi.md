@@ -3462,10 +3462,11 @@ const [match] = (await env.DISCOVER?.matches?.({ patronId, books: [{ isbn, title
   - `held` says whether the library has the book where that patron may see
     it. It is told by ASIN and ISBN alone, so `false` can also mean another
     edition is here.
-  - With `withOffers` (at most 5 books, some seconds), `offers` has the
-    lowest price as `{ pluginKey, priceCents, currency, url }`: the member
+  - With `withOffers` (at most 5 books, up to about 5 seconds), `offers` has
+    the lowest price as `{ pluginKey, priceCents, currency, url }`: the member
     price where the patron has an account, else the list price. It is empty
-    for a patron who may not see prices. `sampleUrl` is a store's public
+    for a patron who may not see prices, and leaves out a store that is slow:
+    asking again a little later may add its price. `sampleUrl` is a store's public
     audio sample, never a part of the library's copy.
 - Only `matches` answers prices and links, and no answer says why a book was
   recommended.

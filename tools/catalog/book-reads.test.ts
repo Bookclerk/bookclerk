@@ -422,6 +422,34 @@ describe("getBooks", () => {
     assert.equal(book?.isbn, "9780306406157");
     assert.equal("asin" in book, false);
   });
+
+  it("names one audio edition by both identifiers where it can", async () => {
+    const asin = (value: string): [string, string] => ["asin", value];
+    const isbn = (value: string): [string, string] => ["isbn", value];
+    const ask = async (editions: [string, string][][]) => {
+      const records = store(
+        "records",
+        [
+          record(1, RECORD_KINDS.work, { title: "Tide Clock", authors: [], subjects: [] }),
+          ...editions.map((audio, at) => record(1, RECORD_KINDS.audioEdition, { audio }, 21 + at)),
+        ],
+        1,
+      );
+      const got = await getBooks([id("work", 1)], {
+        ...live(),
+        manifest: { ...manifest, records },
+      });
+      assert.ok(got.ok);
+      return [got.value[0]?.asin, got.value[0]?.isbn];
+    };
+    const [first, both] = ["B00AAAAAA1", "B00AAAAAA2"];
+    const [other, same] = ["9780306406157", "9780261102217"];
+    assert.deepEqual(await ask([[asin(first)], [isbn(other)], [asin(both), isbn(same)]]), [
+      both,
+      same,
+    ]);
+    assert.deepEqual(await ask([[asin(first)], [isbn(other)]]), [first, other]);
+  });
 });
 
 describe("the entrypoint", () => {

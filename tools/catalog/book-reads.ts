@@ -84,9 +84,13 @@ export interface Book extends BookLine {
    * never that none exists.
    */
   readonly audio: boolean;
-  /** An ASIN of one of its audio editions, when one is known. */
+  /**
+   * An ASIN of one of its audio editions, when one is known: of the same
+   * edition as `isbn` where one has both. An edition's language is not known
+   * here, so it can be a translation's.
+   */
   readonly asin?: string;
-  /** An ISBN of one of its audio editions, when one is known. */
+  /** An ISBN of one of its audio editions, likewise. */
   readonly isbn?: string;
 }
 
@@ -393,16 +397,24 @@ export async function getBooks(
 }
 
 /**
- * An identifier of one of a work's audio editions.
+ * An ASIN and an ISBN of a work's audio editions: those of the first edition
+ * that has both, since two editions can be two recordings, else the first of
+ * each.
  *
  * @param record - The work's record.
- * @param scheme - Which kind of identifier.
- * @returns The first one, or undefined.
+ * @returns Those that are known.
  */
-function audioIdentifier(record: RecordAnswer, scheme: "asin" | "isbn"): string | undefined {
-  for (const { identifiers } of record.audio ?? [])
-    for (const [kind, value] of identifiers) if (kind === scheme) return value;
-  return undefined;
+function audioIdentifiers(record: RecordAnswer): Pick<Book, "asin" | "isbn"> {
+  const editions = (record.audio ?? []).map(({ identifiers }) => {
+    const first = (scheme: string) => identifiers.find(([kind]) => kind === scheme)?.[1];
+    return { asin: first("asin"), isbn: first("isbn") };
+  });
+  const whole = editions.find(({ asin, isbn }) => asin !== undefined && isbn !== undefined);
+  const { asin, isbn } = whole ?? {
+    asin: editions.find((edition) => edition.asin !== undefined)?.asin,
+    isbn: editions.find((edition) => edition.isbn !== undefined)?.isbn,
+  };
+  return { ...(asin === undefined ? {} : { asin }), ...(isbn === undefined ? {} : { isbn }) };
 }
 
 /**
@@ -425,8 +437,6 @@ async function readBooks(ids: readonly CatalogId[], files: BookFiles): Promise<B
   );
   return works.map(({ id, record, data }) => {
     const { resolved } = record;
-    const asin = audioIdentifier(record, "asin");
-    const isbn = audioIdentifier(record, "isbn");
     return {
       ...bookLine(id, data, names),
       ...(record.description === undefined ? {} : { description: record.description.text }),
@@ -438,8 +448,7 @@ async function readBooks(ids: readonly CatalogId[], files: BookFiles): Promise<B
         })) ?? [],
       ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
       audio: (record.audio?.length ?? 0) > 0,
-      ...(asin === undefined ? {} : { asin }),
-      ...(isbn === undefined ? {} : { isbn }),
+      ...audioIdentifiers(record),
     };
   });
 }

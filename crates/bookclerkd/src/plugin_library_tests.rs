@@ -15,7 +15,13 @@ use super::*;
 const PLUGIN: &str = "local:discord";
 
 /// A store that lists two books for every search.
-struct TwoBookStore;
+#[derive(Default)]
+struct TwoBookStore {
+    /// How long it takes to say what a book costs.
+    slow: Duration,
+    /// How often it was asked what a book costs.
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 /// A listing of the store.
 fn listed(product_id: &str, title: &str, author: &str) -> CatalogHit {
@@ -105,6 +111,10 @@ impl ContentSource for TwoBookStore {
         opts: &bookclerk_source::PurchaseHintOpts,
     ) -> bookclerk_source::Result<Option<bookclerk_source::SourcePurchaseHint>> {
         let sold = opts.title.as_deref() == Some("Wolf Hall");
+        if sold {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(self.slow).await;
+        }
         Ok(sold.then(|| bookclerk_source::SourcePurchaseHint {
             product_id: "TB-1".into(),
             title: opts.title.clone(),
@@ -375,7 +385,7 @@ async fn the_stores_answer_books_without_prices() {
         .sources
         .write()
         .await
-        .register(Arc::new(TwoBookStore));
+        .register(Arc::new(TwoBookStore::default()));
     let services = fixture.services();
     let read = services
         .search_stores(&fixture.library, "wolf", None, page(None, 10))
@@ -420,7 +430,7 @@ async fn a_store_search_goes_on_only_with_its_own_cursor() {
         .sources
         .write()
         .await
-        .register(Arc::new(TwoBookStore));
+        .register(Arc::new(TwoBookStore::default()));
     let services = fixture.services();
     let search =
         |query, cursor| services.search_stores(&fixture.library, query, None, page(cursor, 1));
@@ -447,7 +457,7 @@ async fn a_store_search_does_not_tell_of_a_hidden_book() {
         .sources
         .write()
         .await
-        .register(Arc::new(TwoBookStore));
+        .register(Arc::new(TwoBookStore::default()));
     let mut book = NewBook::minimal("TB-1", "acct", "us", "Wolf Hall");
     book.source = "twobooks".into();
     book.authors = Some("Hilary Mantel".into());
@@ -498,7 +508,7 @@ async fn a_patrons_shelves_are_read_as_they_see_them() {
         .sources
         .write()
         .await
-        .register(Arc::new(TwoBookStore));
+        .register(Arc::new(TwoBookStore::default()));
     let services = fixture.services();
     let read = |scope| services.shelves(&fixture.library, fixture.patron, scope);
     // None is worked out yet.
@@ -664,7 +674,7 @@ async fn a_match_offers_the_price_the_patron_pays() {
         .sources
         .write()
         .await
-        .register(Arc::new(TwoBookStore));
+        .register(Arc::new(TwoBookStore::default()));
     let services = fixture.services();
     let query = matched(fixture.patron, true);
     let ask = async || {
@@ -690,11 +700,17 @@ async fn a_match_offers_the_price_the_patron_pays() {
         Some("https://twobooks.example/TB-1.mp3")
     );
 
-    let identity = fixture
-        .library
-        .link_portal_identity_to_user("test", "riley", fixture.patron, None)
-        .await
-        .unwrap();
+    // The account sits on the second of the patron's identities.
+    let mut identities = Vec::new();
+    for name in ["riley", "riley-too"] {
+        let identity = fixture
+            .library
+            .link_portal_identity_to_user("test", name, fixture.patron, None)
+            .await
+            .unwrap();
+        identities.push(identity);
+    }
+    let identity = &identities[1];
     fixture
         .library
         .upsert_account("twobooks", "acct", "us", None, true, "twobooks")
@@ -720,6 +736,38 @@ async fn a_match_offers_the_price_the_patron_pays() {
     let hidden = ask().await;
     assert!(hidden.offers.is_empty(), "{hidden:?}");
     assert!(hidden.sample_url.is_some(), "a sample is no price");
+}
+
+#[tokio::test]
+async fn a_slow_stores_price_is_left_out_and_kept_for_the_next_ask() {
+    let fixture = Fixture::new().await;
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let store = TwoBookStore {
+        slow: PRICE_TIMEOUT + Duration::from_millis(1_500),
+        asked: asked.clone(),
+    };
+    fixture
+        .state
+        .sources
+        .write()
+        .await
+        .register(Arc::new(store));
+    let services = fixture.services();
+    let mut query = matched(fixture.patron, true);
+    // Not a book another test's store has answered in this process.
+    query.books[1].asin = Some("B0WOLFSLOW".into());
+    let ask = async || {
+        let answer = services
+            .matches(&fixture.library, fixture.patron, None, &query)
+            .await
+            .unwrap();
+        answer.books[1].offers.len()
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(ask().await, 0, "the store has not answered yet");
+    assert!(started.elapsed() < OFFERS_TIMEOUT + Duration::from_secs(2));
+    assert_eq!(ask().await, 1, "its answer was kept");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]

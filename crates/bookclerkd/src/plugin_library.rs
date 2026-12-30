@@ -47,9 +47,14 @@ type Answer<T> = Result<T, PluginError>;
 /// otherwise wait for its own answer.
 const STORE_SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How much of [`STORE_SEARCH_TIMEOUT`] the prices of matched books may take;
-/// their samples have the rest.
-const PRICE_TIMEOUT: Duration = Duration::from_secs(11);
+/// How long the stores have to say where matched books are sold and can be
+/// heard. Short, as someone waits for the match itself.
+const OFFERS_TIMEOUT: Duration = Duration::from_millis(4_500);
+
+/// How much of [`OFFERS_TIMEOUT`] the prices may take; the samples have the
+/// rest. Longer than the stores wait for each other once one has a price
+/// ([`StoreWait::FirstPrices`]).
+const PRICE_TIMEOUT: Duration = Duration::from_millis(3_500);
 
 /// The store region searched, as the web app does when the browser names
 /// none.
@@ -572,8 +577,9 @@ fn offer_of(best: PurchaseHint, keys: &StoreKeys) -> Option<BookOffer> {
 }
 
 /// Asks the stores where each of `books` is sold and can be heard, within
-/// [`STORE_SEARCH_TIMEOUT`]. Whatever does not answer in time is left out,
-/// since the matches are worth having without it.
+/// [`OFFERS_TIMEOUT`]. Whatever does not answer in time is left out, since the
+/// matches are worth having without it; a price that comes later is kept for
+/// the next ask.
 ///
 /// A price is what `patron` pays: the member price only at a store they have
 /// an account of. Without their right to see prices none is answered.
@@ -603,11 +609,18 @@ async fn offers(
     let sees_prices = user_may(library, patron, MemberControl::SeePrices)
         .await
         .unwrap_or(false);
+    // A copy, so that a slow store never keeps a plugin change waiting.
+    let sources = state.sources.read().await.clone();
+    // A task of its own, which goes on when the time here is up.
+    let asked = bookclerk_config::task::spawn({
+        let (sources, library, queries) = (sources.clone(), library.clone(), queries.clone());
+        async move {
+            let wait = StoreWait::FirstPrices;
+            resolve_purchase_hints_batch(&sources, Some(&library), &queries, wait).await
+        }
+    });
     let prices = async {
-        let sources = state.sources.read().await;
-        let answers =
-            resolve_purchase_hints_batch(&sources, Some(library), &queries, StoreWait::AllStores)
-                .await;
+        let answers = asked.await?;
         let mut found: Vec<PurchaseHintsResponse> =
             answers.into_iter().map(Result::unwrap_or_default).collect();
         // Unchecked, a price may be another recording's.
@@ -629,20 +642,18 @@ async fn offers(
     let mut found = found.into_iter();
     let lookups = books.iter().map(|book| {
         let answer = found.next().unwrap_or_default();
-        let keys = &keys;
+        let (keys, sources) = (&keys, &sources);
         async move {
             let query = sample_query(book, &answer.hints);
-            let sample = async {
-                let sources = state.sources.read().await;
-                resolve_title_sample(&query, &sources, is_public_url).await
-            };
-            let sample = tokio::time::timeout_at(started + STORE_SEARCH_TIMEOUT, sample).await;
+            let sample = resolve_title_sample(&query, sources, is_public_url);
+            let sample = tokio::time::timeout_at(started + OFFERS_TIMEOUT, sample).await;
             Sold {
                 offer: answer
                     .best
                     .filter(|_| sees_prices)
                     .and_then(|best| offer_of(best, keys)),
-                sample_url: sample.ok().flatten(),
+                // It was checked without the space around it.
+                sample_url: sample.ok().flatten().map(|url| url.trim().to_owned()),
             }
         }
     });
@@ -671,14 +682,15 @@ fn sample_query(book: &MatchBook, sold: &[PurchaseHint]) -> TitleMetaQuery {
     }
 }
 
-/// The stores `patron` has an account at, whose member prices are theirs;
-/// none when that cannot be read.
+/// The stores `patron` has an account at through any of their identities,
+/// whose member prices are theirs; none when that cannot be read.
 async fn linked_stores(library: &LibraryStore, patron: i64) -> Vec<String> {
     let read = async {
-        let Some(identity) = library.first_portal_identity_for_user(patron).await? else {
-            return Ok(Vec::new());
-        };
-        library.list_account_links(identity.id).await
+        let mut links = Vec::new();
+        for identity in library.list_portal_identities_for_user(patron).await? {
+            links.extend(library.list_account_links(identity.id).await?);
+        }
+        Ok::<_, LibraryError>(links)
     };
     match read.await {
         Ok(links) => {
