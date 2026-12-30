@@ -36,11 +36,13 @@ use crate::auth::{
     cookie_value, issue_elevation, issue_portal_session, require_portal_identity,
     resolve_portal_caller_identity, too_many_requests, CallerRefusal, ClientIp,
 };
+pub use bookclerk_oidc::{collect_role_claims, Endpoints};
+
 use crate::oidc_verify::{
     apple_client_secret_jwt, github_verified_email, json_subject, verify_id_token, UpstreamProfile,
 };
 use bookclerkd_core::account_throttle::SignInAccount;
-use openidconnect::core::{CoreJwsSigningAlgorithm, CoreProviderMetadata};
+use openidconnect::core::CoreJwsSigningAlgorithm;
 
 /// Maximum OIDC providers an operator may configure (enforced while deserializing).
 #[doc(hidden)]
@@ -2035,23 +2037,6 @@ pub async fn persist_sso_picture(
         .await;
 }
 
-/// Resolved authorize, token, userinfo, and JWKS URLs for one IdP.
-#[doc(hidden)]
-pub struct Endpoints {
-    /// Authorization endpoint used for the browser redirect.
-    pub authorize: String,
-    /// Token endpoint used for the authorization-code exchange.
-    token: String,
-    /// UserInfo URL; empty for Apple (profile comes from the id_token).
-    userinfo: String,
-    /// JWKS URL for id_token signature verification; absent for GitHub/Discord.
-    jwks_uri: Option<String>,
-    /// Expected `iss` claim; discovery fails closed if it disagrees with the well-known issuer.
-    issuer: String,
-    /// Allowed id_token signing algorithms from discovery or the Apple preset.
-    id_token_signing_algs: Vec<CoreJwsSigningAlgorithm>,
-}
-
 /// Uses a social preset or OpenID discovery; fails closed on issuer mismatch.
 ///
 /// # Errors
@@ -2146,22 +2131,7 @@ pub async fn discovery(issuer: &str) -> Result<Endpoints, ()> {
         .json()
         .await
         .map_err(|_| ())?;
-    let metadata: CoreProviderMetadata = serde_json::from_value(resp).map_err(|_| ())?;
-    let discovered = metadata.issuer().as_str().trim_end_matches('/');
-    if discovered != issuer {
-        return Err(());
-    }
-    Ok(Endpoints {
-        authorize: metadata.authorization_endpoint().as_str().to_string(),
-        token: metadata.token_endpoint().ok_or(())?.as_str().to_string(),
-        userinfo: metadata
-            .userinfo_endpoint()
-            .map(|u| u.as_str().to_string())
-            .unwrap_or_default(),
-        jwks_uri: Some(metadata.jwks_uri().as_str().to_string()),
-        issuer: metadata.issuer().as_str().to_string(),
-        id_token_signing_algs: metadata.id_token_signing_alg_values_supported().clone(),
-    })
+    Endpoints::from_discovery(issuer, resp).ok_or(())
 }
 
 /// POSTs the authorization code and PKCE verifier to the token endpoint.
@@ -2376,47 +2346,6 @@ pub async fn fetch_github_verified_email(access_token: &str) -> Result<Option<St
         .await
         .map_err(|_| ())?;
     Ok(github_verified_email(&emails))
-}
-
-/// Gathers role/group strings from userinfo, id_token, and Keycloak `realm_access.roles`.
-#[doc(hidden)]
-pub fn collect_role_claims(
-    verified_claims: Option<&Value>,
-    userinfo: &Value,
-    claim: &str,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    push_claim_values(userinfo, claim, &mut out);
-    if let Some(claims) = verified_claims {
-        push_claim_values(claims, claim, &mut out);
-        if let Some(roles) = claims
-            .pointer("/realm_access/roles")
-            .and_then(Value::as_array)
-        {
-            for v in roles {
-                if let Some(s) = v.as_str() {
-                    out.push(s.to_string());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Appends a string or string-array claim onto the role-mapping input.
-#[doc(hidden)]
-pub fn push_claim_values(obj: &Value, claim: &str, out: &mut Vec<String>) {
-    match obj.get(claim) {
-        Some(Value::String(s)) => out.push(s.clone()),
-        Some(Value::Array(arr)) => {
-            for v in arr {
-                if let Some(s) = v.as_str() {
-                    out.push(s.to_string());
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 /// S256 PKCE challenge (`BASE64URL(SHA256(verifier))`).

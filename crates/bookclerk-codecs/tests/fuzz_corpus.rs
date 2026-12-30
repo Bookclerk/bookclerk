@@ -65,6 +65,9 @@ fn fuzz_corpus_media_decode_karbon_seeds_decode() {
     }
 }
 
+#[path = "../../../fuzz/oracles/mp4_audio.rs"]
+mod mp4_audio;
+
 #[path = "../../../fuzz/oracles/chapter_write.rs"]
 mod chapter_write_oracle;
 
@@ -209,4 +212,71 @@ fn fuzz_corpus_media_keep_codec_holds_invariants() {
     assert!(count >= 6, "only {count} seeds");
     // The Opus, FLAC and ALAC seeds exercise the success invariants.
     assert!(kept >= 4, "only {kept} seeds were kept");
+}
+
+#[path = "../../../fuzz/oracles/tag_fixup.rs"]
+mod tag_fixup_oracle;
+
+/// The generated `tag_fixup` seeds, by file name: the options byte (every
+/// tag, a cover, chapters, replacing the file's own), then the file.
+fn tag_fixup_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use bookclerk_mp4::fixture::ProgressiveFixture;
+    use bookclerk_tags::fixtures;
+
+    let with = |options: u8, file: &[u8]| [&[options], file].concat();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("seed.m4b");
+    let progressive = ProgressiveFixture {
+        timescale: 1000,
+        sample_duration: 100,
+        ..ProgressiveFixture::with_generated_samples(10)
+    };
+    let write = |fixture: &ProgressiveFixture| {
+        fixture.write(&path).expect("write fixture");
+        std::fs::read(&path).expect("read fixture")
+    };
+    let plain = write(&progressive);
+    let chapters = write(&progressive.with_chapter_track());
+    vec![
+        ("accepted-m4b", with(0x07, &plain)),
+        ("accepted-m4b-title-only", with(0x10, &plain)),
+        ("accepted-m4b-keep-chapters", with(0x07, &chapters)),
+        ("accepted-m4b-replace-chapters", with(0x0f, &chapters)),
+        ("accepted-mp3", with(0x07, &fixtures::tagged_mp3())),
+        (
+            "accepted-mp3-replace-chapters",
+            with(0x0f, &fixtures::tagged_mp3()),
+        ),
+        ("accepted-flac", with(0x0f, &fixtures::tagged_flac())),
+        ("accepted-opus", with(0x0f, &fixtures::tagged_ogg_opus())),
+        ("matroska", with(0x0f, &fixtures::two_language_matroska())),
+        ("text", with(0x0f, b"not a book at all")),
+    ]
+}
+
+#[test]
+fn fuzz_corpus_tag_fixup_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/tag_fixup");
+    for (name, bytes) in tag_fixup_seeds() {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("corpus dir");
+            std::fs::write(&path, &bytes).expect("write seed");
+        }
+        let stored = std::fs::read(&path).expect("seed missing; run with UPDATE_FUZZ_SEEDS=1");
+        assert!(
+            stored == bytes,
+            "{name} is stale; run with UPDATE_FUZZ_SEEDS=1"
+        );
+    }
+    let mut tagged = 0;
+    for entry in std::fs::read_dir(&dir).expect("fuzz corpus") {
+        let path = entry.expect("entry").path();
+        let ok = tag_fixup_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds a writer takes say so in their name.
+        assert_eq!(ok, name.starts_with("accepted"), "seed {name}");
+        tagged += usize::from(ok);
+    }
+    assert!(tagged > 0, "no seed was tagged");
 }

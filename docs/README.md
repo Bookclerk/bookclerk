@@ -73,6 +73,7 @@ others go deeper.
 - [Library search](internals/library-search.md): how one search box finds books by their names and by what they are about
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
+- [Training the embedding model](internals/embedding-training.md): how the model behind Discover and search by meaning was trained, and how to train the next one
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked
 - [Speech model packs](internals/speech-model-packs.md): how a speech-to-text model is stored on disk, how the optional `transcriber` plugin runs it, and how it was checked
 - [Durable job queue](internals/jobs.md): admission, leases and crash recovery
@@ -110,6 +111,7 @@ Build and agent conventions for this repository live in
 - [Plugin capabilities v3](adr/plugin-capabilities-v3.md): entrypoints, triggers, typed Cap'n Proto and `env.EVENTS`
 - [Workers RPC and workerd](adr/plugin-workers-rpc-workerd.md): jail, isolation and the workerd pin (partly superseded by v3)
 - [What the Linux jail needs from the kernel](adr/linux-jail-kernels.md): an allow-list of socket families, the minimum kernel, and why there is no network namespace
+- [Giving a jailed plugin a GPU](adr/plugin-gpu-access.md): a declared capability whose device files the host names; CUDA first, then Vulkan, then the CPU
 - [First-party identity](adr/first-party-identity.md): Owner, Administrator and Member, passkeys and OIDC
 - [Plugin-provided OIDC clients](adr/plugin-oidc-clients.md): players declare identity-provider clients
 - [SQL database contract](adr/sql-database-contract.md): host-resolved canonical SQL, adapter-owned lowering

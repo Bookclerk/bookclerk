@@ -53,39 +53,6 @@ CAPNPROTO_ACTION = "./.github/actions/install-capnproto"
 APT_DEBS_ACTION = "./.github/actions/apt-debs"
 # The gate of a step that compiles another job's check on a build-only push.
 HOSTED_BUILD_IF = "env.CI_BUILD_ONLY == 'true' && runner.os == 'Windows' && needs.plan.outputs.check_%s == 'true'"
-# Picks a pull request run's slot for CodeQL's short languages by its run
-# id's parity (Actions expressions have no modulo).
-RUN_ID_PARITY = (
-    "(endsWith(format('{0}', github.run_id), '0') || endsWith(format('{0}', github.run_id), '2')"
-    " || endsWith(format('{0}', github.run_id), '4') || endsWith(format('{0}', github.run_id), '6')"
-    " || endsWith(format('{0}', github.run_id), '8')) && 'even' || 'odd'"
-)
-
-
-def run_id_digit_slot(groups: list[str]) -> str:
-    """Builds the expression that picks slot `i` when the run id ends in a digit of `groups[i]`.
-
-    # Arguments
-
-    * `groups`: the last digits of each slot, every digit exactly once.
-
-    # Returns
-
-    The parenthesized Actions expression, whose value is the slot number
-    as a string (`'0'` is truthy there, so the `&&`/`||` chain works).
-    """
-
-    def ends(digit: str) -> str:
-        return f"endsWith(format('{{0}}', github.run_id), '{digit}')"
-
-    picks = [f"({' || '.join(ends(d) for d in g)}) && '{i}'" for i, g in enumerate(groups[:-1])]
-    return "(" + " || ".join([*picks, f"'{len(groups) - 1}'"]) + ")"
-
-
-# Rust CodeQL (about 30 minutes) in five slots and ClusterFuzzLite (about 36)
-# in three, by the run id's last digit.
-RUST_CODEQL_SLOT_DIGITS = ["05", "16", "27", "38", "49"]
-CFLITE_SLOT_DIGITS = ["0369", "147", "258"]
 # Caches only report-only jobs save, each keyed by the build plan digest of
 # the cache whose checks it compiles (`test-os` builds `rust_test`, a `debug`
 # check, on Windows and macOS).
@@ -1142,7 +1109,11 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
                 wf = yaml.safe_load((wf_dir / name).read_text(encoding="utf-8"))
                 carry = wf["jobs"]["carry"]
                 self.assertEqual(carry["permissions"], {"contents": "read", "actions": "read"})
-                self.assertEqual(carry["outputs"], {"run-id": "${{ steps.carry.outputs.run-id }}"})
+                outputs = {"run-id": "${{ steps.carry.outputs.run-id }}"}
+                if name == "cflite-pr.yml":
+                    # It also picks the slot the fuzzing waits in.
+                    outputs["slots"] = carry["outputs"]["slots"]
+                self.assertEqual(carry["outputs"], outputs)
                 step = next(s for s in carry["steps"] if s.get("id") == "carry")
                 self.assertIn(f"scripts/ci_carry.py find --repo \"$REPO\" --workflow {name}", step["run"])
                 self.assertIn("--kind run", step["run"])
@@ -1236,6 +1207,21 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
         "merge-queue-fail-fast",
         "ci-gate",
     }
+    def test_pull_request_macos_jobs_share_one_runner(self) -> None:
+        """Dependency bumps, published or not, take turns on one Mac; the merge queue never waits for them."""
+        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        for job in ("macos", "test-os-build", "test-os-shared"):
+            with self.subTest(job=job):
+                conc = wf["jobs"][job]["concurrency"]
+                self.assertEqual(conc["queue"], "max")
+                self.assertNotIn("cancel-in-progress", conc)
+                pull, other = conc["group"].split(" && 'ci-pr-macos' || ")
+                self.assertEqual(pull, "${{ (github.event_name == 'pull_request' || inputs.private-head)")
+                self.assertIn(f"-{job}", other)
+                self.assertIn("github.run_id, github.run_attempt", other)
+                if "strategy" in wf["jobs"][job]:
+                    self.assertIn("strategy.job-index", other)
+
     # Pull request jobs may always hold at most this many runners at once, so
     # the merge queue keeps the rest of the organization's runners.
     PR_SLOT_BUDGET = 36
@@ -1299,16 +1285,22 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/ci_lanes.py", step["run"])
         self.assertEqual(step["if"], "github.event_name == 'pull_request' && !inputs.private-head")
 
-    def test_run_id_digit_slots_cover_every_digit_once(self) -> None:
-        """Every run id lands in exactly one slot, and the slots stay near even."""
-        for groups in (RUST_CODEQL_SLOT_DIGITS, CFLITE_SLOT_DIGITS):
-            with self.subTest(groups=groups):
-                self.assertEqual(sorted("".join(groups)), list("0123456789"))
-                sizes = [len(g) for g in groups]
-                self.assertLessEqual(max(sizes) - min(sizes), 1)
+    def test_codeql_leaves_out_only_its_own_diagnostics(self) -> None:
+        """The Rust analysis skips CodeQL's five checks of itself and no security query."""
+        workflow = yaml.safe_load((REPO / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8"))
+        job = workflow["jobs"]["analyze"]
+        counts = ("ast", "cfg", "data-flow", "ssa", "type-inference")
+        self.assertEqual(
+            yaml.safe_load(job["env"]["RUST_CONFIG"]),
+            {"query-filters": [{"exclude": {"id": [f"rust/diagnostics/{kind}-consistency-counts" for kind in counts]}}]},
+        )
+        init = next(step for step in job["steps"] if "codeql-action/init@" in step.get("uses", ""))
+        self.assertEqual(init["with"]["config"], "${{ matrix.language == 'rust' && env.RUST_CONFIG || '' }}")
+        self.assertNotIn("config-file", init["with"])
+        self.assertNotIn("queries", init["with"])
 
     def test_other_pull_request_jobs_take_turns_in_slots(self) -> None:
-        """CodeQL and ClusterFuzzLite wait in fixed slots; with the base lanes they fit the budget."""
+        """CodeQL and ClusterFuzzLite wait in slots of their own; with the base lanes they fit the budget."""
         lanes = self._lanes()
         wf_dir = REPO / ".github" / "workflows"
         slots: set[str] = set()
@@ -1326,22 +1318,21 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
                     self.assertTrue(group.startswith("${{ github.event_name == 'pull_request' && "), group)
                     self.assertIn("github.run_id", group)
                     self.assertIn("github.run_attempt", group)
-                    # Each run takes the slot its run id picks.
-                    found: list[str] = []
-                    if name == "cflite-pr.yml":
-                        self.assertIn(f"format('cflite-pr-slot-{{0}}', {run_id_digit_slot(CFLITE_SLOT_DIGITS)})", group)
-                        found += [f"cflite-pr-slot-{i}" for i in range(len(CFLITE_SLOT_DIGITS))]
-                    else:
-                        rust = run_id_digit_slot(RUST_CODEQL_SLOT_DIGITS)
-                        self.assertIn(
-                            f"(matrix.language == 'rust' && format('codeql-pr-slot-rust-{{0}}', {rust})"
-                            f" || format('codeql-pr-slot-other-{{0}}', {RUN_ID_PARITY}))",
-                            group,
-                        )
-                        found += [f"codeql-pr-slot-rust-{i}" for i in range(len(RUST_CODEQL_SLOT_DIGITS))]
-                        found += [f"codeql-pr-slot-other-{p}" for p in ("even", "odd")]
-                    self.assertTrue(found, group)
-                    slots.update(found)
+                    # The first job picks the slot; when it couldn't, the
+                    # job waits in its pool's first one.
+                    chooser = "carry" if name == "cflite-pr.yml" else "languages"
+                    leg = "matrix.sanitizer" if name == "cflite-pr.yml" else "matrix.language"
+                    picked = f"fromJSON(needs.{chooser}.outputs.slots || '{{}}')[{leg}]"
+                    self.assertIn(f"{picked}.group || ", group)
+                    self.assertTrue(body["name"].endswith(f"${{{{ {picked}.label }}}}"), body["name"])
+                    self.assertEqual(wf["jobs"][chooser]["outputs"]["slots"], "${{ steps.slots.outputs.slots || '{}' }}")
+                    self.assertEqual(wf["jobs"][chooser]["permissions"], {"contents": "read", "actions": "read"})
+                    step = next(s for s in wf["jobs"][chooser]["steps"] if s.get("id") == "slots")
+                    self.assertIn(f"--slots {name}", step["run"])
+                    for pool in lanes.SLOT_WORKFLOWS[name].values():
+                        prefix, size = lanes.SLOT_POOLS[pool]
+                        self.assertIn(f"'{prefix}0'", group)
+                        slots.update(f"{prefix}{n}" for n in range(size))
         # Base lanes plus these slots are what pull requests may always hold;
         # lent lanes take them to every runner, and only while the queue is idle.
         self.assertEqual(lanes.BASE_LANES + len(slots), self.PR_SLOT_BUDGET, sorted(slots))

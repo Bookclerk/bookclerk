@@ -1,0 +1,2 @@
+{"id":123456,"login":"octocat","name":"Mona","avatar_url":"https://avatars.githubusercontent.com/u/1"}
+[{"email":"old@x.test","verified":true,"primary":false},{"email":"now@x.test","verified":true,"primary":true},{"email":"no@x.test","verified":false,"primary":false}]

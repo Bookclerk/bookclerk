@@ -1,6 +1,6 @@
 // Taking content vectors (docs/adr/global-catalog.md#content-vectors).
 //
-// A vector is one row of D1 (migrations/0005_content.sql) until the fold
+// A vector is one row of D1 (migrations/0006_content.sql) until the fold
 // (content-fold.ts) finds that another library heard the same. Nothing here
 // is published.
 

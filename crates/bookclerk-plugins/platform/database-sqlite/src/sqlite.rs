@@ -12,8 +12,6 @@ use bookclerk_db_exec::{
     note_commit_rolled_back, note_rollback_failed, set_positional_result_columns, txn_broken_err,
     ExecBudget,
 };
-#[cfg(feature = "host-helpers")]
-use bookclerk_library_schema::apply_host_schema;
 use bookclerk_plugin_abi::{DbCapabilities, LimitExceeded};
 use bookclerk_plugin_sdk::{DbColumn, DbType};
 use rusqlite::Connection;
@@ -435,7 +433,7 @@ impl Drop for SnapshotConn {
 impl SqliteProxy {
     /// Wraps an already-opened rusqlite connection for SeaORM proxy queries.
     ///
-    /// Call after the host applies schema (see [`open`] / [`open_memory`]).
+    /// Call after the host applies schema (see [`open`]).
     ///
     /// # Errors
     ///
@@ -1859,23 +1857,6 @@ pub fn drop_unit_files(unit_ref: &str) -> std::result::Result<(), DbErr> {
     Ok(())
 }
 
-/// Opens an in-memory SQLite database, applies host schema, and returns a SeaORM proxy.
-///
-/// Intended for unit tests and dry-run paths (no durable file). Version
-/// selection lives in [`bookclerk_library_schema::apply_host_schema`].
-///
-/// # Errors
-///
-/// Returns [`bookclerk_library_schema::LibraryError`] when the SeaORM proxy or host schema fails.
-#[cfg(feature = "host-helpers")]
-pub async fn open_memory() -> bookclerk_library_schema::Result<DatabaseConnection> {
-    let db = open_memory_unmigrated()
-        .await
-        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
-    apply_host_schema(&db).await?;
-    Ok(db)
-}
-
 /// Opens in-memory SQLite without applying schema (guest-shaped connect).
 ///
 /// # Errors
@@ -1883,7 +1864,18 @@ pub async fn open_memory() -> bookclerk_library_schema::Result<DatabaseConnectio
 /// Returns [`DbErr`] when the in-memory database cannot be opened, the
 /// query-deadline handler cannot be installed, or the SeaORM proxy fails.
 pub async fn open_memory_unmigrated() -> std::result::Result<DatabaseConnection, DbErr> {
-    let conn = rusqlite::Connection::open_in_memory().map_err(rusqlite_db_err)?;
+    connect(rusqlite::Connection::open_in_memory().map_err(rusqlite_db_err)?).await
+}
+
+/// Wraps an open SQLite connection in a SeaORM proxy.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the query-deadline handler cannot be installed or
+/// the SeaORM proxy fails.
+pub(crate) async fn connect(
+    conn: rusqlite::Connection,
+) -> std::result::Result<DatabaseConnection, DbErr> {
     let db = Database::connect_proxy(
         DbBackend::Sqlite,
         Arc::new(Box::new(SqliteProxy::new(conn).map_err(rusqlite_db_err)?)),

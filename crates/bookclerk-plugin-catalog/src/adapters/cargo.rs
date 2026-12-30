@@ -1,25 +1,20 @@
 //! crates.io adapter — search via API; hydrate via inert `.crate` download.
 
-use bookclerk_tls::ureq;
 use std::io::Read;
 
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use tar::Archive;
 
-use crate::adapters::RegistryAdapter;
+use crate::adapters::{answer, RegistryAdapter};
 use crate::catalog::{CatalogHit, SearchQuery};
 use crate::coordinate::PackageCoordinate;
 use crate::error::{CatalogError, Result};
 use crate::kind::PluginKind;
 use crate::manifest::BookclerkPackageManifest;
 
-/// crates.io User-Agent identifying this Bookclerk catalog client.
-const UA: &str = concat!(
-    "bookclerk/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Bookclerk/bookclerk; plugin-catalog)"
-);
+/// The registry's name in error messages.
+const NAME: &str = "crates.io";
 
 /// Required crate-name prefix (`bookclerk-plugin-{kind}-{id}`).
 const PREFIX: &str = "bookclerk-plugin-";
@@ -35,6 +30,82 @@ impl Default for CargoAdapter {
         Self {
             registry_url: "https://crates.io".into(),
         }
+    }
+}
+
+impl CargoAdapter {
+    /// Reads a `/api/v1/crates?q=` answer: the crates named like a plugin.
+    ///
+    /// # Arguments
+    ///
+    /// * `answer` - The JSON body the registry sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the answer is not a search result.
+    pub fn parse_search(&self, answer: &[u8]) -> Result<Vec<CatalogHit>> {
+        let body: CratesSearchResponse = answer::read_json(NAME, answer)?;
+        let mut out = Vec::new();
+        for c in body.crates {
+            let Some((kind, id)) = parse_crate_name(&c.name) else {
+                continue;
+            };
+            out.push(CatalogHit::from_cargo_search(
+                c.name,
+                c.max_version.unwrap_or_default(),
+                Some(kind),
+                Some(id),
+                c.description,
+                c.downloads.unwrap_or(0),
+                c.repository,
+                c.homepage,
+                c.documentation,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Reads the manifest of `coord` out of its downloaded `.crate`.
+    ///
+    /// # Arguments
+    ///
+    /// * `coord` - The package asked for, which the manifest is recorded as.
+    /// * `bytes` - The `.crate` the registry sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the archive has no usable metadata table or the
+    /// manifest may not be installed.
+    pub fn parse_manifest(
+        &self,
+        coord: &PackageCoordinate,
+        bytes: &[u8],
+    ) -> Result<BookclerkPackageManifest> {
+        let mut manifest = parse_bookclerk_metadata_from_crate(bytes)?;
+        manifest.coordinate = Some(coord.clone());
+        // Legacy template-only metadata cannot install without digests.
+        if manifest.artifacts.is_empty() {
+            return Err(CatalogError::message(
+                "crates.io package has no digest-pinned artifacts[]; \
+                 publish artifacts with archive_sha256 or use a static registry",
+            ));
+        }
+        manifest.validate_for_install()?;
+        Ok(manifest)
+    }
+
+    /// Reads the published versions out of a `/api/v1/crates/{name}` answer.
+    ///
+    /// # Arguments
+    ///
+    /// * `answer` - The JSON body the registry sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the answer is not a crate's details.
+    pub fn parse_versions(&self, answer: &[u8]) -> Result<Vec<String>> {
+        let body: CrateDetail = answer::read_json(NAME, answer)?;
+        Ok(body.versions.into_iter().map(|v| v.num).collect())
     }
 }
 
@@ -54,28 +125,7 @@ impl RegistryAdapter for CargoAdapter {
             self.registry_url.trim_end_matches('/'),
             urlencoding_encode(&query)
         );
-        let body: CratesSearchResponse = http_get_json(&url)?;
-        let mut out = Vec::new();
-        for c in body.crates {
-            if !c.name.starts_with(PREFIX) {
-                continue;
-            }
-            let Some((kind, id)) = parse_crate_name(&c.name) else {
-                continue;
-            };
-            out.push(CatalogHit::from_cargo_search(
-                c.name,
-                c.max_version.unwrap_or_default(),
-                Some(kind),
-                Some(id),
-                c.description,
-                c.downloads.unwrap_or(0),
-                c.repository,
-                c.homepage,
-                c.documentation,
-            ));
-        }
-        Ok(out)
+        self.parse_search(&answer::get(NAME, &url, answer::MAX_JSON_BYTES)?)
     }
 
     fn fetch_manifest(&self, coord: &PackageCoordinate) -> Result<BookclerkPackageManifest> {
@@ -88,19 +138,7 @@ impl RegistryAdapter for CargoAdapter {
             name = coord.name,
             version = coord.version
         );
-        let bytes = http_get_bytes(&url)?;
-        let meta = parse_bookclerk_metadata_from_crate(&bytes)?;
-        let mut manifest = meta;
-        manifest.coordinate = Some(coord.clone());
-        // Legacy template-only metadata cannot install without digests.
-        if manifest.artifacts.is_empty() {
-            return Err(CatalogError::message(
-                "crates.io package has no digest-pinned artifacts[]; \
-                 publish artifacts with archive_sha256 or use a static registry",
-            ));
-        }
-        manifest.validate_for_install()?;
-        Ok(manifest)
+        self.parse_manifest(coord, &answer::get(NAME, &url, MAX_CRATE_BYTES)?)
     }
 
     fn list_versions(&self, name: &str) -> Result<Vec<String>> {
@@ -108,10 +146,12 @@ impl RegistryAdapter for CargoAdapter {
             "{}/api/v1/crates/{name}",
             self.registry_url.trim_end_matches('/')
         );
-        let body: CrateDetail = http_get_json(&url)?;
-        Ok(body.versions.into_iter().map(|v| v.num).collect())
+        self.parse_versions(&answer::get(NAME, &url, answer::MAX_JSON_BYTES)?)
     }
 }
+
+/// Largest `.crate` downloaded, in bytes.
+const MAX_CRATE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Most bytes of an expanded `.crate` read while looking for its
 /// `Cargo.toml`.
@@ -198,46 +238,6 @@ fn parse_crate_name(name: &str) -> Option<(PluginKind, String)> {
     let (kind_str, id) = rest.split_once('-')?;
     let kind = PluginKind::parse(kind_str)?;
     Some((kind, id.to_string()))
-}
-
-/// GET `url` as JSON; non-success HTTP statuses become [`CatalogError`].
-fn http_get_json<T: for<'de> Deserialize<'de>>(url: &str) -> Result<T> {
-    let mut response = ureq::get(url)
-        .header("User-Agent", UA)
-        .header("Accept", "application/json")
-        .call()
-        .map_err(|e| CatalogError::message(format!("crates.io request failed: {e}")))?;
-    if !response.status().is_success() {
-        return Err(CatalogError::message(format!(
-            "crates.io HTTP {} for {url}",
-            response.status()
-        )));
-    }
-    response
-        .body_mut()
-        .read_json()
-        .map_err(|e| CatalogError::message(format!("crates.io JSON decode failed: {e}")))
-}
-
-/// GET `url` as bytes, capped at 32 MiB, for an inert `.crate` download.
-fn http_get_bytes(url: &str) -> Result<Vec<u8>> {
-    let mut response = ureq::get(url)
-        .header("User-Agent", UA)
-        .call()
-        .map_err(|e| CatalogError::message(format!("download failed: {e}")))?;
-    if !response.status().is_success() {
-        return Err(CatalogError::message(format!(
-            "HTTP {} for {url}",
-            response.status()
-        )));
-    }
-    let mut buf = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(32 * 1024 * 1024)
-        .read_to_end(&mut buf)?;
-    Ok(buf)
 }
 
 /// application/x-www-form-urlencoded encoding (spaces as `+`) for crates.io search queries.

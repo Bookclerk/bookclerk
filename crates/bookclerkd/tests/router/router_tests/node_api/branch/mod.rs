@@ -24,6 +24,7 @@ use bookclerk_control_plane::{
     EnrolledNode, NodeKind, RedeemRequest,
 };
 use bookclerk_library::{hash_token, LibraryError, UserStatus};
+pub(crate) use bookclerk_node_proto::{branch_request_problem, BranchAuthorizeParams};
 use bookclerk_node_proto::{
     canonical_origin, is_branch_name, pkce_challenge, seal_account_bundle,
     seal_shared_branch_bootstrap, AccountBundle, ConnectionType, OAuthEnrollAnswer,
@@ -32,7 +33,6 @@ use bookclerk_node_proto::{
     SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 use bookclerk_plugin_host::CredentialSharing;
-pub(crate) use bookclerkd_auth::branch_authorize::{branch_request_problem, BranchAuthorizeParams};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

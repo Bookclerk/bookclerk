@@ -131,10 +131,9 @@ mod route {
     /// A control plane over a fresh library, and the app serving the route.
     async fn app(files: &std::path::Path) -> (Arc<AppState>, axum::Router) {
         std::fs::write(files.join("config.toml"), "").unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&files.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library(&files.join("library.db"))
             .await
             .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
         let store = bookclerk_library::LibraryStore::from_connection(db);
         bootstrap_control_plane(
             &store,

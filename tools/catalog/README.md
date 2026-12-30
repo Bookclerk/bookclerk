@@ -75,6 +75,27 @@ plugin. The design is in the
 | `podcast-export.ts` | Sans-IO checks of Podcast Index's export rows and the choice of which shows are listed |
 | `podcast-records.ts` | Podcasts as catalog records: their ids, lookup labels, titles and embedding texts |
 | `podcast-files.ts` | The podcast files, named by content, with their manifest and the state kept between runs |
+| `xml.ts` | A small, forgiving XML reader for podcast feeds |
+| `podcast-feed.ts` | Sans-IO parser of podcast feeds: episodes, their own notes, and the schedule a feed states |
+| `show-episodes.ts` | Each podcast's file of episodes: brings it up to date, and answers a page of it |
+| `podcast-tags.ts` | What a feed's Podcasting 2.0 tags say of a show and of its episodes |
+| `feed-values.ts` | Texts, numbers, dates and web addresses as feeds write them |
+| `podcast-schedule.ts` | When a podcast's feed is checked again |
+| `podcast-hubs.ts` | WebSub: the hub a feed names, asking it to call, and the calls it makes |
+| `podcast-notices.ts` | The Durable Object that keeps hubs' calls until the hourly run |
+| `open-address.ts` | Which addresses may be asked: hosts on the open internet only |
+| `podcast-signals.ts` | Sans-IO parsers of Podping notices and Podcast Index's change files |
+| `feed-state.ts` | What is remembered of each feed between checks, and which episodes are new, changed or removed |
+| `feed-check.ts` | Asks for feeds within limits and works out what changed, one round at a time |
+| `feed-parts.ts` | One part's round over the bucket, the hour's announcements and the lists of changed shows |
+| `feed-runs.ts` | The Workflow that runs the feed checks every hour |
+| `apple-claim.ts` | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on |
+| `episode-embed.ts` | Has new episodes and changed shows embedded every hour and keeps their words and vectors as rows |
+| `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
+| `episode-search.ts` | Searches the episodes' sets at once, and the shows' |
+| `episode-set-build.ts` | Builds one of them from the rows |
+| `episode-import.ts` | The Durable Object that builds the running month's set, and the shows', every day |
+| `episode-job.ts` | What that object and its job say to each other, and the object's steps |
 | `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
 | `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
 | `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
@@ -91,8 +112,14 @@ plugin. The design is in the
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
 | `catalog-outbound.ts` | What the Worker answers a Container's job that reads the catalog's own files |
 | `import-switch.ts` | Which sources the schedule may import by itself |
+| `import-object.ts` | What the Durable Objects that run an import job in a Container share |
+| `podcast-import.ts` | The Durable Object that looks for a new Podcast Index export and runs the weekly import |
+| `podcast-job.ts` | What the Podcast Index import object and job say to each other, and the object's steps |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
 | `Dockerfile` | The Wikidata import job's Container image |
+| `scripts/job-server.ts` | The server an import job answers its object with, inside its Container |
+| `scripts/podcast-job.ts` | The weekly Podcast Index import job inside its Container |
+| `scripts/podcast-steps.ts` | That job's steps: the live list, the download and the import |
 | `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the steps, serves the files |
 | `scripts/wikidata-steps.ts` | The job's steps: the filter, the plot and bio fetches and the pack |
 | `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
@@ -103,6 +130,11 @@ plugin. The design is in the
 | `scripts/fetch-librivox.ts` | Downloads LibriVox's catalog feed into a folder of pages |
 | `scripts/pack-librivox.ts` | Packs those pages into LibriVox record files and their manifest |
 | `scripts/import-podcasts.ts` | Lists Podcast Index's popular shows as catalog files, writing only what changed since the last run |
+| `scripts/seed-feeds.ts` | Reads the listed podcasts' feeds for the first time, on a workstation |
+| `scripts/seed-episodes.ts` | Takes the episodes found there, or the listed shows, to an embedding job, and its vectors back as rows |
+| `scripts/build-episodes.ts` | Builds search sets of episodes or shows |
+| `scripts/episode-job.ts` | The daily build of those sets inside its Container |
+| `scripts/episode-steps.ts` | That job's steps: the rows and the build |
 
 ## Develop
 
@@ -142,7 +174,9 @@ less than a week (`rollout_active_grace_period` in `wrangler.toml`): its work
 is on the Container's own disk and would be lost.
 
 Every scheduled import is off until the Actions variable
-`CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary` or `wikidata`. Separate
+`CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata`,
+`podcast-index` (the weekly list of shows) or `podcast-feeds` (their episodes,
+hourly, and the daily build of their search). Separate
 several with commas, and run the workflow after changing it. Contributions
 stay off as well: their routes answer 503 while the intake database is not
 bound in `wrangler.toml`.
@@ -210,17 +244,63 @@ takes about two minutes and writes:
 
 - `podcasts/`: the changed files and the new manifest. Upload the files
   first and `podcasts/manifest.json` last.
-- `changes/texts.jsonl`: `{"id", "text"}` for each show to embed, one a
-  line. Embed them before the manifest is published, since the next run
+- `changes/texts-000.jsonl` and on: `{"id", "show", "title", "text"}` for each show to
+  embed, one a line, in files of about 4 MB. `changes/texts-count.txt` says how
+  many there are. Embed them before the manifest is published, since the next run
   takes them as done.
-- `changes/removed.txt`: the ids of shows taken off the list.
+- `changes/removed.txt`: `<id> <number>` for each show taken off the list.
 - `changes/expired.txt`: files to delete from the bucket once the manifest
   is live.
+
+Only the first list has to be made this way. Once `CATALOG_SCHEDULED_IMPORTS`
+names `podcast-index`, the Worker looks for a new export every day and runs
+the import in a Container. It logs `{"import": "podcast-index", "outcome": …}`
+for each look and `{"podcast-index": …}` when a run ends. A list that changes
+by more than a tenth is not published: run the import by hand, look at the
+list, and pass `--accept-change`.
 
 `--min-score` sets the lowest popularity score listed (9 by default); shows
 that score 7 or more and publish regularly are listed too. A run that would
 change the list by more than a tenth stops; look at the export, then pass
 `--accept-change`.
+
+The shows' episodes come from their feeds. The first time, read them on a
+workstation from a folder that holds the import's output:
+
+```bash
+node scripts/seed-feeds.ts <folder> --parts 0-15
+```
+
+It asks every listed show's host for its feed, a part (about 3,450 shows)
+at a time and four parts at once; `--at-once` sets another number. A run
+that stops goes on when it is started again. It writes:
+
+- `podcasts/feeds/`: what the hourly checks need to know of each feed. Copy
+  it to the bucket last: a part's due feeds are checked from then on, once
+  `CATALOG_SCHEDULED_IMPORTS` names `podcast-feeds`. Seeding only some of
+  the 64 parts makes a trial.
+- `podcasts/episodes/`: a file of episodes for each show.
+- `podcasts/changes/<hour>/`: every episode found, to embed. Never copy
+  these to the bucket: the hourly run would embed them all again.
+
+To make them searchable, embed them and build a set of about six parts at a
+time, the first being `seed-00`:
+
+```bash
+node scripts/seed-episodes.ts texts <folder> 0-5 texts.jsonl
+# The embedding job reads texts.jsonl and writes {"id", "vector"} lines in the same order.
+node scripts/seed-episodes.ts rows <folder> 0-5 vectors.jsonl seed-00 <model> <revision>
+node --max-old-space-size=24000 scripts/build-episodes.ts seed-00 <generation> <folder> <out> --publish
+```
+
+`shows` in place of the parts and of the set does the same with the shows of
+the first list. Give that set the day as its generation (`YYYY-MM-DD`), and
+copy `podcasts/found/shows/` to the bucket too: the daily build makes the
+shows' set again from all of its rows.
+
+Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
+the sets live. The order for a first run is `podcasts/search/`, then
+`podcasts/episodes/`, then `podcasts/feeds/`.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

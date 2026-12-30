@@ -121,8 +121,8 @@ A GPU is not required. The CPU is the platform every library has, so the
 GPU, the plugin will prefer it, through a Rust GPU runtime (`burn`). A
 model is still one pack: the plugin expands the 8-bit weights to full
 precision as it loads them for the GPU. How a jailed guest is given a GPU
-is its own decision, with its own record, because it widens what the
-guest can reach.
+is its own decision, with [its own record](plugin-gpu-access.md), because
+it widens what the guest can reach.
 
 ### The host transcribes in a background job
 
