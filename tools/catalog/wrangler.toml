@@ -67,18 +67,17 @@ enabled = true
 invocation_logs = false
 
 # Turns a search's words into a vector (docs/adr/global-catalog.md#search).
-# A deploy fails when a binding names a Worker that does not exist, and
-# nothing deploys that one yet, so the binding is left out until it is;
-# without it a search compares words only.
-# [[services]]
-# binding = "SEARCH_WORDS"
-# service = "bookclerk-search-words"
-# entrypoint = "SearchWords"
+# search-words-deploy.yml deploys the Worker it names, which has to exist
+# before this one deploys; without the binding a search compares words only.
+[[services]]
+binding = "SEARCH_WORDS"
+service = "bookclerk-search-words"
+entrypoint = "SearchWords"
 
 # Turns new episodes' texts into vectors in the hourly podcast run
 # (episode-embed.ts), and the texts of works an import changed
-# (docs/adr/global-catalog.md#embedding-changes); left out for the same
-# reason. Until it is bound, the changes wait in the bucket.
+# (docs/adr/global-catalog.md#embedding-changes); left out for now.
+# Until it is bound, the changes wait in the bucket.
 # [[services]]
 # binding = "TEXT_VECTORS"
 # service = "bookclerk-search-words"
