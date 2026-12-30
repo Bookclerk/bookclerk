@@ -10,13 +10,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { CatalogClient } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/client.ts";
+import { DIRECTORY, SLOT, TITLE_MAP_BYTES, titleRoot } from "./title-index.ts";
 import * as plugin from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
 import fixtureEditions from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/editions.json" with { type: "json" };
 import fixtureLookup from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/lookup.json" with { type: "json" };
 import fixturePeople from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/people.json" with { type: "json" };
 import fixtureTitles from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/titles.json" with { type: "json" };
 import fixtureWorks from "../../crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/works.json" with { type: "json" };
-import { importSecret, verifyToken } from "./access.ts";
+import { importSecret, signToken, verifyToken } from "./access.ts";
 import {
   compareBytes,
   INDEX_SHARDS,
@@ -483,4 +484,74 @@ describe("the catalog plugin's client", () => {
       fixtureTitles,
     ]);
   });
+});
+
+it("serves one authenticated title prefix and falls back as a whole", async () => {
+  const { deps } = await publish();
+  const seen: string[] = [];
+  const root = await titleRoot(GENERATION, FACTS_GENERATION);
+  const env = { ...bindings(seen), TITLE_INDEX: root };
+  const token = await signToken(await importSecret(SECRET), {
+    key: "reader",
+    tier: "basic",
+    expires: NOW + 3600,
+  });
+  const prefix = Object.keys(fixtureTitles.rows)[0];
+  assert.ok(prefix);
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      ...fixtureTitles,
+      generation: "v2",
+      titles: [
+        ...Object.values(fixtureWorks.records).flat(),
+        ...Object.values(fixturePeople.records).flat(),
+      ],
+    }),
+  );
+  const directory = new Uint8Array(DIRECTORY);
+  const slot = Number.parseInt(prefix.slice(3), 16) * SLOT;
+  new DataView(directory.buffer).setUint32(slot, DIRECTORY);
+  new DataView(directory.buffer).setUint32(slot + 4, bytes.length);
+  directory.set(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), slot + 8);
+  let reads = 0;
+  const requests: string[] = [];
+  const key = await plugin.titleKey(TITLE);
+  assert.ok(key);
+  const run = async (index: string) => {
+    requests.length = 0;
+    const client = new CatalogClient({
+      workBits: 0,
+      fetch: async (url, init) => {
+        if (url.endsWith(SESSION_PATH)) return Response.json({ token, expires_in: 3600 });
+        requests.push(String(init.body));
+        return handle(
+          new Request(url, init as unknown as RequestInit),
+          { ...env, TITLE_INDEX: index },
+          {
+            ...deps,
+            readRange: async (path, offset, length) => {
+              if (path === root + "/shards.bin") return new Uint8Array(TITLE_MAP_BYTES).fill(1);
+              assert.equal(path, "titles/objects/v2/" + "01".repeat(32) + ".bin");
+              reads++;
+              return (offset === 0 ? directory : bytes).slice(0, length);
+            },
+          },
+        );
+      },
+    });
+    return client.titles(key);
+  };
+  const old = await run("stale");
+  assert.equal(old.records, undefined);
+  assert.equal(reads, 0);
+  const page = await run(root);
+  assert.deepEqual(page.rows, old.rows);
+  assert.ok(page.records?.size);
+  assert.equal(reads, 2);
+  assert.deepEqual(requests, [JSON.stringify({ prefixes: [prefix] })]);
+  assert.equal(seen.length, 2);
+  bytes.fill(0);
+  assert.deepEqual(await run(root), old);
+  directory.fill(0);
+  assert.deepEqual(await run(root), old);
 });

@@ -25,6 +25,7 @@
 #                          may start by itself, separated by commas
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
+#   CATALOG_TITLE_INDEX    optional: published titles/v2/<snapshot digest> directory
 #   CATALOG_CLEANUP        optional: `delete` lets the daily cleanup delete
 #                          files unused for 30 days (tools/catalog/cleanup.ts).
 #                          Unset or `report`, it only logs them. Run this
@@ -45,6 +46,11 @@ on:
     paths:
       - "tools/catalog/**"
   workflow_dispatch:
+    inputs:
+      title_probe:
+        description: "Benchmark two isolated B2 title pages without deploying"
+        type: boolean
+        default: false
 
 # Least privilege for GITHUB_TOKEN:
 #   contents → checkout
@@ -60,7 +66,31 @@ concurrency:
 cache-mode: none
 
 jobs:
+  title-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.title_probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/catalog
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - name: Verify title pages against the catalog
+        env:
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+        run: node scripts/title-probe.ts
+
   deploy:
+    if: github.ref == 'refs/heads/main' && !inputs.title_probe
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -81,6 +111,7 @@ jobs:
           DOMAIN: ${{ vars.DOMAIN }}
           IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
           CLEANUP: ${{ vars.CATALOG_CLEANUP }}
+          TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX }}
         run: |
           set -euo pipefail
           missing=""
@@ -104,6 +135,10 @@ jobs:
             echo "::error::CATALOG_SCHEDULED_IMPORTS is not a list of source names separated by commas"
             exit 1
           fi
+          if [[ -n "$TITLE_INDEX" && ! "$TITLE_INDEX" =~ ^titles/v2/[0-9a-f]{64}$ ]]; then
+            echo "::error::CATALOG_TITLE_INDEX must be a title snapshot directory"
+            exit 1
+          fi
           case "$CLEANUP" in
             "" | report | delete) ;;
             *)
@@ -114,6 +149,7 @@ jobs:
           {
             echo "ready=true"
             echo "host=api.${DOMAIN}"
+            echo "titles=${TITLE_INDEX}"
             echo "imports=${IMPORTS}"
             echo "cleanup=${CLEANUP:-report}"
           } >> "$GITHUB_OUTPUT"
@@ -155,7 +191,7 @@ jobs:
           workingDirectory: tools/catalog
           # No wranglerVersion: the action then uses the wrangler that `npm
           # ci` installed from package-lock.json, the one the tests ran.
-          command: deploy --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          command: deploy${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
           secrets: |
             B2_KEY_ID
             B2_APPLICATION_KEY

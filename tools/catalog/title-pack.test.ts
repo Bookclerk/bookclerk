@@ -1,0 +1,146 @@
+/** Exercise actual on-disk Parquet and directory reads without any live writes. */
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { it } from "vitest";
+import { INDEX_SHARDS, indexShard } from "./identifiers.ts";
+import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import { NAME_KINDS, nameKeys } from "./names.ts";
+import { writeNameFile } from "./name-files.ts";
+import { writeIndexFile } from "./parquet-index.ts";
+import { RECORD_KINDS, recordKey } from "./records.ts";
+import { indexPath, MANIFEST_KEY } from "./storage.ts";
+import { buildTitles } from "./scripts/title-pack.ts";
+import { readTitles } from "./title-index.ts";
+
+it("joins an author and work, reuses unaffected shards across contributions and author changes", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "title-pack-"));
+  try {
+    const write = (key: string, bytes: Uint8Array) => {
+      const path = join(folder, key);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+    };
+    const generation = "ol-2026-12-01";
+    const work = await openLibraryWorkId("OL11W"),
+      person = await openLibraryPersonId("OL12A");
+    const [title] = await nameKeys("title", "Example");
+    assert.ok(title);
+    const row = { key: title.key, cid: work.bytes, scheme: NAME_KINDS.title };
+    const shard = indexShard(row.key);
+    const index = new Uint8Array(writeIndexFile([row]));
+    write(indexPath(generation, shard), index);
+    const indexSizes = Array<number>(INDEX_SHARDS).fill(0);
+    indexSizes[shard] = index.length;
+    const entries = [
+      {
+        key: recordKey(work.bytes),
+        cid: work.bytes,
+        kind: RECORD_KINDS.work,
+        name: JSON.stringify({ title: "Example", authors: [formatId(person)], subjects: [] }),
+      },
+      {
+        key: recordKey(person.bytes),
+        cid: person.bytes,
+        kind: RECORD_KINDS.person,
+        name: JSON.stringify({ name: "A Writer", alternateNames: ["Alias"] }),
+      },
+    ].sort((a, b) => a.key.localeCompare(b.key));
+    const records = new Uint8Array(writeNameFile(entries));
+    const path = "records/" + generation + "/000-000.parquet";
+    write(path, records);
+    const manifest = Buffer.from(
+      JSON.stringify({
+        generation,
+        version: 1,
+        indexSizes,
+        records: [{ path, size: records.length, first: entries[0]?.key }],
+      }),
+    );
+    write(MANIFEST_KEY, manifest);
+    write("vectors/manifest.json", Buffer.from("untouched"));
+    const out = join(folder, "side");
+    const result = await buildTitles(folder, out);
+    assert.equal(result.packed, 1);
+    const prefix = recordKey(row.key).slice(0, 5);
+    const page = await readTitles(result.root, prefix, generation, async (key, offset, length) =>
+      readFileSync(join(out, key)).subarray(offset, offset + length),
+    );
+    assert.deepEqual(page, {
+      generation,
+      rows: { [prefix]: [[recordKey(row.key), 16, recordKey(work.bytes)]] },
+      titles: [
+        {
+          id: formatId(work),
+          type: "work",
+          data: JSON.parse(entries.find((e) => e.cid === work.bytes)?.name ?? "null"),
+        },
+        {
+          id: formatId(person),
+          type: "person",
+          data: { name: "A Writer", alternateNames: ["Alias"] },
+        },
+      ],
+    });
+    // An edition claim changes only the edition and links, never title summaries.
+    write(
+      "contributed/manifest.json",
+      Buffer.from(
+        JSON.stringify({ version: 1, sequence: 42, records: [], index: [], retired: [] }),
+      ),
+    );
+    const same = await buildTitles(folder, out);
+    assert.equal(same.root, result.root);
+    assert.equal(same.unchanged, true);
+    assert.equal(same.bytes, 0);
+    assert.equal(same.rebuilt, 0);
+    const next = "ol-2026-12-02";
+    const other = await openLibraryWorkId("OL455W");
+    const secondKey = row.key.slice();
+    secondKey[0] = (row.key[0] ?? 0) ^ 1;
+    const second = indexShard(secondKey);
+    const otherIndex = new Uint8Array(
+      writeIndexFile([{ ...row, key: secondKey, cid: other.bytes }]),
+    );
+    const sizes = [...indexSizes];
+    sizes[second] = otherIndex.length;
+    write(indexPath(next, second), otherIndex);
+    write(indexPath(next, shard), index);
+    const nextPath = path.replace(generation, next);
+    write(nextPath, records);
+    const revision = (name: string, size: number) =>
+      Buffer.from(
+        JSON.stringify({
+          generation: name,
+          version: 1,
+          indexSizes: sizes,
+          records: [{ path: path.replace(generation, name), size, first: entries[0]?.key }],
+        }),
+      );
+    write(MANIFEST_KEY, revision(next, records.length));
+    const added = await buildTitles(folder, out);
+    assert.equal(added.reused, 1);
+    assert.equal(added.rebuilt, 1);
+    const last = "ol-2026-12-03";
+    const changed = new Uint8Array(
+      writeNameFile(entries.map((e) => ({ ...e, name: e.name.replace("Alias", "Pen name") }))),
+    );
+    write(path.replace(generation, last), changed);
+    write(indexPath(last, second), otherIndex);
+    write(indexPath(last, shard), index);
+    write(MANIFEST_KEY, revision(last, changed.length));
+    const updated = await buildTitles(folder, out);
+    assert.equal(updated.rebuilt, 1);
+    assert.equal(updated.reused, 1);
+    const read = async (key: string, offset: number, length: number) =>
+      readFileSync(join(out, key)).subarray(offset, offset + length);
+    assert.match(JSON.stringify(await readTitles(updated.root, prefix, last, read)), /Pen name/);
+    assert.deepEqual(await readTitles(result.root, prefix, generation, read), page);
+    write(MANIFEST_KEY, manifest);
+    assert.deepEqual(readFileSync(join(folder, MANIFEST_KEY)), manifest);
+    assert.equal(readFileSync(join(folder, "vectors/manifest.json"), "utf8"), "untouched");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

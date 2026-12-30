@@ -2545,6 +2545,31 @@ gaps and never decides that two works, or two people, are one. The plugin ships 
 normalization, id and sign-in rules, and
 `tools/catalog/plugin-contract.test.ts` holds the two sides together.
 
+With `X-Catalog-View: titles`, one lookup prefix can answer the search in
+one round trip. The header reveals that this is a title search. The only
+query value sent is the same five hex digits as before. The Worker returns
+all exact title rows under that prefix and the work and author summaries
+they reference, including aliases. The plugin applies the same run,
+candidate limits, ranking and author comparison locally. It sends no
+follow-up for a miss or a matching author. Access tokens and tier limits
+apply before either lookup path.
+
+The [offline title build](../../tools/catalog/README.md#title-index)
+keeps a snapshot map and immutable shards in B2. A shard depends on its
+exact title rows, work summaries and the first six credited people of each
+work, including missing references. A change of alias rewrites every shard
+using that person. Reads take two cacheable ranges and one extra range
+when an isolate first reads a map. A page larger than 1 MiB, an invalid
+page or a mismatched snapshot falls back for the whole prefix.
+
+The snapshot tracks Open Library, Wikidata and LibriVox. The current
+edition fold publishes edition identifiers, editions and work-to-edition
+links. None enter the title projection. Podcast names use their own scheme.
+Advancing either source therefore leaves the title snapshot usable.
+If the fold begins publishing title rows, work descriptions or person
+names, include that layer in the builder and snapshot identity before
+enabling those changes. Full records continue to read the live layers.
+
 The plugin also contributes the fingerprints of store copies
 ([Contributing audio fingerprints](fingerprint-contribution.md)), which
 `tools/catalog/plugin-contribution.test.ts` checks against the intake

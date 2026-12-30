@@ -331,3 +331,75 @@ megabytes) from Open Library and run:
 ```bash
 npm run measure -- ol_dump_editions_latest.txt.gz 40
 ```
+
+## Title index
+
+Send an authenticated `POST /catalog/v1/lookup` with `X-Catalog-View: titles`
+and one prefix, for example `{"prefixes":["84b76"]}`. Use the first five
+hex digits of the existing exact title key. Keep the author and the full
+key on the client. The header tells the service this is a title search.
+
+The optional `titles` array expands the normal JSON lookup answer. On a
+hit, `rows[prefix]` contains exact title rows only. Each tuple gives the
+title key, scheme 16 and work id in hex. Convert the id with
+`catalogId("W", hex)`, then match the work by `id` and its
+`data.authors` against person ids in the same array. A summary has
+`id`, `type` (work or person) and the available `data`, `description`,
+`plot`, `resolved` and `wikidata` fields from the records API. Missing
+author records are possible. The plugin compares names, aliases and
+pseudonyms locally. Without `titles`, use the original lookup rows and
+follow the complete cover run. Never request a single selected work.
+Older clients, other views and batches continue to use the original API.
+
+### Build and release
+
+1. Take a read-only snapshot with the original paths. Include
+   `manifest.json`, its base and change index and record files, and
+   Wikidata and LibriVox manifests and record files where published.
+   Embeddings, contribution and podcast files are unnecessary.
+2. From `tools/catalog` run `npm ci`, then
+   `node scripts/build-titles.ts /path/to/snapshot /path/to/output`.
+   Keep that output directory for subsequent runs. Use a local SSD with
+   space for the temporary SQLite join, immutable shards and prior builds.
+   Only one builder should write to it at a time. After a crash, remove
+   only its abandoned scratch database before retrying.
+3. The final JSON line gives the new `root` and shard counts. A matching
+   completed snapshot returns immediately after checking the referenced
+   files exist. A changed source still requires scanning Parquet and
+   joining records. Only changed inputs cause a shard to be packed.
+   `bytes`, `packed` and `skipped` count newly written shards only.
+4. Copy missing `titles/objects/v2/*.bin` to the same private B2 keys.
+   Verify the copy and upload `<root>/shards.bin` last. Never mirror with
+   deletion or overwrite published objects. Retain every object referenced
+   by an active map or rollback snapshot. There is no scheduled pruning.
+5. Set the Actions variable `CATALOG_TITLE_INDEX` to the reported
+   `titles/v2/<digest>` and deploy the catalog from main. The Worker
+   matches it against Open Library, Wikidata and LibriVox. Rebuild and
+   select a new root when those revisions change. The ordinary manifest
+   cache can take five minutes to refresh. Clear the variable and redeploy
+   to disable the optimization.
+
+A 128 KiB snapshot map holds 4,096 SHA-256 input digests. The Worker
+keeps one map per isolate. Each object starts with a 10 KiB directory.
+Its 256 entries hold a big-endian offset and byte count (four bytes
+each) and a SHA-256 page digest. A zero length uses the original lookup.
+Stored pages use an internal version marker. Responses name the current
+catalog generation. Unchanged objects keep their range cache keys.
+
+### Isolated title benchmark
+
+Choose `title_probe` in the manual `catalog-deploy` workflow. It skips the
+deployment job. Only the measurement step uses `CATALOG_B2_KEY_ID` and
+`CATALOG_B2_APPLICATION_KEY`. The script obtains two complete public
+title prefixes through ordinary API calls, builds their pages, uploads
+only content-addressed objects under `titles/probes/v2/` and verifies
+identical plugin results. The benchmark does not select a production
+root or touch catalog manifests. Rerunning reuses identical probe files.
+
+The baseline sums legacy HTTP calls excluding sign-in and the requests
+to complete each prefix. Indexed times measure direct B2 reads from the
+runner. The first also fetches the map. These are different paths. For
+end-to-end latency after deployment, compare signed-in plugin searches
+with and without the header, checking that the indexed reply has
+`titles`. To rehearse with live legacy queries and in-memory objects,
+run `node scripts/title-probe.ts --memory`.

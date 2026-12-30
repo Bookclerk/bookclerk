@@ -8,6 +8,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -290,6 +291,8 @@ export interface SearchWordsService {
 
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
+  /** Published title directory. Only the matching snapshot can use it. */
+  readonly TITLE_INDEX?: string;
   /** The token signing secret, at least 32 characters. */
   readonly TOKEN_SECRET: string;
   /** Rate limit for basic tokens. */
@@ -711,6 +714,9 @@ async function readManifest(bucket: CatalogBucket): Promise<Manifest | undefined
   return parseManifest(parsed);
 }
 
+/** The directory of the most recently used title snapshot in this isolate. */
+const titleMaps = new TitleMapCache();
+
 /**
  * Answers a batched lookup.
  *
@@ -725,12 +731,41 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const [manifest, contributed, podcasts] = await Promise.all([
+  const prefix =
+    parsed.request.prefixes.length === 1 &&
+    request.headers.get("x-catalog-view") === "titles" &&
+    env.TITLE_INDEX
+      ? parsed.request.prefixes[0]
+      : undefined;
+  const [manifest, wikidata, librivox, claims, shows] = await Promise.all([
     liveManifest(deps.bucket, now),
-    liveClaimManifest(deps.bucket, now),
-    livePodcastManifest(deps.bucket, now),
+    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now),
+    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now),
+    prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
+    prefix === undefined ? livePodcastManifest(deps.bucket, now) : undefined,
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  if (prefix !== undefined) {
+    const generation = manifestVersion(manifest);
+    const root = await titleRoot(generation, wikidata?.generation, librivox?.generation);
+    if (env.TITLE_INDEX === root) {
+      const page = await readTitles(
+        root,
+        formatPrefix(prefix),
+        generation,
+        deps.readRange,
+        titleMaps,
+      );
+      if (page !== undefined) return json(page, 200);
+    }
+  }
+  const [contributed, podcasts] =
+    prefix === undefined
+      ? [claims, shows]
+      : await Promise.all([
+          liveClaimManifest(deps.bucket, now),
+          livePodcastManifest(deps.bucket, now),
+        ]);
   const results = await lookupIdentifiers(
     parsed.request.prefixes,
     manifest,
@@ -1740,7 +1775,7 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
   return {
     bucket,
     readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
-    readRange: bucketRanges(bucket, caches.default),
+    readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
   };
 }
