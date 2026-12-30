@@ -351,7 +351,24 @@ pseudonyms locally. Without `titles`, use the original lookup rows and
 follow the complete cover run. Never request a single selected work.
 Older clients, other views and batches continue to use the original API.
 
-### Build and release
+### GitHub Actions build
+
+Run the manual `catalog-deploy` workflow with `title_build` set to
+`plan` to read the live manifests, estimate transfer and report runner
+disk space. Set it to `build` for a private B2 build. Both modes skip
+deployment. The build reads one Parquet file per layer at a time, uses
+runner-local SQLite for the join and uploads only missing title shards.
+It rechecks source versions before publishing the map last. A completed
+snapshot skips the Parquet scan. An interrupted build can reuse uploaded
+shards but must redo the join. Allow for GitHub runner time and B2 egress
+to GitHub. The disk check is an estimate.
+
+Only the build step receives the two existing catalog B2 secrets.
+The new map becomes eligible for traffic after the release step below.
+Leave `title_build` at `off` and `title_probe` unchecked for a normal
+deployment on main.
+
+### Local build and release
 
 1. Take a read-only snapshot with the original paths. Include
    `manifest.json`, its base and change index and record files, and

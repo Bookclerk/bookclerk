@@ -13,7 +13,13 @@ import type { NameFile } from "../name-files.ts";
 import type { NameEntry } from "../name-runs.ts";
 import { NAME_KINDS } from "../names.ts";
 
-import { isRecordKind, recordAnswers, recordKey, type RecordAnswer } from "../records.ts";
+import {
+  RECORD_KIND_OF,
+  isRecordKind,
+  recordAnswers,
+  recordKey,
+  type RecordAnswer,
+} from "../records.ts";
 import {
   generations,
   indexPath,
@@ -70,6 +76,10 @@ async function* entries(snapshot: Source, files: readonly NameFile[]): AsyncGene
       )
         throw new Error("invalid record in " + file.path);
       last = key;
+      // Editions and series have their own ids. A work fact derived from an
+      // edition is keyed as a work and does pass this filter, as do removals.
+      const type = RECORD_KIND_OF[kind];
+      if (type !== "work" && type !== "person") continue;
       yield { key, name, kind, cid };
     }
   }
@@ -262,11 +272,14 @@ export async function buildTitles(snapshot: Source, out: string, expectedRoot?: 
     const layers = [base.changes, base, facts, audio].map((layer) =>
       entries(snapshot, layer?.records ?? []),
     );
+    let joined = 0;
     for await (const item of merged(layers)) {
+      if (cloud && ++joined % 5000000 === 0) console.log(JSON.stringify({ joined }));
       if (item.type === "work" || item.type === "person")
         put.run(item.id, JSON.stringify(summary(item)));
     }
-    db.exec("COMMIT");
+    db.exec("COMMIT; PRAGMA mmap_size=17179869184");
+    if (cloud) console.log(JSON.stringify({ joined, phase: "packing" }));
     const query = db.prepare("SELECT body FROM docs WHERE id=?");
     const get = (id: string) => {
       const value = query.get(id)?.["body"];
@@ -276,6 +289,8 @@ export async function buildTitles(snapshot: Source, out: string, expectedRoot?: 
     };
     // Each index shard covers exactly the same 256 prefixes as a title shard.
     for (let shard = 0; shard < INDEX_SHARDS; shard++) {
+      if (cloud && shard % 128 === 0)
+        console.log(JSON.stringify({ shard, rebuilt, reused, bytes, skipped }));
       const high = shard.toString(16).padStart(3, "0");
       const groups = new Map<number, Map<string, TitleRow>>();
       for (const files of generations(base)) {
