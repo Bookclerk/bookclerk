@@ -14,6 +14,7 @@ from __future__ import annotations
 import bisect
 import functools
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -1741,6 +1742,85 @@ def step_selects(step: dict, test: dict) -> bool:
     return any(f in name for f in step["filters"])
 
 
+class SupersededPushRunsTest(unittest.TestCase):
+    """Runs that only the newest push needs end early instead of being cancelled.
+
+    GitHub shows a commit as failed when a run on it was cancelled, so a
+    burst of merges would leave red marks on main with nothing wrong.
+    """
+
+    WORKFLOWS = ("docs-publish.yml", "visual-recheck.yml", "site-deploy.yml")
+
+    def _load(self, name: str) -> dict:
+        return yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+
+    def test_runs_wait_their_turn(self) -> None:
+        for name in self.WORKFLOWS:
+            with self.subTest(workflow=name):
+                conc = self._load(name)["concurrency"]
+                # The default queue keeps one waiting run and cancels the rest.
+                self.assertEqual(conc.get("queue"), "max")
+                self.assertNotIn("cancel-in-progress", conc)
+
+    def test_docs_build_only_for_the_newest_commit(self) -> None:
+        jobs = self._load("docs-publish.yml")["jobs"]
+        self.assertEqual(jobs["build"]["needs"], "current")
+        self.assertEqual(jobs["build"]["if"], "needs.current.outputs.build == 'true'")
+        self.assertEqual(jobs["publish"]["needs"], "build")
+        self.assertNotIn("secrets.", str(jobs["current"]))
+
+    def test_the_site_is_not_deployed_for_docs_that_were_not_published(self) -> None:
+        jobs = self._load("site-deploy.yml")["jobs"]
+        self.assertEqual(jobs["deploy"]["needs"], "published")
+        self.assertEqual(jobs["deploy"]["if"], "needs.published.outputs.deploy == 'true'")
+        self.assertNotIn("secrets.", str(jobs["published"]))
+        # The check finds the docs run's publish job by its name.
+        publish = self._load("docs-publish.yml")["jobs"]["publish"]
+        self.assertIn(f'.name == "{publish["name"]}"', jobs["published"]["steps"][0]["run"])
+        self.assertIn("Publish", [step.get("name") for step in publish["steps"]])
+
+    def test_a_docs_run_overtaken_during_its_build_deploys_nothing(self) -> None:
+        """The deploy gate, run on what GitHub answers for each way a docs run can end."""
+        script = self._load("site-deploy.yml")["jobs"]["published"]["steps"][0]["run"]
+        name = self._load("docs-publish.yml")["jobs"]["publish"]["name"]
+
+        def job(conclusion: str, publish_step: str | None) -> str:
+            steps = [{"name": "Set up job", "conclusion": "success"}]
+            if publish_step:
+                steps.append({"name": "Publish", "conclusion": publish_step})
+            other = {"name": "build Markdown docs", "conclusion": "success", "steps": []}
+            return json.dumps({"jobs": [other, {"name": name, "conclusion": conclusion, "steps": steps}]})
+
+        cases = [
+            ("published", "workflow_run", job("success", "success"), "true"),
+            ("overtaken before its build", "workflow_run", job("skipped", None), "false"),
+            ("overtaken during its build", "workflow_run", job("success", "skipped"), "false"),
+            ("unreadable", "workflow_run", None, "true"),
+            ("a release", "release", None, "true"),
+            ("a manual run", "workflow_dispatch", None, "true"),
+        ]
+        for what, event, answer, deploy in cases:
+            with self.subTest(what), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                # Stands in for `gh api <path> --jq <filter>`.
+                gh = root / "gh"
+                gh.write_text('#!/bin/sh\n[ -f "$ANSWER" ] || exit 1\nexec jq -r "$4" "$ANSWER"\n', encoding="utf-8")
+                gh.chmod(0o755)
+                if answer is not None:
+                    (root / "answer.json").write_text(answer, encoding="utf-8")
+                env = {
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                    "ANSWER": str(root / "answer.json"),
+                    "EVENT": event,
+                    "REPO": "o/r",
+                    "RUN": "1",
+                    "GITHUB_OUTPUT": str(root / "output"),
+                    "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                }
+                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual((root / "output").read_text(encoding="utf-8"), f"deploy={deploy}\n")
+
+
 class VisualRecheckWorkflowTests(unittest.TestCase):
     """`visual-recheck.yml` runs CI's visual check and keeps pull request code unprivileged."""
 
@@ -1760,10 +1840,13 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
         visual = self.recheck["jobs"]["visual"]
         # CI's OSV remediation step only applies to a called remediation run.
         ci_steps = [s for s in self.ci["steps"] if s.get("uses") != PRIVATE_HEAD_ACTION]
-        self.assertEqual(self._shape(visual["steps"]), self._shape(ci_steps))
+        # The recheck's own first step ends the job early once main has moved.
+        tip, *visual_steps = visual["steps"]
+        self.assertEqual(tip["id"], "tip")
+        self.assertEqual(self._shape(visual_steps), self._shape(ci_steps))
         self.assertEqual(visual["container"], self.ci["container"])
         self.assertEqual(visual["timeout-minutes"], self.ci["timeout-minutes"])
-        for step, ci_step in zip(visual["steps"], ci_steps):
+        for step, ci_step in zip(visual_steps, ci_steps):
             self.assertEqual(step.get("uses"), ci_step.get("uses"), step.get("name"))
 
     def test_pull_request_code_runs_without_secrets_or_write_access(self) -> None:
@@ -1773,16 +1856,28 @@ class VisualRecheckWorkflowTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name]["permissions"], {"contents": "read"})
                 self.assertNotIn("secrets.", str(jobs[name]))
-                checkout = jobs[name]["steps"][0]
+                checkout = next(s for s in jobs[name]["steps"] if "actions/checkout" in s.get("uses", ""))
                 self.assertEqual(checkout["with"]["ref"], "${{ matrix.target.merge }}")
                 self.assertIs(checkout["with"]["persist-credentials"], False)
         # Targets come from main's code, uploaded before any pull request code runs.
         targets = jobs["targets"]
-        self.assertNotIn("ref", targets["steps"][0].get("with", {}))
+        checkout = next(s for s in targets["steps"] if "actions/checkout" in s.get("uses", ""))
+        self.assertNotIn("ref", checkout["with"])
         self.assertEqual(jobs["plan"]["needs"], "targets")
         self.assertEqual(jobs["visual"]["needs"], ["targets", "plan"])
         upload = next(s for s in targets["steps"] if "upload-artifact" in s.get("uses", ""))
         self.assertEqual(upload["with"]["name"], "recheck-targets")
+
+    def test_a_superseded_recheck_ends_early(self) -> None:
+        """Every step after a tip check waits for it, and a run that stops there counts no targets."""
+        for name in ("targets", "visual"):
+            first, *rest = self.recheck["jobs"][name]["steps"]
+            self.assertEqual(first["id"], "tip")
+            for step in rest:
+                with self.subTest(job=name, step=step.get("name") or step.get("uses")):
+                    self.assertIn("steps.tip.outputs.current == 'true'", step["if"])
+        targets = self.recheck["jobs"]["targets"]
+        self.assertEqual(targets["outputs"]["count"], "${{ steps.pick.outputs.count || '0' }}")
 
     def test_bot_proposes_only_for_rechecks_of_the_default_branch(self) -> None:
         on = self.baselines.get("on", self.baselines.get(True))

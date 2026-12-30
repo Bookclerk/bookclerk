@@ -7,6 +7,15 @@
 //! copy. Opening still runs [`apply_host_schema`], which finds the schema
 //! current.
 //!
+//! Once the schema is in place, [`open_memory`] and [`open_library`]
+//! type-check every plain statement against it the way the plugin host's
+//! proxy does ([`check_host_statement`]): SQL that SQLite runs and the SQL
+//! contract leaves out is refused here too. A test's own engine-specific SQL
+//! goes through
+//! [`with_uncapped_reads`](bookclerk_db_exec::begin_gate::with_uncapped_reads);
+//! a test of the adapter itself opens [`open_memory_unchecked`] or
+//! [`open_library_unchecked`].
+//!
 //! The template belongs to one build of one executable: its name covers the
 //! executable's path, size and modification time. A change to the schema or to
 //! the code that applies it rebuilds the executable, so a stale template is
@@ -15,21 +24,36 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use bookclerk_db_exec::begin_gate::BeginGate;
+use bookclerk_library_schema::test_support::check_host_statement;
 use bookclerk_library_schema::{apply_host_schema, LibraryError, Result};
-use sea_orm::{DatabaseConnection, DbErr};
+use sea_orm::{Database, DatabaseConnection, DbBackend, DbErr};
 use tokio::sync::OnceCell;
 
-use crate::sqlite::{connect, open};
+use crate::sqlite::{connect, open, open_proxy, SqliteProxy};
 
-/// Opens an in-memory library with the host schema applied.
+/// Opens an in-memory library with the host schema applied, which holds
+/// plain statements to the SQL contract.
 ///
 /// # Errors
 ///
 /// Returns [`LibraryError`] when the database cannot be opened or the schema
 /// fails.
 pub async fn open_memory() -> Result<DatabaseConnection> {
+    checked(SqliteProxy::new(memory_connection().await?).map_err(other)?).await
+}
+
+/// [`open_memory`] without the statement check, for tests of the adapter
+/// side, which runs SQL already lowered for SQLite.
+///
+/// # Errors
+///
+/// Returns [`LibraryError`] when the database cannot be opened or the schema
+/// fails.
+pub async fn open_memory_unchecked() -> Result<DatabaseConnection> {
     let db = connect(memory_connection().await?)
         .await
         .map_err(LibraryError::Orm)?;
@@ -38,7 +62,7 @@ pub async fn open_memory() -> Result<DatabaseConnection> {
 }
 
 /// Opens the library at `path` with the host schema applied, creating it
-/// when no file is there.
+/// when no file is there. Plain statements are held to the SQL contract.
 ///
 /// An existing database is opened as it is and brought up to the schema.
 ///
@@ -48,8 +72,36 @@ pub async fn open_memory() -> Result<DatabaseConnection> {
 /// the schema fails.
 pub async fn open_library(path: &Path) -> Result<DatabaseConnection> {
     create_library(path).await?;
+    checked(open_proxy(path).await.map_err(LibraryError::Orm)?).await
+}
+
+/// [`open_library`] without the statement check, for tests of the adapter
+/// side, which runs SQL already lowered for SQLite.
+///
+/// # Errors
+///
+/// Returns [`LibraryError`] when the database cannot be created or opened, or
+/// the schema fails.
+pub async fn open_library_unchecked(path: &Path) -> Result<DatabaseConnection> {
+    create_library(path).await?;
     let db = open(path).await.map_err(LibraryError::Orm)?;
     apply_host_schema(&db).await?;
+    Ok(db)
+}
+
+/// Connects SeaORM to `proxy`, brings it up to the host schema and from then
+/// on holds plain statements to the SQL contract.
+///
+/// # Errors
+///
+/// Returns [`LibraryError`] when the connection or the schema fails.
+async fn checked(proxy: SqliteProxy) -> Result<DatabaseConnection> {
+    let (gate, handle) = BeginGate::new(proxy);
+    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(gate)))
+        .await
+        .map_err(LibraryError::Orm)?;
+    apply_host_schema(&db).await?;
+    handle.check_statements(Some(check_host_statement));
     Ok(db)
 }
 

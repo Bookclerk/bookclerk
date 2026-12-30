@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::Profile;
 use bookclerk_plugin_abi::DbCapabilities;
 use sea_orm::PaginatorTrait as _;
 
@@ -950,6 +951,51 @@ async fn listings_walk_past_one_read_page() {
         store.list_discover_feed_subjects().await.unwrap().len(),
         count
     );
+}
+
+#[tokio::test]
+async fn fetched_subjects_are_listed_with_and_without_a_feed() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        assert!(
+            store
+                .list_discover_fetched_subjects()
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        // One subject more than a page of the listing holds under `profile`.
+        let page = match profile.capabilities().max_result_rows {
+            0 => DISCOVER_READ_PAGE,
+            rows => DISCOVER_READ_PAGE.min(u64::from(rows)),
+        };
+        let count = 1 + i64::try_from(page).unwrap();
+        for id in 1..=count {
+            store
+                .mark_discover_fetch(&DiscoverSubject::User(id), Utc::now())
+                .await
+                .unwrap();
+        }
+        store
+            .put_discover_feed(&DiscoverSubject::User(2), "{}", SeedScope::Own, None)
+            .await
+            .unwrap();
+        // A second fetch of one subject does not list it twice.
+        store
+            .mark_discover_fetch(&DiscoverSubject::User(1), Utc::now())
+            .await
+            .unwrap();
+        let expected: Vec<DiscoverSubject> = (1..=count).map(DiscoverSubject::User).collect();
+        assert_eq!(
+            store.list_discover_fetched_subjects().await.unwrap(),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

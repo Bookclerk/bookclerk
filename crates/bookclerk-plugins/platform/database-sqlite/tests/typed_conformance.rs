@@ -5,7 +5,7 @@ use bookclerk_plugin_abi::DbCapabilities;
 
 #[tokio::test]
 async fn platform_sqlite_guest_execute_passes_typed_vectors() {
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .expect("mem db");
     set_connection(db).await;

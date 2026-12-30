@@ -20,6 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use bookclerk_config::task::boxed;
 use bookclerk_plugin_abi::TypedDbStatement;
 use bookclerk_resolve as resolve;
 use bookclerk_storefront::OfferTerms;
@@ -829,7 +830,7 @@ impl LibraryStore {
             None
         } else {
             let no_holder = resolve::Holder::Account(String::new());
-            match ListingPage::load(self, &to_resolve, &no_holder).await {
+            match boxed(|| ListingPage::load(self, &to_resolve, &no_holder)).await {
                 Ok(page) => Some(page),
                 Err(err) => {
                     tracing::warn!(
@@ -870,11 +871,11 @@ impl LibraryStore {
             }
             first_of.insert(key, index);
             let Some(page) = page.as_mut() else {
-                let plan = self.try_link_listing(listing, None).await?;
+                let plan = boxed(|| self.try_link_listing(listing, None)).await?;
                 outcome.push(Outcome::Linked(plan.map(Box::new)));
                 continue;
             };
-            match self.plan_listing_of_page(listing, None, page).await? {
+            match boxed(|| self.plan_listing_of_page(listing, None, page)).await? {
                 Some(link) => {
                     pending.push(index, link);
                     outcome.push(Outcome::Pending);
@@ -882,14 +883,14 @@ impl LibraryStore {
                 None => {
                     // The listing reads its own rows, which must show the
                     // links planned before it.
-                    pending.write(self, page, &mut outcome).await?;
-                    let plan = self.try_link_listing_of_page(listing, None, page).await?;
+                    boxed(|| pending.write(self, page, &mut outcome)).await?;
+                    let plan = boxed(|| self.try_link_listing_of_page(listing, None, page)).await?;
                     outcome.push(Outcome::Linked(plan.map(Box::new)));
                 }
             }
         }
         if let Some(page) = page.as_mut() {
-            pending.write(self, page, &mut outcome).await?;
+            boxed(|| pending.write(self, page, &mut outcome)).await?;
         }
         // Then each title's store text and offers.
         let mut ids = Vec::with_capacity(listings.len());
@@ -965,12 +966,12 @@ impl LibraryStore {
         }
         // A title somebody holds can be listed here too, and a taste reads
         // its listing's text; no library event announces these writes.
-        self.refresh_taste_rows_of_listings(&done.into_iter().collect::<Vec<_>>())
-            .await?;
+        let written: Vec<String> = done.into_iter().collect();
+        boxed(|| self.refresh_taste_rows_of_listings(&written)).await?;
         // A cover can make another edition the better cover edition of a
         // held work whose row was written before the cover was known.
-        self.refresh_covered_works(&covered_editions.into_iter().collect::<Vec<_>>())
-            .await?;
+        let covered: Vec<String> = covered_editions.into_iter().collect();
+        boxed(|| self.refresh_covered_works(&covered)).await?;
         Ok(RecordedListings { ids, unresolved })
     }
 

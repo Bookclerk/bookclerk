@@ -37,7 +37,7 @@ fn postgres_conformance_enabled() -> bool {
 
 /// Opens an in-memory sqlite library and applies migrations.
 async fn mem_db() -> sea_orm::DatabaseConnection {
-    bookclerk_plugin_database_sqlite::open_memory()
+    bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .expect("in-memory sqlite")
 }

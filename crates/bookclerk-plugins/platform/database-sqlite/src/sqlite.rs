@@ -1455,6 +1455,18 @@ fn open_rollback_connection(path: &Path) -> std::result::Result<Connection, DbEr
 /// query-deadline handler cannot be installed, or the SeaORM proxy cannot
 /// connect.
 pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
+    let proxy = open_proxy(path).await?;
+    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(proxy))).await?;
+    db.ping().await?;
+    Ok(db)
+}
+
+/// Opens the engine proxy [`open`] connects SeaORM to.
+///
+/// # Errors
+///
+/// See [`open`].
+pub(crate) async fn open_proxy(path: &Path) -> std::result::Result<SqliteProxy, DbErr> {
     let path = validated_db_path(path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| DbErr::Custom(e.to_string()))?;
@@ -1482,10 +1494,8 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
     } else {
         SqliteProxy::new(conn).map_err(rusqlite_db_err)?
     };
-    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(proxy))).await?;
-    db.ping().await?;
     tracing::debug!(path = %path.display(), plugin = "sqlite", wal, "opened library database");
-    Ok(db)
+    Ok(proxy)
 }
 
 /// One attempt at setting up a library file's writer (and, under WAL, its
