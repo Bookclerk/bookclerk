@@ -175,6 +175,23 @@ async fn every_host_start_hands_a_guest_its_database() {
     assert_eq!(add_both(&destinations, "a", "b").await, ["a", "a,b"]);
     drop(destinations);
 
+    // The registry of a library that moved here names its old folder.
+    let recorded = store.list_plugin_databases(None).await.expect("registry");
+    let [row] = recorded.as_slice() else {
+        panic!("one database: {recorded:?}");
+    };
+    assert!(row.unit_ref.starts_with("plugin-databases/"), "{row:?}");
+    store
+        .rebind_plugin_database(
+            &row.plugin_id,
+            &row.binding,
+            &row.adapter_plugin_key,
+            &row.backend_kind,
+            &format!("/proc/moved-away/{}", row.unit_ref),
+        )
+        .await
+        .expect("an absolute path from an older build");
+
     let destinations = Arc::new(RwLock::new(DestinationRegistry::default()));
     let runtime = LiveDeploymentRuntime::new(
         Arc::new(RwLock::new(config.clone())),

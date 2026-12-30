@@ -72,6 +72,8 @@ import type {
   AiTextEmbeddingsRequest,
   AiTextEmbeddingsResponse,
   NotifyBinding,
+  NotifyReport,
+  NotifySendResult,
   NotifyRaise,
   PublishEvent,
   QueueBinding,
@@ -192,7 +194,7 @@ import type {
   NotificationField,
   NotifyRaised,
   NotifySendParams,
-  NotifySent,
+  NotifyReported,
   NotifyValidateParams,
   NotifyValidated,
   NotifyDeliverabilityParams,
@@ -352,7 +354,10 @@ export type {
   NotifyDestinationKind,
   NotifyRaiseParams,
   NotifyRaised,
+  MessageTheme,
+  MessageThemeLogo,
   NotifySendParams,
+  NotifyReported,
   NotifySent,
   NotifyValidateParams,
   NotifyValidated,
@@ -1323,7 +1328,7 @@ function scopeGranted(granted: readonly string[], scope: string): boolean {
 /** Methods of `EVENTS` that cross the RPC hop. */
 const EVENTS_METHODS = ["publish", "read"] as const;
 /** Methods of `NOTIFY` that cross the RPC hop. */
-const NOTIFY_METHODS = ["raise"] as const;
+const NOTIFY_METHODS = ["raise", "report"] as const;
 /** Methods of `AI` that cross the RPC hop. */
 const AI_METHODS = ["run"] as const;
 /** Methods of a queue producer that cross the RPC hop. */
@@ -1516,7 +1521,7 @@ export interface BridgeContext extends Omit<
 > {
   /** Granted-channel bearer for `env.EVENTS.publish`; stripped before dispatch. */
   eventsToken?: string;
-  /** Granted-channel bearer for `env.NOTIFY.raise`; stripped before dispatch. */
+  /** Granted-channel bearer for `env.NOTIFY`; stripped before dispatch. */
   notifyToken?: string;
   /** Granted-channel bearer for `env.AI.run`; stripped before dispatch. */
   aiToken?: string;
@@ -4317,9 +4322,12 @@ export class NotifierEntrypoint<
    * log `params.message` when `sensitive` is set, nor `addressJson`.
    *
    * @param _params - The rendered message and its destination.
-   * @returns The service's message id, when it gives one.
+   * @returns The service's message id, when it gives one, and how far the
+   *   message got: `accepted` (the default) when the service took it,
+   *   `delivered` only when the recipient's own service is known to have it,
+   *   `ambiguous` when it may have gone out but the answer was lost.
    */
-  send(_params: NotifySendParams): Promise<NotifySent> {
+  send(_params: NotifySendParams): Promise<NotifySendResult> {
     return Promise.reject(unsupported("send"));
   }
   /**
@@ -5321,6 +5329,50 @@ class GrantedNotify implements NotifyBinding {
       throw PluginError.fromWire("internal", `notify raise HTTP ${resp.status}`);
     }
     return { notificationId: String(value.notificationId ?? "") };
+  }
+
+  /**
+   * Report what became of messages this instance sent.
+   *
+   * @param reports - 1 to `MAX_NOTIFY_REPORTS` reports.
+   * @returns Counts of recorded and ignored reports, and the unmatched ids.
+   */
+  async report(reports: NotifyReport[]): Promise<NotifyReported> {
+    if (!Array.isArray(reports) || reports.length === 0) {
+      throw PluginError.fromWire("invalid_params", "report requires at least one report");
+    }
+    const wire = {
+      reports: reports.map((report) => ({
+        eventId: report.eventId,
+        kind: report.kind,
+        message: report.message,
+        recipient: report.recipient || undefined,
+        code: report.code || undefined,
+        occurredAtMs: report.occurredAtMs ?? 0,
+      })),
+    };
+    const resp = await this.#granted.fetch("http://granted/notify/report", {
+      method: "POST",
+      headers: { ...this.#auth, "content-type": "application/json" },
+      body: JSON.stringify(wire),
+    });
+    const value = (await resp.json().catch(() => ({}))) as {
+      error?: GrantedErrorBody;
+      recorded?: unknown;
+      ignored?: unknown;
+      unmatched?: unknown;
+    };
+    if (value && value.error) {
+      throw grantedError(value.error);
+    }
+    if (!resp.ok) {
+      throw PluginError.fromWire("internal", `notify report HTTP ${resp.status}`);
+    }
+    return {
+      recorded: Number(value.recorded ?? 0),
+      ignored: Number(value.ignored ?? 0),
+      unmatched: Array.isArray(value.unmatched) ? value.unmatched.map(String) : [],
+    };
   }
 }
 

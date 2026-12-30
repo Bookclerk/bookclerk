@@ -239,6 +239,23 @@ pub const MAX_NOTIFICATION_FIELD_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFICAT
 /// Longest notifier destination address document, in UTF-8 bytes.
 pub const MAX_NOTIFIER_ADDRESS_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFIER_ADDRESS_BYTES;
 
+/// Largest `MessageThemeLogo.png`, in bytes.
+pub const MAX_MESSAGE_THEME_LOGO_BYTES: u32 = crate::plugin_capnp::MAX_MESSAGE_THEME_LOGO_BYTES;
+
+/// Most recipients one `Notifier.send` answers, and most recipient keys
+/// [`crate::NotifySendParams::recipients`] names.
+pub const MAX_NOTIFY_RECIPIENTS: u32 = crate::plugin_capnp::MAX_NOTIFY_RECIPIENTS;
+
+/// Longest recipient key, in bytes.
+pub const MAX_NOTIFY_RECIPIENT_KEY_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFY_RECIPIENT_KEY_BYTES;
+
+/// Longest diagnostic code (`550 5.1.1`) of a recipient or a delivery
+/// report, in bytes.
+pub const MAX_NOTIFY_CODE_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFY_CODE_BYTES;
+
+/// Most reports one `NotificationRaiser.report` takes.
+pub const MAX_NOTIFY_REPORTS: u32 = crate::plugin_capnp::MAX_NOTIFY_REPORTS;
+
 /// Largest observability batch body the host sends, in bytes.
 pub const MAX_OBSERVABILITY_BATCH_BYTES: u32 = crate::plugin_capnp::MAX_OBSERVABILITY_BATCH_BYTES;
 

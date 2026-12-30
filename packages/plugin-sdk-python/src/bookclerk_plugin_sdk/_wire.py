@@ -3783,6 +3783,20 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(22, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
     if v.get("sampleUrl") is not None:
         s.set_text(17, v["sampleUrl"])
+    if v.get("regularPriceCents") is not None:
+        s.set_i64(6, v["regularPriceCents"])
+    if v.get("regularPriceLabel") is not None:
+        s.set_text(18, v["regularPriceLabel"])
+    if v.get("saleEndsAt") is not None:
+        s.set_text(19, v["saleEndsAt"])
+    if v.get("creditPrice") is not None:
+        s.set_i64(7, v["creditPrice"])
+    if v.get("creditSale") is not None:
+        s.set_u16(23, _ord(A.CREDIT_SALES, v["creditSale"], "CreditSale"))
+    if v.get("memberPriceCents") is not None:
+        s.set_i64(8, v["memberPriceCents"])
+    if v.get("memberPriceLabel") is not None:
+        s.set_text(20, v["memberPriceLabel"])
 
 
 def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
@@ -3848,22 +3862,43 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
     sample_url = s.get_text(17)
     if not (sample_url == ""):
         out["sampleUrl"] = sample_url
+    regular_price_cents = s.get_i64(6)
+    if not (regular_price_cents == 0):
+        out["regularPriceCents"] = regular_price_cents
+    regular_price_label = s.get_text(18)
+    if not (regular_price_label == ""):
+        out["regularPriceLabel"] = regular_price_label
+    sale_ends_at = s.get_text(19)
+    if not (sale_ends_at == ""):
+        out["saleEndsAt"] = sale_ends_at
+    credit_price = s.get_i64(7)
+    if not (credit_price == 0):
+        out["creditPrice"] = credit_price
+    credit_sale = _from_ord(A.CREDIT_SALES, s.get_u16(23), "CreditSale")
+    if not (credit_sale == "unknown"):
+        out["creditSale"] = credit_sale
+    member_price_cents = s.get_i64(8)
+    if not (member_price_cents == 0):
+        out["memberPriceCents"] = member_price_cents
+    member_price_label = s.get_text(20)
+    if not (member_price_label == ""):
+        out["memberPriceLabel"] = member_price_label
     return out
 
 
-_catalog_hit_codec = _Codec(6, 18, _write_catalog_hit, _read_catalog_hit)
-"""Wire codec for ``CatalogHit`` (6 data words, 18 pointers)."""
+_catalog_hit_codec = _Codec(9, 21, _write_catalog_hit, _read_catalog_hit)
+"""Wire codec for ``CatalogHit`` (9 data words, 21 pointers)."""
 
 
 def _write_catalog_hits(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["hits"]), 6, 18)
+    items = s.init_struct_list(0, len(v["hits"]), 9, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
 
 
 def _read_catalog_hits(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 6, 18)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(0, 9, 21)],
     }
 
 
@@ -3899,13 +3934,13 @@ _catalog_hits_reply_codec = _Codec(1, 1, _write_catalog_hits_reply, _read_catalo
 def _write_catalog_detail(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 6, 18), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
 
 
 def _read_catalog_detail(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "found": s.get_bool(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 6, 18), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
     }
 
 
@@ -4029,7 +4064,7 @@ def _write_entity_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("profile") is not None:
         _entity_profile_codec.write(s.init_struct(0, 0, 4), v["profile"], caps)
-    items = s.init_struct_list(1, len(v["hits"]), 6, 18)
+    items = s.init_struct_list(1, len(v["hits"]), 9, 21)
     for item, elem in zip(items, v["hits"], strict=True):
         _catalog_hit_codec.write(item, elem, caps)
     if v.get("nextPage") is not None:
@@ -4042,7 +4077,7 @@ def _read_entity_listing(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "found": s.get_bool(0),
         "profile": _entity_profile_codec.read(s.get_struct(0, 0, 4), caps),
-        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 6, 18)],
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 9, 21)],
     }
     next_page = s.get_u32(1)
     if not (next_page == 0):
@@ -4208,13 +4243,13 @@ def _write_feed_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("weeksOnList") is not None:
         s.set_u32(2, v["weeksOnList"])
     if v.get("hit") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 6, 18), v["hit"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["hit"], caps)
 
 
 def _read_feed_entry(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "rank": s.get_u32(0),
-        "hit": _catalog_hit_codec.read(s.get_struct(0, 6, 18), caps),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
     }
     previous_rank = s.get_u32(1)
     if not (previous_rank == 0):
@@ -4301,6 +4336,16 @@ def _write_purchase_hint(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_i64(2, v["memberPriceCents"])
     if v.get("memberPriceLabel") is not None:
         s.set_text(6, v["memberPriceLabel"])
+    if v.get("regularPriceCents") is not None:
+        s.set_i64(3, v["regularPriceCents"])
+    if v.get("regularPriceLabel") is not None:
+        s.set_text(7, v["regularPriceLabel"])
+    if v.get("saleEndsAt") is not None:
+        s.set_text(8, v["saleEndsAt"])
+    if v.get("creditPrice") is not None:
+        s.set_i64(4, v["creditPrice"])
+    if v.get("creditSale") is not None:
+        s.set_u16(20, _ord(A.CREDIT_SALES, v["creditSale"], "CreditSale"))
 
 
 def _read_purchase_hint(s: _StructReader, caps: _CapTable) -> Any:
@@ -4334,17 +4379,32 @@ def _read_purchase_hint(s: _StructReader, caps: _CapTable) -> Any:
     member_price_label = s.get_text(6)
     if not (member_price_label == ""):
         out["memberPriceLabel"] = member_price_label
+    regular_price_cents = s.get_i64(3)
+    if not (regular_price_cents == 0):
+        out["regularPriceCents"] = regular_price_cents
+    regular_price_label = s.get_text(7)
+    if not (regular_price_label == ""):
+        out["regularPriceLabel"] = regular_price_label
+    sale_ends_at = s.get_text(8)
+    if not (sale_ends_at == ""):
+        out["saleEndsAt"] = sale_ends_at
+    credit_price = s.get_i64(4)
+    if not (credit_price == 0):
+        out["creditPrice"] = credit_price
+    credit_sale = _from_ord(A.CREDIT_SALES, s.get_u16(20), "CreditSale")
+    if not (credit_sale == "unknown"):
+        out["creditSale"] = credit_sale
     return out
 
 
-_purchase_hint_codec = _Codec(3, 7, _write_purchase_hint, _read_purchase_hint)
-"""Wire codec for ``PurchaseHint`` (3 data words, 7 pointers)."""
+_purchase_hint_codec = _Codec(6, 9, _write_purchase_hint, _read_purchase_hint)
+"""Wire codec for ``PurchaseHint`` (6 data words, 9 pointers)."""
 
 
 def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["found"])
     if v.get("hint") is not None:
-        _purchase_hint_codec.write(s.init_struct(0, 3, 7), v["hint"], caps)
+        _purchase_hint_codec.write(s.init_struct(0, 6, 9), v["hint"], caps)
     items = s.init_struct_list(1, len(v["records"]), 0, 2)
     for item, elem in zip(items, v["records"], strict=True):
         _priced_record_codec.write(item, elem, caps)
@@ -4354,7 +4414,7 @@ def _write_purchase_hint_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
 def _read_purchase_hint_result(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "found": s.get_bool(0),
-        "hint": _purchase_hint_codec.read(s.get_struct(0, 3, 7), caps),
+        "hint": _purchase_hint_codec.read(s.get_struct(0, 6, 9), caps),
         "records": [_priced_record_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
         "incomplete": s.get_bool(1),
     }
@@ -4366,15 +4426,15 @@ _purchase_hint_result_codec = _Codec(1, 2, _write_purchase_hint_result, _read_pu
 
 def _write_priced_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("record") is not None:
-        _catalog_hit_codec.write(s.init_struct(0, 6, 18), v["record"], caps)
+        _catalog_hit_codec.write(s.init_struct(0, 9, 21), v["record"], caps)
     if v.get("hint") is not None:
-        _purchase_hint_codec.write(s.init_struct(1, 3, 7), v["hint"], caps)
+        _purchase_hint_codec.write(s.init_struct(1, 6, 9), v["hint"], caps)
 
 
 def _read_priced_record(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "record": _catalog_hit_codec.read(s.get_struct(0, 6, 18), caps),
-        "hint": _purchase_hint_codec.read(s.get_struct(1, 3, 7), caps),
+        "record": _catalog_hit_codec.read(s.get_struct(0, 9, 21), caps),
+        "hint": _purchase_hint_codec.read(s.get_struct(1, 6, 9), caps),
     }
 
 
@@ -6449,22 +6509,114 @@ _notify_destination_codec = _Codec(1, 2, _write_notify_destination, _read_notify
 """Wire codec for ``NotifyDestination`` (1 data words, 2 pointers)."""
 
 
+def _write_message_theme_logo(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_data(0, v["png"])
+    s.set_u16(0, v["width"])
+    s.set_u16(1, v["height"])
+    s.set_text(1, v["alt"])
+
+
+def _read_message_theme_logo(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "png": s.get_data(0),
+        "width": s.get_u16(0),
+        "height": s.get_u16(1),
+        "alt": s.get_text(1),
+    }
+
+
+_message_theme_logo_codec = _Codec(1, 2, _write_message_theme_logo, _read_message_theme_logo)
+"""Wire codec for ``MessageThemeLogo`` (1 data words, 2 pointers)."""
+
+
+def _write_message_theme(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["revision"])
+    s.set_text(1, v["name"])
+    s.set_text(2, v["page"])
+    s.set_text(3, v["card"])
+    s.set_text(4, v["panel"])
+    s.set_text(5, v["text"])
+    s.set_text(6, v["mutedText"])
+    s.set_text(7, v["accent"])
+    s.set_text(8, v["line"])
+    s.set_text(9, v["buttonBackground"])
+    s.set_text(10, v["buttonText"])
+    s.set_text(11, v["headingFont"])
+    s.set_text(12, v["bodyFont"])
+    s.set_u16(0, v["cornerRadiusPx"])
+    if v.get("logo") is not None:
+        _message_theme_logo_codec.write(s.init_struct(13, 1, 2), v["logo"], caps)
+
+
+def _read_message_theme(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "revision": s.get_text(0),
+        "name": s.get_text(1),
+        "page": s.get_text(2),
+        "card": s.get_text(3),
+        "panel": s.get_text(4),
+        "text": s.get_text(5),
+        "mutedText": s.get_text(6),
+        "accent": s.get_text(7),
+        "line": s.get_text(8),
+        "buttonBackground": s.get_text(9),
+        "buttonText": s.get_text(10),
+        "headingFont": s.get_text(11),
+        "bodyFont": s.get_text(12),
+        "cornerRadiusPx": s.get_u16(0),
+        "logo": _message_theme_logo_codec.read(s.get_struct(13, 1, 2), caps),
+    }
+
+
+_message_theme_codec = _Codec(1, 14, _write_message_theme, _read_message_theme)
+"""Wire codec for ``MessageTheme`` (1 data words, 14 pointers)."""
+
+
 def _write_notify_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
         _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
     if v.get("destination") is not None:
         _notify_destination_codec.write(s.init_struct(1, 1, 2), v["destination"], caps)
+    s.set_text_list(2, v["recipients"])
+    if v.get("theme") is not None:
+        _message_theme_codec.write(s.init_struct(3, 1, 14), v["theme"], caps)
 
 
 def _read_notify_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
         "destination": _notify_destination_codec.read(s.get_struct(1, 1, 2), caps),
+        "recipients": s.get_text_list(2),
+        "theme": _message_theme_codec.read(s.get_struct(3, 1, 14), caps),
     }
 
 
-_notify_send_params_codec = _Codec(0, 2, _write_notify_send_params, _read_notify_send_params)
-"""Wire codec for ``NotifySendParams`` (0 data words, 2 pointers)."""
+_notify_send_params_codec = _Codec(0, 4, _write_notify_send_params, _read_notify_send_params)
+"""Wire codec for ``NotifySendParams`` (0 data words, 4 pointers)."""
+
+
+def _write_notify_recipient_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["recipient"])
+    s.set_text(1, v["label"])
+    s.set_u16(0, _ord(A.NOTIFY_SEND_STATES, v["state"], "NotifySendState"))
+    if v.get("code") is not None:
+        s.set_text(2, v["code"])
+
+
+def _read_notify_recipient_result(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "recipient": s.get_text(0),
+        "label": s.get_text(1),
+        "state": _from_ord(A.NOTIFY_SEND_STATES, s.get_u16(0), "NotifySendState"),
+    }
+    code = s.get_text(2)
+    if not (code == ""):
+        out["code"] = code
+    return out
+
+
+_notify_recipient_result_codec = _Codec(1, 3, _write_notify_recipient_result, _read_notify_recipient_result)
+"""Wire codec for ``NotifyRecipientResult`` (1 data words, 3 pointers)."""
 
 
 def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6472,10 +6624,18 @@ def _write_notify_sent(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(0, v["providerId"])
     if v.get("place") is not None:
         s.set_text(1, v["place"])
+    s.set_u16(0, _ord(A.NOTIFY_SEND_STATES, v["state"], "NotifySendState"))
+    if v.get("messageId") is not None:
+        s.set_text(2, v["messageId"])
+    items = s.init_struct_list(3, len(v["recipients"]), 1, 3)
+    for item, elem in zip(items, v["recipients"], strict=True):
+        _notify_recipient_result_codec.write(item, elem, caps)
 
 
 def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
+        "state": _from_ord(A.NOTIFY_SEND_STATES, s.get_u16(0), "NotifySendState"),
+        "recipients": [_notify_recipient_result_codec.read(item, caps) for item in s.get_struct_list(3, 1, 3)],
     }
     provider_id = s.get_text(0)
     if not (provider_id == ""):
@@ -6483,18 +6643,111 @@ def _read_notify_sent(s: _StructReader, caps: _CapTable) -> Any:
     place = s.get_text(1)
     if not (place == ""):
         out["place"] = place
+    message_id = s.get_text(2)
+    if not (message_id == ""):
+        out["messageId"] = message_id
     return out
 
 
-_notify_sent_codec = _Codec(0, 2, _write_notify_sent, _read_notify_sent)
-"""Wire codec for ``NotifySent`` (0 data words, 2 pointers)."""
+_notify_sent_codec = _Codec(1, 4, _write_notify_sent, _read_notify_sent)
+"""Wire codec for ``NotifySent`` (1 data words, 4 pointers)."""
+
+
+def _write_notify_delivery_report(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["eventId"])
+    s.set_u16(0, _ord(A.NOTIFY_REPORT_KINDS, v["kind"], "NotifyReportKind"))
+    s.set_text(1, v["message"])
+    if v.get("recipient") is not None:
+        s.set_text(2, v["recipient"])
+    if v.get("code") is not None:
+        s.set_text(3, v["code"])
+    s.set_u64(1, v["occurredAtMs"])
+
+
+def _read_notify_delivery_report(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "eventId": s.get_text(0),
+        "kind": _from_ord(A.NOTIFY_REPORT_KINDS, s.get_u16(0), "NotifyReportKind"),
+        "message": s.get_text(1),
+        "occurredAtMs": s.get_u64(1),
+    }
+    recipient = s.get_text(2)
+    if not (recipient == ""):
+        out["recipient"] = recipient
+    code = s.get_text(3)
+    if not (code == ""):
+        out["code"] = code
+    return out
+
+
+_notify_delivery_report_codec = _Codec(2, 4, _write_notify_delivery_report, _read_notify_delivery_report)
+"""Wire codec for ``NotifyDeliveryReport`` (2 data words, 4 pointers)."""
+
+
+def _write_notify_report_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["reports"]), 2, 4)
+    for item, elem in zip(items, v["reports"], strict=True):
+        _notify_delivery_report_codec.write(item, elem, caps)
+
+
+def _read_notify_report_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "reports": [_notify_delivery_report_codec.read(item, caps) for item in s.get_struct_list(0, 2, 4)],
+    }
+
+
+_notify_report_params_codec = _Codec(0, 1, _write_notify_report_params, _read_notify_report_params)
+"""Wire codec for ``NotifyReportParams`` (0 data words, 1 pointers)."""
+
+
+def _write_notify_reported(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u32(0, v["recorded"])
+    s.set_u32(1, v["ignored"])
+    s.set_text_list(0, v["unmatched"])
+
+
+def _read_notify_reported(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "recorded": s.get_u32(0),
+        "ignored": s.get_u32(1),
+        "unmatched": s.get_text_list(0),
+    }
+
+
+_notify_reported_codec = _Codec(1, 1, _write_notify_reported, _read_notify_reported)
+"""Wire codec for ``NotifyReported`` (1 data words, 1 pointers)."""
+
+
+def _write_notify_report_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _notify_reported_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown NotifyReportReply union member: {kind}")
+
+
+def _read_notify_report_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _notify_reported_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown NotifyReportReply union member: {disc}")
+
+
+_notify_report_reply_codec = _Codec(1, 1, _write_notify_report_reply, _read_notify_report_reply)
+"""Wire codec for ``NotifyReportReply`` (1 data words, 1 pointers)."""
 
 
 def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _notify_sent_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+        _notify_sent_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -6505,7 +6758,7 @@ def _write_notify_send_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_notify_send_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 0, 2), caps)}
+        return {"kind": "ok", "value": _notify_sent_codec.read(s.get_struct(0, 1, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown NotifySendReply union member: {disc}")
@@ -6577,16 +6830,19 @@ _notify_validate_reply_codec = _Codec(1, 1, _write_notify_validate_reply, _read_
 def _write_notify_deliverability_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
         _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
+    if v.get("theme") is not None:
+        _message_theme_codec.write(s.init_struct(1, 1, 14), v["theme"], caps)
 
 
 def _read_notify_deliverability_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
+        "theme": _message_theme_codec.read(s.get_struct(1, 1, 14), caps),
     }
 
 
-_notify_deliverability_params_codec = _Codec(0, 1, _write_notify_deliverability_params, _read_notify_deliverability_params)
-"""Wire codec for ``NotifyDeliverabilityParams`` (0 data words, 1 pointers)."""
+_notify_deliverability_params_codec = _Codec(0, 2, _write_notify_deliverability_params, _read_notify_deliverability_params)
+"""Wire codec for ``NotifyDeliverabilityParams`` (0 data words, 2 pointers)."""
 
 
 def _write_notify_deliverability_check(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10138,14 +10394,14 @@ _library_edition_codec = _Codec(2, 7, _write_library_edition, _read_library_edit
 
 
 def _write_library_name(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    s.set_u16(0, _ord(A.LIBRARY_NAME_KINDS, v["kind"], "LibraryNameKind"))
     s.set_text(0, v["id"])
     s.set_text(1, v["name"])
 
 
 def _read_library_name(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+        "kind": _from_ord(A.LIBRARY_NAME_KINDS, s.get_u16(0), "LibraryNameKind"),
         "id": s.get_text(0),
         "name": s.get_text(1),
     }
@@ -10222,7 +10478,7 @@ _library_book_reply_codec = _Codec(1, 1, _write_library_book_reply, _read_librar
 
 
 def _write_name_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_u16(0, _ord(A.ACTIVITY_FOLLOW_KINDS, v["kind"], "ActivityFollowKind"))
+    s.set_u16(0, _ord(A.LIBRARY_NAME_KINDS, v["kind"], "LibraryNameKind"))
     if v.get("forPatron") is not None:
         s.set_text(0, v["forPatron"])
     if v.get("cursor") is not None:
@@ -10233,7 +10489,7 @@ def _write_name_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_name_query(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "kind": _from_ord(A.ACTIVITY_FOLLOW_KINDS, s.get_u16(0), "ActivityFollowKind"),
+        "kind": _from_ord(A.LIBRARY_NAME_KINDS, s.get_u16(0), "LibraryNameKind"),
     }
     for_patron = s.get_text(0)
     if not (for_patron == ""):
@@ -15783,12 +16039,12 @@ _notifier_health_results_codec = _Codec(0, 1, _write_notifier_health_results, _r
 
 def _write_notifier_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _notify_send_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _notify_send_params_codec.write(s.init_struct(0, 0, 4), v["params"], caps)
 
 
 def _read_notifier_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _notify_send_params_codec.read(s.get_struct(0, 0, 4), caps),
     }
 
 
@@ -15843,12 +16099,12 @@ _notifier_validate_destination_results_codec = _Codec(0, 1, _write_notifier_vali
 
 def _write_notifier_check_deliverability_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _notify_deliverability_params_codec.write(s.init_struct(0, 0, 1), v["params"], caps)
+        _notify_deliverability_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
 
 
 def _read_notifier_check_deliverability_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _notify_deliverability_params_codec.read(s.get_struct(0, 0, 1), caps),
+        "params": _notify_deliverability_params_codec.read(s.get_struct(0, 0, 2), caps),
     }
 
 
@@ -15899,6 +16155,36 @@ def _read_notification_raiser_raise_results(s: _StructReader, caps: _CapTable) -
 
 _notification_raiser_raise_results_codec = _Codec(0, 1, _write_notification_raiser_raise_results, _read_notification_raiser_raise_results)
 """Wire codec for ``NotificationRaiserRaiseResults`` (0 data words, 1 pointers)."""
+
+
+def _write_notification_raiser_report_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _notify_report_params_codec.write(s.init_struct(0, 0, 1), v["params"], caps)
+
+
+def _read_notification_raiser_report_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _notify_report_params_codec.read(s.get_struct(0, 0, 1), caps),
+    }
+
+
+_notification_raiser_report_params_codec = _Codec(0, 1, _write_notification_raiser_report_params, _read_notification_raiser_report_params)
+"""Wire codec for ``NotificationRaiserReportParams`` (0 data words, 1 pointers)."""
+
+
+def _write_notification_raiser_report_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _notify_report_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_notification_raiser_report_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _notify_report_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_notification_raiser_report_results_codec = _Codec(0, 1, _write_notification_raiser_report_results, _read_notification_raiser_report_results)
+"""Wire codec for ``NotificationRaiserReportResults`` (0 data words, 1 pointers)."""
 
 
 def _write_ai_models_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

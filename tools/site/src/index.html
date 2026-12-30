@@ -10,9 +10,9 @@
 
 <section class="wrap hero">
   <div class="hero-copy">
-    <span class="eyebrow">Your audiobooks, in one library you own</span>
-    <h1>Every purchase, properly placed.</h1>
-    <p class="lede muted">Bookclerk gathers the audiobooks you have bought from Audible, Libro.fm, Chirp and GraphicAudio into one catalog on your own computer, keeps copies you control, and shelves them where your player already looks.</p>
+    <span class="eyebrow">Independent and open source</span>
+    <h1>Your personal book clerk.</h1>
+    <p class="lede muted">Bookclerk gives every reader the freedom to discover, buy, organize and enjoy books across formats, stores and devices. It starts with audiobooks.</p>
     <div class="btn-row">
       {{#demolead}}<a class="btn btn-primary btn-arrow" href="{{demoUrl}}">Try the live demo<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       <a class="btn btn-secondary" href="/download">Get the preview</a>{{/demolead}}
@@ -21,7 +21,7 @@
       {{#demofollow}}<a class="btn btn-secondary" href="{{demoUrl}}">Try the live demo</a>{{/demofollow}}
       {{^demo}}<a class="btn btn-secondary" href="#how">See how it works</a>{{/demo}}
     </div>
-    <p class="faint">Free and open source. Runs on Linux, macOS and Windows.</p>
+    <p class="faint">Free, and yours to run on Linux, macOS or Windows.</p>
   </div>
   <div class="hero-art" aria-hidden="true" data-catalog>
     <div class="catalog-stack">{{> catalog}}</div>
@@ -30,9 +30,9 @@
 
 <section class="stores tinted" aria-label="Supported stores">
   <div class="wrap">
-    <span class="muted">Works with the stores you already use</span>
+    <span class="muted">Shop wherever you like</span>
     <ul>
-      <li>Audible</li><li>Libro.fm</li><li>Chirp</li><li>GraphicAudio</li>
+      <li>Libro.fm</li><li>Chirp</li><li>GraphicAudio</li><li>LibriVox</li>
       <li class="more muted">and more through plugins</li>
     </ul>
   </div>
@@ -41,55 +41,80 @@
 <section id="how" class="wrap section">
   <div class="section-head">
     <span class="eyebrow">How it works</span>
-    <h2>Three steps from store to shelf</h2>
+    <h2>Find it, buy it anywhere, enjoy it your way</h2>
   </div>
   <ol class="cards3" style="list-style:none;margin:0;padding:0">
     <li class="step">
       <span class="num">Step 1</span>
-      <h3>Connect your stores</h3>
-      <p class="muted">Sign in to each store once from the Accounts page. Your sign-ins are encrypted and stay on your machine.</p>
+      <h3>Find your next book</h3>
+      <p class="muted">Browse suggestions picked for you, or search every store at once. Play a sample, compare prices, and keep one wishlist for all of them.</p>
     </li>
     <li class="step">
       <span class="num">Step 2</span>
-      <h3>Bookclerk catalogs it all</h3>
-      <p class="muted">Every title you own lands in one searchable library, whichever store you bought it from.</p>
+      <h3>Buy it where you like</h3>
+      <p class="muted">The choice of bookstore is yours. Connect your store accounts once, and the books you own there appear together in one library.</p>
     </li>
     <li class="step">
       <span class="num">Step 3</span>
-      <h3>Your copies, where you want them</h3>
-      <p class="muted">Pick a book or let Bookclerk keep up. Files are named, tagged and split into chapters, then saved to a folder or to cloud storage.</p>
+      <h3>Listen your way</h3>
+      <p class="muted">Play it in your browser or a phone app, or save it to the folder your own player reads. Bookclerk names, tags and files each book for you.</p>
     </li>
   </ol>
   {{#demo}}<div class="demo-strip">
     <div>
-      <h3>Try steps 1 and 2 right now</h3>
-      <p class="muted">The live demo gives you a private copy of Bookclerk for 30 minutes. Connect a store, scan your library and search it. Downloads are switched off, and your stores are signed out when the demo ends.</p>
+      <h3>Have a look around first</h3>
+      <p class="muted">The live demo gives you a private copy of Bookclerk for 30 minutes, with a sample library to explore. Browse suggestions, search the stores, or connect a store and see your own books arrive. Downloads are switched off, and your stores are signed out when the demo ends.</p>
     </div>
     <a class="btn btn-primary btn-arrow" href="{{demoUrl}}">Try the live demo<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
   </div>
   {{/demo}}</section>
 
-<section id="features" class="tinted">
+<section id="discover" class="tinted">
+  <div class="wrap section">
+    <div class="section-head">
+      <span class="eyebrow">Discover</span>
+      <h2>Suggestions you have a say in</h2>
+      <p class="muted">One reader wants every new romantasy. Another never wants to see one again. A good book clerk looks after both, so Bookclerk shows you what it thinks you like and lets you correct it.</p>
+    </div>
+    <div class="cards3">
+      <div class="step">
+        <h3>See the reason</h3>
+        <p class="muted">Every row says why it is there: a series to finish, an author you follow, or a book you wished for.</p>
+      </div>
+      <div class="step">
+        <h3>Turn it up or down</h3>
+        <p class="muted">My taste shows the interests behind your suggestions. Ask for more or less of each one, and leave out the books that don't speak for you.</p>
+      </div>
+      <div class="step">
+        <h3>Say never <span class="badge planned">Planned</span></h3>
+        <p class="muted">Rule out a genre or a kind of content for good. This is not built yet; today you can turn an interest down, but not off.</p>
+      </div>
+    </div>
+    <p>Nobody can pay for a place in your suggestions. That is one of <a href="/principles">the principles we hold ourselves to</a>.</p>
+  </div>
+</section>
+
+<section id="features">
   <div class="wrap section">
     <div class="section-head">
       <span class="eyebrow">What you get</span>
-      <h2>A clerk for the books you already paid for</h2>
+      <h2>A library that works for you</h2>
     </div>
     <div class="cards3">
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2"/><path d="M9 7h6"/></svg>
-        <h3>One library for every store</h3>
-        <p class="muted">Search, tag and rate across all your purchases instead of hopping between apps.</p>
+        <h3>One wishlist for every store</h3>
+        <p class="muted">Wish for a book once, whoever sells it. Follow a series, an author or a narrator and hear when something new turns up.</p>
       </div>
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-        <h3>Copies you keep</h3>
-        <p class="muted">Chapters, covers, PDFs and clean metadata. Keep the original format or convert to MP3.</p>
+        <h3>Every purchase, properly placed</h3>
+        <p class="muted">Each book gets its cover, chapters and clean details, and is filed in a folder, on a NAS or in cloud storage.</p>
       </div>
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
         <h3>Plays where you listen</h3>
-        <p class="muted">Tells Audiobookshelf when new books arrive, so they appear in your player without a manual rescan.</p>
+        <p class="muted">Listen in the browser, in phone apps made for Audiobookshelf, or through your own Audiobookshelf server.</p>
       </div>
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
@@ -98,8 +123,8 @@
       </div>
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18.5 14a6.5 6.5 0 0 1 3 6"/></svg>
-        <h3>Shared with your household</h3>
-        <p class="muted">Family members get their own sign-in. Owners decide who can add stores and who can only browse.</p>
+        <h3>Shared with your people</h3>
+        <p class="muted">Family and friends you invite get their own sign-in, wishlist and suggestions. You decide who can do what.</p>
       </div>
       <div class="feature">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
@@ -110,7 +135,8 @@
   </div>
 </section>
 
-<section id="tour" class="wrap section">
+<section id="tour" class="tinted">
+  <div class="wrap section">
   <div class="section-head">
     <span class="eyebrow">Take a look</span>
     <h2>The library, in your browser</h2>
@@ -121,31 +147,56 @@
       <div class="window-body">
         <div class="window-nav">
           <span class="brand-mark" aria-hidden="true"></span>
-          <span class="active">Library</span><span>Discover</span><span>Wishlist</span><span>Accounts</span><span>Settings</span>
+          <span>Discover</span><span class="active">Library</span><span>Wishlist</span><span>Stats</span>
         </div>
         <div class="window-main">
           <div class="top"><strong>Library</strong><span class="search faint">Search your books</span></div>
           <div class="book-row"><span class="cover" style="background:#3d7f7a"></span><span class="meta"><strong>Middlemarch</strong><span class="muted">George Eliot · Libro.fm</span></span><span class="badge status-acquired">acquired</span></div>
-          <div class="book-row"><span class="cover" style="background:#c84a34"></span><span class="meta"><strong>The Count of Monte Cristo</strong><span class="muted">Alexandre Dumas · Audible</span></span><span class="badge status-acquired">acquired</span></div>
-          <div class="book-row"><span class="cover" style="background:#1a4a6b"></span><span class="meta"><strong>The Time Machine</strong><span class="muted">H. G. Wells · Chirp</span></span><span class="badge status-queued">queued</span></div>
+          <div class="book-row"><span class="cover" style="background:#c84a34"></span><span class="meta"><strong>The Count of Monte Cristo</strong><span class="muted">Alexandre Dumas · Chirp</span></span><span class="badge status-acquired">acquired</span></div>
+          <div class="book-row"><span class="cover" style="background:#1a4a6b"></span><span class="meta"><strong>The Time Machine</strong><span class="muted">H. G. Wells · LibriVox</span></span><span class="badge status-queued">queued</span></div>
           <div class="book-row"><span class="cover" style="background:#e7d3ac"></span><span class="meta"><strong>The War of the Worlds</strong><span class="muted">H. G. Wells · GraphicAudio</span></span><span class="badge status-downloading">downloading</span></div>
-          <div class="book-row"><span class="cover" style="background:#0b3553"></span><span class="meta"><strong>Persuasion</strong><span class="muted">Jane Austen · Audible</span></span><span class="badge status-none">not acquired</span></div>
+          <div class="book-row"><span class="cover" style="background:#0b3553"></span><span class="meta"><strong>Persuasion</strong><span class="muted">Jane Austen · Libro.fm</span></span><span class="badge status-none">not acquired</span></div>
         </div>
       </div>
     </div>
-    <figcaption class="faint">An illustration of the library screen. Screenshots of each release will replace it.{{#demo}} <a href="{{demoUrl}}">Try the live demo</a> to use the real one with your own books.{{/demo}}</figcaption>
+    <figcaption class="faint">An illustration of the library screen. Screenshots of each release will replace it.{{#demo}} <a href="{{demoUrl}}">Try the live demo</a> to use the real one.{{/demo}}</figcaption>
   </figure>
+  </div>
+</section>
+
+<section id="planned" class="wrap section">
+  <div class="section-head">
+    <span class="eyebrow">Still to come</span>
+    <h2>Starting with audiobooks. Built for books.</h2>
+    <p class="muted">Bookclerk is for audiobooks today. These are plans, not features: none of them is ready yet, and we would rather say so than set a date.</p>
+  </div>
+  <div class="cards3">
+    <div class="step">
+      <h3>eBooks and comics <span class="badge planned">Planned</span></h3>
+      <p class="muted">One home for everything you read, with the audiobook, the eBook and the graphic novel of a story side by side.</p>
+    </div>
+    <div class="step">
+      <h3>Podcasts <span class="badge planned">Planned</span></h3>
+      <p class="muted">Follow the shows you like and keep their episodes beside your books.</p>
+    </div>
+    <div class="step">
+      <h3>Sale alerts <span class="badge planned">Planned</span></h3>
+      <p class="muted">Hear when a book on your wishlist drops in price, at whichever store it happens.</p>
+    </div>
+  </div>
+  <p><a href="{{repo}}">Follow development on GitHub</a></p>
 </section>
 
 <section class="band" aria-labelledby="dev-title">
   <div class="wrap">
     <div class="copy">
       <span class="eyebrow">For developers</span>
-      <h2 id="dev-title">Add a store, a destination or an integration</h2>
-      <p>Plugins are written in TypeScript, Python or Rust against a Workers-style API, and each one runs in its own sandbox with only the access it declares. The docs cover the architecture, the plugin SDKs and the HTTP API.</p>
+      <h2 id="dev-title">Build the part you wish existed</h2>
+      <p>A bookstore we don't cover, a better source of book details, an alert in the chat you use: each is a plugin. Write it in TypeScript, Python or Rust with the same tools our own stores are built with, and license it as you like.</p>
+      <p>Bookclerk runs each plugin in its own sandbox with only the access it declares, so readers can try yours without handing over their computer.</p>
       <div class="btn-row">
-        <a class="btn btn-light" href="{{docsUrl}}">Read the docs</a>
-        <a class="btn btn-outline" href="{{repo}}">View on GitHub</a>
+        <a class="btn btn-light" href="/developers">Build with Bookclerk</a>
+        <a class="btn btn-outline" href="{{pluginsUrl}}">Read the plugin docs</a>
       </div>
     </div>
 <pre tabindex="0"><code><span class="comment"># build and run the development version</span>
@@ -171,11 +222,15 @@ cargo plugin -- check ./my-plugin</code></pre>
     </details>
     {{#demo}}<details>
       <summary>Can I try Bookclerk without installing it?</summary>
-      <p class="muted">Yes. The <a href="{{demoUrl}}">live demo</a> gives you your own copy of Bookclerk in the browser for 30 minutes. You can sign in to your stores, scan your library and search it. It cannot download books, and it signs your stores out and deletes everything when the demo ends.</p>
+      <p class="muted">Yes. The <a href="{{demoUrl}}">live demo</a> gives you your own copy of Bookclerk in the browser for 30 minutes. It comes with a sample library, and you can browse suggestions, search the stores and sign in to your own. It cannot download books, and it signs your stores out and deletes everything when the demo ends.</p>
     </details>
     {{/demo}}<details>
       <summary>Which stores are supported?</summary>
-      <p class="muted">Audible, Libro.fm, Chirp and GraphicAudio, and LibriVox for free public domain books. You can turn each one on or off, and plugins can add more.</p>
+      <p class="muted">Libro.fm, Chirp and GraphicAudio, and LibriVox for free public domain books. You can turn each one on or off, and plugins can add more.</p>
+    </details>
+    <details>
+      <summary>Is it only for audiobooks?</summary>
+      <p class="muted">Mostly, for now. Podcast episodes you have at a store can already appear in your library. Following podcasts, eBooks and comics are planned, and not ready yet.</p>
     </details>
     <details>
       <summary>Do I need a server?</summary>

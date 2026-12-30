@@ -5,7 +5,11 @@
 //! Each job sends one notification to one destination through its
 //! notifier instance and records the outcome on the delivery:
 //!
-//! - delivered: the destination's failure count resets;
+//! - accepted or delivered, for anyone: the destination's failure count
+//!   resets, and recipients the service put off are tried again alone;
+//! - no answer after the message was handed over: an operational message is
+//!   sent once more, a patron's is not (their inbox has it), and one still
+//!   without an answer ends as ambiguous;
 //! - `rate_limited` or `unavailable` (or a notifier that could not be
 //!   reached): the job is parked until the service's `Retry-After`, or an
 //!   exponential backoff, without spending a claim; after
@@ -22,8 +26,8 @@ use std::time::Duration;
 use tracing::Instrument as _;
 
 use bookclerk_library::notifications::{
-    link_for, DeliveryState, FailedAttempt, FailureEffect, SendWork, StallOutcome,
-    MAX_SEND_ATTEMPTS,
+    link_for, DeliveryState, FailedAttempt, FailureEffect, Remaining, SendWork, SentEffect,
+    StallOutcome, MAX_SEND_ATTEMPTS,
 };
 use bookclerk_library::JobPayload;
 #[cfg(test)]
@@ -137,6 +141,23 @@ pub async fn run_notify_send(
             "delivery {delivery_id} dropped: destination removed"
         ));
     };
+    // A report settled the last recipient while the next attempt waited, so
+    // there is nobody to send to; an empty list would mean everyone.
+    if work.remaining == Remaining::Nobody {
+        return match library.finish_notify_delivery(delivery_id, fence).await? {
+            None => Ok(format!("delivery {delivery_id} finished elsewhere")),
+            Some(SentEffect::Ended(state)) => {
+                Ok(format!("{} by {}", sent_summary(state), destination.label))
+            }
+            Some(SentEffect::Failed(effect)) => {
+                let reason = format!("{} refused the message", destination.label);
+                ended(&work, effect, &reason)
+            }
+            Some(SentEffect::Retry { .. }) => {
+                anyhow::bail!("delivery {delivery_id} changed while it was being finished")
+            }
+        };
+    }
     if destination.paused_at.is_some() {
         library
             .record_notify_dropped(delivery_id, "the destination is paused", fence)
@@ -227,16 +248,24 @@ pub async fn run_notify_send(
     // delivery log, the job's progress or its failure.
     let outcome = redact_outcome(outcome);
     match outcome {
-        SendOutcome::Delivered { provider_id, place } => {
-            library
-                .record_notify_delivered(
-                    delivery_id,
-                    provider_id.as_deref(),
-                    place.as_deref(),
-                    fence,
-                )
-                .await?;
-            Ok(format!("delivered to {}", destination.label))
+        SendOutcome::Sent(sent) => {
+            match library
+                .record_notify_sent(delivery_id, &sent, fence)
+                .await?
+            {
+                None => Ok(format!("delivery {delivery_id} finished elsewhere")),
+                Some(SentEffect::Ended(state)) => {
+                    Ok(format!("{} by {}", sent_summary(state), destination.label))
+                }
+                Some(SentEffect::Failed(effect)) => {
+                    let reason = format!("{} refused the message", destination.label);
+                    ended(&work, effect, &reason)
+                }
+                Some(SentEffect::Retry { attempts }) => {
+                    let reason = "some of it has to be sent again";
+                    retry(state, &work, attempts, None, reason, ctx).await
+                }
+            }
         }
         SendOutcome::Failed { reason } => {
             fail(state, &work, &reason, FailedAttempt::New, fence).await
@@ -248,29 +277,86 @@ pub async fn run_notify_send(
             else {
                 return Ok(format!("delivery {delivery_id} finished elsewhere"));
             };
-            if attempts >= MAX_SEND_ATTEMPTS {
-                return fail(
-                    state,
-                    &work,
-                    &format!("gave up after {attempts} attempts: {reason}"),
-                    FailedAttempt::AlreadyCounted,
-                    fence,
-                )
-                .await;
-            }
-            let wait = after.unwrap_or_else(|| retry_backoff(attempts));
-            let Some(ctx) = ctx else {
-                anyhow::bail!("{reason}");
-            };
-            let until = chrono::Utc::now()
-                + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::hours(1));
-            let progress = format!("attempt {attempts} of {MAX_SEND_ATTEMPTS}: {reason}");
-            if !library.defer_job(&ctx.fence, until, &progress).await? {
-                anyhow::bail!("could not park the send (lease fence lost)");
-            }
-            Ok(format!("{JOB_SUSPENDED_DETAIL_PREFIX}{until} ({progress})"))
+            retry(state, &work, attempts, after, &reason, ctx).await
         }
     }
+}
+
+/// How a job says a send ended as `state`.
+pub(crate) fn sent_summary(state: DeliveryState) -> &'static str {
+    match state {
+        DeliveryState::Accepted => "accepted",
+        DeliveryState::Delivered => "delivered",
+        DeliveryState::Ambiguous => "handed over, but not confirmed,",
+        DeliveryState::Pending => "still being sent",
+        DeliveryState::Failed => "refused",
+        DeliveryState::Dropped => "dropped",
+    }
+}
+
+/// Parks the job until the delivery's next attempt, or ends the delivery
+/// when it has made its last.
+///
+/// # Arguments
+///
+/// * `attempts` - Attempts made, already recorded.
+/// * `after` - How long the service asked for; `None` uses the backoff.
+/// * `reason` - Why it is tried again.
+async fn retry(
+    state: &AppState,
+    work: &SendWork,
+    attempts: i64,
+    after: Option<Duration>,
+    reason: &str,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    if attempts >= MAX_SEND_ATTEMPTS {
+        return fail(
+            state,
+            work,
+            &format!("gave up after {attempts} attempts: {reason}"),
+            FailedAttempt::AlreadyCounted,
+            ctx.map(|ctx| &ctx.fence),
+        )
+        .await;
+    }
+    let library = state.library.read().await.clone();
+    park(&library, attempts, after, reason, ctx).await
+}
+
+/// Parks a send job until its next attempt.
+///
+/// # Arguments
+///
+/// * `attempts` - Attempts made.
+/// * `after` - How long the service asked for; `None` uses the backoff.
+/// * `reason` - Why it is tried again.
+///
+/// # Returns
+///
+/// The suspended marker for the job row.
+///
+/// # Errors
+///
+/// An error outside a job, or when the job's lease was lost.
+pub(crate) async fn park(
+    library: &bookclerk_library::LibraryStore,
+    attempts: i64,
+    after: Option<Duration>,
+    reason: &str,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    let wait = after.unwrap_or_else(|| retry_backoff(attempts));
+    let Some(ctx) = ctx else {
+        anyhow::bail!("{reason}");
+    };
+    let until =
+        chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::hours(1));
+    let progress = format!("attempt {attempts} of {MAX_SEND_ATTEMPTS}: {reason}");
+    if !library.defer_job(&ctx.fence, until, &progress).await? {
+        anyhow::bail!("could not park the send (lease fence lost)");
+    }
+    Ok(format!("{JOB_SUSPENDED_DETAIL_PREFIX}{until} ({progress})"))
 }
 
 /// Records a failed delivery and ends the job for good.
@@ -288,16 +374,35 @@ async fn fail(
     fence: Option<&bookclerk_library::JobFence>,
 ) -> anyhow::Result<String> {
     let library = state.library.read().await.clone();
-    if library
+    match library
         .record_notify_failed(&work.delivery_id, reason, attempt, fence)
         .await?
-        == Some(FailureEffect::Paused)
     {
-        warn!(
+        Some(effect) => ended(work, effect, reason),
+        None => Err(JobFailedForGood(reason.to_string()).into()),
+    }
+}
+
+/// Ends the job of a delivery whose failure was recorded: the job fails too,
+/// unless an earlier attempt had reached somebody, which the summary says.
+///
+/// # Errors
+///
+/// [`JobFailedForGood`] when the delivery failed.
+fn ended(work: &SendWork, effect: FailureEffect, reason: &str) -> anyhow::Result<String> {
+    match effect {
+        FailureEffect::Kept(state) => {
+            return Ok(format!(
+                "{} by some of the recipients: {reason}",
+                sent_summary(state)
+            ));
+        }
+        FailureEffect::Paused => warn!(
             destination = work.destination.as_ref().map_or("", |d| d.id.as_str()),
             notifier = %work.plugin_instance_id,
             "notification destination paused after repeated failures"
-        );
+        ),
+        FailureEffect::Counted => {}
     }
     Err(JobFailedForGood(reason.to_string()).into())
 }
@@ -338,6 +443,12 @@ async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> N
     NotifySendParams {
         message,
         destination,
+        theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
+            .await,
+        recipients: match &work.remaining {
+            Remaining::Only(keys) => keys.clone(),
+            Remaining::Everyone | Remaining::Nobody => Vec::new(),
+        },
     }
 }
 
@@ -485,7 +596,7 @@ async fn fail_stalled_sends(
                     job = %stalled.job_id,
                     "notification destination paused after repeated failures"
                 ),
-                Ok(StallOutcome::Failed(FailureEffect::Counted))
+                Ok(StallOutcome::Failed(FailureEffect::Counted | FailureEffect::Kept(_)))
                 | Ok(StallOutcome::Dropped)
                 | Ok(StallOutcome::Cancelled)
                 | Ok(StallOutcome::NotStalled) => {}
@@ -551,9 +662,9 @@ fn redact_error(err: bookclerk_plugin_abi::PluginError) -> bookclerk_plugin_abi:
 
 /// `outcome` with secrets (registered values and known token shapes, such
 /// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
-fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
+pub(crate) fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
     match outcome {
-        delivered @ SendOutcome::Delivered { .. } => delivered,
+        SendOutcome::Sent(sent) => SendOutcome::Sent(sent),
         SendOutcome::Failed { reason } => SendOutcome::Failed {
             reason: bookclerk_config::redact_str(&reason),
         },
@@ -567,6 +678,7 @@ fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -729,7 +841,7 @@ mod tests {
                 let err = PluginError { message, ..reply };
                 let reason = match redact_outcome(classify_send_reply(&Err(err))) {
                     SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
-                    SendOutcome::Delivered { .. } => panic!("an error reply was delivered"),
+                    SendOutcome::Sent(_) => panic!("an error reply was sent"),
                 };
                 // The whole `/unsubscribe/<prefix>` is replaced, however
                 // few token characters survived the cut.
@@ -827,7 +939,7 @@ mod tests {
             "https://library.example/unsubscribe/AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVV";
         let scrubbed = |outcome| match redact_outcome(outcome) {
             SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
-            SendOutcome::Delivered { .. } => String::new(),
+            SendOutcome::Sent(_) => String::new(),
         };
         let failed = scrubbed(SendOutcome::Failed {
             reason: format!("rejected {link}"),
@@ -839,17 +951,20 @@ mod tests {
             reason: format!("busy: {link}"),
         });
         assert!(!retry.contains("AQAAAABn"), "{retry}");
-        assert!(matches!(
-            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()), place: None }),
-            SendOutcome::Delivered { provider_id: Some(id), .. } if id == "m1"
-        ));
+        let sent = SentMessage::whole(WholeState::Accepted);
+        assert_eq!(
+            redact_outcome(SendOutcome::Sent(sent.clone())),
+            SendOutcome::Sent(sent)
+        );
     }
 
     #[tokio::test]
     async fn a_delivered_send_is_recorded_with_its_link() {
         let (state, fake, _) = daemon(vec![Ok(NotifySent {
             provider_id: Some("msg-1".into()),
+            state: bookclerk_plugin_abi::NotifySendState::Delivered,
             place: Some("discord:channel:7".into()),
+            ..NotifySent::default()
         })])
         .await;
         state.config.write().await.integrations.public_origin =
@@ -873,6 +988,51 @@ mod tests {
             .await
             .expect("no-op");
         assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_delivery_settled_by_a_report_is_not_sent_again() {
+        use bookclerk_plugin_abi::notifications::SentResult;
+        use bookclerk_plugin_abi::{
+            NotifyDeliveryReport, NotifyRecipientResult, NotifyReportKind, NotifySendState,
+        };
+        let (state, fake, _) = daemon(vec![Ok(NotifySent::default())]).await;
+        let library = state.library_snapshot().await;
+        let payload = routed(&library).await;
+        let id = payload.notify_delivery.clone().unwrap();
+        let one = |recipient: &str, state| NotifyRecipientResult {
+            recipient: recipient.into(),
+            label: recipient.into(),
+            state,
+            code: None,
+        };
+        let sent = SentMessage {
+            provider_id: Some("m-1".into()),
+            message_id: None,
+            place: None,
+            result: SentResult::Recipients(vec![
+                one("a", NotifySendState::Accepted),
+                one("b", NotifySendState::Ambiguous),
+            ]),
+        };
+        library.record_notify_sent(&id, &sent, None).await.unwrap();
+        let report = NotifyDeliveryReport {
+            event_id: "e-1".into(),
+            message: "m-1".into(),
+            recipient: Some("b".into()),
+            kind: NotifyReportKind::Delivered,
+            ..NotifyDeliveryReport::default()
+        };
+        library
+            .record_notify_report("fake-1", &report, chrono::Utc::now())
+            .await
+            .unwrap();
+        run_notify_send(&state, &payload, None)
+            .await
+            .expect("finished");
+        assert!(fake.sent.lock().unwrap().is_empty());
+        let work = library.notify_send_work(&id).await.unwrap().unwrap();
+        assert_eq!(work.state, DeliveryState::Accepted);
     }
 
     #[tokio::test]
@@ -1337,7 +1497,7 @@ mod tests {
         assert!(run_notify_send(&state, &payload, None).await.is_err());
         run_notify_send(&state, &payload, None).await.expect("sent");
         let mail = library.account_mail(&id).await.unwrap().unwrap();
-        assert_eq!(mail.state, DeliveryState::Delivered);
+        assert_eq!(mail.state, DeliveryState::Accepted);
         assert_eq!(mail.attempts, 2);
         let sent = fake.sent.lock().unwrap().clone();
         assert_eq!(sent.len(), 2);
@@ -1398,6 +1558,36 @@ mod tests {
                 .unwrap()
                 .email_verified
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_quotes_an_account_link_keeps_no_token() {
+        use bookclerk_library::notifications::AccountMailKind;
+        let token = "5f1c9a2e-7b3d-4e6f-8a90-1b2c3d4e5f60";
+        let (state, _fake, instance, _files) = mail_daemon(vec![Err(PluginError::invalid_params(
+            format!("554 refused https://library.example/invite?ticket={token}"),
+        ))])
+        .await;
+        let library = state.library_snapshot().await;
+        let (_, payload) = queued_mail(
+            &library,
+            &instance,
+            AccountMailKind::Test,
+            "rio@example.com",
+        )
+        .await;
+        let err = run_notify_send(&state, &payload, None)
+            .await
+            .expect_err("refused");
+        // A failure here must not print what it found: it may be the token.
+        assert!(
+            !err.to_string().contains(token),
+            "the error names the token"
+        );
+        let log = library.account_mail_log(None, 1).await.unwrap();
+        let reason = log.items[0].mail.reason.clone().expect("reason");
+        assert!(reason.contains("554 refused"), "the refusal is not named");
+        assert!(!reason.contains(token), "the log names the token");
     }
 
     #[tokio::test]

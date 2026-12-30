@@ -361,6 +361,12 @@ impl Installer {
                 "archive missing plugin.toml after extract",
             ));
         }
+        if artifact.executable.is_empty() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(CatalogError::message(
+                "a theme is installed into the library, not into a plugin folder",
+            ));
+        }
         let exe = safe_join(&plugin_src, Path::new(&artifact.executable))?;
         if !exe.is_file() {
             let _ = fs::remove_dir_all(&staging);
@@ -1569,9 +1575,8 @@ pub fn check_remote_url(url: &str) -> Result<Url> {
 pub fn fetch_artifact(url: &str, dest: &Path, offline: bool, source: ArtifactSource) -> Result<()> {
     match source {
         ArtifactSource::LocalFiles => {
-            let path = url.strip_prefix("file://").unwrap_or(url);
-            if path.len() < url.len() || url.starts_with('/') || Path::new(url).exists() {
-                fs::copy(path, dest)?;
+            if url.starts_with("file://") || url.starts_with('/') || Path::new(url).exists() {
+                fs::copy(local_path(url), dest)?;
                 return Ok(());
             }
         }
@@ -1584,6 +1589,31 @@ pub fn fetch_artifact(url: &str, dest: &Path, offline: bool, source: ArtifactSou
     }
     let url = check_remote_url(url)?;
     download_resumable(url.as_str(), dest, &Transfer::PACKAGE)
+}
+
+/// The file an operator's `file://` URL or plain path names on this host.
+///
+/// What follows `file://` is taken as a path when a file is there, since
+/// Bookclerk's own references are written that way. Otherwise it is read as
+/// a URL: `%20` is a space, and `file:///C:/x` names `C:\x` on Windows.
+///
+/// # Arguments
+///
+/// * `path_or_url` - The operator's own path or URL, never one a remote
+///   registry chose.
+pub(crate) fn local_path(path_or_url: &str) -> PathBuf {
+    let Some(path) = path_or_url.strip_prefix("file://") else {
+        return path_or_url.into();
+    };
+    if !Path::new(path).exists() {
+        if let Some(path) = Url::parse(path_or_url)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+        {
+            return path;
+        }
+    }
+    path.into()
 }
 
 /// Attempts one remote package download may make; each picks up where

@@ -23,7 +23,7 @@ const MANAGE = 0x8n | 0x20n;
 const ADMINISTRATOR = 0x8n;
 
 /** What the bot needs in a channel: View Channel, Send Messages, Embed Links. */
-const POSTING = 0x400n | 0x800n | 0x4000n;
+export const POSTING = 0x400n | 0x800n | 0x4000n;
 
 /** A Discord id: a 64-bit number as decimal text. */
 const SNOWFLAKE = /^[1-9][0-9]{14,19}$/;

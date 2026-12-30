@@ -49,6 +49,7 @@ bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
 bookclerk-fingerprint = { path = "../crates/bookclerk-fingerprint" }
+bookclerk-theme = { path = "../crates/bookclerk-theme" }
 bookclerk-transcript = { path = "../crates/bookclerk-transcript" }
 bookclerk-tags = { path = "../crates/bookclerk-tags" }
 bookclerk-genres = { path = "../crates/bookclerk-genres" }
@@ -70,8 +71,9 @@ bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes,
 # widevine_device its check of provisioned Widevine device files,
-# audible_library_item its reading of a library item, audible_sign_in its
-# reading of the sign-in form and of Amazon's answer.
+# audible_library_item its reading of a library item, audible_price its
+# reading of a catalog price, audible_sign_in its reading of the sign-in form
+# and of Amazon's answer.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 # local_identity makes a library key from known bytes.
@@ -104,6 +106,8 @@ capnp = "0.28"
 # Independent re-signing oracle for cover_token.
 base64 = "0.23"
 hmac = "0.13"
+# The theme_package oracle reads a revision and a colour with it.
+hex = "0.4"
 sha2 = "0.11"
 # Independent Ed25519 verifier for webhook_request; access_token signs with it.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
@@ -434,6 +438,13 @@ bench = false
 [[bin]]
 name = "notify_raise"
 path = "fuzz_targets/notify_raise.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notify_report"
+path = "fuzz_targets/notify_report.rs"
 test = false
 doc = false
 bench = false
@@ -1111,6 +1122,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audible_price"
+path = "fuzz_targets/audible_price.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audible_catalog"
 path = "fuzz_targets/audible_catalog.rs"
 test = false
@@ -1148,6 +1166,13 @@ bench = false
 [[bin]]
 name = "html_parse"
 path = "fuzz_targets/html_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "offer_terms"
+path = "fuzz_targets/offer_terms.rs"
 test = false
 doc = false
 bench = false
@@ -1462,6 +1487,13 @@ bench = false
 [[bin]]
 name = "fingerprint_segment"
 path = "fuzz_targets/fingerprint_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "theme_package"
+path = "fuzz_targets/theme_package.rs"
 test = false
 doc = false
 bench = false

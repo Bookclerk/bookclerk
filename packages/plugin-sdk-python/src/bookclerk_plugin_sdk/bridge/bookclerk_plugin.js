@@ -591,6 +591,7 @@ var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
 var CATALOG_FIELDS = ["any", "author", "narrator", "series", "genre"];
 var PRICE_LOOKUPS = ["unspecified", "product", "isbn", "asin", "title"];
 var ABRIDGEMENTS = ["unknown", "unabridged", "abridged"];
+var CREDIT_SALES = ["unknown", "accepted", "refused"];
 var EXPLICITNESSS = ["unknown", "clean", "explicit"];
 var FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "award"];
 var OFFERED_CODECS = ["unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4"];
@@ -601,6 +602,7 @@ var METADATA_FIELDS = ["title", "subtitle", "description", "publisher", "publish
 var NOTIFICATION_SEVERITYS = ["info", "warning", "critical"];
 var NOTIFICATION_ALERT_ACTIONS = ["none", "trigger", "resolve"];
 var NOTIFY_DESTINATION_KINDS = ["channel", "personal"];
+var NOTIFY_SEND_STATES = ["accepted", "delivered", "ambiguous", "deferred", "rejected"];
 var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings", "speechToText"];
 var AI_TEXT_ROLES = ["document", "query"];
@@ -4962,8 +4964,8 @@ var RevokeAccountParamsCodec = {
   }
 };
 var CatalogHitCodec = {
-  dataWords: 6,
-  pointerCount: 18,
+  dataWords: 9,
+  pointerCount: 21,
   write(s, v, caps) {
     s.setText(0, v.productId ?? "");
     s.setText(1, v.title ?? "");
@@ -5049,6 +5051,27 @@ var CatalogHitCodec = {
     if (v.sampleUrl !== void 0) {
       s.setText(17, v.sampleUrl ?? "");
     }
+    if (v.regularPriceCents !== void 0) {
+      s.setInt64(6, v.regularPriceCents ?? 0);
+    }
+    if (v.regularPriceLabel !== void 0) {
+      s.setText(18, v.regularPriceLabel ?? "");
+    }
+    if (v.saleEndsAt !== void 0) {
+      s.setText(19, v.saleEndsAt ?? "");
+    }
+    if (v.creditPrice !== void 0) {
+      s.setInt64(7, v.creditPrice ?? 0);
+    }
+    if (v.creditSale !== void 0) {
+      s.setUint16(23, ord(CREDIT_SALES, v.creditSale ?? CREDIT_SALES[0], "CreditSale"));
+    }
+    if (v.memberPriceCents !== void 0) {
+      s.setInt64(8, v.memberPriceCents ?? 0);
+    }
+    if (v.memberPriceLabel !== void 0) {
+      s.setText(20, v.memberPriceLabel ?? "");
+    }
   },
   read(s, caps) {
     const out = {
@@ -5129,6 +5152,34 @@ var CatalogHitCodec = {
     if (!(sampleUrlValue === "")) {
       out.sampleUrl = sampleUrlValue;
     }
+    const regularPriceCentsValue = s.getInt64(6);
+    if (!(regularPriceCentsValue === 0n)) {
+      out.regularPriceCents = regularPriceCentsValue;
+    }
+    const regularPriceLabelValue = s.getText(18);
+    if (!(regularPriceLabelValue === "")) {
+      out.regularPriceLabel = regularPriceLabelValue;
+    }
+    const saleEndsAtValue = s.getText(19);
+    if (!(saleEndsAtValue === "")) {
+      out.saleEndsAt = saleEndsAtValue;
+    }
+    const creditPriceValue = s.getInt64(7);
+    if (!(creditPriceValue === 0n)) {
+      out.creditPrice = creditPriceValue;
+    }
+    const creditSaleValue = fromOrd(CREDIT_SALES, s.getUint16(23), "CreditSale");
+    if (!(creditSaleValue === "unknown")) {
+      out.creditSale = creditSaleValue;
+    }
+    const memberPriceCentsValue = s.getInt64(8);
+    if (!(memberPriceCentsValue === 0n)) {
+      out.memberPriceCents = memberPriceCentsValue;
+    }
+    const memberPriceLabelValue = s.getText(20);
+    if (!(memberPriceLabelValue === "")) {
+      out.memberPriceLabel = memberPriceLabelValue;
+    }
     return out;
   }
 };
@@ -5138,7 +5189,7 @@ var CatalogHitsCodec = {
   write(s, v, caps) {
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(0, list.length, 6, 18);
+      const items = s.initStructList(0, list.length, 9, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5146,7 +5197,7 @@ var CatalogHitsCodec = {
   },
   read(s, caps) {
     return {
-      hits: s.getStructList(0, 6, 18).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(0, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
   }
 };
@@ -5189,13 +5240,13 @@ var CatalogDetailCodec = {
   write(s, v, caps) {
     s.setBool(0, v.found ?? false);
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 6, 18), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 6, 18), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
     };
   }
 };
@@ -5340,7 +5391,7 @@ var EntityListingCodec = {
     }
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(1, list.length, 6, 18);
+      const items = s.initStructList(1, list.length, 9, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i], list[i], caps);
       }
@@ -5356,7 +5407,7 @@ var EntityListingCodec = {
     const out = {
       found: s.getBool(0),
       profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
-      hits: s.getStructList(1, 6, 18).map((item) => CatalogHitCodec.read(item, caps))
+      hits: s.getStructList(1, 9, 21).map((item) => CatalogHitCodec.read(item, caps))
     };
     const nextPageValue = s.getUint32(1);
     if (!(nextPageValue === 0)) {
@@ -5548,13 +5599,13 @@ var FeedEntryCodec = {
       s.setUint32(2, v.weeksOnList ?? 0);
     }
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 6, 18), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     const out = {
       rank: s.getUint32(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 6, 18), caps)
+      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps)
     };
     const previousRankValue = s.getUint32(1);
     if (!(previousRankValue === 0)) {
@@ -5634,8 +5685,8 @@ var FeedPageReplyCodec = {
   }
 };
 var PurchaseHintCodec = {
-  dataWords: 3,
-  pointerCount: 7,
+  dataWords: 6,
+  pointerCount: 9,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.productId ?? "");
@@ -5665,6 +5716,21 @@ var PurchaseHintCodec = {
     }
     if (v.memberPriceLabel !== void 0) {
       s.setText(6, v.memberPriceLabel ?? "");
+    }
+    if (v.regularPriceCents !== void 0) {
+      s.setInt64(3, v.regularPriceCents ?? 0);
+    }
+    if (v.regularPriceLabel !== void 0) {
+      s.setText(7, v.regularPriceLabel ?? "");
+    }
+    if (v.saleEndsAt !== void 0) {
+      s.setText(8, v.saleEndsAt ?? "");
+    }
+    if (v.creditPrice !== void 0) {
+      s.setInt64(4, v.creditPrice ?? 0);
+    }
+    if (v.creditSale !== void 0) {
+      s.setUint16(20, ord(CREDIT_SALES, v.creditSale ?? CREDIT_SALES[0], "CreditSale"));
     }
   },
   read(s, caps) {
@@ -5708,6 +5774,26 @@ var PurchaseHintCodec = {
     if (!(memberPriceLabelValue === "")) {
       out.memberPriceLabel = memberPriceLabelValue;
     }
+    const regularPriceCentsValue = s.getInt64(3);
+    if (!(regularPriceCentsValue === 0n)) {
+      out.regularPriceCents = regularPriceCentsValue;
+    }
+    const regularPriceLabelValue = s.getText(7);
+    if (!(regularPriceLabelValue === "")) {
+      out.regularPriceLabel = regularPriceLabelValue;
+    }
+    const saleEndsAtValue = s.getText(8);
+    if (!(saleEndsAtValue === "")) {
+      out.saleEndsAt = saleEndsAtValue;
+    }
+    const creditPriceValue = s.getInt64(4);
+    if (!(creditPriceValue === 0n)) {
+      out.creditPrice = creditPriceValue;
+    }
+    const creditSaleValue = fromOrd(CREDIT_SALES, s.getUint16(20), "CreditSale");
+    if (!(creditSaleValue === "unknown")) {
+      out.creditSale = creditSaleValue;
+    }
     return out;
   }
 };
@@ -5717,7 +5803,7 @@ var PurchaseHintResultCodec = {
   write(s, v, caps) {
     s.setBool(0, v.found ?? false);
     if (v.hint != null) {
-      PurchaseHintCodec.write(s.initStruct(0, 3, 7), v.hint, caps);
+      PurchaseHintCodec.write(s.initStruct(0, 6, 9), v.hint, caps);
     }
     {
       const list = v.records ?? [];
@@ -5731,7 +5817,7 @@ var PurchaseHintResultCodec = {
   read(s, caps) {
     return {
       found: s.getBool(0),
-      hint: PurchaseHintCodec.read(s.getStruct(0, 3, 7), caps),
+      hint: PurchaseHintCodec.read(s.getStruct(0, 6, 9), caps),
       records: s.getStructList(1, 0, 2).map((item) => PricedRecordCodec.read(item, caps)),
       incomplete: s.getBool(1)
     };
@@ -5742,16 +5828,16 @@ var PricedRecordCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.record != null) {
-      CatalogHitCodec.write(s.initStruct(0, 6, 18), v.record, caps);
+      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.record, caps);
     }
     if (v.hint != null) {
-      PurchaseHintCodec.write(s.initStruct(1, 3, 7), v.hint, caps);
+      PurchaseHintCodec.write(s.initStruct(1, 6, 9), v.hint, caps);
     }
   },
   read(s, caps) {
     return {
-      record: CatalogHitCodec.read(s.getStruct(0, 6, 18), caps),
-      hint: PurchaseHintCodec.read(s.getStruct(1, 3, 7), caps)
+      record: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
+      hint: PurchaseHintCodec.read(s.getStruct(1, 6, 9), caps)
     };
   }
 };
@@ -7807,9 +7893,71 @@ var NotifyDestinationCodec = {
     };
   }
 };
+var MessageThemeLogoCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setData(0, v.png ?? EMPTY_BYTES);
+    s.setUint16(0, v.width ?? 0);
+    s.setUint16(1, v.height ?? 0);
+    s.setText(1, v.alt ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      png: s.getData(0),
+      width: s.getUint16(0),
+      height: s.getUint16(1),
+      alt: s.getText(1)
+    };
+  }
+};
+var MessageThemeCodec = {
+  dataWords: 1,
+  pointerCount: 14,
+  write(s, v, caps) {
+    s.setText(0, v.revision ?? "");
+    s.setText(1, v.name ?? "");
+    s.setText(2, v.page ?? "");
+    s.setText(3, v.card ?? "");
+    s.setText(4, v.panel ?? "");
+    s.setText(5, v.text ?? "");
+    s.setText(6, v.mutedText ?? "");
+    s.setText(7, v.accent ?? "");
+    s.setText(8, v.line ?? "");
+    s.setText(9, v.buttonBackground ?? "");
+    s.setText(10, v.buttonText ?? "");
+    s.setText(11, v.headingFont ?? "");
+    s.setText(12, v.bodyFont ?? "");
+    s.setUint16(0, v.cornerRadiusPx ?? 0);
+    if (v.logo != null) {
+      MessageThemeLogoCodec.write(s.initStruct(13, 1, 2), v.logo, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      revision: s.getText(0),
+      name: s.getText(1),
+      page: s.getText(2),
+      card: s.getText(3),
+      panel: s.getText(4),
+      text: s.getText(5),
+      mutedText: s.getText(6),
+      accent: s.getText(7),
+      line: s.getText(8),
+      buttonBackground: s.getText(9),
+      buttonText: s.getText(10),
+      headingFont: s.getText(11),
+      bodyFont: s.getText(12),
+      cornerRadiusPx: s.getUint16(0),
+      logo: MessageThemeLogoCodec.read(s.getStruct(13, 1, 2), caps)
+    };
+  }
+};
 var NotifySendParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 4,
   write(s, v, caps) {
     if (v.message != null) {
       NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
@@ -7817,29 +7965,73 @@ var NotifySendParamsCodec = {
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
     }
+    s.setTextList(2, v.recipients ?? []);
+    if (v.theme != null) {
+      MessageThemeCodec.write(s.initStruct(3, 1, 14), v.theme, caps);
+    }
   },
   read(s, caps) {
     return {
       message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
-      destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps)
+      destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps),
+      recipients: s.getTextList(2),
+      theme: MessageThemeCodec.read(s.getStruct(3, 1, 14), caps)
     };
   }
 };
-var NotifySentCodec = {
-  dataWords: 0,
-  pointerCount: 2,
+var NotifyRecipientResultCodec = {
+  dataWords: 1,
+  pointerCount: 3,
   write(s, v, caps) {
     void caps;
+    s.setText(0, v.recipient ?? "");
+    s.setText(1, v.label ?? "");
+    s.setUint16(0, ord(NOTIFY_SEND_STATES, v.state ?? NOTIFY_SEND_STATES[0], "NotifySendState"));
+    if (v.code !== void 0) {
+      s.setText(2, v.code ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      recipient: s.getText(0),
+      label: s.getText(1),
+      state: fromOrd(NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState")
+    };
+    const codeValue = s.getText(2);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    return out;
+  }
+};
+var NotifySentCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
     if (v.providerId !== void 0) {
       s.setText(0, v.providerId ?? "");
     }
     if (v.place !== void 0) {
       s.setText(1, v.place ?? "");
     }
+    s.setUint16(0, ord(NOTIFY_SEND_STATES, v.state ?? NOTIFY_SEND_STATES[0], "NotifySendState"));
+    if (v.messageId !== void 0) {
+      s.setText(2, v.messageId ?? "");
+    }
+    {
+      const list = v.recipients ?? [];
+      const items = s.initStructList(3, list.length, 1, 3);
+      for (let i = 0; i < items.length; i++) {
+        NotifyRecipientResultCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
-    void caps;
-    const out = {};
+    const out = {
+      state: fromOrd(NOTIFY_SEND_STATES, s.getUint16(0), "NotifySendState"),
+      recipients: s.getStructList(3, 1, 3).map((item) => NotifyRecipientResultCodec.read(item, caps))
+    };
     const providerIdValue = s.getText(0);
     if (!(providerIdValue === "")) {
       out.providerId = providerIdValue;
@@ -7847,6 +8039,10 @@ var NotifySentCodec = {
     const placeValue = s.getText(1);
     if (!(placeValue === "")) {
       out.place = placeValue;
+    }
+    const messageIdValue = s.getText(2);
+    if (!(messageIdValue === "")) {
+      out.messageId = messageIdValue;
     }
     return out;
   }
@@ -7859,7 +8055,7 @@ var NotifySendReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          NotifySentCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+          NotifySentCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -7876,7 +8072,7 @@ var NotifySendReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 0, 2), caps) };
+        return { kind: "ok", value: NotifySentCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -7955,15 +8151,19 @@ var NotifyValidateReplyCodec = {
 };
 var NotifyDeliverabilityParamsCodec = {
   dataWords: 0,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     if (v.message != null) {
       NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
+    if (v.theme != null) {
+      MessageThemeCodec.write(s.initStruct(1, 1, 14), v.theme, caps);
+    }
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps)
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
+      theme: MessageThemeCodec.read(s.getStruct(1, 1, 14), caps)
     };
   }
 };
@@ -13931,12 +14131,12 @@ var NotifierSendParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      NotifySendParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      NotifySendParamsCodec.write(s.initStruct(0, 0, 4), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: NotifySendParamsCodec.read(s.getStruct(0, 0, 4), caps)
     };
   }
 };
@@ -13987,12 +14187,12 @@ var NotifierCheckDeliverabilityParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      NotifyDeliverabilityParamsCodec.write(s.initStruct(0, 0, 1), v.params, caps);
+      NotifyDeliverabilityParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: NotifyDeliverabilityParamsCodec.read(s.getStruct(0, 0, 1), caps)
+      params: NotifyDeliverabilityParamsCodec.read(s.getStruct(0, 0, 2), caps)
     };
   }
 };
@@ -17537,10 +17737,17 @@ var okAiRun = (value) => {
 };
 var okNotifySent = (value) => {
   const v = value ?? {};
-  const text2 = (field) => field === void 0 || field === null ? "" : String(field);
-  const providerId = text2(v.providerId);
-  const place = text2(v.place);
-  return okValue({ ...providerId ? { providerId } : {}, ...place ? { place } : {} });
+  const id = (raw) => raw === void 0 || raw === null ? "" : String(raw);
+  const providerId = id(v.providerId);
+  const messageId = id(v.messageId);
+  const place = id(v.place);
+  return okValue({
+    ...providerId ? { providerId } : {},
+    ...messageId ? { messageId } : {},
+    ...place ? { place } : {},
+    state: v.state ?? "accepted",
+    recipients: asList(v.recipients)
+  });
 };
 var okNotifyValidated = (value) => {
   const v = value ?? {};
@@ -19600,7 +19807,7 @@ function scopeGranted(granted, scope) {
   return granted.includes(scope) || granted.includes(scope.replace(/@.*(?=:)/, ""));
 }
 var EVENTS_METHODS = ["publish", "read"];
-var NOTIFY_METHODS = ["raise"];
+var NOTIFY_METHODS = ["raise", "report"];
 var AI_METHODS = ["run"];
 var QUEUE_METHODS = ["send", "sendBatch"];
 var KV_METHODS = ["get", "getWithMetadata", "put", "delete", "list"];
@@ -21618,7 +21825,10 @@ var NotifierEntrypoint = class extends NamedEntrypoint {
    * log `params.message` when `sensitive` is set, nor `addressJson`.
    *
    * @param _params - The rendered message and its destination.
-   * @returns The service's message id, when it gives one.
+   * @returns The service's message id, when it gives one, and how far the
+   *   message got: `accepted` (the default) when the service took it,
+   *   `delivered` only when the recipient's own service is known to have it,
+   *   `ambiguous` when it may have gone out but the answer was lost.
    */
   send(_params) {
     return Promise.reject(unsupported("send"));
@@ -22302,6 +22512,44 @@ var GrantedNotify = class {
       throw PluginError.fromWire("internal", `notify raise HTTP ${resp.status}`);
     }
     return { notificationId: String(value.notificationId ?? "") };
+  }
+  /**
+   * Report what became of messages this instance sent.
+   *
+   * @param reports - 1 to `MAX_NOTIFY_REPORTS` reports.
+   * @returns Counts of recorded and ignored reports, and the unmatched ids.
+   */
+  async report(reports) {
+    if (!Array.isArray(reports) || reports.length === 0) {
+      throw PluginError.fromWire("invalid_params", "report requires at least one report");
+    }
+    const wire = {
+      reports: reports.map((report) => ({
+        eventId: report.eventId,
+        kind: report.kind,
+        message: report.message,
+        recipient: report.recipient || void 0,
+        code: report.code || void 0,
+        occurredAtMs: report.occurredAtMs ?? 0
+      }))
+    };
+    const resp = await this.#granted.fetch("http://granted/notify/report", {
+      method: "POST",
+      headers: { ...this.#auth, "content-type": "application/json" },
+      body: JSON.stringify(wire)
+    });
+    const value = await resp.json().catch(() => ({}));
+    if (value && value.error) {
+      throw grantedError(value.error);
+    }
+    if (!resp.ok) {
+      throw PluginError.fromWire("internal", `notify report HTTP ${resp.status}`);
+    }
+    return {
+      recorded: Number(value.recorded ?? 0),
+      ignored: Number(value.ignored ?? 0),
+      unmatched: Array.isArray(value.unmatched) ? value.unmatched.map(String) : []
+    };
   }
 };
 var GrantedEvents = class {

@@ -162,6 +162,10 @@ supports_suspend = true
 
 ## Identity and runtime
 
+- `runtime` is `native`, `workerd` or `data`. A `data` plugin has no code:
+  it is a [theme](themes.md), its `[theme]` table names the document
+  (`file = "theme.json"`), and it declares no `command`, `[workerd]`,
+  entrypoints, settings, events or capabilities.
 - There is **no** `protocol` or `kind` key. `api_version` must be `3`.
 - The handler family shown in the UI is derived from `entrypoints`,
   `[[events.consumers]]` and `[triggers]`.
@@ -423,6 +427,12 @@ required = true
 - `deliverability_check`: whether the plugin answers
   `checkDeliverability`, which puts **Does the mail arrive** on the
   instance's page in Settings. Defaults to false.
+- `delivery_reports`: what the plugin can say about a message after its
+  service accepted it, from `delivered`, `delayed`, `bounced` and
+  `complaint`. Declaring any grants `env.NOTIFY`, whose `report` takes only
+  the kinds listed. Defaults to none, and then the admin pages say
+  "accepted" and never "delivered" later on. See
+  [Delivery reports](abi.md#delivery-reports).
 - `[[notifier.address_fields]]`: the fields of a personal address, at most
   16, required exactly when `destinations` names `personal`. `key` is
   `[a-z][a-z0-9_]{0,63}` and unique; `label` is shown to the patron;

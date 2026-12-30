@@ -1,0 +1,19 @@
+[
+  {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commit": {
+      "message": "base"
+    }
+  },
+  {
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "parents": [
+      {
+        "sha": "dddddddddddddddddddddddddddddddddddddddd"
+      }
+    ]
+  },
+  {
+    "sha": "dddddddddddddddddddddddddddddddddddddddd"
+  }
+]

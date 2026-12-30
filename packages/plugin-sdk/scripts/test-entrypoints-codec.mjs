@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, "../dist");
 
-const { EntrypointsCodec, encodeMessage, decodeMessage } = await import(
+const { EntrypointsCodec, PurchaseHintCodec, encodeMessage, decodeMessage } = await import(
   join(dist, "generated-wire.js")
 );
 
@@ -125,6 +125,28 @@ const ALL = [
     capTable(),
   );
   assert.equal(decoded.storefront, undefined);
+}
+
+// What an offer says beyond its price crosses the wire, and a hint that
+// leaves it out reads as before.
+{
+  const hint = (value) =>
+    decodeMessage(
+      PurchaseHintCodec,
+      encodeMessage(PurchaseHintCodec, value, capTable()),
+      capTable(),
+    );
+  const terms = {
+    regularPriceCents: 1999n,
+    regularPriceLabel: "$19.99",
+    saleEndsAt: "2027-01-03T23:59:59Z",
+    creditPrice: 1n,
+    creditSale: "refused",
+  };
+  const plain = { productId: "p", priceCents: 499n };
+  assert.partialDeepStrictEqual(hint({ ...plain, ...terms }), { ...plain, ...terms });
+  assertAbsent(hint(plain), Object.keys(terms));
+  assertAbsent(hint({ ...plain, creditSale: "unknown" }), ["creditSale"]);
 }
 
 console.log("ok: Entrypoints nullable interface codec round-trips");

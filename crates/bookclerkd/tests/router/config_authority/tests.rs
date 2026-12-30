@@ -133,9 +133,6 @@ pub(crate) async fn enrolled() -> (
     let db = bookclerk_plugin_database_sqlite::open_memory()
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = LibraryStore::from_connection(db);
     let files = tempfile::tempdir().expect("files");
     let mut config = Config::default();
@@ -182,10 +179,9 @@ async fn daemon_state() -> (
     let files = tempfile::tempdir().unwrap();
     let files_path = files.path();
     std::fs::write(files_path.join("config.toml"), "").unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let session = bootstrap_control_plane(
         &store,
@@ -1768,12 +1764,9 @@ async fn daemon_reconcile_registers_a_job_trigger_storage_plugin_as_a_destinatio
         "deny",
     );
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = bookclerk_library::LibraryStore::from_connection(db);
     let scratch = files_path.join("cache");
     let session = bootstrap_control_plane(
@@ -1923,7 +1916,7 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
         .unwrap()
         .node_id;
     let old = install_echo_consumer(files.path(), &store, &node, "0.1.0", "echo_old").await;
-    let instance = &old.instance.id;
+    let instance = &old.instance.as_ref().unwrap().id;
     let actor = ConfigActor::Operator { id: "test".into() };
     let deployment =
         ensure_plugin_deployment(&store, &actor, instance, &node, DesiredState::Present)
@@ -1981,7 +1974,7 @@ async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
     let old_guest = registered_guest().await;
 
     let new = install_echo_consumer(files.path(), &store, &node, "0.2.0", "echo_new").await;
-    assert_eq!(new.instance.id, *instance);
+    assert_eq!(new.instance.unwrap().id, *instance);
     assert!(new.active);
     let config = state.config.read().await.clone();
     assert!(
@@ -2068,12 +2061,9 @@ async fn daemon_reconcile_installs_and_runs_a_local_archive() {
     let plugin_key = stage_audible_package(files_path, &toml);
     let plugin_key_for_lookup = plugin_key.clone();
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = bookclerk_library::LibraryStore::from_connection(db);
     let scratch = files_path.join("cache");
     let session = bootstrap_control_plane(
@@ -2250,12 +2240,9 @@ async fn daemon_job_lookup_reaches_both_instances_of_one_key() {
         .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
     let plugin_key = stage_audible_package(files_path, &toml);
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = bookclerk_library::LibraryStore::from_connection(db);
     let scratch = files_path.join("cache");
     let session = bootstrap_control_plane(
@@ -2394,12 +2381,9 @@ async fn daemon_reload_keeps_deployed_sessions() {
         .join("../bookclerk-plugins/optional/source-audible/plugin.toml");
     let plugin_key = stage_audible_package(files_path, &toml);
 
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = bookclerk_library::LibraryStore::from_connection(db);
     let scratch = files_path.join("cache");
     let session = bootstrap_control_plane(

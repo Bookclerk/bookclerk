@@ -286,7 +286,7 @@ query BookclerkFreeDeals {
 }
 `;
 /** Fields of a product's current pricing, selected per aliased title. */
-export const PRICING_FIELDS = "id discountPrice discountedPriceCents listingPrice isFreeListing hotDeal purchaseUrl salableInCurrentCountry savingsPercent showListingPrice";
+export const PRICING_FIELDS = "id discountPrice salePriceCents discountedPriceCents isFreeListing timeLeftInDays purchaseUrl";
 /** The `UserAudiobook` fields a personal-state read takes. */
 export const PERSONAL_FIELDS = "id currentOverallOffsetMs currentOverallOffsetMsRecordedAt finishedAt userReview { rating review createdAt }";
 /** `PERSONAL_LIBRARY_PAGE` operation document: a full personal-state read. */

@@ -190,6 +190,9 @@ PriceLookup = Literal["unspecified", "product", "isbn", "asin", "title"]
 Abridgement = Literal["unknown", "unabridged", "abridged"]
 """Whether an edition is abridged."""
 
+CreditSale = Literal["unknown", "accepted", "refused"]
+"""Whether a store sells an edition for its membership credits."""
+
 Explicitness = Literal["unknown", "clean", "explicit"]
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
@@ -264,6 +267,12 @@ close incidents.
 NotifyDestinationKind = Literal["channel", "personal"]
 """Kind of destination a `Notifier` sends to."""
 
+NotifySendState = Literal["accepted", "delivered", "ambiguous", "deferred", "rejected"]
+"""How far a message, or one recipient's copy, got when `send` returned."""
+
+NotifyReportKind = Literal["delivered", "delayed", "bounced", "complaint"]
+"""What a service reported about a message after it was accepted."""
+
 NotifyCheckOutcome = Literal["passed", "warning", "failed", "skipped"]
 """How one deliverability check or piece of advice came out."""
 
@@ -289,7 +298,7 @@ ActivityKind = Literal[
 consent scope.
 """
 
-ActivityFollowKind = Literal["series", "author", "narrator"]
+ActivityFollowKind = Literal["series", "person"]
 """What a follow follows."""
 
 ActivityOutcome = Literal["saved", "unchanged", "outdated"]
@@ -317,6 +326,9 @@ FinishedState = Literal["unknown", "unfinished", "finished"]
 
 PersonalWriteStatus = Literal["unknown", "applied", "refused", "failed"]
 """What happened to one change of `ContentSource.writePersonalState`."""
+
+LibraryNameKind = Literal["series", "author", "narrator"]
+"""What a name of the library's books is the name of."""
 
 DownloadState = Literal["queued", "downloading", "acquired", "failed"]
 """How far the download of an edition is. A download just asked for shows once
@@ -946,8 +958,9 @@ class Bindings(TypedDict):
             guest sleeps; null unless `[sockets]` is declared and granted. Null when the
             guest does not export this capability.
         notify: `NOTIFY`: raises the notification types the plugin declares in
-            `[[notifications.types]]`; null when it declares none. Null when the guest
-            does not export this capability.
+            `[[notifications.types]]` and takes a notifier's delivery reports; null when
+            it declares neither types nor `[notifier].delivery_reports`. Null when the
+            guest does not export this capability.
         network: `NETWORK`: what the operator granted this plugin's network, including
             the destination each network setting names and whether it is approved, so a
             guest can tell an unapproved destination from an unreachable one.
@@ -4102,9 +4115,9 @@ class Notifier(Protocol):
 
 class NotificationRaiser(Protocol):
     """`NOTIFY` binding: raises a notification type the plugin declared in
-    `[[notifications.types]]`. The host router applies the administrators'
-    routing and each patron's preferences; the raising plugin never learns
-    where the notification went.
+    `[[notifications.types]]`, and takes a notifier's delivery reports. The
+    host router applies the administrators' routing and each patron's
+    preferences; the raising plugin never learns where the notification went.
     """
 
     async def raise_(self, params: NotifyRaiseParams) -> NotifyRaiseReply:
@@ -4115,6 +4128,20 @@ class NotificationRaiser(Protocol):
 
         Returns:
             ``NotifyRaiseReply``
+        """
+        ...
+
+    async def report(self, params: NotifyReportParams) -> NotifyReportReply:
+        """Report what became of messages this instance sent, as its service told
+        it later (a signed webhook, a status poll). Only a notifier that declares
+        `[notifier].delivery_reports` may call it, only for the kinds it lists,
+        and only about its own instance's messages.
+
+        Args:
+            params: Reports, oldest first.
+
+        Returns:
+            ``NotifyReportReply``
         """
         ...
 
@@ -5872,8 +5899,9 @@ class CatalogHit(TypedDict):
         genres: Genre labels as the source gives them, ladders whole.
         language: Content language code when known. Omitted when absent (wire zero
             value).
-        priceCents: Current price in minor units (cents). Omitted when absent (wire zero
-            value).
+        priceCents: What someone without an account at the store pays now, in minor
+            units of `currency`: cents for most, whole yen for `JPY`, which has none.
+            Omitted when absent (wire zero value).
         currency: ISO currency code for `priceCents`. Omitted when absent (wire zero
             value).
         priceLabel: Pre-formatted price for display. Omitted when absent (wire zero
@@ -5904,6 +5932,22 @@ class CatalogHit(TypedDict):
             it through a same-origin path, fetched by a `mediaDownload` plugin with
             `media = audio` and re-encoded in the media worker. Empty when the store has
             none. Omitted when absent (wire zero value).
+        regularPriceCents: What `priceCents` is reduced from while a sale open to
+            everyone runs, in minor units. Absent when the price is the store's usual
+            one. A member price is not a sale. Omitted when absent (wire zero value).
+        regularPriceLabel: Pre-formatted regular price. Omitted when absent (wire zero
+            value).
+        saleEndsAt: When the sale ends, as an RFC 3339 time, when the store says.
+            Omitted when absent (wire zero value).
+        creditPrice: Whole credits the store takes for the edition. Set it only from
+            what the store reports, never as an assumed 1. Omitted when absent (wire
+            zero value).
+        creditSale: Whether the store sells the edition for credits. A `creditPrice`
+            counts as `accepted`. Omitted when absent (wire zero value).
+        memberPriceCents: Member or cart price in minor units, when the store tells it
+            apart from `priceCents`. Omitted when absent (wire zero value).
+        memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
+            value).
     """
 
     productId: str
@@ -5934,6 +5978,13 @@ class CatalogHit(TypedDict):
     rankHint: NotRequired[int]
     explicitness: Explicitness
     sampleUrl: NotRequired[str]
+    regularPriceCents: NotRequired[int]
+    regularPriceLabel: NotRequired[str]
+    saleEndsAt: NotRequired[str]
+    creditPrice: NotRequired[int]
+    creditSale: NotRequired[CreditSale]
+    memberPriceCents: NotRequired[int]
+    memberPriceLabel: NotRequired[str]
 
 
 class CatalogHits(TypedDict):
@@ -6344,17 +6395,31 @@ class PurchaseHint(TypedDict):
         productId: Storefront product id.
         title: Title when resolved. Omitted when absent (wire zero value).
         url: Purchase or product-page URL. Omitted when absent (wire zero value).
-        priceCents: Current price in minor units. Omitted when absent (wire zero value).
+        priceCents: Current price in minor units of `currency`: cents for most, whole
+            yen for `JPY`, which has none. Omitted when absent (wire zero value).
         currency: ISO currency code for price fields. Omitted when absent (wire zero
             value).
         priceLabel: Pre-formatted current price. Omitted when absent (wire zero value).
-        listPriceCents: List / MSRP price in minor units. Omitted when absent (wire zero
-            value).
+        listPriceCents: What someone without an account at the store pays, in minor
+            units: the sale price while a sale open to everyone runs. Omitted when
+            absent (wire zero value).
         listPriceLabel: Pre-formatted list price. Omitted when absent (wire zero value).
         memberPriceCents: Member / Plus price in minor units. Omitted when absent (wire
             zero value).
         memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
             value).
+        regularPriceCents: What `listPriceCents` is reduced from while a sale open to
+            everyone runs, in minor units. Absent when the price is the store's usual
+            one. A member price is not a sale. Omitted when absent (wire zero value).
+        regularPriceLabel: Pre-formatted regular price. Omitted when absent (wire zero
+            value).
+        saleEndsAt: When the sale ends, as an RFC 3339 time, when the store says.
+            Omitted when absent (wire zero value).
+        creditPrice: Whole credits the store takes for the edition. Set it only from
+            what the store reports, never as an assumed 1. Omitted when absent (wire
+            zero value).
+        creditSale: Whether the store sells the edition for credits. A `creditPrice`
+            counts as `accepted`. Omitted when absent (wire zero value).
     """
 
     productId: str
@@ -6367,6 +6432,11 @@ class PurchaseHint(TypedDict):
     listPriceLabel: NotRequired[str]
     memberPriceCents: NotRequired[int]
     memberPriceLabel: NotRequired[str]
+    regularPriceCents: NotRequired[int]
+    regularPriceLabel: NotRequired[str]
+    saleEndsAt: NotRequired[str]
+    creditPrice: NotRequired[int]
+    creditSale: NotRequired[CreditSale]
 
 
 class PurchaseHintResult(TypedDict):
@@ -8341,32 +8411,221 @@ class NotifyDestination(TypedDict):
     addressJson: str
 
 
+class MessageThemeLogo(TypedDict):
+    """Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+    name at the top of a message.
+
+    Attributes:
+        png: The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+            logo. The host checked that it is one still image of `width` by `height`
+            pixels. Send it inside the message; there is no URL to link to.
+        width: Width in pixels, at most 1024.
+        height: Height in pixels, 30 to 1024.
+        alt: What the logo says, for readers that do not show it.
+    """
+
+    png: bytes
+    width: int
+    height: int
+    alt: str
+
+
+class MessageTheme(TypedDict):
+    """How the library's administrator wants messages to look: values the host
+    read from the library's theme and checked, for a notifier that lays its
+    messages out. It is the same for every recipient and says nothing about
+    them.
+
+    Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+    lists that end in a generic family; no font is fetched for them.
+
+    Attributes:
+        revision: SHA-256 of the frozen theme, in lower-case hex. Empty when the host
+            gives no theme: every other value is then unset, and the notifier uses its
+            own look.
+        name: The theme's name.
+        page: Behind everything.
+        card: Behind the message.
+        panel: Behind an introduction or aside.
+        text: Body text and headings.
+        mutedText: Secondary text and the footer.
+        accent: The rule across the card's top.
+        line: Hairlines between fields.
+        buttonBackground: The button's fill.
+        buttonText: The button's label.
+        headingFont: Font stack of headings.
+        bodyFont: Font stack of everything else.
+        cornerRadiusPx: Corner radius of cards and buttons, in pixels.
+        logo: Logo, when the theme has one.
+    """
+
+    revision: str
+    name: str
+    page: str
+    card: str
+    panel: str
+    text: str
+    mutedText: str
+    accent: str
+    line: str
+    buttonBackground: str
+    buttonText: str
+    headingFont: str
+    bodyFont: str
+    cornerRadiusPx: int
+    logo: MessageThemeLogo
+
+
 class NotifySendParams(TypedDict):
     """Params of `Notifier.send`.
 
     Attributes:
         message: What to send.
         destination: Where to send it.
+        recipients: Recipient keys this attempt is for: the ones an earlier `NotifySent`
+            said were deferred or left unanswered. Empty sends to every recipient. A
+            plugin that never answers recipients never gets any.
+        theme: How the library's messages look.
     """
 
     message: NotificationMessage
     destination: NotifyDestination
+    recipients: list[str]
+    theme: MessageTheme
+
+
+class NotifyRecipientResult(TypedDict):
+    """What happened to one recipient of a message with several.
+
+    Attributes:
+        recipient: The plugin's own stable key for the recipient, at most
+            `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+            address itself: it is stored in the delivery log.
+        label: Masked name for administrators (`a***@example.com`); at most
+            `maxNotificationTitleBytes`.
+        state: How far this recipient's copy got.
+        code: Short machine code of the answer (`550 5.1.1`), at most
+            `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never the
+            service's own text. Omitted when absent (wire zero value).
+    """
+
+    recipient: str
+    label: str
+    state: NotifySendState
+    code: NotRequired[str]
 
 
 class NotifySent(TypedDict):
     """Success payload of `Notifier.send`.
 
     Attributes:
-        providerId: The service's id for the delivered message, when it gives one.
-            Omitted when absent (wire zero value).
+        providerId: The service's id for the message, when it gives one. Delivery
+            reports name the message by it or by `messageId`. Omitted when absent (wire
+            zero value).
         place: Where the message landed, as `service:kind:id` (`discord:channel:1234`),
             when the service says. The library keeps it so another plugin that posts
             there can tell what is already there. Never a secret, and never the address
             the message was sent through. Omitted when absent (wire zero value).
+        state: How far the message got. Ignored when `recipients` is not empty.
+            `deferred` and `rejected` are not valid here.
+        messageId: The id the plugin itself gave the message (an email's `Message-ID`),
+            the same on every attempt with one `notificationId`. It correlates copies
+            and reports; it does not stop a service from delivering twice. Omitted when
+            absent (wire zero value).
+        recipients: One entry per recipient tried, at most `maxNotifyRecipients`; empty
+            when the destination is a single recipient the plugin does not name.
     """
 
     providerId: NotRequired[str]
     place: NotRequired[str]
+    state: NotifySendState
+    messageId: NotRequired[str]
+    recipients: list[NotifyRecipientResult]
+
+
+class NotifyDeliveryReport(TypedDict):
+    """One report about one message.
+
+    Attributes:
+        eventId: The service's id for this report, at most `maxNotificationFieldBytes`;
+            the host applies each id once per instance.
+        kind: What happened.
+        message: The `providerId` or `messageId` the send answered.
+        recipient: The recipient key it is about; absent for the whole message. Omitted
+            when absent (wire zero value).
+        code: Short machine code, as `NotifyRecipientResult.code`. Omitted when absent
+            (wire zero value).
+        occurredAtMs: When the service says it happened, in Unix milliseconds; zero when
+            it does not say. The host never stores a time in the future.
+    """
+
+    eventId: str
+    kind: NotifyReportKind
+    message: str
+    recipient: NotRequired[str]
+    code: NotRequired[str]
+    occurredAtMs: int
+
+
+class NotifyReportParams(TypedDict):
+    """Params of `NotificationRaiser.report`.
+
+    Attributes:
+        reports: 1 to `maxNotifyReports` reports.
+    """
+
+    reports: list[NotifyDeliveryReport]
+
+
+class NotifyReported(TypedDict):
+    """Success payload of `NotificationRaiser.report`.
+
+    Attributes:
+        recorded: Reports that changed the delivery log.
+        ignored: Reports that changed nothing: repeats, or older news than the log has.
+        unmatched: `eventId`s that name no message this instance sent. A report can
+            outrun the `send` it is about, so offer these again later (leave the webhook
+            delivery unacknowledged) before giving up.
+    """
+
+    recorded: int
+    ignored: int
+    unmatched: list[str]
+
+
+class NotifyReportReplyOk(TypedDict):
+    """``NotifyReportReply`` member ``ok``.
+
+    The reports were read.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The reports were read.
+    """
+
+    kind: Literal["ok"]
+    value: NotifyReported
+
+
+class NotifyReportReplyErr(TypedDict):
+    """``NotifyReportReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+NotifyReportReply = Union[
+    NotifyReportReplyOk,
+    NotifyReportReplyErr,
+]
+"""Result union of `NotificationRaiser.report`."""
 
 
 class NotifySendReplyOk(TypedDict):
@@ -8473,9 +8732,11 @@ class NotifyDeliverabilityParams(TypedDict):
     Attributes:
         message: The host's `test` notification, rendered as a real one is, so the
             checkers score the plugin's real output.
+        theme: How the library's messages look, as `Notifier.send` gets it.
     """
 
     message: NotificationMessage
+    theme: MessageTheme
 
 
 class NotifyDeliverabilityCheck(TypedDict):
@@ -9070,7 +9331,7 @@ class ActivityFollowRef(TypedDict):
     """One followed series or person.
 
     Attributes:
-        kind: What it is followed as.
+        kind: Whether it is a series or a person.
         id: The library's series or person id, as events carry it.
     """
 
@@ -9214,11 +9475,11 @@ class ActivityChangeRemoveWish(TypedDict):
 class ActivityChangeAddFollow(TypedDict):
     """``ActivityChange`` member ``addFollow``.
 
-    Follow a series, author or narrator (`activity.follows:write`).
+    Follow a series or a person (`activity.follows:write`).
 
     Attributes:
         kind: Always ``"addFollow"``.
-        value: Follow a series, author or narrator (`activity.follows:write`).
+        value: Follow a series or a person (`activity.follows:write`).
     """
 
     kind: Literal["addFollow"]
@@ -12012,11 +12273,12 @@ class LibraryName(TypedDict):
 
     Attributes:
         kind: What it is.
-        id: The library's id for it, as `ActivityFollowRef` takes it.
+        id: The library's id for it, as `ActivityFollowRef` takes it. A person has one
+            id, whether they are named as an author or as a narrator.
         name: Its name.
     """
 
-    kind: ActivityFollowKind
+    kind: LibraryNameKind
     id: str
     name: str
 
@@ -12101,7 +12363,7 @@ class NameQuery(TypedDict):
             Omitted when absent (wire zero value).
     """
 
-    kind: ActivityFollowKind
+    kind: LibraryNameKind
     forPatron: NotRequired[str]
     cursor: NotRequired[str]
     limit: NotRequired[int]
@@ -14874,6 +15136,7 @@ __all__ = [
     "CatalogField",
     "PriceLookup",
     "Abridgement",
+    "CreditSale",
     "Explicitness",
     "FeedKind",
     "OfferedCodec",
@@ -14886,6 +15149,8 @@ __all__ = [
     "NotificationAudience",
     "NotificationAlertAction",
     "NotifyDestinationKind",
+    "NotifySendState",
+    "NotifyReportKind",
     "NotifyCheckOutcome",
     "AiTask",
     "AiTextRole",
@@ -14899,6 +15164,7 @@ __all__ = [
     "MetricsTemporality",
     "FinishedState",
     "PersonalWriteStatus",
+    "LibraryNameKind",
     "DownloadState",
     "DownloadFilter",
     "DownloadAskOutcome",
@@ -15319,8 +15585,17 @@ __all__ = [
     "NotificationField",
     "NotificationMessage",
     "NotifyDestination",
+    "MessageThemeLogo",
+    "MessageTheme",
     "NotifySendParams",
+    "NotifyRecipientResult",
     "NotifySent",
+    "NotifyDeliveryReport",
+    "NotifyReportParams",
+    "NotifyReported",
+    "NotifyReportReplyOk",
+    "NotifyReportReplyErr",
+    "NotifyReportReply",
     "NotifySendReplyOk",
     "NotifySendReplyErr",
     "NotifySendReply",

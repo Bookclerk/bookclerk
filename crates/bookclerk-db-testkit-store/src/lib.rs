@@ -26,6 +26,7 @@
 use bookclerk_library::test_support::ProfileStore;
 use bookclerk_library::{LibraryError, LibraryStore};
 use bookclerk_plugin_abi::DbCapabilities;
+use bookclerk_plugin_database_sqlite::library::memory_connection;
 use bookclerk_plugin_database_sqlite::sqlite::SqliteProxy;
 use sea_orm::{DatabaseConnection, DbBackend, DbErr};
 
@@ -50,8 +51,7 @@ impl TestDatabase {
     ///
     /// Returns the engine or schema error when the database cannot be opened.
     pub async fn open(profile: Profile) -> bookclerk_library::Result<Self> {
-        let conn = rusqlite::Connection::open_in_memory()
-            .map_err(|err| LibraryError::Orm(DbErr::Custom(format!("sqlite open: {err}"))))?;
+        let conn = memory_connection().await?;
         let engine = SqliteProxy::new(conn)
             .map_err(|err| LibraryError::Orm(DbErr::Custom(format!("sqlite proxy: {err}"))))?;
         let inner = ProfileStore::open(engine, DbBackend::Sqlite, profile).await?;

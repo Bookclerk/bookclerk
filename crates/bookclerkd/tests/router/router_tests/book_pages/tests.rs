@@ -143,6 +143,7 @@ async fn pool(library: &LibraryStore, product: &str, dramatised: bool) {
                 price_cents: Some(cents),
                 price_label: Some(format!("${}.99", cents / 100)),
                 currency: Some("USD".into()),
+                terms: bookclerk_library::OfferTerms::default(),
                 observed_at: chrono::Utc::now(),
             }],
         }])
@@ -432,11 +433,19 @@ async fn a_store_search_books_people_get_pages_when_it_is_opened() {
     ] {
         assert_eq!(names[list][0]["name"], name, "{names}");
         let id = names[list][0]["id"].as_str().expect("id");
-        let uri = format!("/api/contributors/{id}?role={role}");
+        let uri = format!("/api/contributors/{id}");
         let (status, page) = ask(&app, None, &uri, None).await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["name"], name);
         assert_eq!(page["others"][0]["title"], "Frankenstein", "{page}");
+        assert_eq!(
+            page["works"],
+            serde_json::json!([{
+                "work_id": work,
+                "roles": [role],
+                "formats": ["audiobook"]
+            }])
+        );
     }
     let (_, again) = ask(&app, None, uri, None).await;
     assert_eq!(again["card"]["work_id"], work);

@@ -349,6 +349,7 @@ unknown, expired, or revoked tokens.
 | `GET /db/limits` | `allow_database` | `GuestDatabase.limits`: the session's `DbCapabilities` as a Cap'n `DbCapabilitiesReply` (`401` when the grant has no database, `500` when the reply cannot be encoded) |
 | `POST /events/publish` | `events` present | `env.EVENTS.publish` |
 | `POST /notify/raise` | `notify` present (a notify-only token minted at `open` when a `[[notifications.types]]` row is granted) | `env.NOTIFY.raise`: a JSON `NotifyRaiseParams` of at most 128 KiB. The launcher applies the ABI raise checks, then the host's `NotificationRaiser` checks the type against the manifest and the patron against the account scope; it answers `{"notificationId": …}` or the typed `PluginError`. The `notify_raise` fuzz target covers the body |
+| `POST /notify/report` | `notify` present (also minted for a notifier that declares `delivery_reports`) | `env.NOTIFY.report`: a JSON `NotifyReportParams` of at most 256 KiB. The launcher applies the ABI report checks, then the host's `NotificationRaiser` checks the kinds against the manifest and looks for the messages among the instance's own; it answers `{"recorded": …, "ignored": …, "unmatched": […]}` or the typed error |
 | `POST /ai/run` | `ai` present (an ai-only token minted at `open` when `[ai].calls` is granted) | `env.AI.run`: a JSON `AiRunParams` of at most 2 MiB (`413` past it). The launcher applies the ABI run checks, then the host's `GrantedAi` checks the task grant, the budget and the deadline and hands the run to the node's model router; it answers the JSON `AiRunOk` (vectors as base64) or the typed error |
 | `POST /sockets/<op>` | `sockets` present (a sockets-only token minted at `open` when `[sockets]` is granted) | `env.SOCKETS`: `connect`, `send`, `close`, `attachment`, `heartbeat` and `list`, each a JSON object of that operation's fields with frames and attachments in base64. The launcher applies the ABI socket checks before calling the host's `Sockets` (a refused call answers the typed `PluginError` with its status, another operation `404`, a body past one base64 frame plus 64 KiB `413`) and answers the `SocketInfo`, `{"sockets": [...]}` or `{}`. The parser is the `socket_route` fuzz target |
 | `POST /origin/fetch` | `origin` present (an origin-only token minted at `open` for a plugin exporting `ingress` when the host grants `ORIGIN`) | `env.ORIGIN.fetch`: the body is a framed head (a 4-byte big-endian length, then the `OriginRequest` as JSON) followed by the request body, which streams on to the library. The launcher checks the head before the library sees it (a refused head, an oversized frame or a body that ends inside the head answers the typed `PluginError`) and answers `200` with a framed response head (status and header fields as JSON) followed by the response body, chunked; a response body that breaks off drops the connection so the isolate never sees a clean end. The frame and head checks are the `origin_request` fuzz target; the HTTP framing around them is `granted_http` |
@@ -383,10 +384,18 @@ sparse workerd configs run it, with the same re-export.
 Both embeds are **built**, not hand-written: `npm run build` in
 `packages/plugin-sdk` bundles `dist/workerd.js` (author runtime, generated
 codecs, typed SQL helpers) into one ES module with `scripts/build-embed.mjs`
-(esbuild; only `cloudflare:workers` stays external). CI rebuilds them and fails
-on drift; `scripts/gen-plugin-abi.py --check` and `scripts/sync-workerd-pin.py --check`
+(esbuild; only `cloudflare:workers` stays external). Only the readable one is
+committed. CI rebuilds it and fails on drift; `scripts/gen-plugin-abi.py --check` and `scripts/sync-workerd-pin.py --check`
 keep the Rust (`crates/bookclerk-plugin-sdk/embed/`) and Python
-(`bookclerk_plugin_sdk/bridge/`) mirrors of the readable one byte-identical.
+(`bookclerk_plugin_sdk/bridge/`) mirrors of it byte-identical.
+
+The minified one is not committed, because any two changes to the SDK would
+conflict in it. Its first line names the SHA-256 of the readable one it was
+built from, and `crates/bookclerk-workerd/build.rs` embeds it only when that
+matches. Without a current one it embeds the readable one, so a plain
+`cargo build` or `cargo test` needs no Node.js. `cargo build-app --release` and
+the `cargo package-*` commands make it first and stop when they can't, and the
+container image makes it in its Node.js stage.
 
 A Python isolate gets the Python SDK the same way: the launcher injects
 `bookclerk_plugin_sdk/__init__.py` (a stub), `workerd.py` and every module

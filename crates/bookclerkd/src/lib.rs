@@ -36,6 +36,7 @@ pub mod daemon_hooks;
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
+mod entity_join;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod event_worker;
@@ -88,6 +89,7 @@ mod serve;
 mod startup_tests;
 #[cfg(test)]
 mod test_support;
+mod theme_api;
 mod tray_companion;
 mod webhooks;
 
@@ -867,6 +869,7 @@ async fn assemble_host(
     clerk_link::spawn_clerk_links(state.clone());
     placement::spawn_placement_scheduler(state.clone());
     maintenance::spawn_maintenance(state.clone());
+    entity_join::spawn_entity_join(state.clone());
     notify_jobs::spawn_notify_sweep(state.clone());
     uploads::spawn_prune(state.clone());
     node_api::uploads::spawn_upload_sweep(state.clone());

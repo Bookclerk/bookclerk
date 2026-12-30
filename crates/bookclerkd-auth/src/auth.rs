@@ -1376,7 +1376,8 @@ async fn second_factor_for(
     })
 }
 
-/// Sets stored-upload and SSO picture fields on a `/me` user object.
+/// Sets the stored-upload, SSO picture and email-problem fields on a `/me`
+/// user object.
 ///
 /// # Arguments
 ///
@@ -1391,6 +1392,17 @@ pub(crate) async fn attach_avatar_fields(
     files_dir: Option<&std::path::Path>,
 ) -> AuthMeUser {
     user.has_avatar = files_dir.is_some_and(|dir| crate::profile::avatar_exists(dir, user.id));
+    user.email_problem = match user.email.as_deref() {
+        Some(address) => library
+            .account_address_problem(user.id, address)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "could not read an address's delivery reports");
+                None
+            })
+            .map(|report| report.kind.wire_name().to_string()),
+        None => None,
+    };
     user.sso_pictures = library
         .list_user_sso_pictures(user.id)
         .await
@@ -2119,6 +2131,10 @@ pub async fn list_users(
     let default_controls = bookclerk_control_plane::default_member_controls(&library)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let email_problems = library
+        .account_address_problems(&users)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut rows = Vec::new();
     for u in users {
         let identities = library
@@ -2136,6 +2152,9 @@ pub async fn list_users(
         let controls = bookclerk_control_plane::effective_controls(&u, default_controls, overrides);
         rows.push(UserListEntry {
             summary: UserSummary::from_record(&u),
+            email_problem: email_problems
+                .get(&u.id)
+                .map(|report| report.kind.wire_name().to_string()),
             online: extra.map(|e| e.online).unwrap_or(false),
             last_active_at: extra.and_then(|e| e.last_active_at).map(|t| t.to_rfc3339()),
             last_seen_at: u.last_seen_at.map(|t| t.to_rfc3339()),
@@ -3370,6 +3389,11 @@ pub struct UserListEntry {
     /// The user's profile, role and status.
     #[serde(flatten)]
     pub summary: UserSummary,
+    /// What the mail service reported about the user's address, by the
+    /// newest account mail to it: `bounced` (it takes no mail) or
+    /// `complaint` (the mail was marked as spam). Null when nothing was.
+    #[schema(example = "bounced")]
+    pub email_problem: Option<String>,
     /// Whether the user has a portal session that has not expired.
     #[schema(example = true)]
     pub online: bool,

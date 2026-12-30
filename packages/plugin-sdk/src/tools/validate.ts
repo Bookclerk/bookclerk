@@ -127,6 +127,14 @@ export type Manifest = {
     kind?: string;
   };
   /**
+   * `[theme]` — where a theme package keeps its theme. Required with
+   * `runtime = "data"`, forbidden otherwise.
+   */
+  theme?: {
+    /** The theme document, a relative `.json` path in the package. */
+    file?: string;
+  };
+  /**
    * `[provisioning]` — the guided setup a `provisioning` plugin offers.
    * Required for that entrypoint, forbidden for others.
    */
@@ -423,7 +431,7 @@ export type BindingsToml = {
   activity?: {
     /** Wishes. */
     wishlist?: IdentityBindingRowToml;
-    /** Followed series, authors and narrators. */
+    /** Followed series and people. */
     follows?: IdentityBindingRowToml;
     /** Progress and reading status. */
     progress?: IdentityBindingRowToml;
@@ -1690,6 +1698,8 @@ export type NotifierToml = {
   formats?: string[];
   /** Whether the plugin answers `checkDeliverability` (a settings-page button). */
   deliverability_check?: boolean;
+  /** What `env.NOTIFY.report` may say later: `delivered`, `delayed`, `bounced`, `complaint`. */
+  delivery_reports?: string[];
   /** Fields of a personal destination's address. */
   address_fields?: NotifierAddressFieldToml[];
 };
@@ -1733,7 +1743,16 @@ const NOTIFIER_KEYS: ReadonlySet<string> = new Set([
   "account_mail",
   "formats",
   "deliverability_check",
+  "delivery_reports",
   "address_fields",
+]);
+
+/** Kinds `[notifier].delivery_reports` may name. */
+const DELIVERY_REPORT_KINDS: ReadonlySet<string> = new Set([
+  "delivered",
+  "delayed",
+  "bounced",
+  "complaint",
 ]);
 
 /** Keys a `[[notifier.address_fields]]` row may carry. */
@@ -1754,7 +1773,7 @@ const NOTIFICATION_TYPE_KEYS: ReadonlySet<string> = new Set([
  * @param m - Manifest under validation.
  * @throws {Error} When a `notifier` plugin has no table or another plugin has
  *   one, or the table has no, unknown or repeated destinations, formats
- *   without `text`, address fields that do not match `personal`, a bad,
+ *   without `text`, unknown or repeated delivery reports, address fields that do not match `personal`, a bad,
  *   repeated or unlabelled field, no required field, or `account_mail`
  *   without a required, non-secret `email` field.
  */
@@ -1806,6 +1825,17 @@ function validateNotifier(m: Manifest): void {
   }
   if (!formats.includes("text")) {
     throw new Error("plugin.toml: `[notifier].formats` must include `text`");
+  }
+  const reports = table.delivery_reports ?? [];
+  for (const kind of reports) {
+    if (!DELIVERY_REPORT_KINDS.has(kind)) {
+      throw new Error(
+        `plugin.toml: \`[notifier].delivery_reports\` names unknown kind \`${kind}\``,
+      );
+    }
+  }
+  if (new Set(reports).size !== reports.length) {
+    throw new Error("plugin.toml: `[notifier].delivery_reports` names a kind twice");
   }
   const fields = table.address_fields ?? [];
   const personal = destinations.includes("personal");
@@ -2241,6 +2271,9 @@ export function validateManifest(m: Manifest): void {
   validateProvisioning(m);
   validateObservability(m);
   validateAi(m);
+  validateTheme(m);
+  // `validateTheme` allowed nothing the rules below are about.
+  if (m.runtime === "data") return;
   const entrypoints = (m.entrypoints ?? []) as readonly string[];
   if (m.credentials != null && !entrypoints.includes("storefront")) {
     throw new Error(
@@ -2314,6 +2347,84 @@ export function validateManifest(m: Manifest): void {
   validateQueues(m);
   validateLinkCodes(m);
   validateKvNamespaces(m);
+}
+
+/** Top-level keys a `runtime = "data"` manifest may have. */
+const DATA_KEYS: ReadonlySet<string> = new Set([
+  "api_version",
+  "id",
+  "name",
+  "description",
+  "version",
+  "logo",
+  "runtime",
+  "theme",
+  "capabilities",
+]);
+
+/**
+ * Whether a path stays inside the package: at most 200 characters, segments
+ * of letters, digits, `.`, `_` and `-` joined with `/`, none starting with a
+ * dot.
+ *
+ * @param path - A path as the author wrote it.
+ * @param extension - What it must end with, with the dot.
+ * @returns True for a path the host accepts.
+ */
+export function isPackageFile(path: string, extension: string): boolean {
+  return (
+    path.length <= 200 &&
+    path.endsWith(extension) &&
+    path.split("/").every((part) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part))
+  );
+}
+
+/**
+ * Checks `[theme]` against `runtime`, and that a package without a guest
+ * declares nothing only a guest could use, with the host's rules and
+ * messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When `[theme]` and `runtime = "data"` do not come together,
+ *   the file path could leave the package, or another key or capability is
+ *   declared.
+ */
+function validateTheme(m: Manifest): void {
+  const theme = m.theme;
+  if (m.runtime !== "data") {
+    if (theme != null) throw new Error('plugin.toml: `[theme]` needs runtime = "data"');
+    return;
+  }
+  if (theme == null) {
+    throw new Error('plugin.toml: `[theme]` is required when runtime = "data"');
+  }
+  for (const key of Object.keys(theme)) {
+    if (key !== "file") throw new Error(`plugin.toml: \`[theme]\` has unknown key \`${key}\``);
+  }
+  if (typeof theme.file !== "string" || !isPackageFile(theme.file, ".json")) {
+    throw new Error(
+      "plugin.toml: `[theme].file` must be the relative path of a .json file in the package",
+    );
+  }
+  const other = Object.keys(m)
+    .sort()
+    .find((key) => !DATA_KEYS.has(key));
+  if (other !== undefined) {
+    throw new Error(
+      `plugin.toml: \`${other}\` is not allowed when runtime = "data" (a theme has no code, settings or bindings)`,
+    );
+  }
+  const capabilities = (m.capabilities ?? {}) as Record<string, unknown>;
+  const network = (capabilities.network ?? {}) as Record<string, unknown>;
+  if (
+    Object.keys(capabilities).some((key) => key !== "network") ||
+    Object.keys(network).some((key) => key !== "mode") ||
+    network.mode !== "deny"
+  ) {
+    throw new Error(
+      'plugin.toml: `[capabilities]` may only say network.mode = "deny" when runtime = "data"',
+    );
+  }
 }
 
 /** Work kinds a `[media].works` entry may name. */
@@ -3297,7 +3408,11 @@ function validateBindings(m: Manifest): void {
   if (m.work_fs) named.push(["work_fs", m.work_fs.binding || "WORK_FS", 0]);
   if (m.oauth) named.push(["oauth", m.oauth.binding || "OAUTH", 0]);
   if (m.sockets) named.push(["sockets", m.sockets.binding || "SOCKETS", 0]);
-  if ((m.notifications?.types ?? []).length > 0) named.push(["notifications", "NOTIFY", 0]);
+  if ((m.notifications?.types ?? []).length > 0) {
+    named.push(["notifications", "NOTIFY", 0]);
+  } else if ((m.notifier?.delivery_reports ?? []).length > 0) {
+    named.push(["notifier.delivery_reports", "NOTIFY", 0]);
+  }
   if ((m.ai?.calls ?? []).length > 0) named.push(["ai", "AI", 0]);
   for (const binding of [...SPLIT_BINDINGS, "patrons"] as const) {
     if (Object.keys(m.bindings?.[binding] ?? {}).length > 0) {

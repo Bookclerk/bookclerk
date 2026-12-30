@@ -8,7 +8,9 @@
 // files are missing. The job processes untrusted dump bytes, so the
 // object treats its replies as untrusted too: statuses are parsed by
 // parseJobStatus, the manifest by parseFactManifest, and each file must
-// be one of the manifest's keys with the listed size.
+// be one of the manifest's keys with the listed size. The Podcast Index
+// job (podcast-job.ts) is polled and ticked by the same code; its own step
+// is podcastTick.
 
 import {
   FACTS_GENERATION_PATTERN,
@@ -85,15 +87,18 @@ export function parseJobStatus(value: unknown): JobStatus | undefined {
   return undefined;
 }
 
-/** Where the object is with one run. */
-export type ImportState =
+/**
+ * Where the object is with one run.
+ *
+ * @typeParam Copy - What a run keeps while it copies, besides how far it is.
+ */
+export type ImportState<Copy = { readonly manifest: FactManifest }> =
   | { readonly phase: "running"; readonly generation: string }
-  | {
+  | ({
       readonly phase: "copying";
       readonly generation: string;
-      readonly manifest: FactManifest;
       readonly next: number;
-    }
+    } & Copy)
   | {
       readonly phase: "published";
       readonly generation: string;
@@ -176,7 +181,7 @@ export async function readBounded(
  * @returns The value, or undefined when the reply failed, is longer than
  *   MAX_JSON_BYTES or is not JSON; a failing body stream throws.
  */
-async function jsonOf(response: Response): Promise<unknown> {
+export async function jsonOf(response: Response): Promise<unknown> {
   if (!response.ok) return undefined;
   const bytes = await readBounded(response, MAX_JSON_BYTES);
   if (bytes === undefined) return undefined;
@@ -185,6 +190,24 @@ async function jsonOf(response: Response): Promise<unknown> {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Asks a job how its run goes.
+ *
+ * @param generation - The generation the run writes.
+ * @param deps - The job.
+ * @returns "running" or "done", or why the run has failed.
+ */
+export async function pollJob(
+  generation: string,
+  deps: Pick<TickDeps, "get">,
+): Promise<"running" | "done" | { readonly error: string }> {
+  const status = parseJobStatus(await jsonOf(await deps.get("/status")));
+  if (status === undefined) return { error: "the job sent a malformed status" };
+  if (status.state === "idle") return { error: "the job restarted and lost its run" };
+  if (status.generation !== generation) return { error: "the job runs another generation" };
+  return status.state === "failed" ? { error: status.error } : status.state;
 }
 
 /**
@@ -203,12 +226,9 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
     case "failed":
       return state;
     case "running": {
-      const status = parseJobStatus(await jsonOf(await deps.get("/status")));
-      if (status === undefined) return fail("the job sent a malformed status");
-      if (status.state === "idle") return fail("the job restarted and lost its run");
-      if (status.generation !== generation) return fail("the job runs another generation");
-      if (status.state === "failed") return fail(status.error);
-      if (status.state === "running") return state;
+      const polled = await pollJob(generation, deps);
+      if (polled === "running") return state;
+      if (polled !== "done") return fail(polled.error);
       const manifest = parseFactManifest(
         await jsonOf(await deps.get(`/out/${FACTS_MANIFEST_KEY}`)),
       );
@@ -256,12 +276,16 @@ export const TICK_SECONDS = 600;
 /** Seconds before a tick that threw is tried again. */
 export const RETRY_SECONDS = 60;
 
-/** What a tick needs from its Durable Object. */
-export interface TickHost extends TickDeps {
+/**
+ * What a run's ticks need from their Durable Object.
+ *
+ * @typeParam Copy - What a run keeps while it copies (ImportState).
+ */
+export interface RunHost<Copy> {
   /** Reads the saved state; undefined before the first run. */
-  load(): Promise<ImportState | undefined>;
+  load(): Promise<ImportState<Copy> | undefined>;
   /** Saves the state. */
-  save(state: ImportState): Promise<void>;
+  save(state: ImportState<Copy>): Promise<void>;
   /** Schedules the next tick in this many seconds. */
   schedule(seconds: number): Promise<void>;
   /** Reads the count of ticks in a row that threw (0 when none). */
@@ -269,11 +293,14 @@ export interface TickHost extends TickDeps {
   /** Saves the count of ticks in a row that threw; 0 clears it. */
   setErrors(count: number): Promise<void>;
   /** Stops the Container once the run has ended. */
-  end(state: ImportState): Promise<void>;
+  end(state: EndedState): Promise<void>;
 }
 
+/** What a tick of the Wikidata import needs. */
+export type TickHost = TickDeps & RunHost<{ readonly manifest: FactManifest }>;
+
 /** A run that has ended, published or failed. */
-type EndedState = Extract<ImportState, { phase: "published" | "failed" }>;
+export type EndedState = Extract<ImportState<unknown>, { phase: "published" | "failed" }>;
 
 /**
  * Clears the error count, stops the Container and marks the run ended.
@@ -284,7 +311,7 @@ type EndedState = Extract<ImportState, { phase: "published" | "failed" }>;
  * @param state - The ended run, already saved.
  * @throws When a step fails, after scheduling a retry.
  */
-async function finish(host: TickHost, state: EndedState): Promise<void> {
+async function finish<Copy>(host: RunHost<Copy>, state: EndedState): Promise<void> {
   try {
     await host.setErrors(0);
     await host.end(state);
@@ -308,14 +335,21 @@ async function finish(host: TickHost, state: EndedState): Promise<void> {
  * published run into a failed one. A tick that finds the run ended does
  * nothing.
  *
- * @param host - The object's storage, scheduler, Container and bucket.
+ * @typeParam Copy - What a run keeps while it copies (ImportState).
+ * @param host - The object's storage, scheduler and Container.
+ * @param step - One step of the run from its saved state.
+ * @param poll - Seconds between ticks while the job runs.
  * @throws When the saved state cannot be read, the run cannot be finished
  *   or the next tick cannot be scheduled (each after scheduling a retry),
  *   or when the count or the failed state cannot be saved after the retry
  *   was scheduled.
  */
-export async function runTick(host: TickHost): Promise<void> {
-  let state: ImportState | undefined;
+export async function runSteps<Copy>(
+  host: RunHost<Copy>,
+  step: (state: ImportState<Copy>) => Promise<ImportState<Copy>>,
+  poll: number,
+): Promise<void> {
+  let state: ImportState<Copy> | undefined;
   try {
     state = await host.load();
   } catch (error) {
@@ -329,9 +363,9 @@ export async function runTick(host: TickHost): Promise<void> {
     if (state.ended !== true) await finish(host, state);
     return;
   }
-  let next: ImportState;
+  let next: ImportState<Copy>;
   try {
-    next = await importTick(state, host);
+    next = await step(state);
     await host.save(next);
   } catch (error) {
     await host.schedule(RETRY_SECONDS);
@@ -354,7 +388,7 @@ export async function runTick(host: TickHost): Promise<void> {
     return;
   }
   try {
-    await host.schedule(next.phase === "copying" ? 1 : TICK_SECONDS);
+    await host.schedule(next.phase === "copying" ? 1 : poll);
   } catch (error) {
     await host.schedule(RETRY_SECONDS);
     throw error;
@@ -362,4 +396,14 @@ export async function runTick(host: TickHost): Promise<void> {
   // The count only decides when a run of failures gives up; a stale one
   // fails the run a little sooner and is not worth a retry.
   await host.setErrors(0).catch(() => undefined);
+}
+
+/**
+ * Runs one tick of the Wikidata import (runSteps over importTick).
+ *
+ * @param host - The object's storage, scheduler, Container and bucket.
+ * @throws As runSteps does.
+ */
+export async function runTick(host: TickHost): Promise<void> {
+  await runSteps(host, (state) => importTick(state, host), TICK_SECONDS);
 }

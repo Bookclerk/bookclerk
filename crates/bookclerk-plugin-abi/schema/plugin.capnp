@@ -144,6 +144,17 @@ const maxNotificationFields :UInt32 = 25;
 const maxNotificationFieldBytes :UInt32 = 1024;
 # Longest destination address document (`addressJson`), in UTF-8 bytes.
 const maxNotifierAddressBytes :UInt32 = 4096;
+# Largest `MessageThemeLogo.png`, in bytes.
+const maxMessageThemeLogoBytes :UInt32 = 32768;
+# Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+# recipient keys `NotifySendParams.recipients` names.
+const maxNotifyRecipients :UInt32 = 50;
+# Longest recipient key, in bytes.
+const maxNotifyRecipientKeyBytes :UInt32 = 64;
+# Longest diagnostic code (`550 5.1.1`), in bytes.
+const maxNotifyCodeBytes :UInt32 = 32;
+# Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes.
+const maxNotifyReports :UInt32 = 100;
 # Most `NotifyDeliverabilityCheck`s one deliverability report lists.
 const maxDeliverabilityChecks :UInt32 = 8;
 # Most `NotifyDeliverabilityAdvice` entries one deliverability report lists.
@@ -883,9 +894,10 @@ struct PluginDescribe {
   media @14 :MediaSupport;
 }
 
-# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`)
-# means "absent". SDK projections surface it as optional (`?` / `NotRequired`
-# / `Option`) and codecs map the zero value both ways.
+# Marks a scalar field whose zero value (empty `Text` / `Data`, numeric `0`,
+# or the first member of an enum when that is `unknown`) means "absent". SDK
+# projections surface it as optional (`?` / `NotRequired` / `Option`) and
+# codecs map the zero value both ways.
 annotation optional @0xc4d1e2f3a5b60718 (field) :Void;
 
 # Marks a `UInt64` field whose values pass 2^53, the largest whole number a
@@ -977,7 +989,8 @@ struct Bindings {
   # guest sleeps; null unless `[sockets]` is declared and granted.
   sockets @9 :Sockets;
   # `NOTIFY`: raises the notification types the plugin declares in
-  # `[[notifications.types]]`; null when it declares none.
+  # `[[notifications.types]]` and takes a notifier's delivery reports; null
+  # when it declares neither types nor `[notifier].delivery_reports`.
   notify @10 :NotificationRaiser;
   # `NETWORK`: what the operator granted this plugin's network, including
   # the destination each network setting names and whether it is approved,
@@ -2468,14 +2481,21 @@ interface Notifier {
 }
 
 # `NOTIFY` binding: raises a notification type the plugin declared in
-# `[[notifications.types]]`. The host router applies the administrators'
-# routing and each patron's preferences; the raising plugin never learns
-# where the notification went.
+# `[[notifications.types]]`, and takes a notifier's delivery reports. The
+# host router applies the administrators' routing and each patron's
+# preferences; the raising plugin never learns where the notification went.
 interface NotificationRaiser {
   # Raise one notification.
   raise @0 (
       params :NotifyRaiseParams  # Declared type, fields and optional patron.
   ) -> (result :NotifyRaiseReply);
+  # Report what became of messages this instance sent, as its service told
+  # it later (a signed webhook, a status poll). Only a notifier that declares
+  # `[notifier].delivery_reports` may call it, only for the kinds it lists,
+  # and only about its own instance's messages.
+  report @1 (
+      params :NotifyReportParams  # Reports, oldest first.
+  ) -> (result :NotifyReportReply);
 }
 
 # `ai` entrypoint: serves models. The plugin lists the models it serves,
@@ -4036,6 +4056,16 @@ enum Abridgement {
   abridged @2;
 }
 
+# Whether a store sells an edition for its membership credits.
+enum CreditSale {
+  # The storefront did not say, or has no credits.
+  unknown @0;
+  # The edition can be bought with credits.
+  accepted @1;
+  # The store has credits, but does not take them for this edition.
+  refused @2;
+}
+
 # Whether an edition is marked as explicit (adult) content. A patron scope
 # can hide explicit editions; `unknown` and `clean` editions stay visible.
 enum Explicitness {
@@ -4074,7 +4104,8 @@ struct CatalogHit {
   genres @10 :List(GenreLabel);
   # Content language code when known.
   language @11 :Text $optional;
-  # Current price in minor units (cents).
+  # What someone without an account at the store pays now, in minor units of
+  # `currency`: cents for most, whole yen for `JPY`, which has none.
   priceCents @12 :Int64 $optional;
   # ISO currency code for `priceCents`.
   currency @13 :Text $optional;
@@ -4116,6 +4147,25 @@ struct CatalogHit {
   # `media = audio` and re-encoded in the media worker. Empty when the store
   # has none.
   sampleUrl @27 :Text $optional;
+  # What `priceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @28 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @29 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @30 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @31 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @32 :CreditSale $optional;
+  # Member or cart price in minor units, when the store tells it apart from
+  # `priceCents`.
+  memberPriceCents @33 :Int64 $optional;
+  # Pre-formatted member price.
+  memberPriceLabel @34 :Text $optional;
 }
 
 # Success payload of the catalog list methods.
@@ -4357,13 +4407,15 @@ struct PurchaseHint {
   title @1 :Text $optional;
   # Purchase or product-page URL.
   url @2 :Text $optional;
-  # Current price in minor units.
+  # Current price in minor units of `currency`: cents for most, whole yen
+  # for `JPY`, which has none.
   priceCents @3 :Int64 $optional;
   # ISO currency code for price fields.
   currency @4 :Text $optional;
   # Pre-formatted current price.
   priceLabel @5 :Text $optional;
-  # List / MSRP price in minor units.
+  # What someone without an account at the store pays, in minor units: the
+  # sale price while a sale open to everyone runs.
   listPriceCents @6 :Int64 $optional;
   # Pre-formatted list price.
   listPriceLabel @7 :Text $optional;
@@ -4371,6 +4423,20 @@ struct PurchaseHint {
   memberPriceCents @8 :Int64 $optional;
   # Pre-formatted member price.
   memberPriceLabel @9 :Text $optional;
+  # What `listPriceCents` is reduced from while a sale open to everyone runs, in
+  # minor units. Absent when the price is the store's usual one. A member
+  # price is not a sale.
+  regularPriceCents @10 :Int64 $optional;
+  # Pre-formatted regular price.
+  regularPriceLabel @11 :Text $optional;
+  # When the sale ends, as an RFC 3339 time, when the store says.
+  saleEndsAt @12 :Text $optional;
+  # Whole credits the store takes for the edition. Set it only from what
+  # the store reports, never as an assumed 1.
+  creditPrice @13 :Int64 $optional;
+  # Whether the store sells the edition for credits. A `creditPrice` counts
+  # as `accepted`.
+  creditSale @14 :CreditSale $optional;
 }
 
 # Success payload of `ContentSource.purchaseHint`.
@@ -5637,23 +5703,191 @@ struct NotifyDestination {
   addressJson @2 :Text;
 }
 
+# Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+# name at the top of a message.
+struct MessageThemeLogo {
+  # The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+  # logo. The host checked that it is one still image of `width` by `height`
+  # pixels. Send it inside the message; there is no URL to link to.
+  png @0 :Data;
+  # Width in pixels, at most 1024.
+  width @1 :UInt16;
+  # Height in pixels, 30 to 1024.
+  height @2 :UInt16;
+  # What the logo says, for readers that do not show it.
+  alt @3 :Text;
+}
+
+# How the library's administrator wants messages to look: values the host
+# read from the library's theme and checked, for a notifier that lays its
+# messages out. It is the same for every recipient and says nothing about
+# them.
+#
+# Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+# lists that end in a generic family; no font is fetched for them.
+struct MessageTheme {
+  # SHA-256 of the frozen theme, in lower-case hex. Empty when the host gives
+  # no theme: every other value is then unset, and the notifier uses its own
+  # look.
+  revision @0 :Text;
+  # The theme's name.
+  name @1 :Text;
+  # Behind everything.
+  page @2 :Text;
+  # Behind the message.
+  card @3 :Text;
+  # Behind an introduction or aside.
+  panel @4 :Text;
+  # Body text and headings.
+  text @5 :Text;
+  # Secondary text and the footer.
+  mutedText @6 :Text;
+  # The rule across the card's top.
+  accent @7 :Text;
+  # Hairlines between fields.
+  line @8 :Text;
+  # The button's fill.
+  buttonBackground @9 :Text;
+  # The button's label.
+  buttonText @10 :Text;
+  # Font stack of headings.
+  headingFont @11 :Text;
+  # Font stack of everything else.
+  bodyFont @12 :Text;
+  # Corner radius of cards and buttons, in pixels.
+  cornerRadiusPx @13 :UInt16;
+  # Logo, when the theme has one.
+  logo @14 :MessageThemeLogo;
+}
+
 # Params of `Notifier.send`.
 struct NotifySendParams {
   # What to send.
   message @0 :NotificationMessage;
   # Where to send it.
   destination @1 :NotifyDestination;
+  # Recipient keys this attempt is for: the ones an earlier `NotifySent`
+  # said were deferred or left unanswered. Empty sends to every recipient.
+  # A plugin that never answers recipients never gets any.
+  recipients @2 :List(Text);
+  # How the library's messages look.
+  theme @3 :MessageTheme;
+}
+
+# How far a message, or one recipient's copy, got when `send` returned.
+enum NotifySendState {
+  # The service or relay took responsibility for it. Whether it arrives is
+  # not known yet; this is all SMTP can say.
+  accepted @0;
+  # The recipient's service itself has it (a chat post, a webhook receiver's
+  # `2xx`).
+  delivered @1;
+  # Everything was handed over but no answer came back, so it may or may not
+  # have been accepted. The host sends an operational or account message
+  # once more and a patron's not at all.
+  ambiguous @2;
+  # Not taken now; the host retries this recipient. Only in a
+  # `NotifyRecipientResult`: a whole send that must wait answers an error.
+  deferred @3;
+  # Refused for good. Only in a `NotifyRecipientResult`.
+  rejected @4;
+}
+
+# What happened to one recipient of a message with several.
+struct NotifyRecipientResult {
+  # The plugin's own stable key for the recipient, at most
+  # `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+  # address itself: it is stored in the delivery log.
+  recipient @0 :Text;
+  # Masked name for administrators (`a***@example.com`); at most
+  # `maxNotificationTitleBytes`.
+  label @1 :Text;
+  # How far this recipient's copy got.
+  state @2 :NotifySendState;
+  # Short machine code of the answer (`550 5.1.1`), at most
+  # `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never
+  # the service's own text.
+  code @3 :Text $optional;
 }
 
 # Success payload of `Notifier.send`.
 struct NotifySent {
-  # The service's id for the delivered message, when it gives one.
+  # The service's id for the message, when it gives one. Delivery reports
+  # name the message by it or by `messageId`.
   providerId @0 :Text $optional;
   # Where the message landed, as `service:kind:id`
   # (`discord:channel:1234`), when the service says. The library keeps it so
   # another plugin that posts there can tell what is already there. Never a
   # secret, and never the address the message was sent through.
   place @1 :Text $optional;
+  # How far the message got. Ignored when `recipients` is not empty.
+  # `deferred` and `rejected` are not valid here.
+  state @2 :NotifySendState;
+  # The id the plugin itself gave the message (an email's `Message-ID`), the
+  # same on every attempt with one `notificationId`. It correlates copies and
+  # reports; it does not stop a service from delivering twice.
+  messageId @3 :Text $optional;
+  # One entry per recipient tried, at most `maxNotifyRecipients`; empty when
+  # the destination is a single recipient the plugin does not name.
+  recipients @4 :List(NotifyRecipientResult);
+}
+
+# What a service reported about a message after it was accepted.
+enum NotifyReportKind {
+  # It reached the recipient's service.
+  delivered @0;
+  # Still trying, or a temporary bounce.
+  delayed @1;
+  # It was returned for good: the address does not take mail.
+  bounced @2;
+  # The recipient marked it as spam.
+  complaint @3;
+}
+
+# One report about one message.
+struct NotifyDeliveryReport {
+  # The service's id for this report, at most `maxNotificationFieldBytes`;
+  # the host applies each id once per instance.
+  eventId @0 :Text;
+  # What happened.
+  kind @1 :NotifyReportKind;
+  # The `providerId` or `messageId` the send answered.
+  message @2 :Text;
+  # The recipient key it is about; absent for the whole message.
+  recipient @3 :Text $optional;
+  # Short machine code, as `NotifyRecipientResult.code`.
+  code @4 :Text $optional;
+  # When the service says it happened, in Unix milliseconds; zero when it
+  # does not say. The host never stores a time in the future.
+  occurredAtMs @5 :UInt64;
+}
+
+# Params of `NotificationRaiser.report`.
+struct NotifyReportParams {
+  # 1 to `maxNotifyReports` reports.
+  reports @0 :List(NotifyDeliveryReport);
+}
+
+# Success payload of `NotificationRaiser.report`.
+struct NotifyReported {
+  # Reports that changed the delivery log.
+  recorded @0 :UInt32;
+  # Reports that changed nothing: repeats, or older news than the log has.
+  ignored @1 :UInt32;
+  # `eventId`s that name no message this instance sent. A report can outrun
+  # the `send` it is about, so offer these again later (leave the webhook
+  # delivery unacknowledged) before giving up.
+  unmatched @2 :List(Text);
+}
+
+# Result union of `NotificationRaiser.report`.
+struct NotifyReportReply {
+  union {
+    # The reports were read.
+    ok @0 :NotifyReported;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # Result union of `Notifier.send`.
@@ -5698,6 +5932,8 @@ struct NotifyDeliverabilityParams {
   # The host's `test` notification, rendered as a real one is, so the
   # checkers score the plugin's real output.
   message @0 :NotificationMessage;
+  # How the library's messages look, as `Notifier.send` gets it.
+  theme @1 :MessageTheme;
 }
 
 # How one deliverability check or piece of advice came out.
@@ -6030,7 +6266,7 @@ struct AiRunReply {
 enum ActivityKind {
   # A wish for a book (`activity.wishlist`).
   wish @0;
-  # A followed series, author or narrator (`activity.follows`).
+  # A followed series or person (`activity.follows`).
   follow @1;
   # How far a patron is in an edition (`activity.progress`).
   progress @2;
@@ -6046,10 +6282,8 @@ enum ActivityKind {
 enum ActivityFollowKind {
   # A series.
   series @0;
-  # A person, as an author.
-  author @1;
-  # A person, as a narrator.
-  narrator @2;
+  # A person, for everything they write, host or read.
+  person @1;
 }
 
 # Names one book. Exactly one of `workId`, `editionId`, `productId`, `asin` and
@@ -6087,7 +6321,7 @@ struct WishAdd {
 
 # One followed series or person.
 struct ActivityFollowRef {
-  # What it is followed as.
+  # Whether it is a series or a person.
   kind @0 :ActivityFollowKind;
   # The library's series or person id, as events carry it.
   id @1 :Text;
@@ -6172,7 +6406,7 @@ struct ActivityChange {
     addWish @0 :WishAdd;
     # Stop wishing for a book (`activity.wishlist:write`).
     removeWish @1 :BookRef;
-    # Follow a series, author or narrator (`activity.follows:write`).
+    # Follow a series or a person (`activity.follows:write`).
     addFollow @2 :ActivityFollowRef;
     # Stop following one (`activity.follows:write`).
     removeFollow @3 :ActivityFollowRef;
@@ -7686,11 +7920,22 @@ struct LibraryEdition {
   coverUrl @8 :Text $optional;
 }
 
+# What a name of the library's books is the name of.
+enum LibraryNameKind {
+  # A series.
+  series @0;
+  # A person credited as an author, or as a podcast's host.
+  author @1;
+  # A person credited as a narrator.
+  narrator @2;
+}
+
 # A series, author or narrator.
 struct LibraryName {
   # What it is.
-  kind @0 :ActivityFollowKind;
-  # The library's id for it, as `ActivityFollowRef` takes it.
+  kind @0 :LibraryNameKind;
+  # The library's id for it, as `ActivityFollowRef` takes it. A person has one
+  # id, whether they are named as an author or as a narrator.
   id @1 :Text;
   # Its name.
   name @2 :Text;
@@ -7733,7 +7978,7 @@ struct LibraryBookReply {
 # Params of `Library.names`.
 struct NameQuery {
   # Series, authors or narrators.
-  kind @0 :ActivityFollowKind;
+  kind @0 :LibraryNameKind;
   # Only what this patron may see; a patron that is disabled or does not
   # exist is refused. Absent means everything in the library.
   forPatron @1 :Text $optional;

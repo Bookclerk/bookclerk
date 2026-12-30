@@ -4,6 +4,7 @@ pub mod notices;
 pub mod package;
 pub mod plugins;
 mod sbom;
+mod sdk_bundle;
 pub mod server_package;
 mod signing;
 mod ui;

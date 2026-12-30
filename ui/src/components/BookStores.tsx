@@ -2,7 +2,7 @@ import { ExternalLink } from "lucide-react";
 import { StoreLogo } from "@/components/StoreLogo";
 import type { PurchaseHint } from "@/lib/api";
 import type { StoreLink } from "@/lib/bookDetail";
-import { formatPurchasePrices, storeLabel } from "@/lib/catalogTitle";
+import { formatPurchasePrices, offerTerms, storeLabel } from "@/lib/catalogTitle";
 
 /** Classes of a store's button. */
 const STORE =
@@ -73,6 +73,7 @@ export function BookOffers({ offers, busy }: { offers: PurchaseHint[]; busy: boo
         <ul className="space-y-2">
           {offers.map((offer) => {
             const price = formatPurchasePrices(offer);
+            const { usual, notes } = offerTerms(offer);
             const row = (
               <>
                 <StoreLogo source={offer.source} className="h-8 w-8 rounded-md" />
@@ -82,9 +83,24 @@ export function BookOffers({ offers, busy }: { offers: PurchaseHint[]; busy: boo
                     <span className="block truncate text-sm text-ink/70">{offer.title}</span>
                   ) : null}
                 </span>
-                {price ? (
-                  <span className="text-right font-semibold tabular-nums text-teal-text">
-                    {price}
+                {price || notes.length > 0 ? (
+                  <span className="text-right">
+                    {price ? (
+                      <span className="block font-semibold tabular-nums text-teal-text">
+                        {price}
+                        {usual ? (
+                          <>
+                            <span className="sr-only">, usually </span>
+                            <s className="ml-1.5 font-normal text-ink/70">{usual}</s>
+                          </>
+                        ) : null}
+                      </span>
+                    ) : null}
+                    {notes.map((note) => (
+                      <span key={note} className="block text-sm text-ink/70">
+                        {note}
+                      </span>
+                    ))}
                   </span>
                 ) : null}
               </>

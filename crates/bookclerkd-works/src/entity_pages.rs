@@ -24,9 +24,9 @@ use axum::Json;
 use bookclerk_control_plane::AdminControl;
 use bookclerk_discover::{MissingPrice, Recommendation, ShelfLanguages};
 use bookclerk_library::{
-    BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind,
-    LibraryStore, MatchPercent, PersonRole, RecordingTrack, SeriesBooks, SeriesCount, TrackGroup,
-    WorkFacet, WorkRecording, WorkScope,
+    main_role, BiographyBody, BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow,
+    FollowKind, LibraryStore, MatchPercent, PersonPageRows, PersonRole, RecordingTrack,
+    SeriesBooks, SeriesCount, TrackGroup, WorkFormat, WorkKind, WorkRecording, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -360,7 +360,7 @@ impl CollaboratorJson {
     }
 }
 
-/// One genre row of a narrator page.
+/// One genre row of a narrator's page.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct GenreRowJson {
     /// The genre label.
@@ -381,8 +381,6 @@ pub struct PersonPageJson {
     /// Display name.
     #[schema(example = "James S. A. Corey")]
     name: String,
-    /// The role the page lists books in.
-    role: RoleParam,
     /// What a store says about the person.
     store: StoreTextJson,
     /// Their biography and picture, with where each came from.
@@ -404,14 +402,21 @@ pub struct PersonPageJson {
     /// each work is listed once above, whatever forms it comes in. A work
     /// whose recordings are of no known kind is left out.
     recordings: Vec<WorkRecordingsJson>,
-    /// Who they make books with, most books first, without themselves: on an
-    /// author page the narrators of their books, on a narrator page the
-    /// authors they read.
-    collaborators: Vec<CollaboratorJson>,
-    /// On a narrator page, the top genres of `others`.
+    /// What they did in each work of `held` and `others`, and the formats it
+    /// comes in, by work id. A page sorts its books by these: what someone
+    /// wrote, what they only read, and their comics and podcasts.
+    works: Vec<PersonWorkJson>,
+    /// The narrators of the works they wrote, most works first, without
+    /// themselves.
+    read_by: Vec<CollaboratorJson>,
+    /// The authors of the works they read, most works first, without
+    /// themselves.
+    reads: Vec<CollaboratorJson>,
+    /// The top genres of `others`, for someone who reads more than they
+    /// write; empty for anyone else.
     genres: Vec<GenreRowJson>,
-    /// The caller's follow of the person in this role; absent when they do
-    /// not follow them.
+    /// The caller's follow of the person; absent when they do not follow
+    /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     follow: Option<Follow>,
     /// How well the person's books go with the caller's taste together, 0 to 100:
@@ -421,44 +426,36 @@ pub struct PersonPageJson {
     taste_match: Option<MatchPercent>,
 }
 
-/// The role a person page lists.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, utoipa::ToSchema)]
+/// What a person did in a work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RoleParam {
-    /// Books they wrote (hosted, for a podcast).
-    #[default]
+pub(crate) enum PersonRoleJson {
+    /// Wrote it (hosted it, for a podcast).
     Author,
-    /// Books they narrated.
+    /// Narrated it.
     Narrator,
 }
 
-impl From<RoleParam> for PersonRole {
-    fn from(r: RoleParam) -> Self {
-        match r {
-            RoleParam::Author => Self::Author,
-            RoleParam::Narrator => Self::Narrator,
-        }
-    }
+/// A person's part in one work of their page.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonWorkJson {
+    /// The work, one of `held` or `others`.
+    #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
+    work_id: String,
+    /// What they did in it; both for an author who reads their own book.
+    roles: Vec<PersonRoleJson>,
+    /// The formats the library or a store has it in, in the order of the
+    /// format tabs; empty when none is known.
+    formats: Vec<WorkFormatJson>,
 }
 
-impl RoleParam {
-    /// The scope facet that hides a person in this role.
-    fn facet(self) -> WorkFacet {
-        match self {
-            Self::Author => WorkFacet::Author,
-            Self::Narrator => WorkFacet::Narrator,
+impl From<PersonRole> for PersonRoleJson {
+    fn from(role: PersonRole) -> Self {
+        match role {
+            PersonRole::Author => Self::Author,
+            PersonRole::Narrator => Self::Narrator,
         }
     }
-}
-
-/// Query of `GET /api/contributors/{id}`.
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-#[doc(hidden)]
-pub struct PersonQuery {
-    /// `author` (default) or `narrator`.
-    #[param(inline)]
-    pub(crate) role: Option<RoleParam>,
 }
 
 /// Query of the Library browse lists.
@@ -1088,17 +1085,13 @@ async fn people_by_count(
     skip: Option<&str>,
     route: &str,
 ) -> Result<Vec<CollaboratorJson>, WorksError> {
-    let facet = match role {
-        PersonRole::Author => WorkFacet::Author,
-        PersonRole::Narrator => WorkFacet::Narrator,
-    };
     let mut people: Vec<CollaboratorJson> = library
         .people_of_works(works, role)
         .await
         .map_err(|e| read_failed(route, &e))?
         .into_iter()
         .filter(|p| Some(p.entity.id.as_str()) != skip)
-        .filter(|p| scope.is_none_or(|s| !s.hides_name(facet, &p.entity.name)))
+        .filter(|p| scope.is_none_or(|s| !s.hides_person(&p.entity.name)))
         .map(|p| CollaboratorJson {
             works: p.work_ids.len(),
             id: p.entity.id,
@@ -1108,6 +1101,82 @@ async fn people_by_count(
     // Already by name; a stable sort keeps that order among equal counts.
     people.sort_by_key(|p| std::cmp::Reverse(p.works));
     Ok(people)
+}
+
+/// Who else worked on the works of `page` the person has `role` in: the
+/// narrators of what they wrote, or the authors of what they read. At most
+/// [`MAX_COLLABORATORS`], and someone who reads their own books is not named
+/// beside themselves.
+async fn worked_with(
+    library: &LibraryStore,
+    page: &PersonPageRows,
+    shown: &[String],
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    route: &str,
+) -> Result<Vec<CollaboratorJson>, WorksError> {
+    let theirs: Vec<String> = shown
+        .iter()
+        .filter(|w| page.works.get(*w).is_some_and(|r| r.contains(&role)))
+        .cloned()
+        .collect();
+    if theirs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let other = match role {
+        PersonRole::Author => PersonRole::Narrator,
+        PersonRole::Narrator => PersonRole::Author,
+    };
+    let mut people =
+        people_by_count(library, &theirs, other, scope, Some(&page.person.id), route).await?;
+    people.truncate(MAX_COLLABORATORS);
+    Ok(people)
+}
+
+/// The person's part in each of the `shown` works of `page`, and the formats
+/// it comes in.
+///
+/// # Arguments
+///
+/// * `recordings` - The works' recordings ([`LibraryStore::work_recordings`]).
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+async fn person_works(
+    library: &LibraryStore,
+    page: &PersonPageRows,
+    shown: &[String],
+    recordings: &BTreeMap<String, Vec<WorkRecording>>,
+    route: &str,
+) -> Result<Vec<PersonWorkJson>, WorksError> {
+    let kinds = library
+        .works_by_ids(shown)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let mut works: Vec<PersonWorkJson> = shown
+        .iter()
+        .filter_map(|id| {
+            let formats: BTreeSet<WorkFormat> =
+                match kinds.get(id).and_then(|w| WorkKind::parse(&w.kind)) {
+                    Some(kind) => recordings
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| r.held || !r.listing_ids.is_empty())
+                        .flat_map(|r| r.formats(kind))
+                        .collect(),
+                    None => BTreeSet::new(),
+                };
+            Some(PersonWorkJson {
+                work_id: id.clone(),
+                roles: page.works.get(id)?.iter().map(|r| (*r).into()).collect(),
+                formats: formats.into_iter().map(Into::into).collect(),
+            })
+        })
+        .collect();
+    works.sort_by(|a, b| a.work_id.cmp(&b.work_id));
+    Ok(works)
 }
 
 /// Today's date, as stored dates start.
@@ -1370,7 +1439,7 @@ pub(crate) async fn get_series_page(
     };
     if scope
         .as_ref()
-        .is_some_and(|s| s.hides_name(WorkFacet::Series, &page.series.name))
+        .is_some_and(|s| s.hides_series(&page.series.name))
     {
         return Err(not_found("series"));
     }
@@ -1577,11 +1646,9 @@ pub(crate) async fn get_series_page(
     path = "/api/contributors/{id}",
     params(
         ("id" = String, Path, description = "The person's id, as a card, a title or a browse list gives it; an id a merge retired reads the person it merged into."),
-        PersonQuery,
     ),
     responses(
         (status = 200, description = "The person page.", body = PersonPageJson),
-        (status = 400, description = "`role` is neither `author` nor `narrator`.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`")),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "No such person, or the caller's scope hides them.", body = ErrorMessage, example = json!({"error": "person not found"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -1591,14 +1658,12 @@ pub(crate) async fn get_person_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<PersonQuery>,
 ) -> Result<Json<PersonPageJson>, WorksError> {
     const ROUTE: &str = "GET /api/contributors/{id}";
-    let role = query.role.unwrap_or_default();
     let library = state.library_snapshot().await;
     let (user_id, scope) = caller_view(&state, &library, &headers, ROUTE).await?;
     let Some(page) = library
-        .person_page_rows(&id, role.into())
+        .person_page_rows(&id)
         .await
         .map_err(|e| read_failed(ROUTE, &e))?
     else {
@@ -1606,7 +1671,7 @@ pub(crate) async fn get_person_page(
     };
     if scope
         .as_ref()
-        .is_some_and(|s| s.hides_name(role.facet(), &page.person.name))
+        .is_some_and(|s| s.hides_person(&page.person.name))
     {
         return Err(not_found("person"));
     }
@@ -1620,7 +1685,7 @@ pub(crate) async fn get_person_page(
         taste: taste.as_deref(),
         languages: Some(&languages),
     };
-    let visible = visible_works(&state, &library, &page.work_ids, None, viewer, ROUTE).await?;
+    let visible = visible_works(&state, &library, &page.work_ids(), None, viewer, ROUTE).await?;
     if visible.len() == 0 && visible.hidden > 0 {
         return Err(not_found("person"));
     }
@@ -1638,7 +1703,7 @@ pub(crate) async fn get_person_page(
         .filter(|s| {
             scope
                 .as_ref()
-                .is_none_or(|sc| !sc.hides_name(WorkFacet::Series, &s.entity.name))
+                .is_none_or(|sc| !sc.hides_series(&s.entity.name))
         })
         .map(|s| PersonSeriesJson {
             work_ids: s.work_ids,
@@ -1646,31 +1711,29 @@ pub(crate) async fn get_person_page(
             name: s.entity.name,
         })
         .collect();
-    // Someone who reads their own books is not named beside themselves.
-    let mut collaborators = people_by_count(
+    let read_by = worked_with(
         &library,
+        &page,
         &shown,
-        match role {
-            RoleParam::Author => PersonRole::Narrator,
-            RoleParam::Narrator => PersonRole::Author,
-        },
+        PersonRole::Author,
         scope.as_ref(),
-        Some(&page.person.id),
         ROUTE,
-    )
-    .await?;
-    collaborators.truncate(MAX_COLLABORATORS);
-    let shown: Vec<String> = visible
-        .held
-        .keys()
-        .chain(visible.cards.keys())
-        .cloned()
-        .collect();
+    );
+    let reads = worked_with(
+        &library,
+        &page,
+        &shown,
+        PersonRole::Narrator,
+        scope.as_ref(),
+        ROUTE,
+    );
+    let (read_by, reads) = (read_by.await?, reads.await?);
     let recordings = library
         .work_recordings(&shown)
         .await
         .map_err(|e| read_failed(ROUTE, &e))?;
     let other_languages = other_languages(&visible, &recordings, &languages);
+    let works = person_works(&library, &page, &shown, &recordings, ROUTE).await?;
     let recordings = recording_counts(recordings, &languages);
     let taste_match = visible.taste_match();
     let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
@@ -1686,9 +1749,9 @@ pub(crate) async fn get_person_page(
             .cmp(&a.published_at)
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    let genres = match role {
-        RoleParam::Narrator => genre_rows(&others),
-        RoleParam::Author => Vec::new(),
+    let genres = match main_role(page.works.values()) {
+        PersonRole::Narrator => genre_rows(&others),
+        PersonRole::Author => Vec::new(),
     };
     let about = person_about(
         &state,
@@ -1701,15 +1764,11 @@ pub(crate) async fn get_person_page(
     )
     .await?;
     let store = store_text(&state, &library, page.store, sees_prices).await;
-    let follow_kind = match role {
-        RoleParam::Author => FollowKind::Author,
-        RoleParam::Narrator => FollowKind::Narrator,
-    };
     let follow = caller_follow(
         &state,
         &library,
         &headers,
-        follow_kind,
+        FollowKind::Person,
         &page.person.id,
         ROUTE,
     )
@@ -1719,7 +1778,6 @@ pub(crate) async fn get_person_page(
         taste_match,
         id: page.person.id,
         name: page.person.name,
-        role,
         store,
         about,
         held,
@@ -1727,7 +1785,9 @@ pub(crate) async fn get_person_page(
         others,
         other_languages,
         recordings,
-        collaborators,
+        works,
+        read_by,
+        reads,
         genres,
     }))
 }
@@ -1979,20 +2039,17 @@ async fn browse(
                 .map_err(|e| read_failed(route, &e))?
         }
     };
-    let facet = match kind {
-        BrowseKind::Series => WorkFacet::Series,
-        BrowseKind::Person(PersonRole::Author) => WorkFacet::Author,
-        BrowseKind::Person(PersonRole::Narrator) => WorkFacet::Narrator,
+    let hidden = |name: &str| {
+        scope.as_ref().is_some_and(|s| match kind {
+            BrowseKind::Series => s.hides_series(name),
+            BrowseKind::Person(_) => s.hides_person(name),
+        })
     };
     let items = page
         .rows
         .into_iter()
         .filter(|r| r.works > 0)
-        .filter(|r| {
-            scope
-                .as_ref()
-                .is_none_or(|s| !s.hides_name(facet, &r.entity.name))
-        })
+        .filter(|r| !hidden(&r.entity.name))
         .map(|r| EntityTileJson {
             cover_paths: r
                 .work_ids
@@ -2133,9 +2190,6 @@ pub(crate) async fn get_work_entities(
             }));
         }
     }
-    let keep = |facet: WorkFacet, e: &EntityRef| {
-        scope.as_ref().is_none_or(|s| !s.hides_name(facet, &e.name))
-    };
     // A held work shows the series of the recordings held, whoever asks, so
     // the caller's languages are only read for another.
     let held = library
@@ -2153,14 +2207,11 @@ pub(crate) async fn get_work_entities(
         .map_err(|e| read_failed(ROUTE, &e))?
         .into_iter()
         .map(|g| g.entity)
-        .filter(|e| keep(WorkFacet::Series, e))
+        .filter(|e| scope.as_ref().is_none_or(|s| !s.hides_series(&e.name)))
         .map(EntityLinkJson::from)
         .collect();
     let mut people = Vec::with_capacity(2);
-    for (role, facet) in [
-        (PersonRole::Author, WorkFacet::Author),
-        (PersonRole::Narrator, WorkFacet::Narrator),
-    ] {
+    for role in PersonRole::ALL {
         people.push(
             library
                 .people_of_works(&one, role)
@@ -2168,7 +2219,7 @@ pub(crate) async fn get_work_entities(
                 .map_err(|e| read_failed(ROUTE, &e))?
                 .into_iter()
                 .map(|g| g.entity)
-                .filter(|e| keep(facet, e))
+                .filter(|e| scope.as_ref().is_none_or(|s| !s.hides_person(&e.name)))
                 .map(EntityLinkJson::from)
                 .collect::<Vec<_>>(),
         );

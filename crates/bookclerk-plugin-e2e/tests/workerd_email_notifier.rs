@@ -203,6 +203,7 @@ fn settings(port: u16, security: &str) -> Value {
 /// Sends one channel message.
 async fn send(session: &PluginSession) -> Result<(), PluginError> {
     let params = NotifySendParams {
+        recipients: Vec::new(),
         message: NotificationMessage {
             notification_id: "n-1".into(),
             notification_type: "test".into(),
@@ -216,6 +217,7 @@ async fn send(session: &PluginSession) -> Result<(), PluginError> {
             destination_id: "c1".into(),
             address_json: String::new(),
         },
+        theme: Default::default(),
     };
     let call = session.notifier(move |stub| async move { stub.send(params).await });
     tokio::time::timeout(ng_harness::RPC_TIMEOUT, call)
@@ -461,6 +463,7 @@ async fn an_upgrade_from_the_native_guest_keeps_the_server_and_asks_for_the_chec
                     text: "Hello.".into(),
                     ..Default::default()
                 },
+                theme: Default::default(),
             })
             .await
         }),

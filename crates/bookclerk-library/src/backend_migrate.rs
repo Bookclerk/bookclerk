@@ -42,27 +42,28 @@ use crate::entities::{
     ignored_titles, ingest_batches, ingest_members, intake_items, job_secret_handoffs,
     job_temp_paths, jobs, library_identity, library_links, link_copy_files, link_imports,
     link_requests, listening_history_reads, listening_progress, listening_settings,
-    listening_slots, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
-    node_upload_sessions, nodes, notification_works, notifications, notify_deliveries,
-    notify_destinations, notify_inbox, notify_inbox_routes, notify_patron_offers,
-    notify_patron_prefs, notify_patron_targets, notify_route_revisions, notify_routes,
-    oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states, operator_sessions,
-    patron_controls, patron_follows, patron_links, patron_scope_keys, patron_scopes,
-    patron_sharing, pending_joins, person_biographies, person_changes, person_held_works,
-    person_links, person_notified_works, person_outbox, person_records, playback_furthest,
-    playback_queue, playback_sessions, player_card_tokens, player_cards, player_passwords,
-    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    listening_slots, listing_offers, listing_price_history, metadata_claims, node_credentials,
+    node_enrollment_links, node_upload_sessions, nodes, notification_works, notifications,
+    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
+    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
+    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
+    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
+    patron_scopes, patron_sharing, pending_joins, person_biographies, person_changes,
+    person_held_works, person_links, person_notified_works, person_outbox, person_records,
+    playback_furthest, playback_queue, playback_sessions, player_card_tokens, player_cards,
+    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_patron_changes,
     plugin_patron_links, plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks,
     portal_identities, portal_sessions, recovery_codes, recovery_notices, recovery_policy,
     remote_plugin_consents, removed_reviews, resolution_conflicts, resolution_overrides,
     saved_filters, security_audit_events, series, series_entries, series_identifiers,
     sign_in_clients, sign_in_code_steps, sign_in_counts, store_listings, store_personal_baseline,
-    store_personal_sync, store_wanted_titles, title_request_sources, title_requests, user_invites,
-    user_preferences, user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    store_personal_sync, store_wanted_titles, theme_logos, theme_revisions, title_request_sources,
+    title_requests, user_invites, user_preferences, user_reviews, user_title_state, user_work_tags,
+    users, webauthn_challenges, webauthn_credentials, window_book_parts, window_books,
+    work_identifiers, work_tags, work_text_parts, works,
 };
+use crate::entities::{notify_delivery_recipients, notify_report_events, notify_sent_ids};
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
 use crate::store_support::artifacts::{load_artifact_blob, put_artifact_blob};
@@ -333,6 +334,7 @@ macro_rules! copied_entities {
         $each!(entity_merges);
         $each!(store_listings);
         $each!(listing_offers);
+        $each!(listing_price_history);
         $each!(holdings);
         $each!(resolution_overrides);
         $each!(resolution_conflicts);
@@ -410,12 +412,18 @@ macro_rules! copied_entities {
         $each!(notify_routes);
         $each!(notify_inbox_routes);
         $each!(notify_route_revisions);
+        // The look before its logos.
+        $each!(theme_revisions);
+        $each!(theme_logos);
         $each!(notify_patron_offers);
         $each!(notify_patron_prefs);
         $each!(notify_patron_targets);
         $each!(notifications);
         $each!(notification_works);
         $each!(notify_deliveries);
+        $each!(notify_delivery_recipients);
+        $each!(notify_sent_ids);
+        $each!(notify_report_events);
         $each!(notify_inbox);
         $each!(account_mail_settings);
         $each!(embeddings);

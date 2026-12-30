@@ -521,7 +521,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(stage["all"])
 
     def test_embedded_ts_sdk_selects_workerd_runtime_subset(self) -> None:
-        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.min.js")
+        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.js")
         self.assertIn("bookclerk-workerd", p.test_packages())
         self.assertTrue(p.packages["bookclerk-workerd"].compiled)
         self.assertEqual(p.params("e2e")["scope"], WORKERD_RUNTIME)
@@ -999,8 +999,9 @@ class FullSuiteTests(unittest.TestCase):
         # test_mutation_report.py, test_stryker_report.py and
         # test_mutmut_report.py, test_mutation_base.py and
         # test_mutation_plan.py cover them, even under the .cargo/ prefix
-        # (and test_fuzz_crash_triage.py the split of the fuzz targets).
-        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py"):
+        # (and test_fuzz_crash_triage.py the split of the fuzz targets,
+        # test_fuzz_affected.py the choice of a pull request's).
+        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py", "scripts/fuzz_affected.py"):
             with self.subTest(path=path):
                 p = plan(path)
                 self.assertFalse(p.full_suite, p.reasons)
@@ -1415,7 +1416,7 @@ class NativeGatewayTests(unittest.TestCase):
             "crates/bookclerk-workerd/src/socket_proxy.rs",
             "crates/bookclerk-workerd/src/pipe_bind.rs",
             "crates/bookclerk-workerd/workerd-pin.json",
-            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+            "packages/plugin-sdk/embed/bookclerk_plugin.js",
             "crates/bookclerk-plugin-sdk/src/net.rs",
             "crates/bookclerk-sandbox/src/lib.rs",
             "crates/bookclerk-jail/src/main.rs",
@@ -2325,6 +2326,26 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(out["check_envelope"], "true")
         self.assertEqual(out["check_release"], "false")
         self.assertEqual(out["release_mode"], "none")
+
+    def test_release_and_envelope_build_the_same_packages_once(self) -> None:
+        # Another package set resolves other features, so the hosts would be
+        # compiled again for the envelope.
+        p = plan("crates/bookclerkd/src/api.rs")
+        self.assertTrue(p.selected("envelope"))
+        self.assertEqual(p.params("release")["mode"], "affected")
+        release = [c for key, c in planned_commands(artifact(p), "release", CTX) if not key]
+        envelope = [c for key, c in planned_commands(artifact(p), "envelope", CTX) if not key]
+        self.assertEqual(release, envelope[:1])
+        self.assertEqual(release[0].argv, ["cargo", "install-platform", "--release"])
+
+    def test_every_shipped_package_is_in_the_envelope_platform_build(self) -> None:
+        # `install-platform` builds the default members and the native
+        # platform guests, so it covers whatever an affected build would.
+        manifest = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))
+        roots = [REPO / member for member in manifest["workspace"]["default-members"]]
+        roots += [path.parent for path in REPO.glob("crates/bookclerk-plugins/platform/*/Cargo.toml")]
+        built = {tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"] for root in roots}
+        self.assertLessEqual(set(RELATIONS.release_shipped), built)
 
     def test_build_only_main_push_builds_release_and_the_envelope_seed(self) -> None:
         art = resolve(

@@ -81,7 +81,7 @@ boundary extends it.
 | `metadata_passages_reply`    | A metadata provider's `passages` reply: how many passages it carries, each one's kind, its language against the languages asked, the size and control characters of its text, its `https://` source address, revision, SPDX licence and title                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-abi::validate_metadata_passages`                                                                                                                                                                                                                                                                                                                                                          |
 | `metadata_file_record`       | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::validate_metadata_file_record`                                                                                                                                                                                                                                                                                                                                                       |
 | `listening_history_reply` | An integration's `listeningSessions` reply: how many sessions a page holds, each one's ids, book identifiers, times and seconds heard, and the cursor the host keeps | `bookclerk-plugin-abi::read_listening_history` |
-| `notifier_reply`             | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::notifications`                                                                                                                                                                                                                                                                                                                                                                       |
+| `notifier_reply`             | A notifier's `send` reply (sent, whole or per recipient, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::notifications`                                                                                                                                                                                                                                                                                                                                                                       |
 | `observability_reply`        | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-plugin-abi::observability`                                                                                                                                                                                                                                                                                                                                                                       |
 | `observability_hot_rows`     | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip or read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-plugin-abi::observability::checked_hot_rows`                                                                                                                                                                                                                                                                                                                                                     |
 | `observability_query_reply`  | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps, the truncated flag and the keys of files it left out, before the web API and CLI show it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-plugin-abi::observability::checked_query_rows`                                                                                                                                                                                                                                                                                                                                                   |
@@ -95,6 +95,7 @@ boundary extends it.
 | `content_coding`             | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-sdk::http::content_coding::Decoder`                                                                                                                                                                                                                                                                                                                                                       |
 | `otlp_response`              | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-sdk::otlp::otlp_outcome`                                                                                                                                                                                                                                                                                                                                                                  |
 | `notify_raise`               | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-abi::notifications::check_raise_params`                                                                                                                                                                                                                                                                                                                                                   |
+| `notify_report` | A notifier's `NOTIFY.report`: the `/notify/report` JSON body and the Cap'n Proto reports, their count, event and message ids, recipient keys and codes | `bookclerk-plugin-abi::notifications::check_report_params` |
 | `ai_run_reply`               | A model plugin's reply to a run (for text embeddings the vector count, length, finite values, revision and fallback indexes; for speech to text the text, revision, language, confidence and word times; each against the run it answers) and its model listing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::ai::check_run_output`, `check_models`                                                                                                                                                                                                                                                                                                                                                |
 | `ai_run`                     | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task (texts to embed, or audio with its language and hints)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::ai::check_binding_run_params`                                                                                                                                                                                                                                                                                                                                                        |
 | `bucket_request`             | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket`                                                                                                                                                                                                                                                                                                                                         |
@@ -151,12 +152,14 @@ boundary extends it.
 | `diagnostics_submit_reply`   | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-config::parse_submit_reply`                                                                                                                                                                                                                                                                                                                                                                      |
 | `diagnostics_lookup_reply`   | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply`                                                                                                                                                                                                                                                                                                                                                |
 | `accept_language`            | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-audible-catalog::marketplace_for_languages`                                                                                                                                                                                                                                                                                                                                                      |
+| `audible_price` | The `price` object of an Audible catalog product: list, sale and member prices, their currencies and the credit price | `bookclerk-plugin-source-audible` |
 | `audible_catalog`            | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and author ASINs, and host enrichment reads for ASINs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `bookclerk-audible-catalog::parse_catalog_products`                                                                                                                                                                                                                                                                                                                                                         |
 | `audible_contributor` | Audible's catalog reply for an author, whose biography and photo the author's page shows | `bookclerk-audible-catalog::parse_contributor` |
 | `audible_personal`           | Audible's signed replies about the account holder's own state (last positions, finished marks, their wishlist, its state and the cursor that carries its page token back, their own review, the answer to a review save, and the content metadata whose content reference a position write names), which the `audible` guest's `readPersonalState` and `writePersonalState` turn into the patron's position, finished marks, star ratings and review; the oracle also builds reply entries from the parsed answers the way the guest does and runs them through the host's reply check (the guest's own assembly, such as runtime conversion and field selection, is covered by its unit tests)                                                                                                                                                                                                                                                                                               | `bookclerk-audible-catalog::personal` (`parse_last_positions`, `parse_finished_page`, `parse_user_review`, `review_saved`, `parse_content_acr`, `parse_wishlist_page`, `parse_collection_state`, `WishlistPlace::parse`)                                                                                                                                                                                                                                                             |
 | `audible_series`             | Audible's catalog reply for a series product, whose child books and series positions the `audible` guest's `listSeries` hands the catalog fill                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-audible-catalog::parse_series_listing`                                                                                                                                                                                                                                                                                                                                                           |
 | `download_resume`            | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`)                                                                                                                                                                                                                                                                                                                                         |
 | `html_parse`                 | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-sdk::html`                                                                                                                                                                                                                                                                                                                                                                                |
+| `offer_terms` | The offer a storefront guest puts on a catalog hit and a purchase hint: prices, the regular price and end of a sale, and credits | `bookclerk-storefront` (`From<abi::CatalogHit>`, `From<abi::PurchaseHint>`) |
 | `throttle_reason`            | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-storefront::is_throttle_reason`                                                                                                                                                                                                                                                                                                                                                                  |
 | `plan_authz`                 | Scan, acquire and fill requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them, and an operator's fill request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-control-plane::plan_scan` / `plan_acquire` / `plan_fill`                                                                                                                                                                                                                                                                                                                                                       |
 | `clerk_authorization`        | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-node-proto::parse_clerk_authorization`                                                                                                                                                                                                                                                                                                                                                           |
@@ -222,6 +225,7 @@ boundary extends it.
 | `tray_menu`                  | Menu requests to the Linux tray, which any program on the desktop user's session bus can send: entry ids, layout depths, property names and events                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-tray`                                                                                                                                                                                                                                                                                                                                                                                            |
 | `media_controls`             | Seek and position requests to the desktop window's media controls on Linux, which any program on the desktop user's session bus can send: offsets, positions and track ids                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-window-policy`                                                                                                                                                                                                                                                                                                                                                                                   |
 | `window_policy`              | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open there or in the system browser, and which pages may start the window's live updates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-window-policy`                                                                                                                                                                                                                                                                                                                                                                                   |
+| `theme_package` | A theme plugin's `theme.json` and PNG logos, and the frozen theme the library stores and reads back | `bookclerk-theme` |
 
 Some boundaries need more than a cell:
 
@@ -250,6 +254,14 @@ The others check:
   pass over an all-clear file copies the payloads unchanged. A file is
   treated as fragmented, and these progressive checks skipped, only by its
   top-level boxes, never by bytes inside `mdat`.
+- **`audible_price`**: there is a price exactly when the object states a
+  plausible amount. Every price is within half a minor unit of its amount,
+  converted with a second table of currency decimals, and reads `FREE`
+  exactly at zero. A regular price is the list price of a public
+  `lowest_price` below it in the same currency, and a public price is never
+  kept as a member's. Credits are the whole number stated, 1 to 100. The
+  shared oracle is `fuzz/oracles/audible_price.rs`, replayed from
+  `bookclerk-plugin-source-audible`.
 - **`audible_library_item`**: an item is a book exactly when it has an
   ASIN and a title, its credits are the item's named authors and then its
   narrators in order, and each carries the Audible id of its own entry when
@@ -622,6 +634,16 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   An accepted frame re-encodes to exactly its own bytes, and an accepted
   reply carries only JPEG-signed images and a nonzero size. The shared
   oracle is `fuzz/oracles/cover_wire.rs`, replayed from `bookclerk-cover`.
+- **`theme_package`**: the first byte picks the reader: a package's
+  `theme.json`, a logo, a logo whose chunk checksums are corrected first,
+  or a frozen document. An accepted `theme.json` freezes to a document
+  that reads back to the same theme under its own revision and no other,
+  and an accepted frozen document is byte for byte what the theme writes.
+  The style sheet holds only the variables the oracle lists, with values
+  from a closed grammar, and its text has WCAG AA contrast by the oracle's
+  own formula. An accepted logo is within the size limits by its raw header
+  bytes, with nothing after the image. The shared oracle is
+  `fuzz/oracles/theme_package.rs`, replayed from `bookclerk-theme`.
 - **`tags_read`**: the input is a whole media file. The reader is driven
   twice, supplying each round's spans in order and then reversed, and both
   drives must give the same answer as reading with every byte available up
@@ -991,9 +1013,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   from `bookclerk-plugin-abi`.
 - **`notifier_reply`**: byte 0 modulo 3 picks a `NotifySendReply` message
   (0), an address document as text (1) or a `NotifyDeliverabilityReply`
-  message (2). A reply is delivered exactly when
-  it is the `ok` arm, keeping a provider id only when it is a non-empty line
-  within the field cap; it is retried exactly for `rate_limited`,
+  message (2). A reply counts as sent exactly when
+  it is the `ok` arm (a whole message answered `deferred` is retried and one
+  answered `rejected` failed), keeping a provider or message id only when it
+  is a non-empty line within the field cap; of the first 50 recipients those
+  with a well-formed new key stay, with a code only when it is short and of
+  the code alphabet, and a reply left with none of the recipients it named is
+  ambiguous. An `err` reply is retried exactly for `rate_limited`,
   `unavailable`, `deadline_exceeded` and `cancelled`, waiting only on
   `rate_limited` and never past an hour; and every reason is the error
   text with control, line-separator and bidi characters blanked, cut to
@@ -1188,6 +1214,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   action is not `none`. An accepted raise round-trips through the codec and
   is accepted again. The shared oracle is `fuzz/oracles/notify_raise.rs`,
   replayed from `bookclerk-plugin-abi`.
+- **`notify_report`**: byte 0 modulo 2 picks the bridge's JSON body (0) or a
+  Cap'n Proto `NotifyReportParams` (1). The call is accepted exactly when an
+  independent restatement agrees: 1 to 100 reports, each with one-line event
+  and message ids within the field cap, a printable recipient key of at most
+  64 bytes, and a code of at most 32 letters, digits and inner separators.
+  Accepted reports round-trip through the codec and are accepted again. The
+  shared oracle is `fuzz/oracles/notify_report.rs`, replayed from
+  `bookclerk-plugin-abi`.
 - **`ai_run_reply`**: byte 0 modulo 3 picks a reply to a text-embedding
   run (0), a model listing (1) or a reply to a speech-to-text run (2). A
   text-embedding case carries the number of texts sent and the vector
@@ -2435,6 +2469,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   Seeds named after a step (`append-*`, `replace-*`, `complete-*`,
   `startover-*`, `retry-*`, `fail-*`) must take it. The shared oracle is
   `fuzz/oracles/download_resume.rs`, replayed from `bookclerk-plugin-sdk`.
+- **`offer_terms`**: the input is one offer, a field per line, converted
+  both as a catalog hit and as a purchase hint. Prices are the ones stated,
+  or zero for a `FREE` label alone. A regular price and a sale end are kept
+  exactly when the regular price is above the public one, and the end reads
+  as the date and time stated. Credits are 1 to 1,000 and never beside a
+  refusal. The converted offer goes back over the wire unchanged. The shared
+  oracle is `fuzz/oracles/offer_terms.rs`, replayed from
+  `bookclerk-storefront`.
 - **`throttle_reason`**: restates the throttle words byte by byte. Refusal
   text is a throttle exactly when it contains `throttl`, `rate limit`,
   `rate-limit`, `ratelimit`, `too many requests` or `429`, ignoring ASCII
@@ -2590,6 +2632,27 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
   refusal, the free-form range refusal when the oracle's parse holds an
   integer outside the signed 64-bit range, and (TypeScript) the
   date refusal when JavaScript `Date` rolls the refused date forward.
+
+### Plugin SDK theme checks (TypeScript and Python)
+
+Both SDKs' author tools check a theme package's `theme.json` and logos
+themselves, with the host's rules and messages. The host checks the package
+again with `bookclerk-theme`, which `theme_package` fuzzes.
+
+- Readers: `packages/plugin-sdk/src/tools/theme.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_theme.py`.
+- Tests and corpus: `packages/plugin-sdk/scripts/fuzz-theme.mjs` (part of
+  `test:tools`) and `packages/plugin-sdk-python/tests/test_theme_fuzz.py`.
+  Each replays the shared `theme-cases.json` and `fuzz/corpus/theme_package/`,
+  then checks seeded mutations of them, generated documents, and logos put
+  together from random chunks.
+- Oracle: the published JSON schema, `crates/bookclerk-theme/schema/theme.json`,
+  with a small grammar for fonts, descriptions and paths. A document is
+  accepted only when it fits, and refused for its shape only when it does
+  not. Accepted text has WCAG AA contrast by the test's own formula, and a
+  contrast refusal names the number the formula finds. A logo gives the
+  answer its parts call for, and an accepted logo with any byte changed,
+  added or cut is refused.
 
 ### Docs publishing (Python)
 
@@ -2829,6 +2892,19 @@ the records come from Bookclerk's own importer.
     out by hand and the signature and target checked character by
     character, accepts the same files and reads the same findings.
 
+### Fuzz target chooser (Python)
+
+- **Affected targets** (`affected` in `scripts/fuzz_affected.py`).
+  `cflite-pr.yml` reads the pull request's changed file names, manifests and
+  lockfile, which its author chose, and decides which targets to build (see
+  [Build time](#build-time)). A wrong answer can only leave a target to the
+  daily batch run, and an unreadable file fails the job.
+  - Test and corpus: `scripts/tests/test_fuzz_affected.py`, over the
+    repository's own manifest, lockfile and targets.
+  - Oracle: for a change to each crate and random sets of changed files, no
+    target is left out that links a changed crate according to the crates'
+    own manifests, which the chooser doesn't read (it follows the lockfile).
+
 ### CodeQL language chooser (Python)
 
 - **Changed-path reader** (`parse_paths` and `rust_reason` in
@@ -2844,22 +2920,24 @@ the records come from Bookclerk's own importer.
     or `norust__<case>`).
   - Oracle: Rust is analyzed exactly when some NUL-separated name is not
     UTF-8, ends in `.rs`, `.capnp`, `.proto`, `.cc` or `.h`, is named `Cargo.toml`, `Cargo.lock`
-    or `rust-toolchain.toml`, sits under a `.cargo/` directory, or is the
+    or `rust-toolchain.toml`, sits under a `.cargo/` directory, is a `.js`
+    file under `packages/plugin-sdk/embed/`, or is the
     workflow or one of the three scripts that choose and reuse, checked with string operations
     rather than glob patterns.
 
-- **Rust result reuse** (`candidate_runs`, `rust_job_succeeded` and
-  `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
+- **Rust result reuse** (`candidate_runs`, `earlier_commits`,
+  `rust_job_succeeded` and `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
   responses and SARIF that `main`'s own runs kept, not pull request
   content, so it isn't an untrusted boundary. Its output decides what a
   pull request uploads, though, so it is fuzzed the same way.
   - Test and corpus: `scripts/tests/test_codeql_reuse.py`,
     `scripts/tests/codeql_reuse_corpus/` (files named `runs__<case>`,
-    `jobs__<case>` or `sarif__<case>`), replayed and mutated both as
+    `jobs__<case>`, `commits__<case>` or `sarif__<case>`), replayed and mutated both as
     bytes and as JSON values.
   - Oracle: explicit walks with exact type checks. A run qualifies only
     when its id is an integer and it is a completed run on `main` for the
-    base commit from a push, the schedule or a manual run. A run is
+    wanted commit from a push, the schedule or a manual run. Earlier commits
+    are read only from a listing that starts at the base. A run is
     reused only when it has exactly one successful `Analyze (rust)` job.
     A SARIF file is accepted only when it is version 2.1.0, every run is
     from CodeQL, and every run carries the id `/language:rust`.
@@ -2933,8 +3011,8 @@ the records come from Bookclerk's own importer.
     integer `id` and `run_number`, a string head branch and a timestamp
     `created_at`.
 
-- **Pull request lanes** (`active_runs`, `queue_holds_runners` and `lane_loads` in
-  `scripts/ci_lanes.py`). It reads GitHub API responses about this
+- **Pull request lanes** (`active_runs`, `queue_holds_runners`, `lane_loads` and
+  `slot_loads` in `scripts/ci_lanes.py`). It reads GitHub API responses about this
   repository's active CI runs and their jobs, so it isn't an untrusted
   boundary. Its output decides which lane each pull request job waits in
   and whether lanes are lent (see [Pull request lanes](ci.md#pull-request-lanes)),
@@ -2953,6 +3031,9 @@ the records come from Bookclerk's own importer.
     A job counts toward a lane only when its status is one of those and its
     name ends in `· lane` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
+    It counts toward a CodeQL or ClusterFuzzLite slot on the same terms,
+    with a name that ends in `· slot`, the pool, a hyphen and a number
+    below the pool's size.
 
 - **Workspace-only manifest changes** (`workspace_manifest_scope` in
   `scripts/ci_plan/plan.py`). It reads the root `Cargo.lock` and
@@ -3692,6 +3773,70 @@ The tests and corpora live in `tools/catalog/` (see the
     hand, accept exactly the same documents (rising shards, first keys in
     their shard, no file both live and waiting to be deleted); what is
     accepted writes back to the same manifest and the same state text.
+- **Podcast feeds** (`readXml` in `xml.ts`, `parseFeed` in
+  `podcast-feed.ts`, and `showTags` and `episodeTags` in
+  `podcast-tags.ts`). They read the feeds of the listed shows, which
+  anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
+  - Oracle: feeds that a separate writer makes from known episodes and
+    Podcasting 2.0 tags, with links to a hub and to themselves, in random
+    order and with random escaping, read back
+    as those. For
+    any document every element that opens closes, episodes are unique,
+    dated ones come newest first, texts are well formed and within their
+    limits, lists hold no more than theirs and nothing twice, every address
+    kept is an open web address, and the wait planned
+    from it is between an hour and 30 days. Documents of 200,000 repeated
+    markers are read within the test's time limit.
+- **Podcast episode files and requests** (`parseShowEpisodes` and
+  `parseEpisodesRequest` in `show-episodes.ts`). They read a show's file
+  back from the bucket and the body of `POST /catalog/v1/podcasts/episodes`.
+  - Test and corpus: `show-episodes.fuzz.test.ts`,
+    `corpus/show_episodes/`, `corpus/episodes_request/`.
+  - Oracle: checks that take both apart by hand accept the same requests and
+    no file with a repeated or missing id; an accepted file writes back to
+    the same. After random rounds of changes a file holds what a plain map of
+    the episodes holds, newest first.
+- **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
+  `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
+  `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
+  replies, in which anyone can write a notice, the start of Podcast Index's
+  change files, the announcements a run keeps, and a library's request for
+  changed shows.
+  - Test and corpus: `podcast-signals.fuzz.test.ts`,
+    `corpus/podcast_signals/`.
+  - Oracle: a separate walk over the reply's operations finds the same
+    feeds; a change file read whole names the same feeds as its start, and
+    every start of a file gives either nothing or that answer; the file
+    before it is always on Podcast Index's own host; an accepted request
+    holds one number and nothing else.
+- **Requests for similar podcasts** (`parseSimilarRequest` in
+  `podcast-similar.ts`). It reads the body of
+  `POST /catalog/v1/podcasts/similar`.
+  - Test and corpus: `similar-request.fuzz.test.ts`,
+    `corpus/similar_request/`.
+  - Oracle: a check that takes the body's names and values apart by itself
+    accepts the same requests, with the same show and limit.
+- **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
+  `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
+  feed's answer, which anyone can write, and the calls to
+  `/catalog/v1/podcasts/notices/`, which anyone can make.
+  - Test and corpus: `podcast-hubs.fuzz.test.ts`, `corpus/hub_link/`,
+    `corpus/hub_call/`; `feed-state.fuzz.test.ts` for what is remembered of
+    a hub.
+  - Oracle: a reader that goes through a header one character at a time finds
+    the same links in every well-formed one; the first value of each name,
+    decoded by hand, decides which calls are accepted, and a challenge that
+    is sent back holds no character that could be markup; no changed address
+    is taken for one the catalog made.
+- **Podcast feed state and feed lists** (`parseFeedState` and
+  `parseFeedList` in `feed-state.ts`). They read back what the last check
+  left and the addresses `scripts/import-podcasts.ts` published.
+  - Test and corpus: `feed-state.fuzz.test.ts`, `corpus/feed_state/`.
+  - Oracle: an independent validator accepts exactly the same state files;
+    what is accepted writes back to the same state and the same list. Over
+    random edits of a feed, `compareFeed` finds from its hashes what a
+    comparison of the whole lists finds.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3735,6 +3880,51 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
+- **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
+  The same job asks the Worker for the catalog's files over a host only its
+  Container can reach. What it asks for decides which bucket object it
+  gets.
+  - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
+  - Oracle: an independent reading of the URL (the exact host, then
+    `manifest.json` or a folder, a generation and a file name of the index
+    or the records) gives exactly the same key, and none for any other
+    text or method.
+- **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
+  `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
+  `catalog-outbound.ts`). They read the date Podcast Index's server gives its
+  export, the start the import's Container is posted and what that Container
+  asks the Worker for. The manifest it makes goes through
+  `parsePodcastManifest`, fuzzed above.
+  - Test and corpus: `podcast-job.fuzz.test.ts`, `corpus/export_date/`,
+    `corpus/podcast_start/`, `corpus/podcast_catalog_file/`.
+  - Oracle: a calendar counted by hand accepts exactly the same dates, their
+    weekday included, and the same starts; a reading of the URL by its parts
+    gives exactly the same key.
+- **Apple Podcasts numbers** (`parseAppleRequest` and `parseAppleNumbers` in
+  `apple-claim.ts`). They read the pairs of number and feed address that a
+  library posts, and the vested ones the weekly import gets from the Worker.
+  - Test and corpus: `apple-claim.fuzz.test.ts`, `corpus/apple_request/`,
+    `corpus/apple_numbers/`.
+  - Oracle: an independent reading refuses the same shows, each in its place,
+    and spells the feeds of the others the same; the import's text is taken
+    apart line by line and holds the same numbers. Every accepted pair
+    survives that text.
+- **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
+  `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
+  `episode-job.ts`, and `foundKey` in
+  `catalog-outbound.ts`). They read the manifest of the episodes' search
+  sets, the start the daily build's Container is posted and the sets it
+  reports, the keys a set takes
+  from older ones, and what that Container asks the Worker for. The search
+  files themselves are read by the code fuzzed above.
+  - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
+    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_catalog_file/`.
+  - Oracle: a check field by field accepts exactly the same manifests, whose
+    files add up to the sizes they state, and the same starts and results of
+    the sets a day may build; a reading of the URL by its parts
+    gives exactly the same key; and a list of gone keys holds exactly what a
+    plain set of them holds.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it
@@ -4072,6 +4262,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+- **The application's record** (`parseApplication` in `scripts/setup.ts`).
+  The deploy reads it to check that the bot's secrets belong together.
+  - Corpus: `corpus/application/`.
+  - Oracle: an independent reading of the JSON. It is accepted exactly when
+    it holds an id of 17 to 20 digits and a public key of 64 hex digits.
 
 ### Search-words Worker
 
@@ -4431,6 +4626,14 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   link with a host and no white space or control characters, and such a
   string is always kept. Reader `audiobookDetailRecord` in
   `source-chirp/src/catalog.ts`; corpus `fuzz/chirp_catalog_detail/`.
+- **`chirp_pricing`**: one product's current pricing, as JSON text. A
+  refusal is `unavailable`. A price is 0 to 10,000,000 cents in USD, reads
+  `FREE` exactly at 0 and is an amount the answer states. A regular price is
+  `discountedPriceCents`, above the price; a sale end comes only with one,
+  and is the last second of the UTC day `timeLeftInDays` days ahead. Readers
+  `readPricing` in `source-chirp/src/client.ts` and `applyPricing` in
+  `source-chirp/src/records.ts`; corpus `fuzz/chirp_pricing/`, replayed and
+  mutated by `test/fuzz-pricing.test.ts`.
 - **`libro_catalog`**: one Libro.fm catalog answer from the app API. The
   first byte picks the reader: an even byte is an `explore/search` page
   (the second byte is the row limit), an odd byte an
@@ -4446,8 +4649,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   titles and sale flag follow the same rows and `purchase_info.for_sale`
   (missing means for sale); a price appears only when
   `purchase_info.price` does, always in USD and, for the API's
-  `digits.dd` form, exactly that many cents; the sample is
-  `data.sample_url` trimmed when it is a usable `https` link, and nothing
+  `digits.dd` form, exactly that many cents; whether it is sold for credits
+  is `purchase_info.credit_restricted` turned around, and unsaid when that is
+  no boolean; the sample is `data.sample_url` trimmed when it is a usable `https` link, and nothing
   otherwise. Readers `parseSearchPage` and `parseDetails` in
   `source-libro/src/catalog.ts`; corpus `fuzz/libro_catalog/`.
 - **`graphicaudio_catalog`**: one product page as GraphicAudio's public
@@ -4477,7 +4681,8 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   products twice. A grid with no `data-price-amount` attribute (in any
   case) prices nothing; a price is a whole number of cents from 0 to
   10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
-  product's catalog hit carries exactly it, in USD. Reader
+  product's catalog hit carries exactly it, in USD. A regular price is the
+  old price shown beside it, and always above it. Reader
   `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
   `fuzz/graphicaudio_grid/`. The same bytes are read for the toolbar's count
   ("Items 1-50 of 120"), by `parseGridSpan`: it gives a page size from
@@ -5369,7 +5574,7 @@ pull-request workflow's path filter.
 
 | Workflow           | When                                                                             | What                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash             |
+| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | Builds the targets the change [can reach](#build-time), then 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 20 minutes of batch fuzzing in each of three [shards](#build-disk-use), then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -5405,7 +5610,38 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
-reports, or one [shard](#build-disk-use) of them.
+reports, one [shard](#build-disk-use) of them, or the ones a pull request
+[can change](#build-time).
+
+### Build time
+
+A pull request's fuzzing took about two hours, and only 17 minutes of one
+such run were spent fuzzing. The rest was building all 180 targets and then
+checking them. Two things keep it short:
+
+1. **Only targets the change can reach are built.**
+   [`scripts/fuzz_affected.py`](../../scripts/fuzz_affected.py) keeps a
+   target when the pull request touches its manifest entry, its source, an
+   oracle it includes, its corpus or its dictionary; a crate it links, directly or through
+   others; a file such a crate embeds; or a dependency whose entry in
+   `fuzz/Cargo.lock` changed. The build's own files, the toolchain and
+   Cargo's configuration keep every target. A target left out would build to
+   the same program as on `main`. Over 103 pull requests the median kept 73
+   of 193. `scripts/fuzz_shard.py` then removes the other targets from the
+   build's copy of `fuzz/Cargo.toml`, with the dependencies only they use
+   (DataFusion serves five). ClusterFuzzLite picks among the kept ones by
+   coverage, as before. When none is left, the job ends without a build.
+2. **Each built target is started once instead of disassembled.**
+   ClusterFuzzLite's "bad build check" runs every target briefly and also
+   disassembles it to count sanitizer calls, which took 50 minutes. The
+   workflow turns it off, and `check_builds` in
+   `scripts/cflite_artifacts.py` starts every target for a few inputs
+   before fuzzing. It fails the job when a target doesn't start, fails,
+   hangs, or lacks AddressSanitizer, whose runtime must answer
+   `ASAN_OPTIONS=help=1`.
+
+A manual run of `cflite-pr.yml` builds every target, and so does the daily
+batch run.
 
 ### Build memory use
 
@@ -5440,8 +5676,8 @@ inside it:
    `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
    to every third target by name. Corpora are kept per target, so the shards
    never write to the same one, and a target's corpus survives a change of
-   the number of shards. `cflite-pr.yml` builds every target in one job,
-   because its run picks targets by the files a pull request changes.
+   the number of shards. `cflite-pr.yml` isn't split: it builds only the
+   targets a pull request [can change](#build-time), in one job.
 4. The `coverage` job makes one report out of every target, so it is not
    split. Its binaries need no debug info: `llvm-cov` reads the coverage map
    inside them. The base image's wrapper built them with it, incrementally,

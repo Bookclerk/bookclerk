@@ -148,7 +148,7 @@ function details(
         audiobook_info: { narrators: ["Scott Brick"], duration: 75720 },
       },
       related_audiobooks: related,
-      purchase_info: { price, for_sale: forSale },
+      purchase_info: { price, for_sale: forSale, credit_restricted: false },
     },
   };
 }
@@ -497,9 +497,12 @@ test("purchase hints carry the list price from details", async () => {
   assert.equal(priced.hint?.priceCents, 2999n);
   assert.equal(priced.hint?.listPriceLabel, "$29.99");
   assert.equal(priced.hint?.currency, "USD");
+  assert.equal(priced.hint?.creditSale, "accepted");
+  assert.equal(priced.hint?.creditPrice, undefined, "Libro.fm does not say how many");
 
   const unpriced = await purchaseAnswer(BASE, hint({ isbn: "9781427201447" }));
   assert.equal(unpriced.hint?.priceCents, undefined);
+  assert.equal(unpriced.hint?.creditSale, undefined);
 
   const viaTitle = await purchaseAnswer(
     BASE,

@@ -425,6 +425,31 @@ def test_notifier_deliverability_check_is_a_boolean_formatted_only_when_true():
     assert "deliverability_check" not in format_manifest(base)
 
 
+def test_notifier_delivery_reports_name_known_kinds_and_are_formatted():
+    from bookclerk_plugin_sdk.tools import validate_manifest
+
+    def manifest(reports):
+        return {
+            "api_version": 3,
+            "id": "mailer",
+            "runtime": "native",
+            "command": "./mailer",
+            "entrypoints": ["notifier"],
+            "capabilities": {"network": {"mode": "deny"}},
+            "notifier": {"destinations": ["channel"], "delivery_reports": reports},
+        }
+
+    validate_manifest(manifest(["delivered", "bounced"]))
+    with pytest.raises(ValueError, match="unknown kind `opened`"):
+        validate_manifest(manifest(["opened"]))
+    with pytest.raises(ValueError, match="names a kind twice"):
+        validate_manifest(manifest(["bounced", "bounced"]))
+    assert 'delivery_reports = [\n    "delivered",\n    "bounced",\n]' in format_manifest(
+        manifest(["delivered", "bounced"])
+    )
+    assert "delivery_reports" not in format_manifest(manifest([]))
+
+
 def test_validate_metadata_files_rejects_unknown_keys_and_non_bool_writes():
     from bookclerk_plugin_sdk.tools import validate_manifest
 
@@ -1582,6 +1607,24 @@ def test_binding_warnings_match_shared_cases(case: dict[str, Any]) -> None:
     assert binding_warnings(manifest, [("python", case["py"])]) == case["warnings"]
     formatted = tomllib.loads(format_manifest(manifest))
     assert formatted.get("bindings") == manifest.get("bindings")
+
+
+THEME_CASES = json.loads((FIXTURES / "theme-cases.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", THEME_CASES, ids=lambda c: c["name"])
+def test_check_theme_matches_shared_cases(case: dict[str, Any]) -> None:
+    import base64
+
+    from bookclerk_plugin_sdk._theme import check_theme
+
+    files = {name: base64.b64decode(text) for name, text in case.get("files", {}).items()}
+    got = None
+    try:
+        check_theme(case["document"].encode(), case.get("plugin_name", "Test"), files.get)
+    except ValueError as exc:
+        got = str(exc)
+    assert got == case["error"]
 
 
 MANIFEST_CASES = json.loads((FIXTURES / "manifest-cases.json").read_text(encoding="utf-8"))

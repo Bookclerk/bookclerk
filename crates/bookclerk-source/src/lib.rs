@@ -19,16 +19,17 @@ mod personal_sync;
 mod registry;
 mod traits;
 
+pub use bookclerk_storefront::money::money_label;
 pub use bookclerk_storefront::{
     audio_extension, default_preferred_language, extension_from_bytes, extension_from_content_type,
     extension_from_url, language_rank, listing, normalize_language, records, AccountMatch,
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, CatalogSortDir,
-    ChapterKind, ConfigOptionValue, EntityKind, EntityPage, EntityQuery, ExpandSeed, FeedHit,
-    FeedHits, FeedQuery, FetchedPdf, ImportCredentialsOptions, LoginOptions, OAuthProgress,
-    PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result,
-    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount,
-    SourceBrand, SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
-    TimelineCut,
+    ChapterKind, ConfigOptionValue, CreditSale, EntityKind, EntityPage, EntityQuery, ExpandSeed,
+    FeedHit, FeedHits, FeedQuery, FetchedPdf, ImportCredentialsOptions, LoginOptions,
+    OAuthProgress, OfferTerms, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer,
+    PricedListing, PurchaseHintOpts, Result, ScanOptions, ScanSummary, SignInHttpRequest,
+    SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand, SourceConfigOption, SourceError,
+    SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
 pub use fetch::{FetchOptions, FixedScratch, ScratchBudget, ScratchDenied, RESUME_MANIFEST};
 

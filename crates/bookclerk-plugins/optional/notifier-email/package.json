@@ -1,6 +1,6 @@
 {
   "name": "bookclerk-plugin-notifier-email",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Email notifier for Bookclerk over SMTP, laid out with React Email (workerd guest)",
   "type": "module",

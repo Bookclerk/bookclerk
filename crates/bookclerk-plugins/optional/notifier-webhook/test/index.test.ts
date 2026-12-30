@@ -89,6 +89,25 @@ const MESSAGE: NotificationMessage = {
   sensitive: false,
 };
 
+/** A send without a look; a webhook has no use for one. */
+const NO_THEME: NotifySendParams["theme"] = {
+  revision: "",
+  name: "",
+  page: "",
+  card: "",
+  panel: "",
+  text: "",
+  mutedText: "",
+  accent: "",
+  line: "",
+  buttonBackground: "",
+  buttonText: "",
+  headingFont: "",
+  bodyFont: "",
+  cornerRadiusPx: 0,
+  logo: { png: new Uint8Array(), width: 0, height: 0, alt: "" },
+};
+
 /**
  * Params for a channel send.
  *
@@ -98,6 +117,8 @@ function channelSend(): NotifySendParams {
   return {
     message: MESSAGE,
     destination: { kind: "channel", destinationId: "d1", addressJson: "" },
+    theme: NO_THEME,
+    recipients: [],
   };
 }
 
@@ -142,7 +163,9 @@ test("health checks the channel settings without a request", async () => {
 test("a channel send posts one signed request without following redirects", async () => {
   seen.length = 0;
   reply = () => new Response(null, { status: 204 });
-  assert.deepEqual(await notifier("https://hooks.example.com/in", SECRET).send(channelSend()), {});
+  assert.deepEqual(await notifier("https://hooks.example.com/in", SECRET).send(channelSend()), {
+    state: "delivered",
+  });
   assert.equal(seen.length, 1);
   const [call] = seen;
   assert.equal(call?.url, "https://hooks.example.com/in");
@@ -163,6 +186,8 @@ test("a personal send posts to the patron's URL", async () => {
       destinationId: "p1",
       addressJson: JSON.stringify({ url: "https://me.example.net/hook", secret: SECRET }),
     },
+    theme: NO_THEME,
+    recipients: [],
   });
   assert.equal(seen[0]?.url, "https://me.example.net/hook");
 });

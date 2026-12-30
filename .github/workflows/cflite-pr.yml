@@ -32,6 +32,7 @@ on:
       - "crates/bookclerk-fingerprint/**"
       - "crates/bookclerk-transcript/**"
       - "crates/bookclerk-tags/**"
+      - "crates/bookclerk-theme/**"
       - "crates/bookclerk-genres/**"
       - "crates/bookclerk-archive/**"
       - "crates/bookclerk-migrate/**"
@@ -95,6 +96,7 @@ jobs:
       actions: read
     outputs:
       run-id: ${{ steps.carry.outputs.run-id }}
+      slots: ${{ steps.slots.outputs.slots || '{}' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,13 +116,24 @@ jobs:
           --head "$HEAD_SHA" --head-repo "$HEAD_REPO" --head-branch "$HEAD_BRANCH"
           --kind run --dest "$RUNNER_TEMP/ci-carry"
 
+      # The fuzz job waits in the slot with the shortest line
+      # (docs/contributing/ci.md#pull-request-lanes).
+      - name: Pick pull request slots
+        id: slots
+        if: steps.carry.outputs.run-id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci_lanes.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
+          --slots cflite-pr.yml --legs '["address"]'
+
   pr:
-    name: fuzz changed code (${{ matrix.sanitizer }})
-    # Pull request runs take turns in three slots, each run in the one its run
-    # id's last digit picks, so they leave runners for the merge queue
-    # (docs/contributing/ci.md#pull-request-lanes).
+    name: fuzz changed code (${{ matrix.sanitizer }})${{ fromJSON(needs.carry.outputs.slots || '{}')[matrix.sanitizer].label }}
+    # Pull request runs take turns in three slots so they leave runners for
+    # the merge queue (docs/contributing/ci.md#pull-request-lanes).
+    # scripts/ci_lanes.py picks the slot with the shortest line.
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('cflite-pr-slot-{0}', ((endsWith(format('{0}', github.run_id), '0') || endsWith(format('{0}', github.run_id), '3') || endsWith(format('{0}', github.run_id), '6') || endsWith(format('{0}', github.run_id), '9')) && '0' || (endsWith(format('{0}', github.run_id), '1') || endsWith(format('{0}', github.run_id), '4') || endsWith(format('{0}', github.run_id), '7')) && '1' || '2')) || format('cflite-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.sanitizer) }}
+      group: ${{ github.event_name == 'pull_request' && (fromJSON(needs.carry.outputs.slots || '{}')[matrix.sanitizer].group || 'cflite-pr-slot-0') || format('cflite-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.sanitizer) }}
       queue: max
     # Deferred on a draft pull request until it is ready for review.
     # Skipped as well for a visual approval commit carried over.
@@ -140,18 +153,36 @@ jobs:
       # workspace, which would remove the built fuzzers.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its base parent, for the choice below.
+          fetch-depth: 2
           persist-credentials: false
 
+      # Leaves out the targets whose sources and crates the change does not
+      # touch: they would build to the base's binaries
+      # (docs/contributing/fuzzing.md#build-time). Empty means none is left,
+      # and a manual run builds every target.
+      - name: Choose the fuzz targets
+        id: choose
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/fuzz_affected.py --base HEAD^1
+
       - name: Free disk for the fuzz build
+        if: github.event_name != 'pull_request' || steps.choose.outputs.targets != ''
         uses: ./.github/actions/cflite-free-disk
 
       - name: Build fuzzers
         id: build
+        if: github.event_name != 'pull_request' || steps.choose.outputs.targets != ''
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: rust
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: ${{ matrix.sanitizer }}
+          # The next step starts each target instead: this check also
+          # disassembles every binary, which took 50 minutes for 105 targets.
+          bad-build-check: false
+        env:
+          CFL_EXTRA_FUZZ_TARGETS: ${{ steps.choose.outputs.targets }}
 
       # The stock run_fuzzers action in code-change mode, except that each
       # corpus and coverage lookup is one API request: the stock lookup can
@@ -159,6 +190,7 @@ jobs:
       # out (docs/contributing/fuzzing.md#artifact-lookups).
       - name: Run fuzzers
         id: run
+        if: github.event_name != 'pull_request' || steps.choose.outputs.targets != ''
         uses: ./.clusterfuzzlite/actions/run-fuzzers
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

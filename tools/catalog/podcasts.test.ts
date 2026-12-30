@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
+import { FEED_PARTS } from "./feed-state.ts";
 import { indexKey, INDEX_SHARDS as BASE_SHARDS } from "./identifiers.ts";
+import { changesKeys, publishChanged } from "./feed-parts.ts";
 import { formatId } from "./ids.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
@@ -39,19 +41,28 @@ import {
   pauseOf,
   podcastWorkId,
   sharedGuids,
+  withAppleNumbers,
   showEntries,
   type ShowEntries,
 } from "./podcast-records.ts";
 import type { PodcastData, RecordAnswer, WorkData } from "./records.ts";
+import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
+import { showKey, type TextVectorsService } from "./episode-embed.ts";
+import { SEARCH_FILES, searchFilePath } from "./search-files.ts";
+import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import { MANIFEST_KEY } from "./storage.ts";
+import { publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
-import { memoryBucket } from "./test-support/memory-bucket.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import {
+  CHANGED_PATH,
+  EPISODES_PATH,
   handle,
   LOOKUP_PATH,
   MCP_PATH,
   NAMES_PATH,
   RECORDS_PATH,
+  SIMILAR_PODCASTS_PATH,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -61,6 +72,12 @@ const TODAY = Date.UTC(2026, 11, 26) / 86_400_000;
 
 /** A row every check passes. */
 const ROW = JSON.parse(seed("podcast_export", "plain.json")) as Record<string, unknown>;
+
+/** Object keys of feed lists, one for each part. */
+const FEEDS = Array.from(
+  { length: FEED_PARTS },
+  (_, part) => `podcasts/f-${part.toString(16).padStart(2, "0")}-${"5".repeat(16)}.txt`,
+);
 
 /**
  * A show made from the plain row.
@@ -287,6 +304,30 @@ describe("a podcast's entries", () => {
     assert.match(long ?? "", /^sha256:[0-9a-f]{64}$/);
   });
 
+  it("gives a show without an Apple number the one libraries agree on", () => {
+    const { apple: _apple, ...bare } = show(1, { url: "https://f.example/one/" });
+    const moved = {
+      ...bare,
+      id: 2,
+      feed: "https://f.example/2",
+      formerFeed: "http://old.example/2",
+    };
+    const own = { ...bare, id: 3, apple: 30 };
+    const taken = { ...bare, id: 4, feed: "https://f.example/4" };
+    const found = new Map([
+      ["f.example/one", 10],
+      ["old.example/2", 20],
+      ["f.example/4", 30],
+    ]);
+    assert.deepEqual(
+      withAppleNumbers(
+        [bare, moved, own, taken].map((show) => ({ show })),
+        found,
+      ).map(({ show }) => show.apple),
+      [10, 20, 30, undefined],
+    );
+  });
+
   it("does not look a show up by a GUID a host gives to all of its shows", () => {
     const guid = "11111111-1111-5111-8111-111111111111";
     const claiming = (n: number): ExportShow[] =>
@@ -338,6 +379,7 @@ describe("a run's files", () => {
       export: "2026-12-26",
       shows: 1,
       state,
+      feeds: FEEDS,
       files,
     });
     const one = nextManifest(run(await filesOf(shows)), undefined, 1000);
@@ -381,25 +423,30 @@ describe("podcasts through the Worker", () => {
    * @param path - The route.
    * @param body - The body.
    * @param headers - More headers.
-   * @returns The answer.
+   * @param status - The status the answer must have.
+   * @param vectors - What embeds texts, where it is bound.
+   * @returns The answer; empty when it is no JSON.
    */
   async function ask(
     path: string,
     body: unknown,
     headers: Record<string, string> = {},
+    status = 200,
+    vectors?: TextVectorsService,
   ): Promise<Record<string, unknown>> {
     const token = await signToken(await importSecret(SECRET), {
       key: "podcasts",
       tier: "basic",
       expires: NOW + 3600,
     });
-    const { bucket } = await published;
+    const { bucket, objects } = await published;
     const limiter = { limit: async () => ({ success: true }) };
     const env = {
       TOKEN_SECRET: SECRET,
       LIMIT_BASIC: limiter,
       LIMIT_CONTRIBUTOR: limiter,
       LIMIT_STEWARD: limiter,
+      ...(vectors === undefined ? {} : { TEXT_VECTORS: vectors }),
     } as unknown as Env;
     const deps: Deps = {
       bucket,
@@ -410,7 +457,7 @@ describe("podcasts through the Worker", () => {
         assert.ok(bytes !== undefined, file);
         return bytes;
       },
-      readRange: () => Promise.reject(new Error("no podcast is read from search files")),
+      readRange: memoryRanges(objects),
       now: () => NOW,
     };
     const response = await handle(
@@ -426,8 +473,9 @@ describe("podcasts through the Worker", () => {
       env,
       deps,
     );
-    assert.equal(response.status, 200, path);
-    return (await response.json()) as Record<string, unknown>;
+    assert.equal(response.status, status, path);
+    const json = response.headers.get("content-type")?.startsWith("application/json") === true;
+    return json ? ((await response.json()) as Record<string, unknown>) : {};
   }
 
   /** Two shows, published over an empty base. */
@@ -439,6 +487,7 @@ describe("podcasts through the Worker", () => {
         export: "2026-12-26",
         shows: 2,
         state: `podcasts/state-${await contentName(new Uint8Array())}.txt`,
+        feeds: FEEDS,
         files,
       },
       undefined,
@@ -452,7 +501,25 @@ describe("podcasts through the Worker", () => {
     const objects = new Map(files.map((f) => [f.path, f.bytes]));
     objects.set(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(base)));
     objects.set(PODCAST_MANIFEST_KEY, podcastManifestBytes(manifest satisfies PodcastManifest));
-    return { bucket: memoryBucket(objects), id: formatId(await podcastWorkId(1)) };
+    // Both shows and one that has left the list are searched for by meaning.
+    const own = searchSet([
+      { n: BigInt(`0x${showKey(1)}`), title: "The History Hour", near: { 0: 1 } },
+      { n: BigInt(`0x${showKey(2)}`), title: "Knitting Now", near: { 0: 1, 1: 0.3 } },
+      { n: BigInt(`0x${showKey(3)}`), title: "Gone", near: { 0: 1, 1: 0.2 } },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        n: BigInt(`0x${showKey(100 + i)}`),
+        title: `Other ${i}`,
+        near: { [4 + (i % 9)]: 1 },
+      })),
+    ]);
+    const set = { name: "shows", gone: 0, search: own.manifest };
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set], retired: [] }));
+    for (const file of SEARCH_FILES)
+      objects.set(
+        setPiecePath(set, file, 0),
+        own.files.get(searchFilePath(own.manifest.generation, file)) ?? new Uint8Array(),
+      );
+    return { objects, bucket: memoryBucket(objects), id: formatId(await podcastWorkId(1)) };
   })();
 
   it("finds a show by its feed, GUID, numbers and title", async () => {
@@ -482,6 +549,46 @@ describe("podcasts through the Worker", () => {
       );
   });
 
+  it("answers the listed shows most like one, with what it takes to follow them", async () => {
+    const texts: string[] = [];
+    const made = (revision = REVISION): TextVectorsService => ({
+      embed: async (batch) => {
+        texts.push(...batch);
+        return { ok: true, model: "tiny", revision, vectors: [vectorOf({ 0: 1 })] };
+      },
+    });
+    const guid = { scheme: PODCAST_LABELS.guid, value: "00000000-0000-5000-8000-000000000001" };
+    const key = [...(await indexKey(guid))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    for (const body of [{ show: 1 }, { key, limit: 5 }]) {
+      const { podcasts } = (await ask(SIMILAR_PODCASTS_PATH, body, {}, 200, made())) as {
+        podcasts: { title: string; score: number; podcast: PodcastData }[];
+      };
+      assert.deepEqual(
+        podcasts.map(({ title }) => title),
+        ["Knitting Now"],
+      );
+      const [{ score, podcast }] = podcasts as [(typeof podcasts)[0]];
+      assert.ok(score > 0.5 && score <= 1, String(score));
+      assert.deepEqual(
+        [podcast.podcastIndex, podcast.author, podcast.feed],
+        [2, "Author 2", "https://feeds.example.com/2.xml"],
+      );
+    }
+    // The text is the one the weekly run has embedded.
+    const { text } = await showEntries(show(1, { title: "The History Hour" }), TODAY, false);
+    assert.deepEqual(texts, [text, text]);
+
+    const status = (body: unknown, code: number, vectors?: TextVectorsService) =>
+      ask(SIMILAR_PODCASTS_PATH, body, {}, code, vectors);
+    await status({ show: 3 }, 404, made());
+    await status({ key: "0".repeat(32) }, 404, made());
+    await status({ show: 0 }, 400, made());
+    await status({ show: 1 }, 503);
+    await status({ show: 1 }, 503, made("another"));
+    await status({ show: 1 }, 503, { embed: async () => ({ ok: false, reason: "busy" }) });
+    await status({ show: 1 }, 503, { embed: () => Promise.reject(new Error("down")) });
+  });
+
   it("answers its record as a work and names the export", async () => {
     const work = await podcastWorkId(1);
     const prefix = formatPrefix(keyPrefix(work.bytes));
@@ -506,6 +613,54 @@ describe("podcasts through the Worker", () => {
     assert.deepEqual(await entries({ kind: "podcast" }), expected);
     assert.deepEqual(await entries({ kind: "podcast", match: "sound" }), expected);
     assert.deepEqual(await entries({}), []);
+  });
+
+  it("tells a library which shows changed since it last asked", async () => {
+    const { bucket } = await published;
+    await bucket.put(changesKeys(500_000, 1, 0).shows, new TextEncoder().encode("1\n65\n"));
+    await publishChanged(bucket, 500_000);
+    assert.deepEqual(await ask(CHANGED_PATH, { after: 499_999 }), {
+      hour: 500_000,
+      latest: 500_000,
+      complete: true,
+      shows: [1, 65],
+    });
+    assert.match(
+      String((await ask(CHANGED_PATH, { since: 1 }, {}, 400))["error"]),
+      /"after": <hour>/,
+    );
+  });
+
+  it("answers a podcast's episodes a page at a time", async () => {
+    const { bucket } = await published;
+    const episode = (n: number): object => ({
+      id: String(n).padStart(16, "0"),
+      guid: `g${n}`,
+      title: `Episode ${n}`,
+      notes: "",
+      at: n,
+      kind: "full",
+      explicit: false,
+    });
+    const line = JSON.stringify({
+      show: 1,
+      tags: { medium: "audiobook" },
+      episodes: [episode(1), episode(2)],
+      removed: [],
+    });
+    await publishEpisodes(bucket, [line], 500_000);
+    assert.deepEqual(await ask(EPISODES_PATH, { show: 1, limit: 1 }), {
+      show: 1,
+      hour: 500_000,
+      tags: { medium: "audiobook" },
+      total: 2,
+      episodes: [episode(2)],
+      more: true,
+    });
+    const next = await ask(EPISODES_PATH, { show: 1, after: "2".padStart(16, "0") });
+    assert.deepEqual([next["episodes"], next["more"]], [[episode(1)], false]);
+    assert.match(String((await ask(EPISODES_PATH, { show: 2 }, {}, 404))["error"]), /no episodes/);
+    assert.match(String((await ask(EPISODES_PATH, {}, {}, 400))["error"]), /"show"/);
   });
 
   it("serves podcasts to MCP clients", async () => {

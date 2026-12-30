@@ -427,7 +427,6 @@ mod tests {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .unwrap();
-        crate::apply_host_schema(&db).await.unwrap();
         LibraryStore::from_connection(db)
     }
 

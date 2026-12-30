@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
@@ -32,6 +32,11 @@ paths = [
 # Injected into every workerd isolate: check the workerd-runtime guests,
 # not the whole installation.
 e2e = "workerd-runtime"
+
+# The mark an email carries when the theme has no logo of its own.
+[[embed]]
+package = "bookclerk-control-plane"
+paths = ["packages/email/assets/mark-64.png"]
 
 [[embed]]
 package = "bookclerkd-core"
@@ -103,6 +108,11 @@ paths = [
 [[test_input]]
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
+
+# The theme routes' tests install both example themes.
+[[test_input]]
+package = "bookclerkd"
+paths = ["examples/plugins-theme-*/**"]
 
 # The bucket binding's tests hold the host's bucket and the Rust SDK
 # testkit's to the cases the TypeScript and Python testkits check too.
@@ -238,6 +248,8 @@ paths = [
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",
     "fuzz/oracles/notify_raise.rs",
+    "fuzz/corpus/notify_report/**",
+    "fuzz/oracles/notify_report.rs",
     "fuzz/corpus/ai_run_reply/**",
     "fuzz/oracles/ai_run_reply.rs",
     "fuzz/corpus/ai_run/**",
@@ -569,15 +581,18 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
-# The audible_decrypt, audible_library_item, audible_sign_in and
+# The audible_decrypt, audible_library_item, audible_price,
+# audible_sign_in and
 # widevine_device oracles are shared with the replay tests through `#[path]`.
 paths = [
     "fuzz/corpus/audible_decrypt/**",
     "fuzz/corpus/audible_library_item/**",
+    "fuzz/corpus/audible_price/**",
     "fuzz/corpus/audible_sign_in/**",
     "fuzz/corpus/widevine_device/**",
     "fuzz/oracles/audible_decrypt.rs",
     "fuzz/oracles/audible_library_item.rs",
+    "fuzz/oracles/audible_price.rs",
     "fuzz/oracles/audible_sign_in.rs",
     "fuzz/oracles/widevine_device.rs",
 ]
@@ -718,6 +733,33 @@ paths = [
     "fuzz/corpus/genre_labels/**",
     "fuzz/oracles/genre_labels.rs",
 ]
+
+[[test_input]]
+package = "bookclerk-theme"
+# The oracle is shared with the replay test through `#[path]`; the example
+# themes are its seeds. The generated files are compared with classic.json,
+# and the shared cases are the ones the TypeScript and Python checks run.
+paths = [
+    "fuzz/corpus/theme_package/**",
+    "fuzz/oracles/theme_package.rs",
+    "examples/plugins-theme-*/**",
+    "ui/src/theme.generated.css",
+    "ui/visual/app/themes.generated.json",
+    "packages/email/src/classic.generated.ts",
+    "packages/plugin-sdk/src/tools/theme-classic.ts",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_theme_classic.py",
+    "crates/bookclerk-plugin-abi/fixtures/tools/theme-cases.json",
+]
+
+[[test_input]]
+package = "bookclerk-cli"
+# The install test packs an example theme and uses it.
+paths = ["examples/plugins-theme-reading-room/**"]
+
+[[test_input]]
+package = "bookclerk-dev"
+# Staging a theme copies its document and logos.
+paths = ["examples/plugins-theme-*/**"]
 
 [[test_input]]
 package = "bookclerk-tags"
@@ -899,8 +941,13 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-storefront"
-# The throttle classifier oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/throttle_reason/**", "fuzz/oracles/throttle_reason.rs"]
+# The throttle classifier and offer oracles are shared with the replay tests through `#[path]`.
+paths = [
+    "fuzz/corpus/throttle_reason/**",
+    "fuzz/oracles/throttle_reason.rs",
+    "fuzz/corpus/offer_terms/**",
+    "fuzz/oracles/offer_terms.rs",
+]
 
 [[test_input]]
 package = "bookclerk-oidc"
@@ -1163,6 +1210,16 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 # SDK's `test:html` and the Python SDK's `test_html.py`; the plugin SDK
 # crate replays them too (its `test_input` above).
 paths = ["fuzz/corpus/html_parse/**"]
+checks = ["plugin_sdk_abi", "python_sdk"]
+
+[[check_input]]
+# Both SDKs' theme fuzz tests take their seeds from here and hold the theme
+# check to the published schema.
+paths = [
+    "fuzz/corpus/theme_package/**",
+    "crates/bookclerk-theme/schema/theme.json",
+    "examples/plugins-theme-reading-room/assets/logo.png",
+]
 checks = ["plugin_sdk_abi", "python_sdk"]
 
 [[check_input]]
@@ -1437,6 +1494,11 @@ full_paths = [
 
 # Recognized references the guardrail found that are intentionally not
 # declared, with the reason.
+[[reviewed]]
+package = "bookclerk-workerd"
+reference = "crates/bookclerk-workerd/sdk-workerd.js"
+reason = "written to OUT_DIR by build.rs from packages/plugin-sdk/embed, which is declared as an [[embed]]"
+
 [[reviewed]]
 package = "bookclerkd"
 reference = "ui/dist"

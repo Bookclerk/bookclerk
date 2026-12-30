@@ -784,6 +784,12 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
                     ("account_mail", _bool(notifier, "account_mail")),
                     ("deliverability_check", _true_only(notifier, "deliverability_check")),
                     (
+                        "delivery_reports",
+                        _strings(notifier, "delivery_reports")
+                        if notifier.get("delivery_reports")
+                        else _SKIP,
+                    ),
+                    (
                         "formats",
                         ["text"] if "formats" not in notifier else _strings(notifier, "formats"),
                     ),
@@ -1041,6 +1047,12 @@ def canonical_manifest(m: Table) -> Table:
                         ]
                     )
                 ),
+            ),
+            (
+                "theme",
+                _SKIP
+                if _table_at(m, "theme") is None
+                else {"file": _str(_table_at(m, "theme") or {}, "file")},
             ),
             ("capabilities", _capabilities(m)),
             ("cli", _cli(_table_at(m, "cli"))),

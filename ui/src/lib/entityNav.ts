@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 
-/** Opens a series, author or narrator page. */
+/** Opens a series or person page. */
 export type OpenEntity = (route: EntityRoute) => void;
 
 /**
@@ -21,7 +21,7 @@ function loadEntityPage(route: EntityRoute): void {
 export const EntityNavContext = createContext<OpenEntity>(loadEntityPage);
 
 /**
- * The function that opens a series, author or narrator page.
+ * The function that opens a series or person page.
  *
  * @returns The app's navigation, or a full page load outside the app.
  */

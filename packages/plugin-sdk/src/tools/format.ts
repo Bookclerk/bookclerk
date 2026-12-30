@@ -538,6 +538,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const notificationTypes = listAt(notifications, "types").filter(isTable);
   const ingress = tableAt(m, "ingress");
   const provisioning = tableAt(m, "provisioning");
+  const theme = tableAt(m, "theme");
   const observability = tableAt(m, "observability");
   const ai = tableAt(m, "ai") ?? {};
   const aiTable = table([
@@ -735,6 +736,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["destinations", strings(notifier, "destinations")],
             ["account_mail", bool(notifier, "account_mail")],
             ["deliverability_check", trueOnly(notifier, "deliverability_check")],
+            ["delivery_reports", nonEmptyStrings(notifier, "delivery_reports")],
             ["formats", notifier.formats === undefined ? ["text"] : strings(notifier, "formats")],
             [
               "address_fields",
@@ -804,6 +806,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         : undefined,
     ],
     ["ai", nonEmpty(aiTable)],
+    ["theme", theme ? table([["file", str(theme, "file")]]) : undefined],
     [
       "capabilities",
       table([

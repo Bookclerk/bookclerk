@@ -11,6 +11,8 @@ use bookclerk_plugin_catalog::{
     CRATES_IO_INDEX,
 };
 
+use crate::sdk_bundle::ensure_minified_sdk;
+
 /// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`).
 const PLATFORM_PLUGINS_DIR: &str = "crates/bookclerk-plugins/platform";
 /// Workspace-relative directory of optional storefront and database guests.
@@ -53,7 +55,7 @@ pub struct DiscoveredGuest {
     pub bin_name: Option<String>,
     /// Expected `plugin.toml` package name / id.
     pub manifest_name: String,
-    /// Guest runtime (`native`, `workerd`, `python`, …).
+    /// Guest runtime (`native`, `workerd`, or `data` for a theme).
     pub runtime: String,
 }
 
@@ -199,7 +201,7 @@ pub fn guest_install_leaf(guest: &DiscoveredGuest) -> Result<String> {
 /// Native guests contribute a Cargo package; workerd guests ship `modules/`
 /// (Wasm crates are rebuilt with `build-wasm.sh`, not `cargo build -p` here).
 fn push_native_package(pkgs: &mut Vec<String>, guest: &DiscoveredGuest) {
-    if guest.runtime == "workerd" {
+    if guest.runtime == "workerd" || guest.runtime == "data" {
         return;
     }
     if let Some(pkg) = &guest.package {
@@ -844,9 +846,12 @@ fn stage_guest(
         )
     })?;
 
+    // A theme is its document and logos; nothing is built for it.
+    if guest.runtime == "data" {
+        stage_theme(guest, &manifest_src, &out)?;
     // Workerd guests ship modules/ (JS / Python / Wasm glue). A companion
     // Cargo.toml may exist for Wasm crates — do not treat those as native bins.
-    if guest.runtime == "workerd" {
+    } else if guest.runtime == "workerd" {
         let modules_src = guest.dir.join("modules");
         if modules_src.is_dir() {
             copy_dir_all(&modules_src, &out.join("modules"))?;
@@ -885,6 +890,35 @@ fn stage_guest(
             .with_context(|| format!("copy {} -> {}", offers.display(), dest.display()))?;
     }
     stamp_platform_if_known(guest, &out, files_dir)?;
+    Ok(())
+}
+
+/// Copies a theme's document and logos into the staged package.
+///
+/// # Errors
+///
+/// Returns when the theme breaks a rule of its format, or a file can't be
+/// copied.
+fn stage_theme(guest: &DiscoveredGuest, manifest_src: &Path, out: &Path) -> Result<()> {
+    let text = fs::read_to_string(manifest_src)
+        .with_context(|| format!("read {}", manifest_src.display()))?;
+    let manifest = bookclerk_plugin_manifest::PluginManifest::parse(&text)
+        .with_context(|| format!("parse {}", manifest_src.display()))?;
+    let theme = manifest
+        .theme
+        .as_ref()
+        .with_context(|| format!("{} has no [theme]", manifest_src.display()))?;
+    let name = manifest.name.as_deref().unwrap_or(&manifest.id);
+    let packaged = bookclerk_theme::PackagedTheme::read(&guest.dir, &theme.file, name)
+        .with_context(|| format!("theme `{}`", guest.id))?;
+    for file in &packaged.files {
+        let dest = out.join(file);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        }
+        fs::copy(guest.dir.join(file), &dest)
+            .with_context(|| format!("copy {file} -> {}", dest.display()))?;
+    }
     Ok(())
 }
 
@@ -1022,7 +1056,8 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
 /// A fat-LTO release build of both hosts runs in two steps, so that
-/// `bookclerkd`, the largest link, runs on its own.
+/// `bookclerkd`, the largest link, runs on its own. A release build of the
+/// workerd launcher makes the minified SDK bundle it embeds first.
 ///
 /// # Arguments
 ///
@@ -1032,8 +1067,12 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error when `cargo` cannot be spawned or exits non-zero.
+/// Returns an error when `cargo` cannot be spawned or exits non-zero, or the
+/// SDK bundle cannot be built.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
+    if release && packages.iter().any(|name| name == "bookclerk-workerd") {
+        ensure_minified_sdk(root)?;
+    }
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
     let lto = std::env::var(RELEASE_LTO_ENV).ok();
     for step in build_steps(root, release, packages, format, lto.as_deref()) {
@@ -1729,6 +1768,26 @@ mode = "deny"
     }
 
     #[test]
+    fn a_staged_theme_is_its_document_and_logos() {
+        let root = workspace_root();
+        let dest = tempfile::tempdir().unwrap();
+        let guests = guests_by_id(&root, &["theme_reading_room".into()]).expect("the example");
+        assert!(packages_for_guests(&guests).is_empty(), "nothing to build");
+        stage_guest(&root, dest.path(), dest.path(), &guests[0], None).expect("staged");
+        let out = dest.path().join(guest_install_leaf(&guests[0]).unwrap());
+        for file in [
+            "plugin.toml",
+            "theme.json",
+            "assets/logo.png",
+            "assets/logo-dark.png",
+        ] {
+            assert!(out.join(file).is_file(), "{file}");
+        }
+        assert!(!out.join("README.md").exists());
+        assert!(bookclerk_theme::PackagedTheme::read(&out, "theme.json", "Reading Room").is_ok());
+    }
+
+    #[test]
     fn example_ids_are_distinct() {
         let root = workspace_root();
         let guests = discover_examples(&root).expect("examples");
@@ -1743,6 +1802,8 @@ mode = "deny"
         assert!(seen.contains("echo_workerd_python"));
         assert!(seen.contains("echo_workerd_rust"));
         assert!(seen.contains("echo_workerd_fetch"));
+        assert!(seen.contains("theme_reading_room"));
+        assert!(seen.contains("theme_harbor"));
     }
 
     #[test]

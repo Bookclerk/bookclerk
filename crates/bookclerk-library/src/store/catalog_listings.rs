@@ -22,12 +22,14 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use bookclerk_plugin_abi::TypedDbStatement;
 use bookclerk_resolve as resolve;
+use bookclerk_storefront::OfferTerms;
 
 use super::listing_reads::ListingPage;
+use super::price_history::{offer_upsert, write_order};
 use super::taste_rows::{mark_time, taste_mark_of_listing};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::entities::{edition_identifiers, listing_offers, store_listings};
+use crate::entities::{edition_identifiers, store_listings};
 use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
 
@@ -82,12 +84,18 @@ pub struct ListingOffer {
     pub price_label: Option<String>,
     /// ISO 4217 currency code.
     pub currency: Option<String>,
+    /// The regular price of a sale, and what the title costs in credits.
+    /// Stores state these for the listing as a whole, so they are kept with
+    /// the [`OfferAudience::NonMember`] offer.
+    pub terms: OfferTerms,
     /// When the store quoted it.
     pub observed_at: DateTime<Utc>,
 }
 
 impl ListingOffer {
-    /// True when the offer carries neither a price nor a label.
+    /// True when the offer carries neither a price nor a label. What it says
+    /// about credits doesn't count: such an offer would replace a stored
+    /// price with none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.price_cents.is_none() && self.price_label.is_none()
@@ -509,41 +517,6 @@ fn detail_update(
             batch::text(listing_id),
         ],
     )
-}
-
-/// The two statements that upsert one offer: `UPDATE`, then
-/// `INSERT OR IGNORE` (canonical SQL-v1 has no `DO UPDATE`). An offer
-/// older than the stored one does not overwrite it.
-fn offer_upsert(listing_id: &str, offer: &ListingOffer) -> [TypedDbStatement; 2] {
-    let at = offer.observed_at.to_rfc3339();
-    [
-        batch::exec(
-            "UPDATE listing_offers SET price_cents = ?, price_label = ?, currency = ?, \
-             observed_at = ? WHERE listing_id = ? AND audience = ? AND observed_at <= ?",
-            vec![
-                batch::int_opt(offer.price_cents),
-                text_trim(offer.price_label.as_deref()),
-                text_trim(offer.currency.as_deref()),
-                batch::text(&at),
-                batch::text(listing_id),
-                batch::text(offer.audience.as_str()),
-                batch::text(&at),
-            ],
-        ),
-        batch::exec(
-            "INSERT OR IGNORE INTO listing_offers \
-             (listing_id, audience, price_cents, price_label, currency, observed_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-            vec![
-                batch::text(listing_id),
-                batch::text(offer.audience.as_str()),
-                batch::int_opt(offer.price_cents),
-                text_trim(offer.price_label.as_deref()),
-                text_trim(offer.currency.as_deref()),
-                batch::text(&at),
-            ],
-        ),
-    ]
 }
 
 /// The record a stored listing row reads as, before its work, identifiers
@@ -979,7 +952,8 @@ impl LibraryStore {
             // for.
             let quotes =
                 input.draft.reported_by == resolve::Reporter::Library || !vouched.contains(&id);
-            for offer in input.offers.iter().filter(|o| quotes && !o.is_empty()) {
+            let offers = input.offers.iter().filter(|o| quotes && !o.is_empty());
+            for offer in write_order(offers, |o| o.audience) {
                 if let Some(full) = batches.push_group(offer_upsert(&id, offer).to_vec())? {
                     self.run_catalog_batch(full).await?;
                 }
@@ -1115,7 +1089,8 @@ impl LibraryStore {
             self.db_capabilities().max_cell_bytes,
         ));
         let quotes = parsed.reported_by == resolve::Reporter::Library || row.vouched == 0;
-        for offer in listing.offers.iter().filter(|o| quotes && !o.is_empty()) {
+        let offers = listing.offers.iter().filter(|o| quotes && !o.is_empty());
+        for offer in write_order(offers, |o| o.audience) {
             statements.extend(offer_upsert(&row.id, offer));
         }
         let operation_id = format!("catalog-listings-{}", uuid::Uuid::new_v4());
@@ -1145,8 +1120,9 @@ impl LibraryStore {
     pub async fn record_listing_offers(&self, offers: &[(String, ListingOffer)]) -> Result<()> {
         let mut batches = WriteBatches::new(self.db_capabilities(), "listing offer");
         let mut first_error = None;
-        for (listing_id, offer) in offers.iter().filter(|(_, o)| !o.is_empty()) {
-            if let Some(full) = batches.push_group(offer_upsert(listing_id, offer).to_vec())? {
+        let offers = offers.iter().filter(|(_, o)| !o.is_empty());
+        for (listing_id, offer) in write_order(offers, |(_, o)| o.audience) {
+            if let Some(full) = batches.push_group(offer_upsert(listing_id, offer))? {
                 if let Err(err) = self.run_catalog_batch(full).await {
                     first_error.get_or_insert(err);
                 }
@@ -1546,7 +1522,7 @@ impl LibraryStore {
     }
 
     /// Sends one chunk of catalog writes as one atomic host batch.
-    async fn run_catalog_batch(&self, statements: Vec<TypedDbStatement>) -> Result<()> {
+    pub(super) async fn run_catalog_batch(&self, statements: Vec<TypedDbStatement>) -> Result<()> {
         let operation_id = format!("catalog-listings-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1614,32 +1590,7 @@ impl LibraryStore {
             identifiers.entry(m.edition_id.clone()).or_default().push(m);
         }
         let listing_ids: Vec<String> = rows.keys().cloned().collect();
-        let mut offers: HashMap<String, Vec<ListingOffer>> = HashMap::new();
-        for m in super::library_model::find_chunked_paged::<listing_offers::Entity, _>(
-            self,
-            &listing_ids,
-            &[
-                listing_offers::Column::ListingId,
-                listing_offers::Column::Audience,
-            ],
-            |part| {
-                listing_offers::Entity::find()
-                    .filter(listing_offers::Column::ListingId.is_in(part.iter().cloned()))
-            },
-        )
-        .await?
-        {
-            let Some(audience) = OfferAudience::parse(&m.audience) else {
-                continue;
-            };
-            offers.entry(m.listing_id).or_default().push(ListingOffer {
-                audience,
-                price_cents: m.price_cents,
-                price_label: m.price_label,
-                currency: m.currency,
-                observed_at: parse_dt(&m.observed_at),
-            });
-        }
+        let mut offers = self.offers_of_listings(&listing_ids).await?;
         for record in rows.values_mut() {
             if let Some(placement) = placement_of.get(&record.edition_id) {
                 record.work_id = Some(placement.work_id.clone());
@@ -1659,10 +1610,7 @@ impl LibraryStore {
                     .map(|m| m.value.clone())
                     .min();
             }
-            if let Some(mut list) = offers.remove(&record.id) {
-                list.sort_by_key(|o| o.audience);
-                record.offers = list;
-            }
+            record.offers = offers.remove(&record.id).unwrap_or_default();
         }
         Ok(unique.iter().filter_map(|id| rows.remove(id)).collect())
     }

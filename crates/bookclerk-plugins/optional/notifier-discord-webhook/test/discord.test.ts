@@ -176,14 +176,16 @@ test("each answer maps to its outcome", () => {
   const read = (status: number, body = "", retryAfter: string | null = null) =>
     readReply({ status, body, retryAfter });
   assert.deepEqual(read(200, '{"id":"100000000000000009","channel_id":"200000000000000001"}'), {
+    state: "delivered",
     providerId: "100000000000000009",
     place: "discord:channel:200000000000000001",
   });
   assert.deepEqual(read(200, '{"id":"100000000000000009","channel_id":"general"}'), {
+    state: "delivered",
     providerId: "100000000000000009",
   });
-  assert.deepEqual(read(204), {});
-  assert.deepEqual(read(200, "[]"), {});
+  assert.deepEqual(read(204), { state: "delivered" });
+  assert.deepEqual(read(200, "[]"), { state: "delivered" });
   for (const [status, code] of [
     [301, "invalid_params"],
     [400, "invalid_params"],

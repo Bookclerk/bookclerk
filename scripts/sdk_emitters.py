@@ -503,7 +503,7 @@ def py_type(ty: cs.TypeRef, res: Resolver) -> str:
 
 
 # `$optional` marks a scalar field whose zero value (empty `Text` / `Data`,
-# numeric `0`) means "absent". Author-facing projections surface it as
+# numeric `0`, an enum's `unknown`) means "absent". Author-facing projections surface it as
 # optional and the codecs map the zero value both ways.
 OPTIONAL_ANNOTATION = "optional"
 
@@ -517,8 +517,13 @@ EXACT_ANNOTATION = "exact"
 # was built) reads as the named member instead of failing the whole reply.
 OPEN_ENUMS: dict[str, str] = {"ObjectChangeKind": "changed"}
 
-# Scalar kinds that may carry `$optional` (bool, enum, struct, list, and
-# interface fields have no zero-means-absent convention).
+# First member an enum needs for `$optional`: leaving the field out and
+# sending this member are the same thing.
+OPTIONAL_ENUM_ZERO = "unknown"
+
+# Scalar kinds that may carry `$optional`, besides an enum that starts with
+# OPTIONAL_ENUM_ZERO (bool, struct, list, and interface fields have no
+# zero-means-absent convention).
 _OPTIONAL_KINDS = frozenset(
     {"text", "data", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"}
 )
@@ -541,13 +546,20 @@ def field_is_interface(f: cs.Field, res: Resolver) -> bool:
 def check_optional_fields(schema: cs.Schema) -> list[str]:
     """`$optional` is only meaningful on zero-defaulting scalars."""
     errors: list[str] = []
+    zero_unknown = {
+        en.name for en in schema.enums if en.wire_names()[:1] == [OPTIONAL_ENUM_ZERO]
+    }
     for st in schema.structs:
         for f in st.fields:
             if not field_is_optional(f):
                 continue
             kind = _LAYOUT_SCALAR.get(f.type.name)
-            if f.type.inner is not None or kind not in _OPTIONAL_KINDS:
-                errors.append(f"{st.name}.{f.name}: $optional requires a Text, Data, or numeric field")
+            scalar = kind in _OPTIONAL_KINDS or f.type.name in zero_unknown
+            if f.type.inner is not None or not scalar:
+                errors.append(
+                    f"{st.name}.{f.name}: $optional requires a Text, Data, or numeric field, "
+                    f"or an enum that starts with `{OPTIONAL_ENUM_ZERO}`"
+                )
             if f in st.union_fields:
                 errors.append(f"{st.name}.{f.name}: $optional is not allowed on union members")
     return errors
@@ -1111,6 +1123,8 @@ def _ts_absent_check(ty: dict[str, Any], expr: str) -> str:
         return f"{expr}.length === 0"
     if kind == "int64":
         return f"{expr} === 0n"
+    if kind == "enum":
+        return f'{expr} === "{OPTIONAL_ENUM_ZERO}"'
     return f"{expr} === 0"
 
 
@@ -1123,6 +1137,8 @@ def _py_absent_check(ty: dict[str, Any], expr: str) -> str:
         return f'{expr} == ""'
     if kind == "data":
         return f"len({expr}) == 0"
+    if kind == "enum":
+        return f'{expr} == "{OPTIONAL_ENUM_ZERO}"'
     return f"{expr} == 0"
 
 
@@ -1881,6 +1897,8 @@ def _rs_read_expr(ctx: _RsCtx, f: cs.Field) -> str:
     if kind in _RS_SCALAR:
         return f"opt_num(r.get_{acc}())" if optional else f"r.get_{acc}()"
     if kind == "enum":
+        if optional:
+            return f"opt_num({ctx.rust_type(ty)}::from(r.get_{acc}()?))"
         return f"r.get_{acc}()?.into()"
     if kind == "struct":
         return _rs_read_call(ctx, ty, f"r.get_{acc}()")
@@ -2152,6 +2170,9 @@ def _rs_struct_codec(ctx: _RsCtx, st: cs.Struct) -> list[str]:
             if kind in ("Text", "Data"):
                 out.append(f"    if let Some(value) = &{field} {{")
                 out.append(f"        b.set_{acc}(value);")
+            elif kind == "enum":
+                out.append(f"    if let Some(value) = {field} {{")
+                out.append(f"        b.set_{acc}(value.into());")
             else:
                 out.append(f"    if let Some(value) = {field} {{")
                 out.append(f"        b.set_{acc}(value);")
@@ -2244,7 +2265,7 @@ def emit_rust_generated(capnp_text: str) -> str:
         "    }",
         "}",
         "",
-        "/// `$optional` number: zero means absent.",
+        "/// `$optional` number or enum: zero, or `unknown`, means absent.",
         "fn opt_num<T: Default + PartialEq>(v: T) -> Option<T> {",
         "    if v == T::default() {",
         "        None",

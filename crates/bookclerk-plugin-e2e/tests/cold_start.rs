@@ -74,6 +74,8 @@ fn runtime_label(manifest: &PluginManifest) -> String {
                 "native/binary".into()
             }
         }
+        // Nothing to start; discovery never lists one.
+        PluginRuntimeKind::Data => "data".into(),
     }
 }
 
@@ -87,6 +89,7 @@ fn family_labels(families: &[PluginFamily]) -> Vec<String> {
             PluginFamily::Output => "output",
             PluginFamily::Database => "database",
             PluginFamily::Ingress => "ingress",
+            PluginFamily::Theme => "theme",
         })
         .map(str::to_string)
         .collect()

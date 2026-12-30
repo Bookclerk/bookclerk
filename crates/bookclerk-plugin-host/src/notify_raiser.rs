@@ -1,5 +1,6 @@
 //! Host-served `NOTIFY` binding: a plugin raises the notification types it
-//! declared and the host routes them.
+//! declared and the host routes them, and a notifier reports what became of
+//! the messages it sent.
 //!
 //! The plugin names only the type, the labelled values and the optional
 //! link, group, alert and patron. The host stamps everything else: the type
@@ -11,17 +12,26 @@
 //! an invocation without an account (the operator's) cannot raise one.
 //! Only types the operator approved (`notify:<type>`) are raised, and raises
 //! are rate-limited per plugin ([`RAISES_PER_MINUTE`]).
+//!
+//! Delivery reports are bound to the deployed instance the session runs
+//! (the guest never names one), so a report can only touch messages that
+//! instance sent. A notifier reports only the kinds its manifest lists in
+//! `[notifier].delivery_reports`, at most [`REPORT_CALLS_PER_MINUTE`] calls
+//! a minute.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use bookclerk_library::notifications::{fields_text, qualified_plugin_type, NewNotification};
+use bookclerk_control_plane::PluginInstanceId;
+use bookclerk_library::notifications::{
+    fields_text, qualified_plugin_type, NewNotification, ReportEffect,
+};
 use bookclerk_library::{LibraryError, LibraryStore, NotifyQueueLimits};
-use bookclerk_plugin_abi::notifications::check_raise_params;
+use bookclerk_plugin_abi::notifications::{check_raise_params, check_report_params};
 use bookclerk_plugin_abi::{
     Invocation, NotificationAudience, NotificationRaiser, NotificationSeverity, NotifyRaiseParams,
-    NotifyRaised, PluginError,
+    NotifyRaised, NotifyReportKind, NotifyReportParams, NotifyReported, PluginError,
 };
 
 use crate::call_window::{CallWindow, MeteredBinding};
@@ -33,6 +43,10 @@ type Result<T> = std::result::Result<T, PluginError>;
 
 /// Raises one plugin may make in a rolling minute, over all its sessions.
 pub const RAISES_PER_MINUTE: usize = 30;
+
+/// Report calls one plugin may make in a rolling minute, over all its
+/// sessions. Each carries up to `maxNotifyReports` reports.
+pub const REPORT_CALLS_PER_MINUTE: usize = 60;
 
 /// What the manifest declares about one type.
 #[derive(Debug, Clone)]
@@ -56,16 +70,25 @@ pub struct NotifyOutbox {
     plugin_key: String,
     /// Declared and approved types by unqualified id.
     types: Arc<BTreeMap<String, DeclaredType>>,
+    /// Deployed instance the session runs, whose messages its reports are
+    /// about; `None` for a session without one, which cannot report.
+    instance_id: Option<PluginInstanceId>,
+    /// Report kinds the manifest declares; empty for a plugin that makes
+    /// none.
+    reports: Arc<BTreeSet<&'static str>>,
     /// Queue limits the send jobs are admitted under.
     limits: NotifyQueueLimits,
     /// Raise times shared by every open of the session, and by every session
     /// of the plugin once [`Self::sharing_calls`] was asked.
     window: CallWindow,
+    /// Report call times, shared as [`Self::window`] is.
+    report_window: CallWindow,
 }
 
 impl NotifyOutbox {
-    /// Builds the hook over the declared types the grant approves, or `None`
-    /// when there are none (the guest then sees no `NOTIFY` binding).
+    /// Builds the hook over the declared types the grant approves and the
+    /// delivery reports a notifier declares, or `None` when there are neither
+    /// (the guest then sees no `NOTIFY` binding).
     ///
     /// # Arguments
     ///
@@ -73,6 +96,8 @@ impl NotifyOutbox {
     /// * `plugin_key` - Canonical plugin key (the store accounts' key).
     /// * `manifest` - The plugin's manifest.
     /// * `grant` - The covering operator grant.
+    /// * `instance_id` - The deployed instance the session runs, when it is
+    ///   one.
     /// * `limits` - The `[jobs]` queue limits.
     #[must_use]
     pub fn new(
@@ -80,6 +105,7 @@ impl NotifyOutbox {
         plugin_key: &str,
         manifest: &PluginManifest,
         grant: &PluginGrant,
+        instance_id: Option<PluginInstanceId>,
         limits: NotifyQueueLimits,
     ) -> Option<Self> {
         let types: BTreeMap<String, DeclaredType> = manifest
@@ -98,7 +124,13 @@ impl NotifyOutbox {
                 )
             })
             .collect();
-        if types.is_empty() {
+        let reports: BTreeSet<&'static str> = manifest
+            .notifier
+            .iter()
+            .flat_map(|notifier| &notifier.delivery_reports)
+            .map(|kind| kind.wire_name())
+            .collect();
+        if types.is_empty() && (reports.is_empty() || instance_id.is_none()) {
             return None;
         }
         Some(Self {
@@ -106,17 +138,26 @@ impl NotifyOutbox {
             plugin_id: manifest.id.clone(),
             plugin_key: plugin_key.to_string(),
             types: Arc::new(types),
+            instance_id,
+            reports: Arc::new(reports),
             limits,
             window: CallWindow::new(RAISES_PER_MINUTE),
+            report_window: CallWindow::new(REPORT_CALLS_PER_MINUTE),
         })
     }
 
-    /// Counts the raises with every other session of the plugin on this
-    /// computer, so opening more sessions raises no more.
+    /// Counts the raises and report calls with every other session of the
+    /// plugin on this computer, so opening more sessions raises and reports
+    /// no more.
     #[must_use]
     pub(crate) fn sharing_calls(mut self) -> Self {
         self.window =
             CallWindow::of_plugin(&self.plugin_key, MeteredBinding::Notify, RAISES_PER_MINUTE);
+        self.report_window = CallWindow::of_plugin(
+            &self.plugin_key,
+            MeteredBinding::NotifyReport,
+            REPORT_CALLS_PER_MINUTE,
+        );
         self
     }
 
@@ -267,6 +308,60 @@ impl NotificationRaiser for OutboxNotificationRaiser {
             notification_id: routed.notification_id,
         })
     }
+
+    async fn report(&self, params: NotifyReportParams) -> Result<NotifyReported> {
+        if !self.outbox.report_window.admit() {
+            return Err(PluginError::rate_limited(
+                format!("at most {REPORT_CALLS_PER_MINUTE} report calls a minute"),
+                None,
+            ));
+        }
+        check_report_params(&params).map_err(|err| PluginError::invalid_params(err.to_string()))?;
+        let instance = self.outbox.instance_id.as_ref().ok_or_else(|| {
+            PluginError::forbidden("only a deployed notifier instance reports deliveries")
+        })?;
+        // One undeclared kind refuses the call before any of it is applied.
+        if let Some(kind) = params
+            .reports
+            .iter()
+            .map(|report| report.kind)
+            .find(|kind| !self.outbox.reports.contains(kind.wire_name()))
+        {
+            return Err(PluginError::forbidden(format!(
+                "`{}` is not declared in [notifier].delivery_reports",
+                kind.wire_name()
+            )));
+        }
+        let mut reported = NotifyReported::default();
+        for report in &params.reports {
+            let effect = self
+                .outbox
+                .store
+                .record_notify_report(instance.as_str(), report, chrono::Utc::now())
+                .await
+                .map_err(|err| PluginError::unavailable(format!("library: {err}")))?;
+            match effect {
+                ReportEffect::Recorded => reported.recorded += 1,
+                ReportEffect::Ignored => reported.ignored += 1,
+                ReportEffect::Unmatched => reported.unmatched.push(report.event_id.clone()),
+            }
+            if matches!(
+                (effect, report.kind),
+                (
+                    ReportEffect::Recorded,
+                    NotifyReportKind::Bounced | NotifyReportKind::Complaint
+                )
+            ) {
+                tracing::info!(
+                    notifier = instance.as_str(),
+                    kind = report.kind.wire_name(),
+                    code = report.code.as_deref().unwrap_or(""),
+                    "a notifier's service reported an undelivered message"
+                );
+            }
+        }
+        Ok(reported)
+    }
 }
 
 #[cfg(test)]
@@ -278,9 +373,10 @@ mod tests {
     fn outbox(store: LibraryStore, types: &str) -> Option<NotifyOutbox> {
         let manifest = manifest(types);
         let grant = consent_request_alias(&manifest);
-        NotifyOutbox::new(store, "demo", &manifest, &grant, LIMITS)
+        NotifyOutbox::new(store, "demo", &manifest, &grant, None, LIMITS)
     }
-    use bookclerk_plugin_abi::{NotificationField, PluginErrorCode};
+    use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
+    use bookclerk_plugin_abi::{NotificationField, NotifyDeliveryReport, PluginErrorCode};
 
     /// An empty in-memory library.
     async fn memory_store() -> LibraryStore {
@@ -433,6 +529,151 @@ title = "New episode"
         let err = outbox
             .raiser(&invocation(""))
             .raise(raise("sync_failed", None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::RateLimited);
+    }
+
+    /// Instance the reporting notifier is deployed as.
+    const INSTANCE: &str = "3f1c2f0a-6f0e-4c55-9b0e-0d2f3f6f1a11";
+
+    /// The hook of a deployed notifier declaring `delivery_reports`.
+    fn notifier(store: LibraryStore, instance: Option<&str>) -> Option<NotifyOutbox> {
+        let manifest = PluginManifest::parse(
+            r#"
+api_version = 3
+id = "mailer"
+runtime = "native"
+command = "./mailer"
+entrypoints = ["notifier"]
+
+[notifier]
+destinations = ["channel"]
+delivery_reports = ["bounced", "delivered"]
+
+[capabilities.network]
+mode = "deny"
+"#,
+        )
+        .expect("manifest");
+        let grant = consent_request_alias(&manifest);
+        let instance = instance.map(|id| PluginInstanceId::parse(id).expect("instance id"));
+        NotifyOutbox::new(store, "mailer", &manifest, &grant, instance, LIMITS)
+    }
+
+    /// One report that `kind` befell the message `sent-1`.
+    fn report(event: &str, kind: NotifyReportKind) -> NotifyReportParams {
+        NotifyReportParams {
+            reports: vec![NotifyDeliveryReport {
+                event_id: event.into(),
+                kind,
+                message: "sent-1".into(),
+                ..NotifyDeliveryReport::default()
+            }],
+        }
+    }
+
+    /// A library whose instance `instance` sent the account mail `sent-1`.
+    async fn sent_store(instance: &str) -> LibraryStore {
+        let store = memory_store().await;
+        let user = store
+            .create_user(bookclerk_library::UserRole::Member, Some("Kim"), None)
+            .await
+            .unwrap()
+            .id;
+        let mail = store
+            .queue_account_mail(
+                bookclerk_library::notifications::AccountMailKind::Test,
+                user,
+                "kim@example.com",
+                instance,
+                LIMITS,
+            )
+            .await
+            .unwrap();
+        let sent = SentMessage {
+            provider_id: Some("sent-1".into()),
+            ..SentMessage::whole(WholeState::Accepted)
+        };
+        store
+            .record_account_mail_sent(&mail, &sent, None)
+            .await
+            .unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn a_notifier_reports_only_as_a_deployed_instance() {
+        let store = memory_store().await;
+        assert!(notifier(store.clone(), None).is_none());
+        // One that raises has the binding, and still cannot report.
+        let raiser = outbox(store, TYPES).unwrap().raiser(&invocation(""));
+        let err = raiser
+            .report(report("e-1", NotifyReportKind::Bounced))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_report_reaches_the_instances_own_message_once() {
+        let store = sent_store(INSTANCE).await;
+        let raiser = notifier(store, Some(INSTANCE))
+            .unwrap()
+            .raiser(&invocation(""));
+        let bounced = report("e-1", NotifyReportKind::Bounced);
+        let first = raiser.report(bounced.clone()).await.unwrap();
+        assert_eq!((first.recorded, first.ignored), (1, 0));
+        let again = raiser.report(bounced).await.unwrap();
+        assert_eq!((again.recorded, again.ignored), (0, 1));
+        assert!(again.unmatched.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_report_never_reaches_another_instances_message() {
+        let store = sent_store("other-instance").await;
+        let raiser = notifier(store, Some(INSTANCE))
+            .unwrap()
+            .raiser(&invocation(""));
+        let reported = raiser
+            .report(report("e-1", NotifyReportKind::Bounced))
+            .await
+            .unwrap();
+        assert_eq!(reported.recorded, 0);
+        assert_eq!(reported.unmatched, vec!["e-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn undeclared_malformed_and_excess_reports_are_refused() {
+        let store = sent_store(INSTANCE).await;
+        let raiser = notifier(store, Some(INSTANCE))
+            .unwrap()
+            .raiser(&invocation(""));
+        // One undeclared kind refuses the whole call.
+        let mut mixed = report("e-1", NotifyReportKind::Bounced);
+        mixed
+            .reports
+            .extend(report("e-2", NotifyReportKind::Complaint).reports);
+        let err = raiser.report(mixed).await.unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::Forbidden);
+        let err = raiser
+            .report(NotifyReportParams::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::InvalidParams);
+        let accepted = raiser
+            .report(report("e-1", NotifyReportKind::Bounced))
+            .await
+            .unwrap();
+        assert_eq!(accepted.recorded, 1, "the refused call applied nothing");
+        for _ in 3..REPORT_CALLS_PER_MINUTE {
+            raiser
+                .report(report("e-1", NotifyReportKind::Bounced))
+                .await
+                .unwrap();
+        }
+        let err = raiser
+            .report(report("e-1", NotifyReportKind::Bounced))
             .await
             .unwrap_err();
         assert_eq!(err.code, PluginErrorCode::RateLimited);

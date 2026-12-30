@@ -10,21 +10,23 @@
 
 import type {
   HealthOk,
+  MessageTheme,
   NetworkGrant,
   NotificationMessage,
   NotifyDeliverabilityAdvice,
   NotifyDeliverabilityCheck,
   NotifyDeliverabilityParams,
   NotifyDeliverabilityReport,
+  NotifyRecipientResult,
   NotifySendParams,
-  NotifySent,
+  NotifySendResult,
   NotifyValidateParams,
   NotifyValidated,
   TcpConnect,
 } from "@bookclerk/plugin-sdk/workerd";
-import { rfc5322Date, trimWhiteSpace } from "@bookclerk/email/mime";
+import { messageId, rfc5322Date, trimWhiteSpace } from "@bookclerk/email/mime";
 import { CheckerFailure, type Checkers } from "./checkers.ts";
-import { STEP_TIMEOUT_MS, converse } from "./client.ts";
+import { SESSION_TIMEOUT_MS, converse } from "./client.ts";
 import { type BrandedRenderer, compose } from "./compose.ts";
 import {
   MAIL_TESTER,
@@ -45,6 +47,7 @@ import {
 import {
   type Credentials,
   type HostPort,
+  type RecipientResult,
   type Security,
   Session,
   SmtpFailure,
@@ -94,6 +97,10 @@ export interface Settings {
   readonly credentials: Credentials | undefined;
   /** Sender address. */
   readonly from: string;
+  /** Envelope sender, where bounces and delivery notices go; {@link from} unless set. */
+  readonly bounceTo: string;
+  /** Ask the server for delivery notices, when it offers them. */
+  readonly deliveryNotices: boolean;
   /** Sender display name. */
   readonly fromName: string;
   /** The `to` setting, unparsed; empty when only patrons' addresses are used. */
@@ -168,11 +175,15 @@ export function readSettings(
     username === "" ? undefined : { username, password: stringSetting(secrets, "password") };
   if (credentials !== undefined && security === "none")
     throw invalid("a user name and password need security starttls or tls");
+  const from = parseEmail(stringSetting(config, "from_address"), "the from_address setting");
+  const bounceTo = trimWhiteSpace(stringSetting(config, "bounce_address"));
   return {
     server: splitHostPort(grant.destination ?? ""),
     security,
     credentials,
-    from: parseEmail(stringSetting(config, "from_address"), "the from_address setting"),
+    from,
+    bounceTo: bounceTo === "" ? from : parseEmail(bounceTo, "the bounce_address setting"),
+    deliveryNotices: config?.["delivery_notices"] === true,
     fromName: stringSetting(config, "from_name"),
     to: stringSetting(config, "to"),
     mailTesterAccount: mailTesterAccount(stringSetting(config, "mail_tester_account")),
@@ -195,8 +206,8 @@ export interface Outside {
   readonly now: () => number;
   /** A monotonic clock, milliseconds, for the check's deadline. */
   readonly clock: () => number;
-  /** How long each SMTP step may take, in milliseconds. */
-  readonly stepTimeoutMs?: number;
+  /** How long one submission may take, in milliseconds. */
+  readonly sessionTimeoutMs?: number;
 }
 
 /**
@@ -215,6 +226,47 @@ export function randomToken(): string {
  */
 export function randomBoundary(): string {
   return `=_bookclerk_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+/**
+ * A recipient's key in the delivery log: a digest of the address, scoped to
+ * its destination, so the log can tell recipients apart without holding
+ * their addresses.
+ *
+ * @param destinationId - Host id of the destination.
+ * @param email - The checked address.
+ * @returns 32 lowercase hex digits.
+ */
+export async function recipientKey(destinationId: string, email: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${destinationId}\0${email}`),
+  );
+  return Array.from(new Uint8Array(digest).slice(0, 16), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/**
+ * An address an Administrator can recognise without the log holding it:
+ * the first character of the local part and the domain.
+ *
+ * @param email - The checked address.
+ * @returns The masked address (`a***@example.com`).
+ */
+export function maskEmail(email: string): string {
+  return `${email.slice(0, 1)}***${email.slice(email.lastIndexOf("@"))}`;
+}
+
+/**
+ * How far a message with one recipient got.
+ *
+ * @param result - The session's result for that recipient; a refusal was
+ *   thrown instead.
+ * @returns `ambiguous` when the server's answer never came, else `accepted`.
+ */
+function wholeState(result: RecipientResult | undefined): "accepted" | "ambiguous" {
+  return result?.state === "ambiguous" ? "ambiguous" : "accepted";
 }
 
 /** The notifier: settings (or why they are unusable) plus what it reaches out with. */
@@ -253,6 +305,7 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination.
+   * @param theme - The library's look.
    * @returns The message.
    */
   #compose(
@@ -260,6 +313,7 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: readonly string[],
     destinationId: string,
+    theme: MessageTheme | undefined,
   ): Promise<string> {
     return compose(
       message,
@@ -270,6 +324,7 @@ export class EmailNotifier {
         destinationId,
         date: rfc5322Date(this.#outside.now()),
         boundary: this.#outside.boundary(),
+        theme,
       },
       this.#outside.render,
     );
@@ -282,6 +337,10 @@ export class EmailNotifier {
    * @param message - The rendered message.
    * @param recipients - Checked addresses.
    * @param destinationId - Host id of the destination, for the `Message-ID`.
+   * @param theme - The library's look.
+   * @param perRecipient - Whether a refused recipient is a result even when
+   *   it is the only one, rather than a failure.
+   * @returns What each recipient's copy came to.
    * @throws {SmtpFailure} What the session or the connection reported.
    */
   async #submit(
@@ -289,24 +348,35 @@ export class EmailNotifier {
     message: NotificationMessage,
     recipients: string[],
     destinationId: string,
-  ): Promise<void> {
-    const composed = await this.#compose(settings, message, recipients, destinationId);
+    theme: MessageTheme | undefined,
+    perRecipient = false,
+  ): Promise<readonly RecipientResult[]> {
+    // Composing counts too: the host's own limit runs from the call.
+    const started = performance.now();
+    const composed = await this.#compose(settings, message, recipients, destinationId, theme);
     const at = settings.from.lastIndexOf("@");
     const session = new Session({
       security: settings.security,
       heloName: at < 0 ? "localhost" : settings.from.slice(at + 1),
       credentials: settings.credentials,
-      from: settings.from,
+      from: settings.bounceTo,
       recipients,
       message: composed,
+      perRecipient,
+      // A server may return more than the headers it was asked for, so a
+      // message that carries a sign-in link never asks for a notice.
+      ...(settings.deliveryNotices && !message.sensitive
+        ? { noticesFor: messageId(message.notificationId, destinationId, settings.from) }
+        : {}),
     });
     await converse(
       this.#outside.connect,
       settings.server,
       settings.security,
       session,
-      this.#outside.stepTimeoutMs ?? STEP_TIMEOUT_MS,
+      (this.#outside.sessionTimeoutMs ?? SESSION_TIMEOUT_MS) - (performance.now() - started),
     );
+    return session.results();
   }
 
   /**
@@ -329,17 +399,68 @@ export class EmailNotifier {
   /**
    * Sends one message to one destination.
    *
+   * `accepted` means the operator's mail server took the message, never that
+   * it arrived: SMTP submission does not say. A channel with several
+   * addresses is answered address by address, and a later attempt goes only
+   * to the ones the host asks for.
+   *
    * @param params - The rendered message and its destination.
-   * @returns No provider id: SMTP gives none the host can use.
+   * @returns The message's `Message-ID` and how far it got. There is no
+   *   provider id: SMTP gives none the host can use.
+   * @throws {SmtpFailure} When the whole message was refused or put off.
    */
-  async send(params: NotifySendParams): Promise<NotifySent> {
+  async send(params: NotifySendParams): Promise<NotifySendResult> {
     const settings = this.#checked();
-    const recipients =
-      params.destination.kind === "personal"
-        ? [parseAddress(params.destination.addressJson).email]
-        : parseRecipients(settings.to);
-    await this.#submit(settings, params.message, recipients, params.destination.destinationId);
-    return {};
+    const { destinationId, kind, addressJson } = params.destination;
+    const { theme } = params;
+    const id = messageId(params.message.notificationId, destinationId, settings.from);
+    if (kind === "personal") {
+      const { email } = parseAddress(addressJson);
+      const [result] = await this.#submit(settings, params.message, [email], destinationId, theme);
+      return { messageId: id, state: wholeState(result) };
+    }
+    const listed = parseRecipients(settings.to);
+    const wanted = params.recipients;
+    if (listed.length === 1 && wanted.length === 0) {
+      const [result] = await this.#submit(settings, params.message, listed, destinationId, theme);
+      return { messageId: id, state: wholeState(result) };
+    }
+    const keys = new Map<string, string>();
+    for (const email of listed) keys.set(await recipientKey(destinationId, email), email);
+    const asked = wanted.length === 0 ? [...keys.keys()] : wanted;
+    const recipients: NotifyRecipientResult[] = [];
+    const emails: string[] = [];
+    for (const key of asked) {
+      const email = keys.get(key);
+      if (email !== undefined) emails.push(email);
+      // Taken out of the `to` setting since the last attempt.
+      else
+        recipients.push({
+          recipient: key,
+          label: "An address no longer in the list",
+          state: "rejected",
+          code: "removed",
+        });
+    }
+    if (emails.length > 0) {
+      const results = await this.#submit(
+        settings,
+        params.message,
+        emails,
+        destinationId,
+        theme,
+        true,
+      );
+      for (const { email, state, code } of results) {
+        recipients.push({
+          recipient: await recipientKey(destinationId, email),
+          label: maskEmail(email),
+          state,
+          ...(code === undefined ? {} : { code }),
+        });
+      }
+    }
+    return { messageId: id, recipients };
   }
 
   /**
@@ -358,6 +479,7 @@ export class EmailNotifier {
    *
    * @param settings - The checked settings.
    * @param message - The host's sample.
+   * @param theme - The library's look.
    * @param account - The operator's mail-tester account.
    * @param deadline - When the whole check must be done (clock milliseconds).
    * @returns The result page and the last answer, or why it could not run. A
@@ -367,6 +489,7 @@ export class EmailNotifier {
   async #mailTesterRun(
     settings: Settings,
     message: NotificationMessage,
+    theme: MessageTheme | undefined,
     account: string,
     deadline: number,
   ): Promise<[string, Answer<MailTesterAnswer | undefined>]> {
@@ -380,7 +503,7 @@ export class EmailNotifier {
       return [report, fail("the account name makes no valid address")];
     }
     try {
-      await this.#submit(settings, message, [address], "deliverability");
+      await this.#submit(settings, message, [address], "deliverability", theme);
     } catch (err) {
       if (!(err instanceof SmtpFailure)) throw err;
       return [report, fail(`${MAIL_SERVER_REFUSED} (${err.message})`)];
@@ -423,7 +546,13 @@ export class EmailNotifier {
     const checks: NotifyDeliverabilityCheck[] = [];
     const advice: NotifyDeliverabilityAdvice[] = [];
 
-    const sample = await this.#compose(settings, params.message, [settings.from], "deliverability");
+    const sample = await this.#compose(
+      settings,
+      params.message,
+      [settings.from],
+      "deliverability",
+      params.theme,
+    );
     const spam = await answer(checkers.spamcheck(sample), parseSpamcheck);
     const [postmark, postmarkAdvice] = postmarkFindings(spam);
     checks.push(postmark);
@@ -448,6 +577,7 @@ export class EmailNotifier {
       [report, tester] = await this.#mailTesterRun(
         settings,
         params.message,
+        params.theme,
         account.value,
         deadline,
       );

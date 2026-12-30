@@ -44,7 +44,8 @@ export type LiveTopic =
   | "discover"
   | "playback"
   | "notifications"
-  | "accounts";
+  | "accounts"
+  | "theme";
 
 /**
  * How far each topic had come when the daemon answered: an opaque text per

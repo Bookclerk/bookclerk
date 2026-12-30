@@ -118,3 +118,26 @@ fn an_install_that_was_not_hashed_is_not_stamped() {
     let plugin = DiscoveredPlugin::for_test(manifest(), dir.path().into(), dir.path().into());
     assert_eq!(hash_install(&mut Sha256::new(), &plugin), None);
 }
+
+/// Unpacking an image or archive rounds a file's time to the second, and the
+/// records shipped beside the binary still count.
+#[test]
+fn the_host_stamp_survives_a_packed_modification_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host");
+    std::fs::write(&path, "binary").unwrap();
+    let stamp = |nanos: u64| {
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_nanos(nanos))
+            .unwrap();
+        let mut hasher = Sha256::new();
+        hash_binary(&mut hasher, &std::fs::metadata(&path).unwrap()).unwrap();
+        hex::encode(hasher.finalize())
+    };
+    let built = stamp(5_300_000_000);
+    assert_eq!(built, stamp(5_000_000_000));
+    assert_ne!(built, stamp(6_000_000_000));
+}

@@ -90,10 +90,31 @@ const MESSAGE: NotificationMessage = {
   sensitive: false,
 };
 
+/** A send without a look; a webhook has no use for one. */
+const NO_THEME: NotifySendParams["theme"] = {
+  revision: "",
+  name: "",
+  page: "",
+  card: "",
+  panel: "",
+  text: "",
+  mutedText: "",
+  accent: "",
+  line: "",
+  buttonBackground: "",
+  buttonText: "",
+  headingFont: "",
+  bodyFont: "",
+  cornerRadiusPx: 0,
+  logo: { png: new Uint8Array(), width: 0, height: 0, alt: "" },
+};
+
 /** Params for a channel send. */
 const SEND: NotifySendParams = {
   message: MESSAGE,
   destination: { kind: "channel", destinationId: "d1", addressJson: "" },
+  recipients: [],
+  theme: NO_THEME,
 };
 
 /**
@@ -135,6 +156,7 @@ test("a send posts one message without following redirects", async () => {
   seen.length = 0;
   reply = () => Response.json({ id: "100000000000000009", channel_id: "200000000000000001" });
   assert.deepEqual(await notifier().send(SEND), {
+    state: "delivered",
     providerId: "100000000000000009",
     place: "discord:channel:200000000000000001",
   });
@@ -152,9 +174,9 @@ test("a send posts one message without following redirects", async () => {
 
 test("an answer that cannot be read still counts by its status", async () => {
   reply = () => new Response(null, { status: 204 });
-  assert.deepEqual(await notifier().send(SEND), {});
+  assert.deepEqual(await notifier().send(SEND), { state: "delivered" });
   reply = () => new Response(`{"id":"100000000000000009","x":"${"x".repeat(70_000)}"}`);
-  assert.deepEqual(await notifier().send(SEND), {});
+  assert.deepEqual(await notifier().send(SEND), { state: "delivered" });
   reply = () =>
     new Response(
       new ReadableStream({
@@ -163,7 +185,7 @@ test("an answer that cannot be read still counts by its status", async () => {
         },
       }),
     );
-  assert.deepEqual(await notifier().send(SEND), {});
+  assert.deepEqual(await notifier().send(SEND), { state: "delivered" });
 });
 
 test("a personal send posts to the patron's own webhook", async () => {
@@ -174,6 +196,8 @@ test("a personal send posts to the patron's own webhook", async () => {
     notifier("").send({
       message: MESSAGE,
       destination: { kind: "personal", destinationId: "p1", addressJson },
+      recipients: [],
+      theme: NO_THEME,
     });
   await send(JSON.stringify({ webhook_url: own }));
   assert.match(seen[0]?.url ?? "", /webhooks\/100000000000000007\//);

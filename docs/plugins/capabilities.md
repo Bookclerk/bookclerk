@@ -636,7 +636,7 @@ changes. Neither includes the other.
 | `library.fingerprints:read` | Which recordings the library has stored, by what they sound like, and the stores they came from | None: a lookup |
 | `library.listings:read` | What the stores say about the books that store accounts here hold, without whose they are | None: a lookup |
 | `activity.wishlist:read` | When the wishlist changes | `wishlist_added`, `wishlist_updated`, `wishlist_removed` |
-| `activity.follows:read` | Which series, authors and narrators are followed | `follow_added`, `follow_updated`, `follow_removed` |
+| `activity.follows:read` | Which series and people are followed | `follow_added`, `follow_updated`, `follow_removed` |
 | `activity.progress:read` | Which books are started, finished or shelved, and how far along they are | `progress_started`, `progress_updated`, `progress_finished`, `progress_synced`, `reading_status_changed` |
 | `activity.ratings:read` | How books are rated | `rating_saved`, `rating_removed` |
 | `activity.reviews:read` | Which books are reviewed, without the text | `review_saved`, `review_removed` |
@@ -651,7 +651,7 @@ These let a plugin change something:
 | Scope | What the plugin can do |
 | --- | --- |
 | `activity.wishlist:write` | Add and remove wishes for any patron |
-| `activity.follows:write` | Follow and unfollow series, authors and narrators for any patron |
+| `activity.follows:write` | Follow and unfollow series and people for any patron |
 | `activity.progress:write` | Change how far any patron is in a book, and which shelf it is on |
 | `activity.ratings:write` | Rate books for any patron |
 | `activity.reviews:write` | Write and remove reviews for any patron, which are never posted to a store |
@@ -841,10 +841,9 @@ an upgrade) keeps your earlier answers:
 Everything new in this version is approved, and the structural
 capabilities (entrypoints, events, jobs, bindings, flags) and budgets
 are what the version declares. The command lists the destinations it
-keeps. This applies to a host-local tree's grant. An installed version
-records its package's request, without the optional scopes you refused for it
-or, when it is new, for the version you approved last. To approve the
-package's request as is instead, pass `--reset`:
+keeps. This applies to a host-local tree's grant and to an installed
+version alike. A new installed version follows the version you approved
+last. To approve the package's request as is instead, pass `--reset`:
 
 ```sh
 bookclerk plugins approve echo --reset

@@ -68,8 +68,9 @@ isolate, because each isolate keeps its source in memory. Both are
 **generated**: `npm run build` compiles `src/` with `tsc` and bundles
 `dist/workerd.js` with `scripts/build-embed.mjs` (esbuild; only
 `cloudflare:workers` stays external). Edit `src/plugin.ts` and friends, never
-the embeds. The bundles are committed; CI fails when one is stale, and
+the embeds. Only the readable one is committed; CI fails when it is stale, and
 `scripts/gen-plugin-abi.py --check` / `scripts/sync-workerd-pin.py --check`
-keep the Rust and Python mirrors of the readable one byte-identical. See
+keep its Rust and Python mirrors byte-identical. Release builds make the
+minified one; without a current one, a build embeds the readable one. See
 [`docs/internals/workerd-bridge.md`](../../docs/internals/workerd-bridge.md) for the wire the
 launcher and the embedded adapter speak.

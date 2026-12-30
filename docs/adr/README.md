@@ -179,12 +179,14 @@ a later change supersedes one, its **Status** says so.
 - [Diagnostics MCP server](diagnostics-mcp.md): agents a member approves
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.
-- [Series and contributor identity](entity-identity.md): a series or a
-  person joins another record only through a store id, a work, a series or
-  a co-author they share, never by name alone.
+- [Series and contributor identity](entity-identity.md): when two
+  series or people are one: by a store id, a work, a series or a co-author
+  they share, and people also by their name.
 - [Work formats and shared pages](work-formats.md): a format is worked out
   from a title's records, every page has one row of format tabs, and one
   card and one page show a book in all its formats.
+- [One page per person](person-pages.md): someone who writes, reads and hosts
+  has one page and one follow, and every work says what they did in it.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.
@@ -192,6 +194,9 @@ a later change supersedes one, its **Status** says so.
   lists as feeds, a catalog-only storefront has no sign-in, and each feed
   with audiobook entries is a Discover shelf in list order (print and
   ebook lists make no shelf until cross-format matching lands).
+- [Store prices](store-prices.md): every price a store quotes is kept in
+  its own currency with its sale and credit terms, answers before the
+  store is asked again, and becomes a price history.
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
   Open Library's dumps as Parquet files in a private R2 bucket plus D1
   for ratings, reviews and pending contributions, read in batches through
@@ -207,6 +212,8 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Global themes](global-themes.md): a library's look is data without
+  code, checked by the host, and frozen in the database when it is chosen.
 - [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
   commands to the library a person linked, over a WebSocket the library
   opened, and keeps only who linked what.

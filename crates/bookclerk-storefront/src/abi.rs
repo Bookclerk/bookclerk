@@ -16,7 +16,9 @@ use bookclerk_plugin_abi as abi;
 use bookclerk_plugin_abi::genre_labels::{
     bounded_genre_labels, genre_labels_from_text, genre_labels_text,
 };
+use chrono::{DateTime, Datelike, Utc};
 
+use crate::money::{CreditSale, OfferTerms};
 use crate::types::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, EntityPage, ExpandSeed,
     FetchedPdf, LoginOptions, PlainAudioPart, PlainFetch, PricedAnswer, PricedListing,
@@ -392,6 +394,47 @@ pub fn explicitness_to_flag(explicitness: abi::Explicitness) -> Option<bool> {
     }
 }
 
+impl From<CreditSale> for abi::CreditSale {
+    fn from(sale: CreditSale) -> Self {
+        match sale {
+            CreditSale::Unknown => Self::Unknown,
+            CreditSale::Accepted => Self::Accepted,
+            CreditSale::Refused => Self::Refused,
+        }
+    }
+}
+
+impl From<abi::CreditSale> for CreditSale {
+    fn from(sale: abi::CreditSale) -> Self {
+        match sale {
+            abi::CreditSale::Unknown => Self::Unknown,
+            abi::CreditSale::Accepted => Self::Accepted,
+            abi::CreditSale::Refused => Self::Refused,
+        }
+    }
+}
+
+/// The wire's credit sale; what the store did not say is absent.
+fn known_credit_sale(sale: CreditSale) -> Option<abi::CreditSale> {
+    (sale != CreditSale::Unknown).then(|| sale.into())
+}
+
+/// A wire time as UTC; anything but an RFC 3339 time is absent. So is a time
+/// whose offset moves it out of the years 0 to 9999, which RFC 3339 text
+/// could not state again.
+fn wire_time(text: Option<&str>) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text?)
+        .ok()
+        .map(|at| at.to_utc())
+        .filter(|at| (0..=9999).contains(&at.year()))
+}
+
+/// Zero for a `FREE` label: a zero price crosses the wire as absent, so only
+/// its label says that the title is free.
+fn free_price(label: Option<&str>) -> Option<i64> {
+    label?.trim().eq_ignore_ascii_case("free").then_some(0)
+}
+
 impl From<CatalogHit> for abi::CatalogHit {
     fn from(hit: CatalogHit) -> Self {
         Self {
@@ -430,12 +473,31 @@ impl From<CatalogHit> for abi::CatalogHit {
             rank_hint: hit.rank_hint.filter(|rank| *rank > 0),
             explicitness: explicitness_from_flag(hit.is_explicit),
             sample_url: hit.sample_url,
+            regular_price_cents: hit.terms.regular_price_cents,
+            regular_price_label: hit.terms.regular_price_label,
+            sale_ends_at: hit.terms.sale_ends_at.map(|at| at.to_rfc3339()),
+            credit_price: hit.terms.credit_price,
+            credit_sale: known_credit_sale(hit.terms.credit_sale),
+            member_price_cents: hit.member_price_cents,
+            member_price_label: hit.member_price_label,
         }
     }
 }
 
 impl From<abi::CatalogHit> for CatalogHit {
     fn from(hit: abi::CatalogHit) -> Self {
+        let price_cents = hit.price_cents.or(free_price(hit.price_label.as_deref()));
+        let member_price_cents = hit
+            .member_price_cents
+            .or(free_price(hit.member_price_label.as_deref()));
+        let terms = OfferTerms {
+            regular_price_cents: hit.regular_price_cents,
+            regular_price_label: hit.regular_price_label,
+            sale_ends_at: wire_time(hit.sale_ends_at.as_deref()),
+            credit_price: hit.credit_price,
+            credit_sale: hit.credit_sale.map(Into::into).unwrap_or_default(),
+        }
+        .checked(price_cents);
         Self {
             product_id: hit.product_id,
             title: hit.title,
@@ -450,9 +512,11 @@ impl From<abi::CatalogHit> for CatalogHit {
             categories: genre_labels_text(&hit.genres),
             genres: bounded_genre_labels(&hit.genres),
             language: hit.language,
-            price_cents: hit.price_cents,
+            price_cents,
             currency: hit.currency,
             price_label: hit.price_label,
+            member_price_cents,
+            member_price_label: hit.member_price_label,
             rating_overall: hit.rating_overall,
             rating_count: hit.rating_count,
             is_abridged: abridgement_to_flag(hit.abridgement),
@@ -466,6 +530,7 @@ impl From<abi::CatalogHit> for CatalogHit {
             parent_product_id: hit.parent_product_id,
             rank_hint: hit.rank_hint.filter(|rank| *rank > 0),
             sample_url: hit.sample_url,
+            terms,
         }
     }
 }
@@ -511,23 +576,43 @@ impl From<SourcePurchaseHint> for abi::PurchaseHint {
             list_price_label: hint.list_price_label,
             member_price_cents: hint.member_price_cents,
             member_price_label: hint.member_price_label,
+            regular_price_cents: hint.terms.regular_price_cents,
+            regular_price_label: hint.terms.regular_price_label,
+            sale_ends_at: hint.terms.sale_ends_at.map(|at| at.to_rfc3339()),
+            credit_price: hint.terms.credit_price,
+            credit_sale: known_credit_sale(hint.terms.credit_sale),
         }
     }
 }
 
 impl From<abi::PurchaseHint> for SourcePurchaseHint {
     fn from(hint: abi::PurchaseHint) -> Self {
+        let cents = |cents: Option<i64>, label: Option<&String>| {
+            cents.or(free_price(label.map(String::as_str)))
+        };
+        let price_cents = cents(hint.price_cents, hint.price_label.as_ref());
+        let list_price_cents = cents(hint.list_price_cents, hint.list_price_label.as_ref());
+        let member_price_cents = cents(hint.member_price_cents, hint.member_price_label.as_ref());
+        let terms = OfferTerms {
+            regular_price_cents: hint.regular_price_cents,
+            regular_price_label: hint.regular_price_label,
+            sale_ends_at: wire_time(hint.sale_ends_at.as_deref()),
+            credit_price: hint.credit_price,
+            credit_sale: hint.credit_sale.map(Into::into).unwrap_or_default(),
+        }
+        .checked(list_price_cents.or(price_cents));
         Self {
             product_id: hint.product_id,
             title: hint.title,
             url: hint.url,
-            price_cents: hint.price_cents,
+            price_cents,
             currency: hint.currency,
             price_label: hint.price_label,
-            list_price_cents: hint.list_price_cents,
+            list_price_cents,
             list_price_label: hint.list_price_label,
-            member_price_cents: hint.member_price_cents,
+            member_price_cents,
             member_price_label: hint.member_price_label,
+            terms,
         }
     }
 }
@@ -909,6 +994,13 @@ mod tests {
             list_price_label: Some("&#36;19.99".into()),
             member_price_cents: Some(999),
             member_price_label: Some("&#36;9.99".into()),
+            terms: OfferTerms {
+                regular_price_cents: Some(2999),
+                regular_price_label: Some("&#36;29.99".into()),
+                sale_ends_at: DateTime::from_timestamp(1_800_000_000, 0),
+                credit_price: Some(1),
+                credit_sale: CreditSale::Accepted,
+            },
         };
         let back = SourcePurchaseHint::from(abi::PurchaseHint::from(hint.clone()));
         assert_eq!(format!("{back:?}"), format!("{hint:?}"));
@@ -918,6 +1010,57 @@ mod tests {
         assert_eq!(decoded.price_label.as_deref(), Some("$14.99"));
         assert_eq!(decoded.list_price_label.as_deref(), Some("$19.99"));
         assert_eq!(decoded.member_price_label.as_deref(), Some("$9.99"));
+        let regular = decoded.terms.regular_price_label.as_deref();
+        assert_eq!(regular, Some("$29.99"));
+    }
+
+    #[test]
+    fn credit_sales_round_trip_through_the_wire() {
+        for sale in [
+            CreditSale::Unknown,
+            CreditSale::Accepted,
+            CreditSale::Refused,
+        ] {
+            assert_eq!(CreditSale::from(abi::CreditSale::from(sale)), sale);
+        }
+        assert_eq!(known_credit_sale(CreditSale::Unknown), None);
+    }
+
+    /// What a guest says about a sale is checked against the price it goes
+    /// with, which a free title states only in its label.
+    #[test]
+    fn offer_terms_are_checked_at_the_boundary() {
+        let hint = |price_cents: Option<i64>, label: &str| {
+            SourcePurchaseHint::from(abi::PurchaseHint {
+                product_id: "p-1".into(),
+                price_cents,
+                price_label: Some(label.into()),
+                regular_price_cents: Some(1199),
+                sale_ends_at: Some("2027-01-02T23:59:59Z".into()),
+                credit_sale: Some(abi::CreditSale::Refused),
+                credit_price: Some(3),
+                ..Default::default()
+            })
+            .terms
+        };
+        let free = hint(None, "FREE");
+        assert_eq!(free.regular_price_cents, Some(1199));
+        assert!(free.sale_ends_at.is_some());
+        assert_eq!(free.credit_sale, CreditSale::Refused);
+        assert_eq!(free.credit_price, None, "a refusal has no price");
+        let dearer = hint(Some(1500), "$15.00");
+        assert_eq!(dearer.regular_price_cents, None);
+        assert_eq!(dearer.sale_ends_at, None);
+        assert_eq!(hint(None, "soon").regular_price_cents, None);
+
+        let odd = CatalogHit::from(abi::CatalogHit {
+            price_cents: Some(100),
+            regular_price_cents: Some(200),
+            sale_ends_at: Some("next week".into()),
+            ..Default::default()
+        });
+        assert_eq!(odd.terms.regular_price_cents, Some(200));
+        assert_eq!(odd.terms.sale_ends_at, None);
     }
 
     #[test]

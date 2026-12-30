@@ -104,6 +104,7 @@ mod storage_reach;
 mod template;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod trust;
 mod uploads;
 mod versions;
@@ -429,6 +430,10 @@ pub use shared_branches::{
 };
 pub use storage_reach::{storage_reach, StorageReach};
 pub use template::{strip_install_state, TemplateStrip};
+pub use theme::{
+    current_message_theme, current_theme, frozen_theme, message_theme, reset_theme, select_theme,
+    selected_theme, ThemeSelection, THEME_NAMESPACE,
+};
 pub use trust::{
     accounts_owned_by, acquire_titles_of_editions, claimant_may_run, handoff_routed_job,
     job_for_node_owner, job_item_accounts, job_trusted, node_may_claim_job,

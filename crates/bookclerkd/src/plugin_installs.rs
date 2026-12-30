@@ -24,8 +24,9 @@ use bookclerk_plugin_catalog::{
     safe_join, BookclerkPackageManifest, Installer, PackageCoordinate, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    approve_version_request, earlier_version_grant, host_artifact, install_version, InstallRequest,
-    PluginError, PluginGrant, TcpGrant, AUTHORIZED_PACKAGE_DIR,
+    approve_version_request, earlier_version_grant, host_artifact, install_version,
+    version_is_approved, InstallRequest, PluginError, PluginGrant, TcpGrant,
+    AUTHORIZED_PACKAGE_DIR,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +62,7 @@ fn install_error(err: PluginError) -> Response {
 /// it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct PluginArtifactSummary {
-    /// Bookclerk target (`linux-x64-gnu`, …; `any` for workerd packages).
+    /// Bookclerk target (`linux-x64-gnu`, …; `any` for packages without platform files).
     #[schema(example = "linux-x64-gnu")]
     target: String,
     /// Where nodes fetch the archive: `https:`, `file:`, or
@@ -91,7 +92,8 @@ pub(crate) struct PluginVersionSummary {
     /// True when this is the plugin's active version.
     #[schema(example = true)]
     active: bool,
-    /// True once an operator approved the version's consent request.
+    /// True once an operator approved the version's consent request; always
+    /// true for a theme, which asks for nothing.
     #[schema(example = true)]
     approved: bool,
     /// True when the publisher was verified at install time.
@@ -123,7 +125,7 @@ impl PluginVersionSummary {
             id: version.manifest_id.clone(),
             version: version.version.clone(),
             active,
-            approved: !version.grant_json.is_empty(),
+            approved: version_is_approved(version),
             publisher_verified: version.publisher_verified,
             coordinate: version.coordinate.clone(),
             installed_at: version.installed_at.clone(),
@@ -242,9 +244,10 @@ pub struct PluginInstalled {
     /// version with the same artifacts was installed already.
     #[schema(example = true)]
     created: bool,
-    /// Id of the plugin's default instance.
+    /// Id of the plugin's default instance; `null` for a theme, which has
+    /// none.
     #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
-    plugin_instance_id: String,
+    plugin_instance_id: Option<String>,
     /// The installed version.
     version: PluginVersionSummary,
 }
@@ -540,7 +543,7 @@ pub async fn post_plugin_install(
     .map_err(install_error)?;
     Ok(Json(PluginInstalled {
         created: installed.created,
-        plugin_instance_id: installed.instance.id.to_string(),
+        plugin_instance_id: installed.instance.map(|instance| instance.id.to_string()),
         version: PluginVersionSummary::from_row(&installed.version, installed.active),
     }))
 }
@@ -639,19 +642,22 @@ pub struct PluginVersionApproval {
     #[serde(default)]
     #[schema(value_type = Vec<String>, example = json!(["activity.progress.identity:read"]))]
     pub refuse_scopes: std::collections::BTreeSet<bookclerk_plugin_manifest::Scope>,
-    /// Forgets the scopes refused in the plugin's earlier approval, so that
-    /// only `refuse_scopes` is left out.
+    /// Forgets the plugin's earlier approval: the network destinations denied
+    /// or added in it, a network it turned off and the scopes it refused. Only
+    /// `refuse_scopes` is left out of the request then.
     #[serde(default)]
     #[schema(example = false)]
     pub reset: bool,
 }
 
 /// `POST /api/config/plugins/{key}/versions/{version}/approve`: record the
-/// version's requested consent as approved for every node.
+/// version's requested consent as approved for every node. Destinations and
+/// scopes the operator turned down in the plugin's earlier approval stay out,
+/// and destinations they added stay in, unless `reset` is set.
 #[utoipa::path(
     post,
     path = "/api/config/plugins/{key}/versions/{version}/approve",
-    request_body(content = Option<PluginVersionApproval>, description = "What to leave out; no body approves everything but the scopes refused before."),
+    request_body(content = Option<PluginVersionApproval>, description = "What to leave out; no body approves everything but what the earlier approval denied or refused."),
     params(("key" = String, Path, description = "Plugin key."), ("version" = String, Path, description = "Semver version.")),
     responses(
         (status = 200, description = "The version's grant was approved.", body = PluginVersionApproved),
@@ -795,10 +801,9 @@ mod tests {
         stage_package(files_path, "ga1", "0.1.0");
         stage_package(files_path, "ga2", "0.2.0");
 
-        let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
             .await
             .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
         let store = bookclerk_library::LibraryStore::from_connection(db);
         bootstrap_control_plane(
             &store,
@@ -936,6 +941,34 @@ mod tests {
         let (status, approved) = send(&app, "POST", &approve_uri, None).await;
         assert_eq!(status, StatusCode::OK, "{approved}");
         assert_eq!(approved["approved"], true);
+
+        // A destination denied in the consent dialog stays denied when the
+        // version is approved again, until the operator starts afresh.
+        let request: bookclerk_plugin_host::PluginGrant =
+            serde_json::from_value(approved["grant"].clone()).unwrap();
+        let mut draft = request.clone();
+        let denied = draft.tcp.pop_first().unwrap();
+        let answered = bookclerk_plugin_host::validate_approved_grant(&draft, &request).unwrap();
+        bookclerk_control_plane::approve_version_grant(
+            &store,
+            &super::operator_actor(),
+            &key,
+            "0.1.0",
+            &serde_json::to_string(&answered).unwrap(),
+        )
+        .await
+        .unwrap();
+        for (body, holds) in [
+            (None, false),
+            (Some(json!({})), false),
+            (Some(json!({ "reset": true })), true),
+        ] {
+            let (status, again) = send(&app, "POST", &approve_uri, body.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            let grant: bookclerk_plugin_host::PluginGrant =
+                serde_json::from_value(again["grant"].clone()).unwrap();
+            assert_eq!(grant.tcp.contains(&denied), holds, "{body:?}");
+        }
 
         let (status, uninstalled) = send(&app, "DELETE", &plugin_uri, None).await;
         assert_eq!(status, StatusCode::OK, "{uninstalled}");

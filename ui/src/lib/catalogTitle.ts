@@ -601,6 +601,46 @@ export function formatPurchasePrices(hint: {
   return hint.price_label?.trim() || member || list || null;
 }
 
+/** What an offer says besides its price: a sale and credits. */
+export type OfferTerms = {
+  /** The usual price a sale lowered, such as `$19.99`; `null` without a sale. */
+  usual: string | null;
+  /** Lines such as `Sale ends Jan 3` and `or 1 credit`. */
+  notes: string[];
+};
+
+/**
+ * What a store says about a sale and about its credits.
+ *
+ * @param hint - The store's offer.
+ * @param now - The current time; a sale that ended before it is over.
+ * @returns The usual price to strike through, and what to say below.
+ */
+export function offerTerms(
+  hint: Pick<
+    PurchaseHint,
+    "regular_price_label" | "sale_ends_at" | "credit_price" | "credits_accepted"
+  >,
+  now: Date = new Date(),
+): OfferTerms {
+  const ends = hint.sale_ends_at ? new Date(hint.sale_ends_at) : null;
+  const over = ends !== null && ends <= now;
+  const usual = over ? null : hint.regular_price_label?.trim() || null;
+  const notes: string[] = [];
+  if (hint.credit_price != null) {
+    notes.push(hint.credit_price === 1 ? "or 1 credit" : `or ${hint.credit_price} credits`);
+  } else if (hint.credits_accepted === true) {
+    notes.push("or a credit");
+  } else if (hint.credits_accepted === false) {
+    notes.push("Not sold for credits");
+  }
+  if (usual && ends) {
+    const day = ends.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    notes.push(`Sale ends ${day}`);
+  }
+  return { usual, notes };
+}
+
 /**
  * Single best price for shelf cards (member / primary only — no dual list).
  *

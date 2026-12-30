@@ -1233,22 +1233,73 @@ fn postgres_binding_database_name(owner_plugin_id: &str, binding: &str) -> Strin
     )
 }
 
-/// Backend-native unit ref for one `(plugin, binding)` on the active adapter.
+/// Directory under the files dir that holds the SQLite plugin databases.
+const PLUGIN_DATABASES_DIR: &str = "plugin-databases";
+
+/// The part of a recorded SQLite unit reference that holds wherever the
+/// files dir is: `plugin-databases/<owner>/<BINDING>.db`.
+///
+/// Takes the reference the host records now, and the absolute path earlier
+/// builds recorded, with either platform's separators.
+///
+/// # Returns
+///
+/// `None` when the reference names no file under a `plugin-databases`
+/// folder, or steps out of it.
+fn portable_sqlite_unit(unit_ref: &str) -> Option<String> {
+    let parts: Vec<&str> = unit_ref.split(['/', '\\']).collect();
+    let at = parts
+        .iter()
+        .rposition(|part| *part == PLUGIN_DATABASES_DIR)?;
+    let unit = parts.get(at..)?;
+    let inside = unit.len() > 2 && !unit.iter().any(|part| matches!(*part, "" | "." | ".."));
+    inside.then(|| unit.join("/"))
+}
+
+/// The form of `unit_ref` the registry keeps, so a library that is moved,
+/// copied or restored elsewhere still names its own plugin databases.
+///
+/// Only the SQLite adapter's references are paths; any other adapter's is
+/// returned as it is, as is a path outside `plugin-databases`.
+pub(crate) fn portable_unit_ref(kind: Option<DatabasePluginKind>, unit_ref: &str) -> String {
+    match kind {
+        Some(DatabasePluginKind::Sqlite) => portable_sqlite_unit(unit_ref),
+        Some(DatabasePluginKind::Postgres) | None => None,
+    }
+    .unwrap_or_else(|| unit_ref.to_string())
+}
+
+/// The unit an adapter opens or drops for a recorded `unit_ref`: for SQLite
+/// the file under this install's files dir, whichever files dir the library
+/// had when the reference was recorded.
+fn resolve_unit_ref(config: &Config, kind: Option<DatabasePluginKind>, unit_ref: &str) -> String {
+    match kind {
+        Some(DatabasePluginKind::Sqlite) => portable_sqlite_unit(unit_ref).map(|unit| {
+            unit.split('/')
+                .fold(config.paths().files_dir.clone(), |path, part| {
+                    path.join(part)
+                })
+                .display()
+                .to_string()
+        }),
+        Some(DatabasePluginKind::Postgres) | None => None,
+    }
+    .unwrap_or_else(|| unit_ref.to_string())
+}
+
+/// Backend-native unit ref for one `(plugin, binding)` on the active
+/// adapter, as the registry records it: for SQLite a path relative to the
+/// files dir.
 pub(crate) fn plugin_binding_unit_ref(
-    config: &Config,
     kind: Option<DatabasePluginKind>,
     owner_plugin_id: &str,
     binding: &str,
 ) -> String {
     match kind {
-        Some(DatabasePluginKind::Sqlite) => config
-            .paths()
-            .files_dir
-            .join("plugin-databases")
-            .join(plugin_database_owner_leaf(owner_plugin_id))
-            .join(format!("{binding}.db"))
-            .display()
-            .to_string(),
+        Some(DatabasePluginKind::Sqlite) => format!(
+            "{PLUGIN_DATABASES_DIR}/{}/{binding}.db",
+            plugin_database_owner_leaf(owner_plugin_id)
+        ),
         Some(DatabasePluginKind::Postgres) => {
             postgres_binding_database_name(owner_plugin_id, binding)
         }
@@ -1729,7 +1780,8 @@ impl ExternalDatabase {
     /// collision-resistant `instanceId` on the public
     /// [`bookclerk_plugin_abi::DatabaseAdapterConfig`]. Each provisioned unit
     /// is recorded in the `plugin_databases` registry (an existing row wins so
-    /// a re-open never re-targets a binding).
+    /// a re-open never re-targets a binding). A SQLite unit is recorded
+    /// relative to the files dir, so it follows a library that moves.
     ///
     /// # Errors
     ///
@@ -1768,7 +1820,7 @@ impl ExternalDatabase {
         };
         let mut out = Vec::with_capacity(bindings.len());
         for binding in bindings {
-            let default_unit = self.default_binding_unit(config, kind, owner_plugin_id, binding);
+            let default_unit = self.default_binding_unit(kind, owner_plugin_id, binding);
             let record = store
                 .record_plugin_database(
                     owner_plugin_id,
@@ -2070,12 +2122,11 @@ impl ExternalDatabase {
     /// Backend-native default unit for one `(plugin, binding)` pair.
     fn default_binding_unit(
         &self,
-        config: &Config,
         kind: Option<DatabasePluginKind>,
         owner_plugin_id: &str,
         binding: &str,
     ) -> String {
-        plugin_binding_unit_ref(config, kind, owner_plugin_id, binding)
+        plugin_binding_unit_ref(kind, owner_plugin_id, binding)
     }
 
     /// Per-binding `PluginWorker.open` values (host-private connect params).
@@ -2092,7 +2143,7 @@ impl ExternalDatabase {
         let params = match kind {
             Some(DatabasePluginKind::Sqlite) => DbConnectParams::Sqlite {
                 plugin_data_dir: data_dir,
-                sqlite_path: Some(unit_ref.to_string()),
+                sqlite_path: Some(resolve_unit_ref(config, kind, unit_ref)),
                 binding: Some(binding.to_string()),
                 provision,
             },
@@ -2160,7 +2211,8 @@ impl ExternalDatabase {
             plugin,
             &ext.session,
         )?;
-        ext.session.db_drop_unit(values, unit_ref).await
+        let unit = resolve_unit_ref(config, ext.first_party_kind, unit_ref);
+        ext.session.db_drop_unit(values, &unit).await
     }
 
     /// Canonical PluginKey of this adapter guest.
@@ -4654,10 +4706,9 @@ mode = "deny"
         assert!(!missing_parent.exists());
         assert!(!config.paths().library_db.exists());
         config.database.sqlite.path = None;
-        let db = bookclerk_plugin_database_sqlite::open(&config.paths().library_db)
+        let db = bookclerk_plugin_database_sqlite::open_library(&config.paths().library_db)
             .await
             .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
         db.execute_raw(sea_orm::Statement::from_string(
             DbBackend::Sqlite,
             "INSERT INTO accounts (plugin_key, account_id, marketplace, source, created_at, updated_at) \
@@ -4824,21 +4875,9 @@ mode = "deny"
 
     #[test]
     fn sqlite_plugin_database_path_uses_plugin_key_fs_id() {
-        let files = tempfile::tempdir().expect("tempdir");
-        let config = Config {
-            paths: Some(bookclerk_config::Paths::from_files_dir(
-                files.path().to_path_buf(),
-            )),
-            ..Config::default()
-        };
         let key = PluginKey::platform("bookclerk-plugin-destination-local", "local")
             .expect("platform key");
-        let unit = plugin_binding_unit_ref(
-            &config,
-            Some(DatabasePluginKind::Sqlite),
-            key.canonical(),
-            "DB",
-        );
+        let unit = plugin_binding_unit_ref(Some(DatabasePluginKind::Sqlite), key.canonical(), "DB");
         assert!(
             unit.contains(&key.fs_id()),
             "PluginKey sqlite unit must use fs_id: {unit}"
@@ -4847,8 +4886,7 @@ mode = "deny"
             !unit.contains("platform:"),
             "PluginKey must not be a raw path component: {unit}"
         );
-        let legacy =
-            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), "local", "DB");
+        let legacy = plugin_binding_unit_ref(Some(DatabasePluginKind::Sqlite), "local", "DB");
         assert!(
             legacy.contains("plugin-databases"),
             "legacy alias path: {legacy}"
@@ -4865,6 +4903,52 @@ mode = "deny"
                 .and_then(|n| n.to_str()),
             Some("local")
         );
+    }
+
+    /// A library that was moved or copied opens its own plugin databases,
+    /// never the ones in the folder it came from.
+    #[test]
+    fn a_sqlite_unit_follows_the_files_dir() {
+        let sqlite = Some(DatabasePluginKind::Sqlite);
+        let files = tempfile::tempdir().expect("tempdir");
+        let config = Config {
+            paths: Some(bookclerk_config::Paths::from_files_dir(
+                files.path().to_path_buf(),
+            )),
+            ..Config::default()
+        };
+        let here = files
+            .path()
+            .join("plugin-databases")
+            .join("local")
+            .join("DB.db")
+            .display()
+            .to_string();
+        let recorded = plugin_binding_unit_ref(sqlite, "local", "DB");
+        assert_eq!(recorded, "plugin-databases/local/DB.db");
+        for unit in [
+            recorded.as_str(),
+            "/seed/plugin-databases/local/DB.db",
+            "/old/plugin-databases/files/plugin-databases/local/DB.db",
+            r"C:\Users\me\Bookclerk\plugin-databases\local\DB.db",
+        ] {
+            assert_eq!(resolve_unit_ref(&config, sqlite, unit), here, "{unit}");
+            assert_eq!(portable_unit_ref(sqlite, unit), recorded, "{unit}");
+        }
+        for unit in [
+            "/elsewhere/notes.db",
+            "/seed/plugin-databases/DB.db",
+            "/seed/plugin-databases/../library.db",
+            "/seed/plugin-databases/local/../../library.db",
+        ] {
+            assert_eq!(resolve_unit_ref(&config, sqlite, unit), unit);
+            assert_eq!(portable_unit_ref(sqlite, unit), unit);
+        }
+        let database = "pb_plugin-databases/a/b";
+        for kind in [Some(DatabasePluginKind::Postgres), None] {
+            assert_eq!(resolve_unit_ref(&config, kind, database), database);
+            assert_eq!(portable_unit_ref(kind, database), database);
+        }
     }
 
     #[test]
@@ -5307,8 +5391,7 @@ mode = "deny"
 
         // A named binding opens its own read views and staged units.
         let (owner, binding) = ("handle_owner", "DB");
-        let unit_ref =
-            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let unit_ref = plugin_binding_unit_ref(Some(DatabasePluginKind::Sqlite), owner, binding);
         let (bdb, bcaps) = ext
             .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
             .await
@@ -5471,8 +5554,7 @@ mode = "deny"
             .unwrap_or_else(|err| panic!("spawn sqlite: {err}"));
         let owner = "stream_owner";
         let binding = "DB";
-        let unit_ref =
-            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let unit_ref = plugin_binding_unit_ref(Some(DatabasePluginKind::Sqlite), owner, binding);
         let (db, binding_caps) = ext
             .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
             .await
@@ -5587,8 +5669,7 @@ mode = "deny"
             .await
             .unwrap_or_else(|err| panic!("spawn sqlite: {err}"));
         let (owner, binding) = ("incremental_owner", "DB");
-        let unit_ref =
-            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let unit_ref = plugin_binding_unit_ref(Some(DatabasePluginKind::Sqlite), owner, binding);
         let (db, binding_caps) = ext
             .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
             .await
