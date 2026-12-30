@@ -112,8 +112,11 @@ jobs:
           # When the run's jobs can't be read, deploy.
           publish=unknown
           if [[ "$EVENT" == "workflow_run" ]]; then
+            # The publish step, not only its job: the job succeeds without
+            # publishing when main moved on during the docs build.
             publish=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name == "publish to the docs repository") | .conclusion') || publish=unknown
+              --jq '.jobs[] | select(.name == "publish to the docs repository")
+                | (.steps // [] | map(select(.name == "Publish"))[0].conclusion) // .conclusion') || publish=unknown
           fi
           if [[ "$publish" == "skipped" ]]; then
             echo "deploy=false" >> "$GITHUB_OUTPUT"

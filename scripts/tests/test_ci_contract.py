@@ -14,6 +14,7 @@ from __future__ import annotations
 import bisect
 import functools
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -1776,6 +1777,48 @@ class SupersededPushRunsTest(unittest.TestCase):
         # The check finds the docs run's publish job by its name.
         publish = self._load("docs-publish.yml")["jobs"]["publish"]
         self.assertIn(f'.name == "{publish["name"]}"', jobs["published"]["steps"][0]["run"])
+        self.assertIn("Publish", [step.get("name") for step in publish["steps"]])
+
+    def test_a_docs_run_overtaken_during_its_build_deploys_nothing(self) -> None:
+        """The deploy gate, run on what GitHub answers for each way a docs run can end."""
+        script = self._load("site-deploy.yml")["jobs"]["published"]["steps"][0]["run"]
+        name = self._load("docs-publish.yml")["jobs"]["publish"]["name"]
+
+        def job(conclusion: str, publish_step: str | None) -> str:
+            steps = [{"name": "Set up job", "conclusion": "success"}]
+            if publish_step:
+                steps.append({"name": "Publish", "conclusion": publish_step})
+            other = {"name": "build Markdown docs", "conclusion": "success", "steps": []}
+            return json.dumps({"jobs": [other, {"name": name, "conclusion": conclusion, "steps": steps}]})
+
+        cases = [
+            ("published", "workflow_run", job("success", "success"), "true"),
+            ("overtaken before its build", "workflow_run", job("skipped", None), "false"),
+            ("overtaken during its build", "workflow_run", job("success", "skipped"), "false"),
+            ("unreadable", "workflow_run", None, "true"),
+            ("a release", "release", None, "true"),
+            ("a manual run", "workflow_dispatch", None, "true"),
+        ]
+        for what, event, answer, deploy in cases:
+            with self.subTest(what), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                # Stands in for `gh api <path> --jq <filter>`.
+                gh = root / "gh"
+                gh.write_text('#!/bin/sh\n[ -f "$ANSWER" ] || exit 1\nexec jq -r "$4" "$ANSWER"\n', encoding="utf-8")
+                gh.chmod(0o755)
+                if answer is not None:
+                    (root / "answer.json").write_text(answer, encoding="utf-8")
+                env = {
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                    "ANSWER": str(root / "answer.json"),
+                    "EVENT": event,
+                    "REPO": "o/r",
+                    "RUN": "1",
+                    "GITHUB_OUTPUT": str(root / "output"),
+                    "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                }
+                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual((root / "output").read_text(encoding="utf-8"), f"deploy={deploy}\n")
 
 
 class VisualRecheckWorkflowTests(unittest.TestCase):
