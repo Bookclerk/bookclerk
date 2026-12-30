@@ -633,7 +633,8 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 /// A short label for error messages (`cron`, `key/value namespace`,
 /// `webhook`, `notification type`, `webhook answer`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
-/// `host file`, `media host`, `bucket`, `metrics dataset`), or `None` for any
+/// `host file`, `media host`, `bucket`, `metrics dataset`, `graphics card`), or
+/// `None` for any
 /// other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
@@ -664,6 +665,8 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("bucket")
     } else if binding.starts_with(METRICS_BINDING_PREFIX) {
         Some("metrics dataset")
+    } else if binding == GPU_BINDING {
+        Some("graphics card")
     } else {
         None
     }
@@ -7492,7 +7495,7 @@ api_version = 3
 id = "listener"
 runtime = "native"
 command = "./listener"
-entrypoints = ["ai"]
+entrypoints = ["storage"]
 [capabilities.network]
 mode = "deny"
 {tables}
