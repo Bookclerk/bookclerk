@@ -210,7 +210,7 @@ test("login, scan and fetch reach the configured access path", async () => {
       mediaType: "application/json",
       payload: new TextEncoder().encode(JSON.stringify({ base_url: ACCESS, access: "device" })),
     },
-    fetch: { widevine: false, xheAac: false, downloadCover: true, downloadPdf: false },
+    fetch: { downloadCover: true, downloadPdf: false },
     refreshKeptElsewhere: false,
     resume: [],
   } as unknown as FetchTitleParams);

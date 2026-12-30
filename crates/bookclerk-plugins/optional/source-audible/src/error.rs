@@ -1,5 +1,6 @@
 //! Error types for the Audible storefront guest.
 
+use bookclerk_plugin_sdk::AccountPermission;
 use thiserror::Error;
 
 /// Result alias for Audible auth, sync, license, and download operations.
@@ -59,9 +60,10 @@ pub enum AudibleError {
     /// not allowed the service that hands them out; nothing was sent.
     #[error(
         "this account has no Widevine device file, and its owner has not allowed getting one \
-         from an outside service"
+         from {}",
+        .0.service
     )]
-    CdmServiceNotAllowed,
+    DeviceServiceNotAllowed(AccountPermission),
 
     /// Local filesystem I/O while reading or writing cache files.
     #[error("I/O error: {0}")]

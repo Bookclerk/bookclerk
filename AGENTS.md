@@ -477,10 +477,12 @@ When exercising real store credentials in this cloud environment:
   or `aaxclean-cli` is required; test builds on Linux compile a pinned,
   decoders-only FFmpeg from source to compare those decoders with
   (`bookclerk-libav`, needs `curl`, `tar`, `make`), and no package holds
-  it. Widevine L3
+  it. Widevine is the Audible plugin's alone: its settings (`widevine`,
+  `xhe_aac`, `strip_brand_audio`, `device_service`) are the plugin's, and
+  `scripts/check-store-free-hosts.sh` refuses the names in the core. L3
   CDMs come from classic Libation's AudibleCdm service on an account's first
   Widevine fetch, only after the account's owner allows it on the Accounts
-  page, and are sealed in its credentials (Accounts connect registers as
+  page (the plugin's `[[account_permissions]]`), and are sealed in its credentials (Accounts connect registers as
   Android). Spatial/Atmos (L1) is not available. Neither a CDM nor
   an installed ffmpeg is required to build, test, or run non-acquire
   commands.

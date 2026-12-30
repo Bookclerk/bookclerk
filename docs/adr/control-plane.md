@@ -6,7 +6,10 @@
   [Sealed values](sealed-values.md): a key is checked against any sealed
   row, and a row in an older format is refused. Backend changes now use an
   [offline cutover](../server/database.md#switch-backends), superseding the
-  live database swap on config reload described below. The live socket's change detection (count and
+  live database swap on config reload described below. Widevine and its
+  device service left the shared `[output]` table (2026-12-29): they are the
+  Audible plugin's own settings, see
+  [Plugin account permissions](plugin-account-permissions.md). The live socket's change detection (count and
   newest-stamp reads per poll) is superseded by per-topic counters
   (2026-11-10, see [Live socket](#live-socket-and-the-host-consent-screen)).
   The Host's copy of every title it acquires (*Node-local instances

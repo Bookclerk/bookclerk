@@ -12,6 +12,7 @@ pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
             package_version: "0.1.0",
             schema: &schema,
             families: &[PluginFamily::Output],
+            account_permissions: &[],
             node_id: "node-test",
         },
     )
@@ -401,6 +402,7 @@ async fn a_refused_settings_write_keeps_the_stored_secrets() {
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: &node,
         },
     )
@@ -500,6 +502,7 @@ async fn guided_setup_routes_refuse_before_running_the_plugin() {
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: &node,
         },
     )
@@ -746,6 +749,7 @@ type = "string"
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: &node,
         },
     )
@@ -857,6 +861,7 @@ async fn plugin_instance_routes_return_typed_bodies() {
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: &node,
         },
     )

@@ -86,7 +86,12 @@ from its caller; the Audible plugin's transform is the only one that decrypts.
 `scripts/check-store-free-hosts.sh` and `scripts/check-plugin-architecture.sh`
 assert it in CI: default hosts must link no plugin package and reach no cipher
 crate, and must not grow an in-process `bundled-plugins` path. A shared crate
-that grew an `aes` dependency fails the default-host check.
+that grew an `aes` dependency fails the default-host check. The same check
+reads the sources of the core, the plugin schema, the three SDKs and the web
+app, and fails when one of them names Widevine or its device files: those are
+the Audible plugin's settings and
+[account permission](../plugins/abi.md#account-permissions), in its own
+manifest.
 
 There is one exception. Passkeys in `bookclerkd` use `webauthn-rs`, whose
 RustCrypto layer (`crypto-glue`) always links the generic `aes`, `cbc` and

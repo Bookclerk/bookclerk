@@ -22,6 +22,10 @@ pub struct Model {
     /// JSON array of the families the pinned version provides, by wire
     /// name (`["output"]` for a storage plugin), derived from its manifest.
     pub families_json: String,
+    /// JSON array of the pinned version's `[[account_permissions]]`, so an
+    /// account's owner can be asked in the plugin's words on a node that
+    /// does not run it.
+    pub account_permissions_json: String,
     /// RFC 3339 timestamp of the last pin.
     pub recorded_at: String,
     /// Host that recorded the last pin.

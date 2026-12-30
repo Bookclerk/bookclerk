@@ -240,7 +240,6 @@ pub(crate) fn copy_timeline(
             options.combine_nested_chapter_titles,
             options.merge_opening_and_end_credits,
             options.strip_unabridged,
-            options.strip_audible_brand_audio,
         )
         .into_iter()
         .map(|chapter| (chapter.title, chapter.start_ms))
@@ -274,7 +273,6 @@ pub(crate) fn copy_timeline(
                 options.combine_nested_chapter_titles,
                 options.merge_opening_and_end_credits,
                 options.strip_unabridged,
-                options.strip_audible_brand_audio,
                 Some(copy_ms),
             ),
             rebase_chapter_tree_for_plain_audio(info, Some(copy_ms)),
@@ -368,15 +366,12 @@ mod tests {
         info["chapters"]
             .as_array_mut()
             .expect("chapters")
-            .push(json!({"title": "Audible Studios", "startOffsetMs": 30_000}));
+            .push(json!({"title": " ", "startOffsetMs": 30_000}));
         info["chapters"]
             .as_array_mut()
             .expect("chapters")
             .push(json!({"title": " ", "startOffsetMs": 70_000}));
-        let options = DownloadOptions {
-            strip_audible_brand_audio: true,
-            ..DownloadOptions::default()
-        };
+        let options = DownloadOptions::default();
         let (flat, tree) = copy_timeline(&info, 99_000, &options);
         let starts: Vec<u64> = flat.iter().map(|(_, start)| *start).collect();
         assert_eq!(starts, vec![0, 9_900, 49_500]);

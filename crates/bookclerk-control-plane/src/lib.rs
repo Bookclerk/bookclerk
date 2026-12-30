@@ -417,7 +417,8 @@ pub use routing::{rank_nodes, route_ranks, RouteRank, ROUTE_DEFER_PER_RANK};
 pub use schemas::{
     list_plugin_schemas, load_plugin_schema, pin_plugin_schema, pin_version_schema,
     require_plugin_schema, require_storage_instance, schema_fingerprint, stale_against_pin,
-    PinnedPluginSchema, PluginFamily, SchemaPin, SchemaPinChange, SchemaPinOutcome,
+    AccountPermissionManifest, PinnedPluginSchema, PluginFamily, SchemaPin, SchemaPinChange,
+    SchemaPinOutcome,
 };
 pub use secret::{align_library_root, load_library_row, LibrarySecret};
 pub use semaphore::{

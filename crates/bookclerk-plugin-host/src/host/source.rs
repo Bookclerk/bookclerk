@@ -43,7 +43,7 @@ use bookclerk_source::{
 use serde_json::Value;
 use tracing::Instrument;
 
-use bookclerk_library::CdmService;
+use bookclerk_plugin_abi::{AccountPermission, PermissionKey};
 
 use super::fetch_drain::FetchDrain;
 use super::named_media::NamedMedia;
@@ -456,6 +456,8 @@ pub struct ExternalSource {
     personal_state: bookclerk_source::PersonalStateSupport,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
+    /// Declared `[[account_permissions]]` from the manifest.
+    account_permissions: Vec<bookclerk_source::DeclaredAccountPermission>,
     /// Scoped data directory for this plugin only.
     plugin_data_dir: PathBuf,
     /// `CONFIG` object delivered to the guest (also the spawn config table).
@@ -465,9 +467,9 @@ pub struct ExternalSource {
     /// Store credentials a library handed with a job, by account
     /// id. When set they are the only credentials this source uses.
     handed: Option<Arc<HandedCredentials>>,
-    /// For handed credentials, the CDM service each account's owner allowed
-    /// ([`Self::with_handed_cdm_services`]).
-    handed_cdm_services: std::collections::BTreeMap<String, String>,
+    /// For handed credentials, what each account's owner allows
+    /// ([`Self::with_handed_permissions`]).
+    handed_permissions: HandedPermissions,
     /// Where credentials the guest refreshed go for handed credentials (the
     /// owner, over the job's fence); unset, they are dropped with a warning.
     refresh_sink: Option<Arc<dyn RefreshedCredentialSink>>,
@@ -533,12 +535,11 @@ pub trait RefreshedCredentialSink: Send + Sync {
         let _ = account_id;
     }
 
-    /// The guest needed an outside service that hands out Widevine device
-    /// files, which `account_id`'s owner has not allowed: the job fails, and
-    /// its runner tells the owner's library so it asks them. The default
-    /// ignores it.
-    fn cdm_service_refused(&self, account_id: &str) {
-        let _ = account_id;
+    /// The guest needed an outside service `account_id`'s owner has not
+    /// allowed: the job fails, and its runner tells the owner's library so
+    /// it asks them about `needed`. The default ignores it.
+    fn account_permission_needed(&self, account_id: &str, needed: &AccountPermission) {
+        let _ = (account_id, needed);
     }
 }
 
@@ -717,77 +718,86 @@ async fn ask_keeper_to_refresh(
     ))
 }
 
-/// The CDM service a fetch for `account_id` may use, as the guest is told
-/// (`FetchOptions.widevineCdmProvider`).
+/// What the owner of each handed account allows, by account id.
+pub type HandedPermissions = std::collections::BTreeMap<String, Vec<AccountPermission>>;
+
+/// Whether the plugin's manifest declares the permission `needed` names.
+fn is_declared(
+    declared: &[bookclerk_source::DeclaredAccountPermission],
+    needed: &AccountPermission,
+) -> bool {
+    declared.iter().any(|row| row.key == needed.permission)
+}
+
+/// The outside services a fetch for `account_id` may use, as the guest is
+/// told (`FetchTitleParams.accountPermissions`).
 ///
 /// # Arguments
 ///
-/// * `handed` - For credentials handed with a job, the service each
-///   account's owner allowed; `None` for this install's own accounts.
+/// * `handed` - For credentials handed with a job, what each account's owner
+///   allows; `None` for this install's own accounts.
 /// * `scope` - The library that holds the account.
 /// * `account_id` - The account.
-/// * `setting` - This install's `output.widevine_cdm_provider`.
-///
-/// # Returns
-///
-/// `off` when this install turned the service off, `None` when the
-/// account's owner has not allowed it.
+/// * `declared` - The plugin's `[[account_permissions]]`; an answer about a
+///   permission it no longer declares is left out.
 ///
 /// # Errors
 ///
 /// Returns the read error.
-async fn allowed_cdm_service(
-    handed: Option<&std::collections::BTreeMap<String, String>>,
+async fn granted_permissions(
+    handed: Option<&HandedPermissions>,
     scope: &SourceScope,
     account_id: &str,
-    setting: Option<&str>,
-) -> bookclerk_source::Result<Option<String>> {
-    let Some(service) = CdmService::from_setting(setting) else {
-        return Ok(Some("off".into()));
-    };
-    if let Some(handed) = handed {
-        return Ok(handed.get(account_id).cloned());
+    declared: &[bookclerk_source::DeclaredAccountPermission],
+) -> bookclerk_source::Result<Vec<AccountPermission>> {
+    if declared.is_empty() {
+        return Ok(Vec::new());
     }
-    let allowed = scope
-        .store()
-        .cdm_service_allowed(scope.plugin_key(), account_id, &service)
-        .await?;
-    Ok(allowed.then(|| service.as_wire().to_owned()))
+    let mut allowed = match handed {
+        Some(handed) => handed.get(account_id).cloned().unwrap_or_default(),
+        None => {
+            scope
+                .store()
+                .allowed_account_permissions(scope.plugin_key(), account_id)
+                .await?
+        }
+    };
+    allowed.retain(|grant| is_declared(declared, grant));
+    Ok(allowed)
 }
 
-/// Puts the question whether the CDM service may be used to `account_id`'s
-/// owner, after a guest of `plugin` needed it. A failed write is logged:
-/// the next download that needs the service asks again.
-async fn ask_cdm_consent(
+/// Puts the question whether `needed` is allowed to `account_id`'s owner,
+/// after a guest of `plugin` needed it. A failed write is logged: the next
+/// download that needs the service asks again.
+async fn ask_account_permission(
     plugin: &str,
     scope: &SourceScope,
     account_id: &str,
-    setting: Option<&str>,
+    needed: &AccountPermission,
 ) {
-    let Some(service) = CdmService::from_setting(setting) else {
-        return;
-    };
     if let Err(err) = scope
         .store()
-        .ask_cdm_consent(scope.plugin_key(), account_id, &service)
+        .ask_account_permission(scope.plugin_key(), account_id, needed)
         .await
     {
         tracing::warn!(
             plugin,
             account_id,
+            permission = %needed.permission,
             error = %err,
-            "could not ask the account's owner about the Widevine device service"
+            "could not ask the account's owner about an outside service"
         );
     }
 }
 
 /// The error a fetch fails with when `account_id`'s owner has not allowed
-/// the CDM service it needs.
-fn cdm_service_error(account_id: &str) -> bookclerk_source::SourceError {
+/// the service it needs.
+fn permission_error(account_id: &str, needed: &AccountPermission) -> bookclerk_source::SourceError {
     bookclerk_source::SourceError::api(format!(
-        "this title needs a Widevine device file, and the owner of account `{account_id}` has \
-         not allowed getting one from an outside service; they can allow it on the Accounts \
-         page, and the title can then be downloaded again"
+        "this title needs {}, an outside service the owner of account `{account_id}` has not \
+         allowed; they can allow it on the Accounts page, and the title can then be downloaded \
+         again",
+        needed.service
     ))
 }
 
@@ -1095,6 +1105,8 @@ pub(crate) struct SourceFacts {
     pub(crate) personal_state: bookclerk_source::PersonalStateSupport,
     /// The declared `[acquire]` pace.
     pub(crate) acquire_pace: bookclerk_library::pacing::AcquirePace,
+    /// The declared `[[account_permissions]]`.
+    pub(crate) account_permissions: Vec<bookclerk_source::DeclaredAccountPermission>,
 }
 
 impl SourceFacts {
@@ -1162,6 +1174,17 @@ impl SourceFacts {
                 )
             },
         );
+        let account_permissions = manifest
+            .account_permissions
+            .iter()
+            .filter_map(|row| {
+                Some(bookclerk_source::DeclaredAccountPermission {
+                    key: PermissionKey::parse(&row.key)?,
+                    title: row.title.trim().to_owned(),
+                    description: row.description.trim().to_owned(),
+                })
+            })
+            .collect();
         Self {
             display_name,
             brand,
@@ -1181,6 +1204,7 @@ impl SourceFacts {
             feeds,
             personal_state,
             acquire_pace,
+            account_permissions,
         }
     }
 }
@@ -1239,6 +1263,7 @@ impl ExternalSource {
             feeds,
             personal_state,
             acquire_pace,
+            account_permissions,
         } = SourceFacts::derive(&plugin.manifest, session.describe_snapshot());
         let plugin_data_dir = plugin_data_dir(config, plugin)?;
         session.open(prepared.bindings).await?;
@@ -1264,11 +1289,12 @@ impl ExternalSource {
             feeds,
             personal_state,
             acquire_pace,
+            account_permissions,
             plugin_data_dir,
             source_config,
             plugin_instance_id: None,
             handed: None,
-            handed_cdm_services: std::collections::BTreeMap::new(),
+            handed_permissions: HandedPermissions::new(),
             refresh_sink: None,
             single_keeper: plugin.manifest.credential_sharing() == CredentialSharing::SingleKeeper,
             serves_storage: plugin.manifest.has_entrypoint(crate::Entrypoint::Storage),
@@ -1361,16 +1387,12 @@ impl ExternalSource {
         self
     }
 
-    /// Lets a handed account's fetches use the CDM service its owner
-    /// allowed: `services` maps an account id to the service's wire
-    /// spelling, as the owner's library sent it with the job. An account
+    /// Lets a handed account's fetches use the outside services its owner
+    /// allows, as the owner's library sent them with the job. An account
     /// that is missing uses none.
     #[must_use]
-    pub fn with_handed_cdm_services(
-        mut self,
-        services: std::collections::BTreeMap<String, String>,
-    ) -> Self {
-        self.handed_cdm_services = services;
+    pub fn with_handed_permissions(mut self, permissions: HandedPermissions) -> Self {
+        self.handed_permissions = permissions;
         self
     }
 
@@ -1880,22 +1902,8 @@ impl ExternalSource {
         );
         let drain = FetchDrain::new(opts);
         let media = self.session.describe_snapshot().media.clone();
-        let cdm_setting = opts.download.widevine_cdm_provider.as_deref();
         let mut fetch = bookclerk_plugin_abi::FetchOptions::from(&opts.download);
         fetch.records_only = asked == Asked::Records;
-        fetch.widevine_cdm_provider = match asked {
-            Asked::Title => {
-                allowed_cdm_service(
-                    self.handed.as_ref().map(|_| &self.handed_cdm_services),
-                    scope,
-                    account_id,
-                    cdm_setting,
-                )
-                .await?
-            }
-            // No audio, so nothing to decrypt.
-            Asked::Records => None,
-        };
         let mut params = FetchTitleParams {
             plugin_data_dir: self.plugin_data_dir.display().to_string(),
             account_id: account_id.to_string(),
@@ -1905,6 +1913,20 @@ impl ExternalSource {
             fetch,
             refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
             resume: Vec::new(),
+            account_permissions: match asked {
+                Asked::Title => granted_permissions(
+                    self.handed.as_ref().map(|_| &self.handed_permissions),
+                    scope,
+                    account_id,
+                    &self.account_permissions,
+                )
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+                // The store's own records need no other service.
+                Asked::Records => Vec::new(),
+            },
         };
         // The store's "slow down" reaches the acquire as `RateLimited`, so
         // the host pauses automatic downloads on the account instead of
@@ -2021,16 +2043,21 @@ impl ExternalSource {
             }
             Err(err) => {
                 let message = err.to_string();
-                if crate::rpc_session::host_err_to_abi(err).is_cdm_service_not_allowed() {
+                let needed = crate::rpc_session::host_err_to_abi(err)
+                    .needed_account_permission()
+                    .filter(|needed| is_declared(&self.account_permissions, needed));
+                if let Some(needed) = needed {
                     match (&self.handed, self.refresh_sink.as_deref()) {
                         (None, _) => {
-                            ask_cdm_consent(self.id(), scope, account_id, cdm_setting).await;
+                            ask_account_permission(self.id(), scope, account_id, &needed).await;
                         }
                         // The owner is asked by the library the job came from.
-                        (Some(_), Some(sink)) => sink.cdm_service_refused(account_id),
+                        (Some(_), Some(sink)) => {
+                            sink.account_permission_needed(account_id, &needed);
+                        }
                         (Some(_), None) => {}
                     }
-                    return Err(cdm_service_error(account_id));
+                    return Err(permission_error(account_id, &needed));
                 }
                 return Err(bookclerk_source::SourceError::api(message));
             }
@@ -2101,6 +2128,10 @@ impl ContentSource for ExternalSource {
 
     fn acquire_pace(&self) -> bookclerk_library::pacing::AcquirePace {
         self.acquire_pace
+    }
+
+    fn account_permissions(&self) -> &[bookclerk_source::DeclaredAccountPermission] {
+        &self.account_permissions
     }
 
     fn answers_quality_offers(&self) -> bool {
@@ -4165,7 +4196,6 @@ mod tests {
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: cache.path().to_path_buf(),
-            files_dir: cache.path().to_path_buf(),
             budget: None,
             cancel: None,
             resume_dir: None,
@@ -4212,7 +4242,6 @@ mod tests {
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: cache.path().to_path_buf(),
-            files_dir: cache.path().to_path_buf(),
             budget: None,
             cancel: None,
             resume_dir: None,
@@ -4604,10 +4633,11 @@ mod tests {
         assert_eq!(wanted[0].account_id, "a1");
     }
 
-    /// A fetch is told a CDM service only once the account's owner allowed
-    /// that one; needing it before asks them.
+    /// A fetch is told of an outside service only once the account's owner
+    /// allowed that one, under a permission the plugin declares; needing it
+    /// before asks them.
     #[tokio::test]
-    async fn a_fetch_names_a_cdm_service_only_with_its_owners_permission() {
+    async fn a_fetch_names_a_service_only_with_its_owners_permission() {
         let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
@@ -4621,44 +4651,58 @@ mod tests {
             .link_account(owner.id, scope.plugin_key(), "a1", "echo")
             .await
             .unwrap();
-        let told = |setting: Option<&'static str>| {
-            let scope = scope.clone();
-            async move {
-                allowed_cdm_service(None, &scope, "a1", setting)
-                    .await
-                    .unwrap()
-            }
+        let declared = [bookclerk_source::DeclaredAccountPermission {
+            key: PermissionKey::parse("device").unwrap(),
+            title: "Device".into(),
+            description: "Sends a token.".into(),
+        }];
+        let needed = AccountPermission::parse("device", "one.example").unwrap();
+        assert!(is_declared(&declared, &needed));
+        assert!(!is_declared(&[], &needed));
+        let told = || async {
+            granted_permissions(None, &scope, "a1", &declared)
+                .await
+                .unwrap()
         };
-        assert_eq!(told(None).await, None);
-        assert_eq!(told(Some("off")).await.as_deref(), Some("off"));
+        assert!(told().await.is_empty());
 
-        // Turned off, nobody is asked.
-        ask_cdm_consent("echo", &scope, "a1", Some("off")).await;
-        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
-        assert!(asked.is_none());
-        ask_cdm_consent("echo", &scope, "a1", None).await;
-        assert_eq!(told(None).await, None);
-        let asked = store.cdm_consent(scope.plugin_key(), "a1").await.unwrap();
-        let question = asked.expect("asked").question;
+        ask_account_permission("echo", &scope, "a1", &needed).await;
+        assert!(told().await.is_empty(), "asked is not allowed");
+        let asked = store
+            .account_permissions(scope.plugin_key(), "a1")
+            .await
+            .unwrap();
+        assert_eq!(asked[0].about, needed);
         assert!(store
-            .answer_cdm_consent(owner.id, scope.plugin_key(), "a1", &question, true)
+            .answer_account_permission(
+                owner.id,
+                scope.plugin_key(),
+                "a1",
+                &needed.permission,
+                &asked[0].id,
+                true,
+            )
             .await
             .unwrap());
-        assert_eq!(told(None).await.as_deref(), Some("default"));
-        assert_eq!(told(Some("https://cdm.example/")).await, None);
-        assert!(cdm_service_error("a1").to_string().contains("Accounts"));
+        assert_eq!(told().await, std::slice::from_ref(&needed));
+        let undeclared = granted_permissions(None, &scope, "a1", &[]).await.unwrap();
+        assert!(undeclared.is_empty(), "no longer declared");
+        let text = permission_error("a1", &needed).to_string();
+        assert!(text.contains("one.example") && text.contains("Accounts"));
 
         // Handed accounts follow the library that handed them, not this one.
-        let handed = std::collections::BTreeMap::from([("b1".to_string(), "default".to_string())]);
-        for (account, setting, want) in [
-            ("a1", None, None),
-            ("b1", None, Some("default")),
-            ("b1", Some("off"), Some("off")),
-        ] {
-            let got = allowed_cdm_service(Some(&handed), &scope, account, setting)
+        let handed = HandedPermissions::from([(
+            "b1".to_string(),
+            vec![
+                needed.clone(),
+                AccountPermission::parse("other", "one.example").unwrap(),
+            ],
+        )]);
+        for (account, want) in [("a1", vec![]), ("b1", vec![needed])] {
+            let got = granted_permissions(Some(&handed), &scope, account, &declared)
                 .await
                 .unwrap();
-            assert_eq!(got.as_deref(), want, "setting {setting:?}");
+            assert_eq!(got, want);
         }
     }
 
@@ -4799,7 +4843,6 @@ mod tests {
         let opts = |max: Option<u64>| FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
-            files_dir: PathBuf::from("/unused"),
             budget: max.map(|max| {
                 Arc::new(bookclerk_source::FixedScratch(max))
                     as Arc<dyn bookclerk_source::ScratchBudget>
@@ -4917,7 +4960,6 @@ mod tests {
         let opts = FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
-            files_dir: PathBuf::from("/unused"),
             budget: None,
             cancel: Some(Arc::clone(&cancel)),
             resume_dir: None,

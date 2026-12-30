@@ -1221,6 +1221,7 @@ async fn schema_pin_follows_the_package_version_and_prunes_documents() {
             package_version: version,
             schema,
             families: &[],
+            account_permissions: &[],
             node_id: node,
         }
     }
@@ -1441,6 +1442,7 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
             package_version: "0.1.0",
             schema: &v1,
             families: &[],
+            account_permissions: &[],
             node_id: "node-0",
         },
     )
@@ -1456,6 +1458,7 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
         package_version: "0.3.0",
         schema: &v3,
         families: &[],
+        account_permissions: &[],
         node_id: "node-a",
     };
     let older = SchemaPin {
@@ -1464,6 +1467,7 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
         package_version: "0.2.0",
         schema: &v2,
         families: &[],
+        account_permissions: &[],
         node_id: "node-b",
     };
     let (a, b) = tokio::join!(

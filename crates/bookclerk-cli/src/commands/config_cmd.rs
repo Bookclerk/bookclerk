@@ -28,7 +28,7 @@ use crate::format_out::{emit, OutputFormat};
 pub enum ConfigCommand {
     /// Print a configuration value by dotted key or classic Settings.json name.
     Get {
-        /// Dotted key (`output.widevine`) or classic name (`UseWidevine`).
+        /// Dotted key (`output.create_cue`) or classic name (`CreateCueSheet`).
         /// Plugin settings are read with `bookclerk plugins config get`.
         key: Option<String>,
         /// Bare list of all classic setting keys and values.
@@ -257,15 +257,13 @@ pub async fn run(
             if dotted == BRANCH_ENROLLMENT_ENABLED_KEY {
                 return set_branch_enrollment(config, &value, format).await;
             }
-            if dotted == "output.widevine_cdm" {
+            apply_setting_overrides(&mut cfg, &[(&dotted, value.as_str())]);
+            if dotted.starts_with("output.") && lookup(&cfg, &dotted).is_none() {
                 anyhow::bail!(
-                    "output.widevine_cdm was removed: the Audible plugin could not read the file. \
-                     Store it in the plugin's `widevine_device` setting instead: \
-                     openssl base64 -A -in device.wvd | \
-                     bookclerk plugins config set audible widevine_device --secret"
+                    "{dotted} is not a packaging setting; a store's own settings are set with \
+                     `bookclerk plugins config set <plugin> <key>`"
                 );
             }
-            apply_setting_overrides(&mut cfg, &[(&dotted, value.as_str())]);
             let path = cfg.paths().config_file.clone();
             cfg.write_toml_file(&path)?;
             let new_value = lookup(&cfg, &dotted).unwrap_or_else(|| value.clone());
@@ -1680,7 +1678,7 @@ mod tests {
     #[test]
     fn bare_output_body_falls_back_to_seed_when_document_missing() {
         let seed = bookclerk_config::OutputConfig {
-            widevine: true,
+            create_cue: true,
             ..bookclerk_config::OutputConfig::default()
         };
         let missing = Err(anyhow::Error::new(
@@ -1690,7 +1688,7 @@ mod tests {
             ),
         ));
         let body = bare_output_body(missing, &seed).expect("seed fallback");
-        assert_eq!(body.get("output.widevine").as_deref(), Some("true"));
+        assert_eq!(body.get("output.create_cue").as_deref(), Some("true"));
         assert_eq!(body, OutputSettingsV1::from_config(&seed).unwrap());
     }
 
@@ -1809,19 +1807,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setting_the_removed_device_path_fails_and_names_the_new_setting() {
+    async fn setting_an_unknown_packaging_key_fails_and_writes_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = Config::load(Some(dir.path().to_path_buf()), None).expect("config");
         let written = || std::fs::read(&config.paths().config_file).ok();
         let before = written();
         let set = ConfigCommand::Set {
-            key: "output.widevine_cdm".into(),
-            value: "/tmp/device.wvd".into(),
+            key: "output.no_such_setting".into(),
+            value: "true".into(),
         };
         let err = run(set, &config, OutputFormat::Text)
             .await
             .expect_err("refused");
-        assert!(err.to_string().contains("widevine_device"), "{err}");
+        assert!(err.to_string().contains("plugins config set"), "{err}");
         assert_eq!(written(), before, "nothing is written");
     }
 }

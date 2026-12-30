@@ -257,7 +257,7 @@ Its layout:
 ```text
 BookclerkFiles/
   config.toml
-  library.db          # incl. encrypted_secrets (auth + Widevine CDM + S3 keys)
+  library.db          # incl. encrypted_secrets (store sign-ins + S3 keys)
   cache/
   search_index_works/
   plugins/            # host-local trees (immutable to guests)
@@ -273,7 +273,7 @@ BookclerkFiles/
 ```
 
 Runtime credentials are **not** stored as files under the files dir:
-Audible/Libro.fm/Chirp/GraphicAudio auth, Widevine CDM blobs, and S3 destination
+Audible/Libro.fm/Chirp/GraphicAudio auth (with whatever a plugin seals beside it) and S3 destination
 keys live in the `encrypted_secrets` DB table; bootstrap secrets (passphrase,
 DB/API tokens) come from the environment. There is no `Accounts/` directory.
 

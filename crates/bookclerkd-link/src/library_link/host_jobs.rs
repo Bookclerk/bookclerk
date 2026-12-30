@@ -547,7 +547,7 @@ impl GuestHost {
         .context("the owner's plugin did not start on this host")?;
         Ok(source
             .with_handed_credentials(bindings.credentials.clone())
-            .with_handed_cdm_services(bindings.cdm_services.clone())
+            .with_handed_permissions(bindings.account_permissions.clone())
             .with_refresh_sink(refreshed))
     }
 }
@@ -1617,24 +1617,29 @@ pub struct OwnerWriteBack {
     /// A guest refused an expired sign-in the owner said a branch keeps
     /// ([`RefreshedCredentialSink::kept_elsewhere_refused`]).
     refused_kept_elsewhere: KeptElsewhereFlag,
-    /// A guest needed a Widevine device service the account's owner has not
-    /// allowed ([`RefreshedCredentialSink::cdm_service_refused`]). Set once,
-    /// never cleared.
-    refused_cdm_service: std::sync::atomic::AtomicBool,
+    /// The first outside service a guest of this job needed that the
+    /// account's owner has not allowed
+    /// ([`RefreshedCredentialSink::account_permission_needed`]).
+    needed_permission: std::sync::Mutex<Option<bookclerk_node_proto::AccountPermissionGrant>>,
 }
 
-/// A handed job failed because its guest needed a Widevine device service
-/// the account's owner has not allowed. The job's runner reports it as
-/// [`bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED`], and the library asks
+/// A handed job failed because its guest needed an outside service the
+/// account's owner has not allowed. The job's runner reports it as
+/// [`bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED`], and the library asks
 /// the owner.
 #[derive(Debug)]
-pub struct CdmServiceRefused;
+pub struct PermissionNeeded(
+    /// The service, and the account it was needed for.
+    pub bookclerk_node_proto::AccountPermissionGrant,
+);
 
-impl std::fmt::Display for CdmServiceRefused {
+impl std::fmt::Display for PermissionNeeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "the download needs a Widevine device file from an outside service, which the \
-             account's owner has not allowed; the library asks them on the Accounts page",
+        write!(
+            f,
+            "the download needs {}, an outside service the account's owner has not allowed; \
+             the library asks them on the Accounts page",
+            self.0.service
         )
     }
 }
@@ -1732,20 +1737,24 @@ impl OwnerWriteBack {
             pending: std::sync::Mutex::default(),
             local,
             refused_kept_elsewhere: KeptElsewhereFlag::default(),
-            refused_cdm_service: std::sync::atomic::AtomicBool::new(false),
+            needed_permission: std::sync::Mutex::default(),
         })
     }
 
     /// `err` as the job's error, marked [`KeptElsewhereRefused`] when a
     /// guest of this job refused a sign-in a branch keeps, else
-    /// [`CdmServiceRefused`] when one needed a service its owner has not
+    /// [`PermissionNeeded`] when one needed a service its owner has not
     /// allowed.
     #[must_use]
     pub fn job_error(&self, err: anyhow::Error) -> anyhow::Error {
-        let err = if self.refused_cdm_service.load(Ordering::SeqCst) {
-            err.context(CdmServiceRefused)
-        } else {
-            err
+        let needed = self
+            .needed_permission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let err = match needed {
+            Some(needed) => err.context(PermissionNeeded(needed)),
+            None => err,
         };
         self.refused_kept_elsewhere.mark(err)
     }
@@ -1835,13 +1844,25 @@ impl RefreshedCredentialSink for OwnerWriteBack {
         self.refused_kept_elsewhere.record();
     }
 
-    fn cdm_service_refused(&self, account_id: &str) {
+    fn account_permission_needed(
+        &self,
+        account_id: &str,
+        needed: &bookclerk_plugin_abi::AccountPermission,
+    ) {
         tracing::info!(
             job_id = %self.host.job.job.id,
             account_id,
-            "the guest needs a Widevine device service the account's owner has not allowed; the job fails so the library asks them"
+            permission = %needed.permission,
+            "the guest needs an outside service the account's owner has not allowed; the job fails so the library asks them"
         );
-        self.refused_cdm_service.store(true, Ordering::SeqCst);
+        self.needed_permission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert_with(|| bookclerk_node_proto::AccountPermissionGrant {
+                account_id: account_id.to_owned(),
+                permission: needed.permission.as_str().to_owned(),
+                service: needed.service.as_str().to_owned(),
+            });
     }
 }
 
@@ -2895,9 +2916,15 @@ mod tests {
         assert_eq!(
             super::super::job_error_kind(
                 false,
-                &anyhow::anyhow!("fetch failed").context(CdmServiceRefused)
+                &anyhow::anyhow!("fetch failed").context(PermissionNeeded(
+                    bookclerk_node_proto::AccountPermissionGrant {
+                        account_id: "a".into(),
+                        permission: "device".into(),
+                        service: "one.example".into(),
+                    }
+                ))
             ),
-            bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED
+            bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED
         );
         let signed_out = anyhow::Error::from(bookclerk_source::SourceError::Auth("no".into()))
             .context("scan failed");

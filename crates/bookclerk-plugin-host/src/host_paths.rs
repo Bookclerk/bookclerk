@@ -49,8 +49,6 @@ const PROTECTED_FILES_DIR_ENTRIES: &[&str] = &[
     "plugin-databases",
     "plugins",
     "plugin-state",
-    "widevine.wvd",
-    "cdm",
     "search_index",
     "search_index_works",
     "library-work",
