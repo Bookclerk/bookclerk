@@ -834,9 +834,6 @@ mod tests {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("sqlite");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("schema");
         let store = bookclerk_library::LibraryStore::from_connection(db);
         let audible = Arc::new(AtomicUsize::new(0));
         let instance_a = Arc::new(AtomicUsize::new(0));

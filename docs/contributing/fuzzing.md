@@ -2843,6 +2843,19 @@ the records come from Bookclerk's own importer.
     out by hand and the signature and target checked character by
     character, accepts the same files and reads the same findings.
 
+### Fuzz target chooser (Python)
+
+- **Affected targets** (`affected` in `scripts/fuzz_affected.py`).
+  `cflite-pr.yml` reads the pull request's changed file names, manifests and
+  lockfile, which its author chose, and decides which targets to build (see
+  [Build time](#build-time)). A wrong answer can only leave a target to the
+  daily batch run, and an unreadable file fails the job.
+  - Test and corpus: `scripts/tests/test_fuzz_affected.py`, over the
+    repository's own manifest, lockfile and targets.
+  - Oracle: for a change to each crate and random sets of changed files, no
+    target is left out that links a changed crate according to the crates'
+    own manifests, which the chooser doesn't read (it follows the lockfile).
+
 ### CodeQL language chooser (Python)
 
 - **Changed-path reader** (`parse_paths` and `rust_reason` in
@@ -2858,22 +2871,24 @@ the records come from Bookclerk's own importer.
     or `norust__<case>`).
   - Oracle: Rust is analyzed exactly when some NUL-separated name is not
     UTF-8, ends in `.rs`, `.capnp`, `.proto`, `.cc` or `.h`, is named `Cargo.toml`, `Cargo.lock`
-    or `rust-toolchain.toml`, sits under a `.cargo/` directory, or is the
+    or `rust-toolchain.toml`, sits under a `.cargo/` directory, is a `.js`
+    file under `packages/plugin-sdk/embed/`, or is the
     workflow or one of the three scripts that choose and reuse, checked with string operations
     rather than glob patterns.
 
-- **Rust result reuse** (`candidate_runs`, `rust_job_succeeded` and
-  `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
+- **Rust result reuse** (`candidate_runs`, `earlier_commits`,
+  `rust_job_succeeded` and `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
   responses and SARIF that `main`'s own runs kept, not pull request
   content, so it isn't an untrusted boundary. Its output decides what a
   pull request uploads, though, so it is fuzzed the same way.
   - Test and corpus: `scripts/tests/test_codeql_reuse.py`,
     `scripts/tests/codeql_reuse_corpus/` (files named `runs__<case>`,
-    `jobs__<case>` or `sarif__<case>`), replayed and mutated both as
+    `jobs__<case>`, `commits__<case>` or `sarif__<case>`), replayed and mutated both as
     bytes and as JSON values.
   - Oracle: explicit walks with exact type checks. A run qualifies only
     when its id is an integer and it is a completed run on `main` for the
-    base commit from a push, the schedule or a manual run. A run is
+    wanted commit from a push, the schedule or a manual run. Earlier commits
+    are read only from a listing that starts at the base. A run is
     reused only when it has exactly one successful `Analyze (rust)` job.
     A SARIF file is accepted only when it is version 2.1.0, every run is
     from CodeQL, and every run carries the id `/language:rust`.
@@ -2947,8 +2962,8 @@ the records come from Bookclerk's own importer.
     integer `id` and `run_number`, a string head branch and a timestamp
     `created_at`.
 
-- **Pull request lanes** (`active_runs`, `queue_holds_runners` and `lane_loads` in
-  `scripts/ci_lanes.py`). It reads GitHub API responses about this
+- **Pull request lanes** (`active_runs`, `queue_holds_runners`, `lane_loads` and
+  `slot_loads` in `scripts/ci_lanes.py`). It reads GitHub API responses about this
   repository's active CI runs and their jobs, so it isn't an untrusted
   boundary. Its output decides which lane each pull request job waits in
   and whether lanes are lent (see [Pull request lanes](ci.md#pull-request-lanes)),
@@ -2967,6 +2982,9 @@ the records come from Bookclerk's own importer.
     A job counts toward a lane only when its status is one of those and its
     name ends in `· lane` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
+    It counts toward a CodeQL or ClusterFuzzLite slot on the same terms,
+    with a name that ends in `· slot`, the pool, a hyphen and a number
+    below the pool's size.
 
 - **Workspace-only manifest changes** (`workspace_manifest_scope` in
   `scripts/ci_plan/plan.py`). It reads the root `Cargo.lock` and
@@ -3706,6 +3724,63 @@ The tests and corpora live in `tools/catalog/` (see the
     hand, accept exactly the same documents (rising shards, first keys in
     their shard, no file both live and waiting to be deleted); what is
     accepted writes back to the same manifest and the same state text.
+- **Podcast feeds** (`readXml` in `xml.ts`, `parseFeed` in
+  `podcast-feed.ts`, and `showTags` and `episodeTags` in
+  `podcast-tags.ts`). They read the feeds of the listed shows, which
+  anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
+  - Oracle: feeds that a separate writer makes from known episodes and
+    Podcasting 2.0 tags, with links to a hub and to themselves, in random
+    order and with random escaping, read back
+    as those. For
+    any document every element that opens closes, episodes are unique,
+    dated ones come newest first, texts are well formed and within their
+    limits, lists hold no more than theirs and nothing twice, every address
+    kept is an open web address, and the wait planned
+    from it is between an hour and 30 days. Documents of 200,000 repeated
+    markers are read within the test's time limit.
+- **Podcast episode files and requests** (`parseShowEpisodes` and
+  `parseEpisodesRequest` in `show-episodes.ts`). They read a show's file
+  back from the bucket and the body of `POST /catalog/v1/podcasts/episodes`.
+  - Test and corpus: `show-episodes.fuzz.test.ts`,
+    `corpus/show_episodes/`, `corpus/episodes_request/`.
+  - Oracle: checks that take both apart by hand accept the same requests and
+    no file with a repeated or missing id; an accepted file writes back to
+    the same. After random rounds of changes a file holds what a plain map of
+    the episodes holds, newest first.
+- **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
+  `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
+  `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
+  replies, in which anyone can write a notice, the start of Podcast Index's
+  change files, the announcements a run keeps, and a library's request for
+  changed shows.
+  - Test and corpus: `podcast-signals.fuzz.test.ts`,
+    `corpus/podcast_signals/`.
+  - Oracle: a separate walk over the reply's operations finds the same
+    feeds; a change file read whole names the same feeds as its start, and
+    every start of a file gives either nothing or that answer; the file
+    before it is always on Podcast Index's own host; an accepted request
+    holds one number and nothing else.
+- **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
+  `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
+  feed's answer, which anyone can write, and the calls to
+  `/catalog/v1/podcasts/notices/`, which anyone can make.
+  - Test and corpus: `podcast-hubs.fuzz.test.ts`, `corpus/hub_link/`,
+    `corpus/hub_call/`; `feed-state.fuzz.test.ts` for what is remembered of
+    a hub.
+  - Oracle: a reader that goes through a header one character at a time finds
+    the same links in every well-formed one; the first value of each name,
+    decoded by hand, decides which calls are accepted, and a challenge that
+    is sent back holds no character that could be markup; no changed address
+    is taken for one the catalog made.
+- **Podcast feed state and feed lists** (`parseFeedState` and
+  `parseFeedList` in `feed-state.ts`). They read back what the last check
+  left and the addresses `scripts/import-podcasts.ts` published.
+  - Test and corpus: `feed-state.fuzz.test.ts`, `corpus/feed_state/`.
+  - Oracle: an independent validator accepts exactly the same state files;
+    what is accepted writes back to the same state and the same list. Over
+    random edits of a feed, `compareFeed` finds from its hashes what a
+    comparison of the whole lists finds.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3749,6 +3824,51 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
+- **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
+  The same job asks the Worker for the catalog's files over a host only its
+  Container can reach. What it asks for decides which bucket object it
+  gets.
+  - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
+  - Oracle: an independent reading of the URL (the exact host, then
+    `manifest.json` or a folder, a generation and a file name of the index
+    or the records) gives exactly the same key, and none for any other
+    text or method.
+- **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
+  `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
+  `catalog-outbound.ts`). They read the date Podcast Index's server gives its
+  export, the start the import's Container is posted and what that Container
+  asks the Worker for. The manifest it makes goes through
+  `parsePodcastManifest`, fuzzed above.
+  - Test and corpus: `podcast-job.fuzz.test.ts`, `corpus/export_date/`,
+    `corpus/podcast_start/`, `corpus/podcast_catalog_file/`.
+  - Oracle: a calendar counted by hand accepts exactly the same dates, their
+    weekday included, and the same starts; a reading of the URL by its parts
+    gives exactly the same key.
+- **Apple Podcasts numbers** (`parseAppleRequest` and `parseAppleNumbers` in
+  `apple-claim.ts`). They read the pairs of number and feed address that a
+  library posts, and the vested ones the weekly import gets from the Worker.
+  - Test and corpus: `apple-claim.fuzz.test.ts`, `corpus/apple_request/`,
+    `corpus/apple_numbers/`.
+  - Oracle: an independent reading refuses the same shows, each in its place,
+    and spells the feeds of the others the same; the import's text is taken
+    apart line by line and holds the same numbers. Every accepted pair
+    survives that text.
+- **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
+  `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
+  `episode-job.ts`, and `foundKey` in
+  `catalog-outbound.ts`). They read the manifest of the episodes' search
+  sets, the start the daily build's Container is posted and the sets it
+  reports, the keys a set takes
+  from older ones, and what that Container asks the Worker for. The search
+  files themselves are read by the code fuzzed above.
+  - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
+    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_catalog_file/`.
+  - Oracle: a check field by field accepts exactly the same manifests, whose
+    files add up to the sizes they state, and the same starts and results of
+    the sets a day may build; a reading of the URL by its parts
+    gives exactly the same key; and a list of gone keys holds exactly what a
+    plain set of them holds.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it
@@ -4086,6 +4206,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+- **The application's record** (`parseApplication` in `scripts/setup.ts`).
+  The deploy reads it to check that the bot's secrets belong together.
+  - Corpus: `corpus/application/`.
+  - Oracle: an independent reading of the JSON. It is accepted exactly when
+    it holds an id of 17 to 20 digits and a public key of 64 hex digits.
 
 ### Search-words Worker
 
@@ -5393,7 +5518,7 @@ pull-request workflow's path filter.
 
 | Workflow           | When                                                                             | What                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash             |
+| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | Builds the targets the change [can reach](#build-time), then 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 20 minutes of batch fuzzing in each of three [shards](#build-disk-use), then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -5429,7 +5554,38 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
-reports, or one [shard](#build-disk-use) of them.
+reports, one [shard](#build-disk-use) of them, or the ones a pull request
+[can change](#build-time).
+
+### Build time
+
+A pull request's fuzzing took about two hours, and only 17 minutes of one
+such run were spent fuzzing. The rest was building all 180 targets and then
+checking them. Two things keep it short:
+
+1. **Only targets the change can reach are built.**
+   [`scripts/fuzz_affected.py`](../../scripts/fuzz_affected.py) keeps a
+   target when the pull request touches its manifest entry, its source, an
+   oracle it includes, its corpus or its dictionary; a crate it links, directly or through
+   others; a file such a crate embeds; or a dependency whose entry in
+   `fuzz/Cargo.lock` changed. The build's own files, the toolchain and
+   Cargo's configuration keep every target. A target left out would build to
+   the same program as on `main`. Over 103 pull requests the median kept 73
+   of 193. `scripts/fuzz_shard.py` then removes the other targets from the
+   build's copy of `fuzz/Cargo.toml`, with the dependencies only they use
+   (DataFusion serves five). ClusterFuzzLite picks among the kept ones by
+   coverage, as before. When none is left, the job ends without a build.
+2. **Each built target is started once instead of disassembled.**
+   ClusterFuzzLite's "bad build check" runs every target briefly and also
+   disassembles it to count sanitizer calls, which took 50 minutes. The
+   workflow turns it off, and `check_builds` in
+   `scripts/cflite_artifacts.py` starts every target for a few inputs
+   before fuzzing. It fails the job when a target doesn't start, fails,
+   hangs, or lacks AddressSanitizer, whose runtime must answer
+   `ASAN_OPTIONS=help=1`.
+
+A manual run of `cflite-pr.yml` builds every target, and so does the daily
+batch run.
 
 ### Build memory use
 
@@ -5464,8 +5620,8 @@ inside it:
    `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
    to every third target by name. Corpora are kept per target, so the shards
    never write to the same one, and a target's corpus survives a change of
-   the number of shards. `cflite-pr.yml` builds every target in one job,
-   because its run picks targets by the files a pull request changes.
+   the number of shards. `cflite-pr.yml` isn't split: it builds only the
+   targets a pull request [can change](#build-time), in one job.
 4. The `coverage` job makes one report out of every target, so it is not
    split. Its binaries need no debug info: `llvm-cov` reads the coverage map
    inside them. The base image's wrapper built them with it, incrementally,

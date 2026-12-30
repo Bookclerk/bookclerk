@@ -1,0 +1,18 @@
+{
+    "status": "true",
+    "feedCount": 2,
+    "itemCount": 1,
+    "since": 1798513541,
+    "previousTrackingUrl": "https://tracking.podcastindex.org/1798513361",
+    "data": {
+        "nextSince": 1798513567,
+        "position": 65319294320,
+        "feeds": [
+            {"feedId": 5315425, "feedUrl": "https://feeds.example.com/a", "feedDescription": "Lists, \"items\": [ and more"},
+            {"feedId": 5615744, "feedUrl": "https://feeds.example.com/b"}
+        ],
+        "items": [
+            {"feedId": 5315425, "episodeId": 1, "episodeTitle": "New"}
+        ]
+    }
+}

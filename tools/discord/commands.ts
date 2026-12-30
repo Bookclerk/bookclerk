@@ -1,6 +1,6 @@
 // The bot's slash commands, as Discord's "bulk overwrite global commands"
-// call takes them. Registering them is a step of setting the application up
-// (README.md); nothing here calls Discord.
+// call takes them. Every deploy registers them (scripts/setup.ts); nothing
+// here calls Discord.
 
 /**
  * Where a command may be used. 0: servers, 1: direct messages with the bot,

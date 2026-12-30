@@ -4,6 +4,7 @@
   "models": {
     "bookclerk-a8m-1": {
       "license": "MIT",
+      "summary": "Bookclerk's own embedding model: finds books that are alike by what they are about, for Discover and search. Trained on book descriptions, and runs on any computer without a graphics card. Bookclerk downloads it by itself, so there is nothing to install by hand.",
       "graph": {
         "registry": "ghcr.io/bookclerk/models/bookclerk-a8m-1-weights",
         "path": "model.onnx",
@@ -31,12 +32,13 @@
       ],
       "pack": {
         "model_json_sha256": "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1",
-        "manifest_sha256": "0935665966b0516d6a35efa64887ad2a9da933ad0bd4ccafdf42b83332697c5b"
+        "manifest_sha256": "005588266c05044a83ce62db54d065e0f146ff7cd79e783274c2115323872d26"
       }
     },
     "parakeet-tdt-v3": {
       "kind": "speech",
       "license": "CC-BY-4.0",
+      "summary": "NVIDIA's Parakeet speech model, packed for Bookclerk's optional transcriber plugin. Writes transcripts of audiobooks in 25 European languages, with a time for every word. Bookclerk downloads it once the plugin is installed.",
       "encoder": {
         "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
         "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
@@ -152,13 +154,14 @@
       },
       "pack": {
         "model_json_sha256": "94c3e4333cd9619dcba841e07b59a87b14d243962d264801d281531e8018daa7",
-        "manifest_sha256": "9a27ed06a25097150aa33af0520826997babd570e4406edf696b1cc05ad565a7"
+        "manifest_sha256": "5e57fa6a42e0b26a2d5005915ceaba32883237e97621f694c49796a1d6af07c4"
       }
     },
     "whisper-large-v3-turbo": {
       "kind": "speech",
       "architecture": "whisper",
       "license": "MIT",
+      "summary": "OpenAI's Whisper large-v3-turbo speech model, packed for Bookclerk's optional transcriber plugin. Writes transcripts of audiobooks in about 100 languages, with a time for every word. Bookclerk downloads it when it is chosen in the plugin's settings.",
       "encoder": {
         "repository": "onnx-community/whisper-large-v3-turbo",
         "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
@@ -251,7 +254,7 @@
       "hints": ["John F. Kennedy", "Charles de Gaulle", "Wurst"],
       "pack": {
         "model_json_sha256": "680f0bfa1fc3199298767aa547164628cbd7e8f55c815226ec80bf208dbaefcc",
-        "manifest_sha256": "29eef903d1740b0b681bfa575cb2905bfed6e1a30452b7c257752f82e04e6e49"
+        "manifest_sha256": "6cb51f5f85d8f7d6b8abc5a22d95177bb1be6634c91c901b975d25d8bab84414"
       }
     }
   }

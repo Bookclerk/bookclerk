@@ -1,0 +1,1 @@
+hub.mode=unsubscribe&hub.topic=https%3A%2F%2Ffeeds.example.com%2F5.xml&hub.challenge=abc

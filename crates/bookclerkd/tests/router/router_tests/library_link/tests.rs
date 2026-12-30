@@ -69,10 +69,9 @@ pub(super) async fn serve(app: axum::Router) -> SocketAddr {
 /// A host install's own database (sealed with the process DEK the test
 /// owner configured).
 pub(super) async fn host_store(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     LibraryStore::from_connection(db)
 }
 
