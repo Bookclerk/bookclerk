@@ -2,6 +2,8 @@
 // call takes them. Every deploy registers them (scripts/setup.ts); nothing
 // here calls Discord.
 
+import { DEFAULT_POLL_DAYS, MAX_POLL_DAYS } from "./interactions.ts";
+
 /**
  * Where a command may be used. 0: servers, 1: direct messages with the bot,
  * 2: other direct messages, for someone who added the bot to their account.
@@ -11,7 +13,7 @@ const ANYWHERE: readonly number[] = [0, 1, 2];
 /** How the bot can be added. 0: to a server, 1: to a person's own account. */
 const ANY_INSTALL: readonly number[] = [0, 1];
 
-/** Only as a member of the server: pairing needs the bot in its channel. */
+/** Only as a member of the server: these commands need the bot in its channel. */
 const SERVER_INSTALL: readonly number[] = [0];
 
 /** Servers only. */
@@ -22,8 +24,8 @@ const MANAGE_SERVER = "32";
 
 /** One option of a command. */
 interface CommandOption {
-  /** Option type: a string. */
-  readonly type: 3;
+  /** Option type: a string, or a whole number. */
+  readonly type: 3 | 4;
   /** Its name. */
   readonly name: string;
   /** What it is, shown while typing. */
@@ -31,7 +33,20 @@ interface CommandOption {
   /** Whether it must be given. */
   readonly required: boolean;
   /** Longest text Discord lets a person type. */
-  readonly max_length: number;
+  readonly max_length?: number;
+  /** Smallest number. */
+  readonly min_value?: number;
+  /** Largest number. */
+  readonly max_value?: number;
+  /** Whether Discord asks the bot for suggestions while it is typed. */
+  readonly autocomplete?: boolean;
+  /** The only texts Discord lets a person choose. */
+  readonly choices?: readonly {
+    /** What the person sees. */
+    readonly name: string;
+    /** What the command gets. */
+    readonly value: string;
+  }[];
 }
 
 /** One slash command. */
@@ -65,6 +80,17 @@ function text(name: string, description: string, required: boolean): CommandOpti
 }
 
 /**
+ * A string option with suggestions.
+ *
+ * @param name - Its name.
+ * @param description - What it is.
+ * @returns The option, which must be given.
+ */
+function suggested(name: string, description: string): CommandOption {
+  return { ...text(name, description, true), autocomplete: true };
+}
+
+/**
  * A slash command.
  *
  * @param name - Its name.
@@ -88,18 +114,23 @@ function command(
 }
 
 /**
+ * Limits a command to servers the bot is a member of.
+ *
+ * @param definition - The command.
+ * @returns The limited command.
+ */
+function server(definition: CommandDefinition): CommandDefinition {
+  return { ...definition, contexts: SERVERS, integration_types: SERVER_INSTALL };
+}
+
+/**
  * Limits a command to people who manage the server.
  *
  * @param definition - The command.
  * @returns The limited command.
  */
 function managers(definition: CommandDefinition): CommandDefinition {
-  return {
-    ...definition,
-    contexts: SERVERS,
-    integration_types: SERVER_INSTALL,
-    default_member_permissions: MANAGE_SERVER,
-  };
+  return { ...server(definition), default_member_permissions: MANAGE_SERVER };
 }
 
 /** Every command. */
@@ -121,8 +152,23 @@ export const COMMANDS: readonly CommandDefinition[] = [
     text("library", "Its name, or its number in /libraries", true),
   ),
   command("search", "Find books in your library", text("query", "A title, author or series", true)),
-  command("recommend", "Show books picked for you"),
+  command(
+    "recommend",
+    "Show books picked for you, or books for a theme",
+    text("theme", "Such as cozy mystery. Leave it out for your own library's picks", false),
+  ),
+  command("taste", "Choose whether your library's knowledge of your taste helps clubs choose", {
+    type: 3,
+    name: "clubs",
+    description: "Whether it counts, without your name, in servers where you use the bot",
+    required: true,
+    choices: [
+      { name: "On", value: "on" },
+      { name: "Off", value: "off" },
+    ],
+  }),
   command("forget", "Delete everything the bot keeps about you"),
+  command("addbot", "Add the bot to another server, or to your own account"),
   command("help", "What the bot can do"),
   managers(
     command(
@@ -132,4 +178,33 @@ export const COMMANDS: readonly CommandDefinition[] = [
     ),
   ),
   managers(command("unpair", "Stop posting a library's new books in this server")),
+  server(
+    command(
+      "nominate",
+      "Nominate a book for this server's next read",
+      suggested("book", "Type a title and choose the book. An ISBN or ASIN works too"),
+      text("author", "Only for a book that is not suggested", false),
+    ),
+  ),
+  server(command("nominations", "Show the books nominated so far")),
+  server(
+    command(
+      "withdraw",
+      "Take back a book you nominated",
+      suggested("book", "The book to take off the list"),
+    ),
+  ),
+  server(command("picks", "Show what this server picked before")),
+  managers(
+    command("vote", "Close nominations and start a poll", {
+      type: 4,
+      name: "days",
+      description: `How many days it runs; ${String(DEFAULT_POLL_DAYS)} if you leave it out`,
+      required: false,
+      min_value: 1,
+      max_value: MAX_POLL_DAYS,
+    }),
+  ),
+  managers(command("pick", "Choose this server's next read and end the round")),
+  managers(command("clearclub", "Delete this server's nominations and past picks")),
 ];

@@ -204,7 +204,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
-| `public_url` | The address of a cover, as a store or a metadata source gave it, before a plugin is given it | `bookclerk-library::is_public_url` |
+| `public_url` | The address of a cover, an audio sample or a store page, as a store or a metadata source gave it, before a plugin is given it | `bookclerk-library::is_public_url` |
 | `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`, `/scan` or `/permissions/{permission}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request`, `parse_account_scan_request`, `parse_account_permission_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
@@ -4272,6 +4272,23 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. The result matches it exactly.
+- **Poll votes** (`parseTally` in `discord.ts`). It reads the message of a
+  club's poll.
+  - Corpus: `corpus/tally/`.
+  - Oracle: an independent reading. Votes are counted only for a poll whose
+    answers are exactly the ones that were posted.
+- **Catalog books** (`readBooks` in `catalog.ts`). It reads what the global
+  catalog's Worker answers.
+  - Corpus: `corpus/catalog/`.
+  - Oracle: an independent choice of the entries with a work id and a title.
+    Every kept text is one line without control characters.
+- **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
+  read what the catalog answers to a search by theme and what it knows about
+  books.
+  - Corpus: `corpus/found/` and `corpus/details/`.
+  - Oracle: an independent choice of the entries with a work id, a title and
+    a score from 0 to 1, in the same order. Every kept text is one bounded
+    line.
 - **Library message** (`parseFrame` in `frames.ts`). It reads what a
   library sends over its WebSocket.
   - Corpus: `corpus/frame/`.

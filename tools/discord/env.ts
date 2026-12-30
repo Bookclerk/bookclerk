@@ -1,5 +1,6 @@
 // The Worker's bindings, shared by the routes and the library object.
 
+import type { CatalogBooks } from "./catalog.ts";
 import type { LibrarySocket } from "./library.ts";
 
 /** A rate-limiting binding. */
@@ -21,6 +22,11 @@ export interface Env {
   readonly DISCORD_BOT_TOKEN?: string;
   /** The routing database (migrations/). */
   readonly ROUTING?: D1Database;
+  /**
+   * The global catalog's Worker. Without it books are nominated by title
+   * and author.
+   */
+  readonly CATALOG?: CatalogBooks;
   /** One object per library, holding its sockets. */
   readonly LIBRARIES: DurableObjectNamespace<LibrarySocket>;
   /** Registrations and sign-ins per client IP. */
@@ -31,6 +37,14 @@ export interface Env {
   readonly LIMIT_CODES: RateLimiter;
   /** Commands per Discord user. */
   readonly LIMIT_COMMANDS: RateLimiter;
+  /** Suggestions per Discord user. */
+  readonly LIMIT_SUGGEST: RateLimiter;
+  /** Searches by theme per Discord user. */
+  readonly LIMIT_THEMES: RateLimiter;
+  /** Questions to the global catalog per Discord server. */
+  readonly LIMIT_CLUB: RateLimiter;
+  /** Questions about its patrons' tastes per library. */
+  readonly LIMIT_TASTES: RateLimiter;
   /** Messages per library. */
   readonly LIMIT_FRAMES: RateLimiter;
   /** Posts per library. */

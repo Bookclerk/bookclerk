@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "value": [
+    {
+      "id": "W0123456789ABCDEFGHJKMNPQRS",
+      "title": "Dune",
+      "authors": ["Frank Herbert"]
+    },
+    {
+      "id": "W00000000000000000000000001",
+      "title": "Dune: Der Wüstenplanet",
+      "authors": []
+    }
+  ]
+}

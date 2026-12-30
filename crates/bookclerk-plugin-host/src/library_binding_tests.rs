@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use bookclerk_fingerprint::{Print, ALGORITHM};
 use bookclerk_library::models::UserRole;
 use bookclerk_library::{FileOwner, FileRole, NewBook, NewFilePrint, UnprintedFile};
-use bookclerk_plugin_abi::{BookRef, BookSummary, PluginErrorCode, ShelfInfo, StoreBook};
+use bookclerk_plugin_abi::{
+    BookMatch, BookRef, BookSummary, MatchBook, PluginErrorCode, ShelfInfo, StoreBook,
+};
 use sha2::Digest as _;
 
 use super::*;
@@ -101,6 +103,24 @@ impl LibraryServices for FakeHost {
     ) -> Result<StoreBookPage> {
         self.search_stores(library, shelf_id, scope, page).await
     }
+
+    async fn matches(
+        &self,
+        _library: &LibraryStore,
+        _patron: i64,
+        _scope: Option<WorkScope>,
+        query: &MatchQuery,
+    ) -> Result<BookMatches> {
+        let book = BookMatch {
+            known: true,
+            percent: 83,
+            ..BookMatch::default()
+        };
+        let extra = usize::from(self.greedy);
+        Ok(BookMatches {
+            books: vec![book; query.books.len() + extra],
+        })
+    }
 }
 
 /// The host of the tests that ask for a well-behaved one.
@@ -178,6 +198,33 @@ fn stores() -> StoreSearch {
     }
 }
 
+/// How well one book goes with `patron`'s taste.
+fn matched(patron: i64) -> MatchQuery {
+    MatchQuery {
+        patron_id: patron.to_string(),
+        books: vec![MatchBook {
+            title: "Wolf Hall".into(),
+            ..MatchBook::default()
+        }],
+        with_offers: false,
+    }
+}
+
+#[tokio::test]
+async fn a_match_is_told_only_of_a_patron_there_is() {
+    let (patron, mut host) = bindings(&["discover.matches:read"]).await;
+    let answer = host.matches(matched(patron)).await.expect("a match");
+    assert_eq!(answer.books[0].percent, 83);
+    let err = host.matches(matched(patron + 1)).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::NotFound);
+    host.services = greedy;
+    let err = host.matches(matched(patron)).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Internal, "one book too many");
+    host.services = || None;
+    let err = host.matches(matched(patron)).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unavailable);
+}
+
 #[tokio::test]
 async fn a_binding_needs_a_scope_of_its_own() {
     for (scope, library, discover) in [
@@ -189,6 +236,7 @@ async fn a_binding_needs_a_scope_of_its_own() {
         ("library.listings:read", true, false),
         ("discover.search:read", false, true),
         ("discover.shelves:read", false, true),
+        ("discover.matches:read", false, true),
     ] {
         let (_, host) = bindings(&[scope]).await;
         assert_eq!(host.library().is_some(), library, "{scope}");
@@ -247,6 +295,7 @@ async fn only_allows(approved: &str) -> Vec<&'static str> {
         ..ShelfQuery::default()
     };
     note("shelf", host.shelf(shelf).await.err());
+    note("matches", host.matches(matched(patron)).await.err());
     allowed
 }
 
@@ -264,6 +313,7 @@ async fn each_call_needs_its_own_scope() {
         ("library.listings:read", vec!["listings"]),
         ("discover.search:read", vec!["stores"]),
         ("discover.shelves:read", vec!["shelves", "shelf"]),
+        ("discover.matches:read", vec!["matches"]),
     ] {
         assert_eq!(only_allows(scope).await, calls, "{scope}");
     }

@@ -245,6 +245,15 @@ async def find(self, patron_id: str, words: str) -> list[str]:
     return [book["title"] for book in page["books"]]
 ```
 
+`self.env.DISCOVER.matches` says how well a book from anywhere goes with a
+patron, for an answer only they see:
+
+```python
+async def suits(self, patron_id: str, book: dict) -> str:
+    [match] = await self.env.DISCOVER.matches(patron_id, [book])
+    return f"{match['percent']}% match" if match["known"] else "I don't know your taste yet"
+```
+
 `self.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
 reads it in pieces:
 

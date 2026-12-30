@@ -69,7 +69,7 @@ export interface Asked {
   /** Discord id of the person asking. */
   readonly user: string;
   /** The question. */
-  readonly question: Question;
+  readonly question: Exclude<Question, Exchanged>;
   /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
 }
@@ -92,6 +92,12 @@ interface Waiting extends Omit<Asked, "question"> {
   readonly until: number;
 }
 
+/** A question whose answer the asking Worker waits for. */
+export type Exchanged = Extract<Question, { kind: "tastes" | "suits" }>;
+
+/** What a library answered, or why there is no answer. */
+export type Exchange = Answer | "offline" | "busy" | "silent";
+
 /** What became of a question. */
 export type AskResult =
   /** Sent; the answer will be edited in. */
@@ -103,6 +109,19 @@ export type AskResult =
 
 /** One library's sockets and waiting questions. */
 export class LibrarySocket extends DurableObject<Env> {
+  /**
+   * Questions of {@link exchange} by nonce. The object can't hibernate while
+   * a caller waits, so memory is enough and nothing about them is stored.
+   */
+  readonly #exchanges = new Map<string, (answer: Answer) => void>();
+
+  /**
+   * Whether the library looks up how a book suits someone. That can take it
+   * seconds, and it answers one question after the other, so there is one at
+   * a time and the other questions stay quick.
+   */
+  #suiting = false;
+
   /**
    * Opens the object and sets the heartbeat's automatic answer.
    *
@@ -208,6 +227,40 @@ export class LibrarySocket extends DurableObject<Env> {
   }
 
   /**
+   * Asks the library something for a person on Discord and waits for what it
+   * says. An answer that the link is gone ends the link here too.
+   *
+   * @param user - Discord id of the person asked about.
+   * @param question - The question.
+   * @param wait - How long the library has, in milliseconds.
+   * @returns The answer, or why there is none.
+   */
+  async exchange(user: string, question: Exchanged, wait = ANSWER_MS): Promise<Exchange> {
+    const slow = question.kind === "suits";
+    if (this.#exchanges.size >= MAX_WAITING || (slow && this.#suiting)) return "busy";
+    if (slow) this.#suiting = true;
+    const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const asked = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const answered = new Promise<Exchange>((done) => {
+      this.#exchanges.set(nonce, done);
+      timer = setTimeout(() => done("silent"), wait);
+    });
+    try {
+      const id = await this.ctx.storage.get<string>(ID);
+      if (id === undefined || !this.#send({ type: "ask", nonce, user, question })) return "offline";
+      const answer = await answered;
+      if (typeof answer === "object" && answer.kind === "refused" && answer.reason === "not_linked")
+        await this.#routing().dropLink(user, id, asked);
+      return answer;
+    } finally {
+      clearTimeout(timer);
+      this.#exchanges.delete(nonce);
+      if (slow) this.#suiting = false;
+    }
+  }
+
+  /**
    * Tells the library that something ended on Discord's side, now or when
    * it next connects.
    *
@@ -269,6 +322,11 @@ export class LibrarySocket extends DurableObject<Env> {
         await this.#routing().rename(id, frame.name);
         return;
       case "answer": {
+        const exchange = this.#exchanges.get(frame.nonce);
+        if (exchange !== undefined) {
+          exchange(frame.answer);
+          return;
+        }
         const key = WAITING + frame.nonce;
         const waiting = await this.ctx.storage.get<Waiting>(key);
         // Deleting decides who settles it, this answer or the alarm.

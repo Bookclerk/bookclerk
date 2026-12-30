@@ -76,6 +76,10 @@ reason = "Answers searches on Discord and describes new books."
 access = ["read"]
 reason = "Shows patrons on Discord what is recommended to them."
 
+[bindings.discover.matches]
+access = ["read"]
+reason = "Tells patrons on Discord how a book suits them, with its price. Tells a book club roughly what its linked members like, without names; each can turn that off in Discord."
+
 [bindings.patrons]
 access = ["write"]
 required = true

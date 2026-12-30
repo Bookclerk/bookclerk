@@ -1132,8 +1132,9 @@ likewise deploys nothing until `DOMAIN` and its own Backblaze secrets,
 
 The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
 `DISCORD_BOT_KEY` and `DISCORD_BOT_TOKEN`, and does the same without them.
-Its deploy also registers the bot's commands and address with Discord, so
-the bot answers people as soon as the first run ends (see
+Its deploy also registers the bot's commands and address with Discord and
+adds the website to the bot's description, so the bot answers people as soon
+as the first run ends (see
 [`tools/discord/README.md`](../../tools/discord/README.md#deploy)).
 
 The search-words Worker's deploy compiles its Wasm module in a job without the

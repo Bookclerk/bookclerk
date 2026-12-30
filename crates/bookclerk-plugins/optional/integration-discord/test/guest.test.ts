@@ -19,6 +19,7 @@ import {
   ID,
   NOW,
   world,
+  UNKNOWN_MATCH,
   type FakeSocket,
   type World,
 } from "./support.ts";
@@ -641,4 +642,79 @@ each("ignores what it cannot read", async (w, t) => {
   await bot(w, { type: "unreadable" });
   assert.equal(warn.mock.callCount(), 1);
   assert.equal(socketOf(w).raw.length, 2);
+});
+
+each("tells a club roughly what a linked person would like", async (w) => {
+  await guest.start(w.state, w.ctx);
+  const books = ["Likely", "Fair", "Low", "Unlikely", "New"].map((title) => ({ title }));
+  const question = { kind: "tastes", books };
+  assert.deepEqual(await ask(w, question), { kind: "refused", reason: "not_linked" });
+  w.links.set(ID.user, "7");
+  const offers = [{ pluginKey: "p", priceCents: 1, currency: "USD" }];
+  for (const [title, percent] of [
+    ["Likely", 80],
+    ["Fair", 79],
+    ["Low", 40],
+    ["Unlikely", 39],
+  ] as const)
+    w.matches.set(title, { ...UNKNOWN_MATCH, known: true, percent, held: true, offers });
+  // Words and nothing else: not the match, not what the library has.
+  assert.deepEqual(await ask(w, question), {
+    kind: "tastes",
+    books: ["likely", "neutral", "neutral", "unlikely", "unknown"],
+  });
+  assert.deepEqual(w.calls.at(-1), ["matches", { patronId: "7", books }]);
+});
+
+each("tells a person how one book suits them", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const book_ = { title: "Dune", authors: "Frank Herbert", isbn: "9780441172719" };
+  const question = { kind: "suits", book: book_ };
+  assert.deepEqual(await ask(w, question), { kind: "suits", held: false });
+  const query = { patronId: "7", books: [book_], withOffers: true };
+  assert.deepEqual(w.calls.at(-1), ["matches", query]);
+  const url = "https://shop.example/dune";
+  const sampleUrl = "https://cdn.example/dune.mp3";
+  const offers = [{ pluginKey: "p", priceCents: 1299, currency: "USD", url }];
+  const match = { known: true, percent: 82, held: false, offers, sampleUrl };
+  w.matches.set("Dune", match);
+  const price = { amount: 1299, currency: "USD", url };
+  const said = { kind: "suits", percent: 82, held: false, price, sample: sampleUrl };
+  assert.deepEqual(await ask(w, question), said);
+  const { price: _, ...owned } = said;
+  w.matches.set("Dune", { ...match, held: true });
+  assert.deepEqual(await ask(w, question), { ...owned, held: true });
+  w.matches.set("Dune", { ...match, sampleUrl: `https://cdn.example/${"x".repeat(600)}` });
+  const { sample: __, ...silent } = said;
+  assert.deepEqual(await ask(w, question), silent);
+});
+
+each("leaves the price out when the stores are slow", async (w, t) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  w.matches.set("Slow", { ...UNKNOWN_MATCH, known: true, percent: 82 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = ask(w, { kind: "suits", book: { title: "Slow" } });
+  while (w.calls.at(-1)?.[0] !== "matches") await new Promise(setImmediate);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(await answer, { kind: "suits", percent: 82, held: false });
+});
+
+each("says nothing of tastes when that was not approved", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const { matches: _, ...discover } = w.ctx.discover ?? {};
+  const book_ = { title: "Dune" };
+  for (const question of [
+    { kind: "tastes", books: [book_] },
+    { kind: "suits", book: book_ },
+  ]) {
+    const frame = { type: "ask", nonce: "q1", user: ID.user, question };
+    const ctx = w.with({ discover });
+    const socket = socketOf(w);
+    await guest.onMessage(ctx, socket as unknown as HostWebSocket, JSON.stringify(frame));
+    const answer = { kind: "refused", reason: "not_allowed" };
+    assert.deepEqual(socket.sent.at(-1), { type: "answer", nonce: "q1", answer });
+  }
 });

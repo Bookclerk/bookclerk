@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::generated::{
-    AudioFingerprint, BookRef, DownloadEntry, EditionListing, FingerprintedCopy, HoldingEntry,
+    AudioFingerprint, BookMatch, BookOffer, BookRef, DownloadEntry, EditionListing,
+    FingerprintedCopy, HoldingEntry, MatchBook,
 };
 use crate::{PluginErrorCode, MAX_ACTIVITY_PAGE};
 
@@ -297,6 +298,87 @@ fn a_fingerprint_ends_where_it_says() {
     }
 }
 
+/// An ask of patron 7 about `count` books.
+fn matched(count: u32, with_offers: bool) -> MatchQuery {
+    let book = MatchBook {
+        title: "Tide".into(),
+        ..MatchBook::default()
+    };
+    MatchQuery {
+        patron_id: "7".into(),
+        books: vec![book; usize::try_from(count).expect("small")],
+        with_offers,
+    }
+}
+
+#[test]
+fn a_match_asks_about_a_few_named_books_of_one_patron() {
+    for (count, with_offers, ok) in [
+        (0, false, false),
+        (1, false, true),
+        (MAX_MATCH_BOOKS, false, true),
+        (MAX_MATCH_BOOKS + 1, false, false),
+        (MAX_OFFER_BOOKS, true, true),
+        (MAX_OFFER_BOOKS + 1, true, false),
+    ] {
+        let checked = check_match_query(&matched(count, with_offers));
+        assert_eq!(checked.is_ok(), ok, "{count} {with_offers}");
+    }
+    assert_eq!(check_match_query(&matched(1, false)), Ok(7));
+    let mut nobody = matched(1, false);
+    nobody.patron_id = "0".into();
+    let change = |change: fn(&mut MatchBook)| {
+        let mut ask = matched(1, false);
+        change(&mut ask.books[0]);
+        ask
+    };
+    for ask in [
+        nobody,
+        change(|book| book.title = " ".into()),
+        change(|book| book.asin = Some("B0 1".into())),
+        change(|book| book.isbn = Some("\n".into())),
+        change(|book| book.description = Some("x".repeat(length(MAX_MATCH_TEXT_BYTES)))),
+    ] {
+        assert_eq!(
+            code(check_match_query(&ask)),
+            PluginErrorCode::InvalidParams,
+            "{ask:?}"
+        );
+    }
+    let mut most = matched(1, false);
+    let text = length(MAX_MATCH_TEXT_BYTES) - "Tide".len();
+    most.books[0].description = Some("x".repeat(text));
+    assert_eq!(check_match_query(&most), Ok(7));
+}
+
+#[test]
+fn a_match_answers_each_book_and_no_more_than_was_asked() {
+    let answer = |change: fn(&mut BookMatch)| {
+        let mut book = BookMatch {
+            known: true,
+            percent: 100,
+            ..BookMatch::default()
+        };
+        change(&mut book);
+        BookMatches { books: vec![book] }
+    };
+    let offer = |book: &mut BookMatch| book.offers.push(BookOffer::default());
+    let sample = |book: &mut BookMatch| book.sample_url = Some("https://a.example/b".into());
+    for (answer, with_offers, ok) in [
+        (answer(|_| ()), false, true),
+        (answer(offer), true, true),
+        (answer(sample), true, true),
+        (answer(offer), false, false),
+        (answer(sample), false, false),
+        (answer(|book| book.percent = 101), false, false),
+        (answer(|book| book.known = false), false, false),
+        (BookMatches::default(), false, false),
+    ] {
+        let checked = check_book_matches(&answer, &matched(1, with_offers));
+        assert_eq!(checked.is_ok(), ok, "{answer:?} {with_offers}");
+    }
+}
+
 #[test]
 fn every_area_names_its_scope() {
     let scopes: Vec<String> = LibraryArea::LIBRARY
@@ -314,6 +396,7 @@ fn every_area_names_its_scope() {
             "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
+            "discover.matches:read",
         ]
     );
 }

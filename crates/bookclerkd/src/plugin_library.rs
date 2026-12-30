@@ -6,7 +6,7 @@
 //! named patron may see, before a call arrives here
 //! ([`bookclerk_plugin_host::LibraryServices`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -15,16 +15,20 @@ use bookclerk_control_plane::{
     plan_download_request, plan_edition_download, user_may, MemberControl, ScanRequester,
 };
 use bookclerk_discover::{
+    resolve_purchase_hints_batch, resolve_title_sample, retain_card_recordings,
     CatalogSearchFilters, CatalogSearchHit, CatalogSearchPageOpts, CatalogSearchSort,
-    CatalogSortDir, FeedWindow, Recommendation, ShelfSort, ROW_LEN,
+    CatalogSortDir, FeedWindow, PurchaseHint, PurchaseHintsQuery, PurchaseHintsResponse,
+    Recommendation, ShelfSort, StoreEdition, StoreWait, TitleMetaQuery, ROW_LEN,
+    TITLE_META_MAX_STORE_EDITIONS,
 };
 use bookclerk_library::{
-    book_summary, JobTrigger, LibraryError, LibraryStore, WorkPageQuery, WorkScope,
+    book_summary, is_public_url, JobTrigger, LibraryError, LibraryStore, ListeningIdentifiers,
+    WorkPageQuery, WorkScope,
 };
 use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
-    BookPage, DownloadAskOutcome, PluginError, ShelfInfo, ShelfList, StoreBook, StoreBookPage,
-    StoreListing,
+    BookMatch, BookMatches, BookOffer, BookPage, DownloadAskOutcome, MatchBook, MatchQuery,
+    PluginError, ShelfInfo, ShelfList, StoreBook, StoreBookPage, StoreListing,
 };
 use bookclerk_plugin_host::{LibraryServices, PluginDownload};
 use bookclerk_source::SourceRegistry;
@@ -33,6 +37,7 @@ use sha2::{Digest as _, Sha256};
 use crate::api::AppState;
 use crate::jobs::{enqueue_acquire, AcquireAsk, AdmitJob};
 use crate::library_works::search_words_from;
+use crate::taste_match::{listing_text, patron_matches, MatchBook as TasteBook};
 
 /// What a call answers the plugin.
 type Answer<T> = Result<T, PluginError>;
@@ -41,6 +46,15 @@ type Answer<T> = Result<T, PluginError>;
 /// stores included: a store's plugin that searches the stores itself could
 /// otherwise wait for its own answer.
 const STORE_SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the stores have to say where matched books are sold and can be
+/// heard. Short, as someone waits for the match itself.
+const OFFERS_TIMEOUT: Duration = Duration::from_millis(4_500);
+
+/// How much of [`OFFERS_TIMEOUT`] the prices may take; the samples have the
+/// rest. Longer than the stores wait for each other once one has a price
+/// ([`StoreWait::FirstPrices`]).
+const PRICE_TIMEOUT: Duration = Duration::from_millis(3_500);
 
 /// The store region searched, as the web app does when the browser names
 /// none.
@@ -449,6 +463,247 @@ impl LibraryServices for DaemonLibrary {
                 .collect(),
             cursor: more.then(|| position_cursor(next, &ranked)),
         })
+    }
+
+    async fn matches(
+        &self,
+        library: &LibraryStore,
+        patron: i64,
+        scope: Option<WorkScope>,
+        query: &MatchQuery,
+    ) -> Answer<BookMatches> {
+        let state = self.state()?;
+        let scope = scope.as_ref();
+        let held = held_for(library, &query.books, scope)
+            .await
+            .map_err(|err| failed("find the books of a match", &err))?;
+        let books = query
+            .books
+            .iter()
+            .zip(&held)
+            .map(|(book, work_id)| TasteBook {
+                work_id: work_id.clone(),
+                text: listing_text(
+                    &book.title,
+                    book.authors.as_deref(),
+                    book.series.as_deref(),
+                    book.genres.as_deref(),
+                    book.description.as_deref(),
+                ),
+            })
+            .collect();
+        let taste = patron_matches(&state, library, patron, scope, books);
+        let (matches, sold) = if query.with_offers {
+            tokio::join!(taste, offers(&state, library, patron, &query.books))
+        } else {
+            (taste.await, Vec::new())
+        };
+        let mut sold = sold.into_iter();
+        Ok(BookMatches {
+            books: matches
+                .into_iter()
+                .zip(held)
+                .map(|(percent, held)| {
+                    let Sold { offer, sample_url } = sold.next().unwrap_or_default();
+                    BookMatch {
+                        known: percent.is_some(),
+                        percent: percent.map_or(0, |percent| percent.get().into()),
+                        held: held.is_some(),
+                        offers: offer.into_iter().collect(),
+                        sample_url,
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The library's work of each book, found by its ASIN or ISBN, when the
+/// library holds it and `scope` shows it. A hidden book is answered as one
+/// the library does not have.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn held_for(
+    library: &LibraryStore,
+    books: &[MatchBook],
+    scope: Option<&WorkScope>,
+) -> Result<Vec<Option<String>>, LibraryError> {
+    let named: Vec<ListeningIdentifiers> = books
+        .iter()
+        .map(|book| ListeningIdentifiers {
+            asin: book.asin.clone(),
+            isbn: book.isbn.clone(),
+        })
+        .collect();
+    let works: Vec<Option<String>> = library
+        .match_listening_items(&named)
+        .await?
+        .into_iter()
+        .map(|found| found.work_id)
+        .collect();
+    let ids: BTreeSet<String> = works.iter().flatten().cloned().collect();
+    let ids: Vec<String> = ids.into_iter().collect();
+    let shown: HashSet<String> = library
+        .held_works_among(&ids, scope)
+        .await?
+        .into_iter()
+        .map(|row| row.work_id)
+        .collect();
+    Ok(works
+        .into_iter()
+        .map(|work| work.filter(|id| shown.contains(id)))
+        .collect())
+}
+
+/// Where one book is sold and can be heard.
+#[derive(Default)]
+struct Sold {
+    /// The lowest price, when the patron may see it.
+    offer: Option<BookOffer>,
+    /// A store's audio sample.
+    sample_url: Option<String>,
+}
+
+/// What a price answered by the stores says to the patron it was asked for.
+fn offer_of(best: PurchaseHint, keys: &StoreKeys) -> Option<BookOffer> {
+    Some(BookOffer {
+        plugin_key: keys.0.get(&best.source)?.clone(),
+        price_cents: u32::try_from(best.price_cents?).ok()?,
+        currency: best.currency?,
+        url: best.url.filter(|url| is_public_url(url)),
+    })
+}
+
+/// Asks the stores where each of `books` is sold and can be heard, within
+/// [`OFFERS_TIMEOUT`]. Whatever does not answer in time is left out, since the
+/// matches are worth having without it; a price that comes later is kept for
+/// the next ask.
+///
+/// A price is what `patron` pays: the member price only at a store they have
+/// an account of. Without their right to see prices none is answered.
+async fn offers(
+    state: &AppState,
+    library: &LibraryStore,
+    patron: i64,
+    books: &[MatchBook],
+) -> Vec<Sold> {
+    let started = tokio::time::Instant::now();
+    let queries: Vec<PurchaseHintsQuery> = {
+        let stores = linked_stores(library, patron).await;
+        let query = |book: &MatchBook| PurchaseHintsQuery {
+            title: book.title.clone(),
+            authors: book.authors.clone(),
+            asin: book.asin.clone(),
+            isbn: book.isbn.clone(),
+            candidate_source: None,
+            candidate_product_id: None,
+            store_editions: Vec::new(),
+            region: Some(STORE_REGION.to_owned()),
+            preferred_sources: stores.clone(),
+        };
+        books.iter().map(query).collect()
+    };
+    // Closed when it cannot be read: a price is then not shown.
+    let sees_prices = user_may(library, patron, MemberControl::SeePrices)
+        .await
+        .unwrap_or(false);
+    // A copy, so that a slow store never keeps a plugin change waiting.
+    let sources = state.sources.read().await.clone();
+    // A task of its own, which goes on when the time here is up.
+    let asked = bookclerk_config::task::spawn({
+        let (sources, library, queries) = (sources.clone(), library.clone(), queries.clone());
+        async move {
+            let wait = StoreWait::FirstPrices;
+            resolve_purchase_hints_batch(&sources, Some(&library), &queries, wait).await
+        }
+    });
+    let prices = async {
+        let answers = asked.await?;
+        let mut found: Vec<PurchaseHintsResponse> =
+            answers.into_iter().map(Result::unwrap_or_default).collect();
+        // Unchecked, a price may be another recording's.
+        retain_card_recordings(library, &sources, &queries, &mut found).await?;
+        let ids = found
+            .iter()
+            .flat_map(|answer| answer.hints.iter().map(|hint| hint.source.clone()));
+        let keys = store_keys(&sources, ids);
+        Ok::<_, anyhow::Error>((found, keys))
+    };
+    let (found, keys) = match tokio::time::timeout_at(started + PRICE_TIMEOUT, prices).await {
+        Ok(Ok(answered)) => answered,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "the prices of matched books could not be checked");
+            (Vec::new(), StoreKeys(HashMap::new()))
+        }
+        Err(_) => (Vec::new(), StoreKeys(HashMap::new())),
+    };
+    let mut found = found.into_iter();
+    let lookups = books.iter().map(|book| {
+        let answer = found.next().unwrap_or_default();
+        let (keys, sources) = (&keys, &sources);
+        async move {
+            let query = sample_query(book, &answer.hints);
+            let sample = resolve_title_sample(&query, sources, is_public_url);
+            let sample = tokio::time::timeout_at(started + OFFERS_TIMEOUT, sample).await;
+            Sold {
+                offer: answer
+                    .best
+                    .filter(|_| sees_prices)
+                    .and_then(|best| offer_of(best, keys)),
+                // It was checked without the space around it.
+                sample_url: sample.ok().flatten().map(|url| url.trim().to_owned()),
+            }
+        }
+    });
+    futures::future::join_all(lookups).await
+}
+
+/// How a store is asked for a sample of `book`: as each product it was found
+/// to be sold as, else by its ISBN.
+fn sample_query(book: &MatchBook, sold: &[PurchaseHint]) -> TitleMetaQuery {
+    TitleMetaQuery {
+        title: book.title.clone(),
+        authors: book.authors.clone(),
+        asin: book.asin.clone(),
+        isbn: book.isbn.clone(),
+        narrators: None,
+        length_minutes: None,
+        region: STORE_REGION.to_owned(),
+        store_editions: sold
+            .iter()
+            .take(TITLE_META_MAX_STORE_EDITIONS)
+            .map(|hint| StoreEdition {
+                source: hint.source.clone(),
+                product_id: hint.product_id.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// The stores `patron` has an account at through any of their identities,
+/// whose member prices are theirs; none when that cannot be read.
+async fn linked_stores(library: &LibraryStore, patron: i64) -> Vec<String> {
+    let read = async {
+        let mut links = Vec::new();
+        for identity in library.list_portal_identities_for_user(patron).await? {
+            links.extend(library.list_account_links(identity.id).await?);
+        }
+        Ok::<_, LibraryError>(links)
+    };
+    match read.await {
+        Ok(links) => {
+            let stores: BTreeSet<String> = links
+                .into_iter()
+                .map(|link| link.source.to_ascii_lowercase())
+                .collect();
+            stores.into_iter().collect()
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "a patron's store accounts could not be read");
+            Vec::new()
+        }
     }
 }
 

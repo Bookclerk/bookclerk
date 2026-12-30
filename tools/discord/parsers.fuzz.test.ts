@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { readOutcome } from "./discord.ts";
+import { parseTally, readMembership, readOutcome } from "./discord.ts";
 import {
   MAX_AUTHORS,
   MAX_BOOKS,
@@ -18,6 +18,7 @@ import {
   COVER_HOSTS,
   MAX_COVER,
 } from "./frames.ts";
+import { MAX_DESCRIPTION, MAX_LIST, readBooks, readDetails, readFound } from "./catalog.ts";
 import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
@@ -134,6 +135,17 @@ function requestId(value: Json | undefined): value is string {
   return [...value].every((ch) => B64.includes(ch));
 }
 
+/**
+ * Whether a value is a work id of the global catalog.
+ *
+ * @param value - Candidate.
+ * @returns True for one.
+ */
+function workId(value: Json | undefined): value is string {
+  if (typeof value !== "string" || value.length !== 27 || !value.startsWith("W")) return false;
+  return [...value.slice(1)].every((ch) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ".includes(ch));
+}
+
 /** JSON-shaped fragments for every JSON target. */
 const JSON_PARTS = ['"', ",", "{", "}", "[", "]", ":", "null", "0", "-1", "1.5", "[]", "{}", " "];
 
@@ -170,7 +182,22 @@ describe("credential", () => {
 
 describe("interaction", () => {
   /** Commands that take no option. */
-  const BARE = ["libraries", "recommend", "unpair", "forget", "help"];
+  const BARE = [
+    ...["libraries", "unpair", "forget", "addbot", "help"],
+    ...["nominations", "picks", "pick", "clearclub"],
+  ];
+
+  /**
+   * The first option with a name.
+   *
+   * @param data - The interaction's data.
+   * @param name - Option name.
+   * @returns The option, or undefined.
+   */
+  function entryOracle(data: Json | undefined, name: string): Json | undefined {
+    const options = at(data, "options");
+    return Array.isArray(options) ? options.find((entry) => at(entry, "name") === name) : undefined;
+  }
 
   /**
    * The trimmed value of the first option with a name.
@@ -180,13 +207,30 @@ describe("interaction", () => {
    * @returns The text, or undefined.
    */
   function optionOracle(data: Json | undefined, name: string): string | undefined {
-    const options = at(data, "options");
-    if (!Array.isArray(options)) return undefined;
-    const value = at(
-      options.find((entry) => at(entry, "name") === name),
-      "value",
-    );
+    const value = at(entryOracle(data, name), "value");
     return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+  }
+
+  /**
+   * The nominations chosen in a menu.
+   *
+   * @param data - The interaction's data.
+   * @returns Their numbers, or undefined.
+   */
+  function chosenOracle(data: Json | undefined): number[] | undefined {
+    const values = at(data, "values");
+    if (!Array.isArray(values) || values.length < 1 || values.length > 10) return undefined;
+    const numbers = values.map(Number);
+    const good = values.every(
+      (value, i) =>
+        typeof value === "string" &&
+        String(numbers[i]) === value &&
+        Number(value) > 0 &&
+        Number(value) < 1e15 &&
+        Number(value) % 1 === 0 &&
+        values.indexOf(value) === i,
+    );
+    return good ? numbers : undefined;
   }
 
   /**
@@ -199,15 +243,58 @@ describe("interaction", () => {
   function dataOracle(kind: Json | undefined, data: Json | undefined): object | undefined {
     if (kind === 3) {
       const id = at(data, "custom_id");
-      if (id === "cancel") return { button: { name: "cancel" } };
+      if (id === "cancel" || id === "clearclub") return { button: { name: id } };
       if (typeof id !== "string") return undefined;
+      if (id.startsWith("nominate:")) {
+        const work = id.slice(9);
+        return workId(work) ? { button: { name: "nominate", work } } : undefined;
+      }
+      if (id === "suits") {
+        const [work, ...more] = [at(data, "values") ?? []].flat();
+        const listed = Array.isArray(at(data, "values")) && more.length === 0;
+        return listed && workId(work) ? { button: { name: id, work } } : undefined;
+      }
+      const books = chosenOracle(data);
+      if (id === "pick")
+        return books?.length === 1 ? { button: { name: id, book: books[0] } } : undefined;
+      const days = Array.from({ length: 32 }, (_, i) => i + 1).find(
+        (one) => id === `vote:${String(one)}`,
+      );
+      if (days !== undefined)
+        return books === undefined ? undefined : { button: { name: "vote", days, books } };
       const name = id.slice(0, 4);
       const codeHash = id.slice(5);
       if ((name !== "link" && name !== "pair") || id.charAt(4) !== ":") return undefined;
       return b64(codeHash, 32) ? { button: { name, codeHash } } : undefined;
     }
     const name = at(data, "name");
+    const typing = entryOracle(data, "book");
+    if (kind === 4) {
+      const typed = at(typing, "value");
+      if (name !== "nominate" && name !== "withdraw") return undefined;
+      if (at(typing, "focused") !== true || typeof typed !== "string") return undefined;
+      return { suggest: { name, text: typed.trim().substring(0, 100) } };
+    }
     if (kind !== 2 || typeof name !== "string") return undefined;
+    if (name === "recommend")
+      return { command: { name, theme: optionOracle(data, "theme")?.substring(0, 100) } };
+    if (name === "vote") {
+      const days = at(entryOracle(data, "days"), "value") ?? 3;
+      const good = typeof days === "number" && days > 0 && days < 33 && days % 1 === 0;
+      return good ? { command: { name, days } } : undefined;
+    }
+    const book = optionOracle(data, "book")?.substring(0, 100);
+    if (name === "withdraw") return book === undefined ? undefined : { command: { name, book } };
+    if (name === "nominate") {
+      const author = optionOracle(data, "author")?.substring(0, 100);
+      return book === undefined ? undefined : { command: { name, book, author } };
+    }
+    if (name === "taste") {
+      const clubs = optionOracle(data, "clubs");
+      return ["on", "off"].includes(clubs ?? "")
+        ? { command: { name, clubs: clubs === "on" } }
+        : undefined;
+    }
     if (BARE.includes(name)) return { command: { name } };
     if (name === "link" || name === "pair") {
       const typed = optionOracle(data, "code");
@@ -239,7 +326,7 @@ describe("interaction", () => {
     if (typeof token !== "string" || token.length === 0 || token.length > 1024) return undefined;
     if (![...token].every((ch) => `${B64}.=`.includes(ch))) return undefined;
     const from = { application, token, user: { id, name: name.substring(0, 64) } };
-    if (guild === undefined) return from;
+    if (guild === undefined) return { ...from, direct: at(json, "context") === 1 };
     const channel = at(json, "channel_id");
     const permissions = at(at(json, "member"), "permissions");
     if (!discordId(guild) || !discordId(channel) || typeof permissions !== "string")
@@ -251,17 +338,40 @@ describe("interaction", () => {
     const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
     const own = at(json, "app_permissions");
     let canPost = false;
+    let canPoll = false;
     if (typeof own === "string" && own.length >= 1 && own.length <= 30 && !/[^0-9]/.test(own)) {
       const has = (bit: bigint): boolean => (BigInt(own) / bit) % 2n === 1n;
       canPost = has(8n) || (has(1024n) && has(2048n) && has(16384n));
+      canPoll = has(8n) || has(2n ** 49n);
     }
-    return { ...from, server: { guild, channel, canManage, canPost } };
+    const installed = at(at(json, "authorizing_integration_owners"), "0") === guild;
+    return {
+      ...from,
+      direct: false,
+      server: { guild, channel, canManage, canPost, canPoll, installed },
+    };
   }
 
   it("reads exactly who did what and where", () => {
     const parts = [
       ...JSON_PARTS,
       '"type":3,',
+      '"type":4,',
+      '"context":1,',
+      '"focused":true,',
+      '"name":"nominate",',
+      '"name":"vote",',
+      '"value":32,',
+      '"custom_id":"pick",',
+      '"custom_id":"suits",',
+      '"name":"taste",',
+      '"W0123456789ABCDEFGHJKMNPQRS"',
+      "vote:",
+      "nominate:",
+      '"authorizing_integration_owners":{"0":"300000000000000001"},',
+      '"name":"recommend",',
+      '"7",',
+      '"app_permissions":"562949953421312",',
       '"guild_id":null,',
       '"global_name":"",',
       '"permissions":"8",',
@@ -286,7 +396,7 @@ describe("interaction", () => {
         assert.equal(parsed, undefined);
         return false;
       }
-      const kind = "button" in what ? "button" : "command";
+      const kind = Object.keys(what)[0];
       assert.deepEqual(parsed, { kind, origin, ...what });
       return true;
     });
@@ -382,6 +492,55 @@ describe("frame", () => {
   }
 
   /**
+   * Whether a value is a link the bot may show, by what `URL` would change.
+   *
+   * @param value - Candidate.
+   * @returns True when it is.
+   */
+  function linkOracle(value: Json | undefined): value is string {
+    if (typeof value !== "string" || value.length > MAX_COVER) return false;
+    const host = /^https:[/]{2}([^/?#]+)[/]/.exec(value)?.[1];
+    if (host === undefined || host.includes("@")) return false;
+    try {
+      return new URL(value).toString() === value;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * How one book goes with a patron.
+   *
+   * @param json - The answer.
+   * @returns What it says, or undefined.
+   */
+  function suitsOracle(json: Json | undefined): object | undefined {
+    const [percent, held, price, sample] = ["percent", "held", "price", "sample"].map((key) =>
+      at(json, key),
+    );
+    if (held !== true && held !== false) return undefined;
+    const amount = at(price, "amount");
+    const currency = at(price, "currency");
+    const url = at(price, "url");
+    const paid =
+      typeof amount === "number" &&
+      amount % 1 === 0 &&
+      amount >= 0 &&
+      amount <= 1e8 &&
+      typeof currency === "string" &&
+      currency.length === 3 &&
+      [...currency].every((ch) => ch >= "A" && ch <= "Z");
+    return {
+      ...(typeof percent === "number" && percent % 1 === 0 && percent >= 0 && percent <= 100
+        ? { percent }
+        : {}),
+      held,
+      ...(paid ? { price: { amount, currency, ...(linkOracle(url) ? { url } : {}) } } : {}),
+      ...(linkOracle(sample) ? { sample } : {}),
+    };
+  }
+
+  /**
    * What the Worker should make of a message.
    *
    * @param text - The message.
@@ -401,6 +560,19 @@ describe("frame", () => {
       if (kind === "done") return { type, nonce, answer: { kind } };
       if (kind === "refused" && /^(not_linked|not_allowed|expired|failed)$/.test(String(reason)))
         return typeof reason === "string" ? { type, nonce, answer: { kind, reason } } : undefined;
+      if (kind === "tastes") {
+        const books = at(answer, "books");
+        const said = /^(likely|neutral|unlikely|unknown)$/;
+        const good =
+          Array.isArray(books) &&
+          books.length < 49 &&
+          books.every((one) => typeof one === "string" && said.test(one));
+        return good ? { type, nonce, answer: { kind, books } } : undefined;
+      }
+      if (kind === "suits") {
+        const suits = suitsOracle(answer);
+        return suits === undefined ? undefined : { type, nonce, answer: { kind, ...suits } };
+      }
       const list = kind === "books" ? booksOracle(answer) : undefined;
       return list === undefined ? undefined : { type, nonce, answer: { kind, ...list } };
     }
@@ -434,6 +606,14 @@ describe("frame", () => {
       '{"title":"\\u200b \\u202e","authors":[]},',
       '"narrators":["N"],',
       '"minutes":60,',
+      '"likely",',
+      '"maybe",',
+      '"percent":101,',
+      '"amount":-1,',
+      '"currency":"usd",',
+      '"held":1,',
+      "https://a:b@shop.example/x",
+      "https://shop.example",
       "100001",
       "https://m.media-amazon.com/images/I/a.jpg",
       "https://m.media-amazon.com@evil.example/a.jpg",
@@ -552,10 +732,16 @@ describe("a post of new books", () => {
 
 describe("Discord's replies", () => {
   it("calls a place gone only when Discord names it so", () => {
-    fuzz("reply", [...JSON_PARTS, "10004", "10003", '"code":10004,'], (text) => {
+    fuzz("reply", [...JSON_PARTS, "10004", "10003", "50001", '"code":10004,'], (text) => {
       const code = at(read(text), "code");
       const gone = code === 10003 || code === 10004;
       assert.equal(readOutcome(404, text), gone ? "gone" : "missing");
+      const left = code === 10004 || code === 50001 ? false : undefined;
+      assert.equal(readMembership(404, text), left);
+      assert.equal(readMembership(403, text), left);
+      assert.equal(readMembership(200, text), true);
+      assert.equal(readMembership(401, text), undefined);
+      assert.equal(readMembership(500, text), undefined);
       assert.equal(readOutcome(200, text), "ok");
       assert.equal(readOutcome(204, text), "ok");
       assert.equal(readOutcome(403, text), "forbidden");
@@ -563,6 +749,140 @@ describe("Discord's replies", () => {
       assert.equal(readOutcome(502, text), "later");
       assert.equal(readOutcome(400, text), "failed");
       return gone;
+    });
+  });
+});
+
+describe("a poll's votes", () => {
+  it("counts only a poll with exactly the answers that were posted", () => {
+    const answers = ["Dune by Frank Herbert", "Emma"];
+    const parts = [...JSON_PARTS, "1", "2", '"count":3,', '"id":1,', "Emma", "true"];
+    fuzz("tally", parts, (text) => {
+      const json = read(text);
+      const poll = at(json, "poll");
+      const listed = at(poll, "answers");
+      const results = at(poll, "results");
+      const counts = at(results, "answer_counts");
+      let expected: object | undefined;
+      if (Array.isArray(listed) && Array.isArray(counts)) {
+        const texts = listed.map((one) => at(at(one, "poll_media"), "text"));
+        const votes = listed.map((one) => {
+          const row = counts.find(
+            (count) => at(count, "id") === at(one, "answer_id") && at(count, "id") !== null,
+          );
+          return row === undefined ? 0 : at(row, "count");
+        });
+        const good = votes.every(
+          (count) =>
+            typeof count === "number" && count >= 0 && count % 1 === 0 && count <= 2 ** 53 - 1,
+        );
+        if (JSON.stringify(texts) === JSON.stringify(answers) && good)
+          expected = { final: at(results, "is_finalized") === true, votes };
+      }
+      assert.deepEqual(parseTally(json, answers), expected);
+      return expected !== undefined;
+    });
+  });
+});
+
+describe("the catalog's books", () => {
+  it("keeps only books with a work id and a title, in one line each", () => {
+    const parts = [...JSON_PARTS, '"ok":false,', "W0", "X", "\\n", "\\u202e", "a".repeat(250)];
+    fuzz("catalog", parts, (text) => {
+      const json = read(text);
+      const value = at(json, "value");
+      const books = readBooks(json);
+      if (at(json, "ok") !== true || !Array.isArray(value)) {
+        assert.equal(books, undefined);
+        return false;
+      }
+      const known = value.slice(0, 25).filter((one) => {
+        const title = at(one, "title");
+        return workId(at(one, "id")) && typeof title === "string" && plain(title, 200) !== "";
+      });
+      assert.deepEqual(
+        books?.map((book) => book.work),
+        known.map((one) => at(one, "id")),
+      );
+      for (const book of books ?? [])
+        for (const shown of [book.title, book.authors]) {
+          assert.ok(shown.length <= 200);
+          assert.equal(shown, shown.trim());
+          assert.doesNotMatch(shown, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
+        }
+      return known.length > 0;
+    });
+  });
+});
+
+describe("the catalog's themes", () => {
+  it("keeps only found books with a score from 0 to 1, in the catalog's order", () => {
+    const parts = [...JSON_PARTS, '"score":0.5,', '"score":2,', "W0", "\\u202e", "1e400"];
+    fuzz("found", parts, (text) => {
+      const json = read(text);
+      const books = at(at(json, "value"), "books");
+      const found = readFound(json);
+      if (at(json, "ok") !== true || !Array.isArray(books)) {
+        assert.equal(found, undefined);
+        return false;
+      }
+      const usable = books.slice(0, 25).filter((one) => {
+        const title = at(one, "title");
+        const score = at(one, "score");
+        return (
+          workId(at(one, "id")) &&
+          typeof title === "string" &&
+          plain(title, 200) !== "" &&
+          typeof score === "number" &&
+          Math.min(Math.max(score, 0), 1) === score
+        );
+      });
+      const ids = usable.map((one) => at(one, "id"));
+      const known = usable.filter((_, i) => ids.indexOf(ids[i]) === i);
+      assert.deepEqual(
+        found?.map((book) => [book.work, book.score]),
+        known.map((one) => [at(one, "id"), at(one, "score")]),
+      );
+      return known.length > 0;
+    });
+  });
+
+  it("keeps bounded lines of what is known about a book", () => {
+    const parts = [...JSON_PARTS, "\\n", "\\u202e", "x".repeat(300), '"a",'.repeat(70), "true"];
+    fuzz("details", parts, (text) => {
+      const json = read(text);
+      const value = at(json, "value");
+      const details = readDetails(json);
+      if (at(json, "ok") !== true || !Array.isArray(value)) {
+        assert.equal(details, undefined);
+        return false;
+      }
+      const last = new Map(
+        value
+          .slice(0, 25)
+          .filter((one) => workId(at(one, "id")))
+          .map((one) => [at(one, "id"), one]),
+      );
+      assert.deepEqual([...(details?.keys() ?? [])].toSorted(), [...last.keys()].toSorted());
+      for (const [id, one] of details ?? []) {
+        const from = last.get(id);
+        assert.equal(one.audio, at(from, "audio") === true);
+        for (const [scheme, size] of [
+          ["asin", 10],
+          ["isbn", 13],
+        ] as const) {
+          const value = String(at(from, scheme));
+          const told = value.length === size && typeof at(from, scheme) === "string";
+          const odd = scheme === "asin" ? /[^0-9A-Z]/ : /[^0-9]/;
+          assert.equal(one[scheme], told && !odd.test(value) ? value : undefined);
+        }
+        assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
+        for (const line of [one.description, one.series, ...one.genres]) {
+          assert.ok(line.length <= 220);
+          assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
+        }
+      }
+      return last.size > 0;
     });
   });
 });

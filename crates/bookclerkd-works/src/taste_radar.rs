@@ -723,12 +723,45 @@ pub async fn taste_in_scope(
         .ok()?;
     // A key that names no subject orders by no taste.
     let subject = crate::auth::discover_subject(&subject_key).ok()?;
+    subject_taste(state, library, subject_key, &subject, scope, route).await
+}
+
+/// The taste profile of one patron, for a call made about them rather than
+/// by them ([`taste_in_scope`]).
+///
+/// # Arguments
+///
+/// * `patron` - Whose.
+/// * `scope` - What they may see.
+/// * `route` - The name the reads are logged under.
+pub(crate) async fn patron_taste(
+    state: &AppState,
+    library: &LibraryStore,
+    patron: i64,
+    scope: Option<&WorkScope>,
+    route: &str,
+) -> Option<Arc<KeptProfile>> {
+    let subject_key = bookclerk_library::models::user_prefs_key(patron);
+    let subject = bookclerk_library::DiscoverSubject::User(patron);
+    subject_taste(state, library, subject_key, &subject, scope, route).await
+}
+
+/// The taste profile stored for `subject`, whose preferences key is
+/// `subject_key` ([`taste_in_scope`]).
+async fn subject_taste(
+    state: &AppState,
+    library: &LibraryStore,
+    subject_key: String,
+    subject: &bookclerk_library::DiscoverSubject,
+    scope: Option<&WorkScope>,
+    route: &str,
+) -> Option<Arc<KeptProfile>> {
     // A list waits for these, so the reads that do not need one another
     // are made together.
     let (stored, standing, choices) = tokio::join!(
-        stored_taste(state, library, &subject),
+        stored_taste(state, library, subject),
         Standing::read(state, library, route),
-        library.taste_weights(&subject),
+        library.taste_weights(subject),
     );
     let stored = stored.ok().flatten()?;
     let profile = stored
@@ -744,7 +777,7 @@ pub async fn taste_in_scope(
         matrix(state, library, &standing.reading, route),
     );
     if !visible.ok()? {
-        crate::my_taste::rebuild(state, &subject).await;
+        crate::my_taste::rebuild(state, subject).await;
         return None;
     }
     // The taste as the caller weighed it, as their shelves are ranked by.
@@ -2363,13 +2396,22 @@ pub(crate) mod tests {
     /// Stores the operator's taste, as a candidate fetch does, with the
     /// vectors a ranking on this node reads.
     pub(crate) async fn store_taste(state: &AppState, library: &LibraryStore) {
+        store_taste_of(state, library, &DiscoverSubject::Operator).await;
+    }
+
+    /// [`store_taste`] of `subject`.
+    pub(crate) async fn store_taste_of(
+        state: &AppState,
+        library: &LibraryStore,
+        subject: &DiscoverSubject,
+    ) {
         let node = crate::embedding::node_embedder(state).await;
         let vectors = crate::embedding::vector_source(library, node)
             .await
             .unwrap();
         bookclerk_discover::refresh_subject_taste(
             library,
-            &DiscoverSubject::Operator,
+            subject,
             &bookclerk_discover::RecommendOptions {
                 vectors,
                 ..bookclerk_discover::RecommendOptions::default()

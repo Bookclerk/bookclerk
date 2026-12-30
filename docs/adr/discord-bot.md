@@ -72,8 +72,8 @@ learn it, and posting it in a server must be the patron's own choice.
    interaction's token, for at most 20 seconds, and the answer is edited in.
    A silent or offline library is reported as such.
 9. **Little is kept, nothing is logged.** The database holds ids, library
-   names and code hashes. Searches, books and messages pass through and are
-   never stored or logged. `/unlink` ends a link, `/forget` deletes a
+   names and code hashes. Searches, a library's books and messages pass
+   through and are never stored or logged. `/unlink` ends a link, `/forget` deletes a
    person's rows, also a link whose library has not agreed yet, a library can delete itself, and one that has not
    connected for 180 days is deleted. A registration that never connects is
    deleted after a day.
@@ -105,11 +105,88 @@ learn it, and posting it in a server must be the patron's own choice.
     credential with redaction each time a plugin opens a socket with one. A library the Worker no longer knows registers again.
 15. **It works without a server.** The commands can also be installed to a
     person's own Discord account and used in a direct message. Connecting a
-    server stays a server command.
+    server stays a server command. Answers for one person disappear after a
+    while everywhere but in their direct messages with the bot, where nobody
+    else reads along. There they stay, like any other message. The bot reads
+    commands only, never plain messages.
+16. **It serves book clubs without a library.** In a club's server most
+    members run no library, and those who do belong to different ones. The
+    club commands therefore answer every member, need no pairing, and take
+    their books from the [global catalog](global-catalog.md). Members
+    nominate, a manager starts the vote and settles it, and Discord's own
+    poll holds the votes. A book the catalog lacks is nominated by title and
+    author. `/recommend` with a theme shows books from the catalog's search.
+    Genres they share with what the server nominated and picked move them up.
+    That is the club's shared list, not a record of anyone's taste. Linked
+    members' tastes count as decision 19 says.
+17. **A club's list and who takes part are the exceptions to decision 9.** The
+    database keeps
+    a server's current nominations and its last 200 picks. Who nominated a
+    book is needed for the limit per person and for taking it back, so it is
+    kept until the book is in a vote and then deleted. `/forget` takes a person's
+    nominations off every list. `/clearclub` deletes everything of a server,
+    and so does the daily clean-up once Discord says the bot is no longer in
+    it. A nomination or a vote nobody settles is deleted after
+    180 days.
+18. **The bot limits what it asks the catalog.** It calls the catalog's
+    Worker over a private binding, past the public sign-in and its limits.
+    The bot counts instead: 120 suggestions and 6 themes a minute per
+    person, 300 questions a minute per server, and 50,000 a day in all.
+    Suggestions and themes may use 40,000 of them, and a search by theme
+    counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
+    nominating by title and author still works.
+19. **Linking is the choice to help a club choose.** A linked member's taste
+    may move a theme's recommendations in a server where they use the bot.
+    Linking is the opt-in for that one use, so the bot says it before a person
+    confirms their code. `/taste` turns it off for all their libraries, and
+    nothing is asked about them then. Decision 10 still covers everything
+    that is about a person or sent to them unasked.
+20. **Anyone can ask how a recommended book suits them.** A menu under the
+    books asks the person's own library, with its exact match, whether it has
+    the book, the lowest price for them and a store's audio sample. Only they
+    see the answer. It is their library and their question, so it needs no
+    further choice. A library answers one question after the other, so it gets
+    one of these at a time and leaves the price out when the stores need more
+    than 5 seconds.
 
-Built so far: the Worker, linking by code in the plugin ABI, and the plugin,
+### How a book goes with a patron
+
+A library answers both questions through one host call,
+`env.DISCOVER.matches` ([plugin library bindings](plugin-library-bindings.md)).
+It compares the book's text with the patron's taste as Discover does. An
+administrator approves it as a permission of its own, and the plugin works
+without it.
+
+For a club, little leaves the library and nothing stays:
+
+- The bot can't ask Discord who is in a server without a privileged intent. It
+  counts someone as a member for 90 days after they last typed a command there,
+  and only if they linked a library and left `/taste` on. The database keeps
+  that server, that person and the day.
+- For one answer it asks at most 12 members, at most 4 of one library, chosen
+  at random, and one library at most 10 times a minute.
+- The plugin sends one word per book: likely (a match of 80 or more), unlikely
+  (below 40), neutral or unknown. It sends neither the match nor whether the
+  library has the book. In one library of 1,750 works, 44% of its owner's own
+  books and 14% of the others reach 80. The 40 is a guess.
+- A book's place changes only when at least three members gave a word other
+  than unknown. The answers are averaged in memory and dropped.
+- The bot never says whose taste counted, how many people's did, or that any
+  did.
+
+The match can't be hidden from someone who sets out to find it. A person who
+controls two linked accounts could compare answers and guess the third
+member's rough opinion of a book. They would have to know who the third is,
+which the bot does not tell.
+
+Books come from the global catalog, which names an ASIN and an ISBN of an
+audio edition when it knows one. "In your library" is told by these alone,
+so another edition can be missed.
+
+Built so far: the Worker, linking by code in the plugin ABI, the plugin,
 with linking, pairing, `/search`, `/recommend` and posts of recently added
-books. Joining from Discord and achievements follow in that order.
+books, the club commands (decisions 16 to 18), and how a book goes with a
+patron (19 and 20). Joining from Discord and achievements follow in that order.
 
 ## Consequences
 
@@ -128,6 +205,9 @@ books. Joining from Discord and achievements follow in that order.
   linked patron and post in paired channels. They could not sign in to a
   library, change its settings or make an administrator, because the
   protocol has no such message.
+- Discord tells a bot without a gateway connection neither that a poll ended
+  nor that it was removed from a server. A manager therefore asks for the
+  result with `/pick`, and a server's list can outlive the bot there by days.
 - One bot shares one rate limit and one reputation with Discord. The Worker
   limits each library's posts and stops trying a channel for an hour after
   Discord refused it.

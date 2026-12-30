@@ -463,6 +463,7 @@ export type {
   LibraryFingerprints,
   LibraryListings,
   LibraryHoldings,
+  MatchAsk,
 } from "./library.js";
 export type {
   OriginBinding,

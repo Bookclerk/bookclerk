@@ -1160,6 +1160,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                         "method": method,
                         "outcome": "queued",
                         "shelves": [method],
+                        "books": [method],
                         # As the adapter hands them over: any bytes-like object.
                         "bytes": bytearray(b"\x01\x00"),
                         "size": 9,
@@ -1190,6 +1191,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append((await discover.search("wolf", cursor="c"))["method"])
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
+                seen.append(await discover.matches("7", [{"title": "Tide"}]))
                 return {}
 
         call = ("run", {"model": "tiny", "input": {}})
@@ -1201,6 +1203,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "library.listings:read",
             "discover.search:read",
             "discover.shelves:read",
+            "discover.matches:read",
         ]
         await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": scopes}, *call)
         await Bot().bookclerkInvoke({"bindings": _Settled(stub), "scopes": []}, *call)
@@ -1220,6 +1223,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 "stores",
                 ["shelves"],
                 "shelf",
+                ["matches"],
                 (False, False),
             ],
         )
@@ -1239,6 +1243,10 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ("stores", {"query": "wolf", "cursor": "c"}),
                 ("shelves", "7"),
                 ("shelf", {"patronId": "7", "shelfId": "new"}),
+                (
+                    "matches",
+                    {"patronId": "7", "books": [{"title": "Tide"}], "withOffers": False},
+                ),
             ],
         )
 

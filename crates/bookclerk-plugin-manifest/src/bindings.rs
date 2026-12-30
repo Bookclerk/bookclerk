@@ -83,7 +83,7 @@ pub struct ActivityBindings {
 }
 
 /// `[bindings.discover.*]`: one row for each part of `env.DISCOVER` the
-/// plugin calls. Both are `read` only.
+/// plugin calls. All are `read` only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoverBindings {
@@ -94,6 +94,10 @@ pub struct DiscoverBindings {
     /// `env.DISCOVER.shelves`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelves: Option<BindingRow>,
+    /// How well books go with a patron's taste, through
+    /// `env.DISCOVER.matches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<BindingRow>,
 }
 
 /// One `[bindings]` row for a part whose answers name nobody, or always do.
@@ -233,6 +237,7 @@ impl BindingsManifest {
             BindingAsk::with_identity(ScopeArea::ActivityReviews, &activity.reviews),
             BindingAsk::plain(ScopeArea::DiscoverSearch, &discover.search),
             BindingAsk::plain(ScopeArea::DiscoverShelves, &discover.shelves),
+            BindingAsk::plain(ScopeArea::DiscoverMatches, &discover.matches),
             BindingAsk::plain(ScopeArea::Patrons, &self.patrons),
         ]
         .into_iter()
@@ -397,6 +402,8 @@ reason = "Announces wishes."
     fn library_and_discover_rows_ask_for_their_scopes() {
         let manifest = parse(
             r#"
+[bindings.discover.matches]
+access = ["read"]
 [bindings.discover.shelves]
 access = ["read"]
 [bindings.discover.search]
@@ -432,6 +439,7 @@ access = ["read"]
                 ("library.listings:read".to_owned(), false),
                 ("discover.search:read".to_owned(), false),
                 ("discover.shelves:read".to_owned(), true),
+                ("discover.matches:read".to_owned(), true),
             ]
         );
     }
@@ -457,6 +465,8 @@ access = ["read"]
             "[bindings.library.fingerprints]\naccess = [\"read\"]\nidentity = {}",
             "[bindings.discover.search]\naccess = [\"write\"]",
             "[bindings.discover.shelves]\naccess = [\"read\", \"write\"]",
+            "[bindings.discover.matches]\naccess = [\"write\"]",
+            "[bindings.discover.matches]\naccess = [\"read\"]\nidentity = {}",
             "[bindings.discover.prices]\naccess = [\"read\"]",
         ] {
             assert!(parse(rows).is_err(), "{rows}");

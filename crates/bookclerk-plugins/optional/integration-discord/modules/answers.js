@@ -2,8 +2,14 @@
  * What the library answers to a question from Discord. The host decides who
  * someone is and what they may see; this module only asks it.
  */
-import { MAX_BOOKS } from "./frames.js";
+import { MAX_BOOKS, } from "./frames.js";
 import { oneLine } from "./settings.js";
+/**
+ * How long the stores may take to say what a book costs, in milliseconds. The
+ * plugin gets one message after the other, so everyone's next question waits
+ * for it; the bot gives a question 20 seconds.
+ */
+const PRICE_MS = 5000;
 /** Longest title, name or series sent, in UTF-16 code units. */
 const MAX_WORDS = 200;
 /** Most authors or narrators sent of a book. */
@@ -17,6 +23,16 @@ const MAX_FOUND = 50;
 const MAX_SHELVES = 2;
 /** Longest label the host takes for a linked account, in UTF-8 bytes. */
 const MAX_LABEL_BYTES = 128;
+/**
+ * From this match on, a club is told that a member would likely enjoy a book.
+ * In a library of 1,750 works, 44% of its owner's books reached it and 14% of
+ * others.
+ */
+const LIKELY = 80;
+/** Below this match, a club is told that a member likely would not. */
+const UNLIKELY = 40;
+/** Longest address the bot takes, in UTF-16 code units. */
+const MAX_ADDRESS = 500;
 /**
  * A refusal.
  *
@@ -127,6 +143,85 @@ async function recommend(desk, patron) {
     return { kind: "books", books: [...found.values()], more: 0 };
 }
 /**
+ * How books go with this patron's taste, for a club. Only a rough word per
+ * book leaves the library, never the match itself, what it has or a title.
+ *
+ * @param desk - The bindings.
+ * @param patron - Whose taste.
+ * @param books - The books.
+ * @returns A word for each book, in their order.
+ */
+async function tastes(desk, patron, books) {
+    const matches = desk.discover?.matches;
+    if (matches === undefined)
+        return refused("not_allowed");
+    const found = await matches({ patronId: patron, books: [...books] });
+    const word = ({ known, percent }) => {
+        if (!known)
+            return "unknown";
+        if (percent >= LIKELY)
+            return "likely";
+        return percent < UNLIKELY ? "unlikely" : "neutral";
+    };
+    return { kind: "tastes", books: found.map(word) };
+}
+/**
+ * Waits for something, but not for long.
+ *
+ * @param work - What to wait for. When it fails later, nobody hears of it.
+ * @param ms - How long.
+ * @returns Its result, or `undefined` when it took too long.
+ */
+async function within(work, ms) {
+    let timer;
+    const late = new Promise((done) => {
+        timer = setTimeout(() => done(undefined), ms);
+    });
+    try {
+        return await Promise.race([work, late]);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+/**
+ * How one book goes with this patron, whether they have it, and what it
+ * costs when they do not. Only they are shown it. Without the price when the
+ * stores are slow.
+ *
+ * @param desk - The bindings.
+ * @param patron - Who asked.
+ * @param book - The book.
+ * @returns What is known.
+ */
+async function suits(desk, patron, book) {
+    const matches = desk.discover?.matches;
+    if (matches === undefined)
+        return refused("not_allowed");
+    const query = { patronId: patron, books: [book] };
+    const [found] = (await within(matches({ ...query, withOffers: true }), PRICE_MS)) ?? (await matches(query));
+    if (found === undefined)
+        return refused("failed");
+    const { known, percent, held, offers, sampleUrl } = found;
+    const [offer] = held ? [] : offers;
+    const address = (key, url) => (url === undefined || url.length > MAX_ADDRESS ? {} : { [key]: url });
+    return {
+        kind: "suits",
+        ...(known ? { percent } : {}),
+        held,
+        ...(offer === undefined
+            ? {}
+            : {
+                price: {
+                    amount: offer.priceCents,
+                    currency: offer.currency,
+                    ...address("url", offer.url),
+                },
+            }),
+        ...address("sample", sampleUrl),
+    };
+}
+/**
  * What the host should call a linked Discord account.
  *
  * @param name - The name Discord gave.
@@ -222,9 +317,16 @@ export async function answer(desk, nonce, user, question) {
         const patron = await desk.patrons?.linked(user);
         if (patron === undefined)
             return refused("not_linked");
-        return question.kind === "search"
-            ? await search(desk, patron, question.query)
-            : await recommend(desk, patron);
+        switch (question.kind) {
+            case "search":
+                return await search(desk, patron, question.query);
+            case "recommend":
+                return await recommend(desk, patron);
+            case "tastes":
+                return await tastes(desk, patron, question.books);
+            case "suits":
+                return await suits(desk, patron, question.book);
+        }
     }
     catch (error) {
         const code = codeOf(error);

@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "value": [
+    {
+      "id": "W0123456789ABCDEFGHJKMNPQRS",
+      "title": "Emma",
+      "authors": ["Jane Austen"],
+      "genres": ["Fiction"],
+      "series": [],
+      "published": "December 1815",
+      "audio": true
+    }
+  ]
+}

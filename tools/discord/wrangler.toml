@@ -27,6 +27,13 @@ new_sqlite_classes = ["LibrarySocket"]
 binding = "ROUTING"
 migrations_dir = "migrations"
 
+# The global catalog's private entrypoint (catalog.ts). A deploy fails while
+# the Worker it names does not exist.
+[[services]]
+binding = "CATALOG"
+service = "bookclerk-catalog"
+entrypoint = "CatalogBooks"
+
 # Rate limits (requests per 60 s). Counters are keyed by client IP, Discord
 # user id or library id in Cloudflare's rate limiter; no address is stored.
 [[ratelimits]]
@@ -57,6 +64,29 @@ simple = { limit = 300, period = 60 }
 [[ratelimits]]
 name = "LIMIT_POSTS"
 namespace_id = "3006"
+simple = { limit = 10, period = 60 }
+
+# One suggestion is asked for about every keystroke.
+[[ratelimits]]
+name = "LIMIT_SUGGEST"
+namespace_id = "3007"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_CLUB"
+namespace_id = "3008"
+simple = { limit = 300, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_THEMES"
+namespace_id = "3009"
+simple = { limit = 6, period = 60 }
+
+# A library's plugin may ask its host 20 such questions a minute, and
+# recommendations for the library's own patrons come out of the same 20.
+[[ratelimits]]
+name = "LIMIT_TASTES"
+namespace_id = "3010"
 simple = { limit = 10, period = 60 }
 
 # The daily clean-up (purge in worker.ts).

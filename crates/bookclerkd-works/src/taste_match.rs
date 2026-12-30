@@ -68,7 +68,8 @@ pub struct MatchBook {
 /// The text a store title's fit is read from: the one a shelf candidate is
 /// embedded from (title, authors, series, genres and synopsis), so a title
 /// that is on a shelf finds the vector it was ranked with.
-fn listing_text(
+#[doc(hidden)]
+pub fn listing_text(
     title: &str,
     authors: Option<&str>,
     series: Option<&str>,
@@ -485,6 +486,44 @@ async fn without_hidden_works(
         }
     }
     Ok(books)
+}
+
+/// How well each of `books` goes with one patron's taste, for a call made
+/// about them rather than by them. Books never measured are embedded first,
+/// within a short time.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library the taste is stored in.
+/// * `patron` - Whose taste.
+/// * `scope` - What they may see. A work outside it is measured by its text.
+/// * `books` - The books, in the order answered.
+///
+/// # Returns
+///
+/// `None` for a book whose match is not known, which is every one while the
+/// patron has no taste.
+#[doc(hidden)]
+pub async fn patron_matches(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    patron: i64,
+    scope: Option<&WorkScope>,
+    books: Vec<MatchBook>,
+) -> Vec<Option<MatchPercent>> {
+    let taste =
+        crate::taste_radar::patron_taste(state, library, patron, scope, "discover.matches").await;
+    let Some(taste) = taste else {
+        return vec![None; books.len()];
+    };
+    let books = books_in_scope(library, scope, books).await;
+    let mut fits = book_fits(state, library, &taste, &books).await;
+    if fits.iter().any(Option::is_none) {
+        embed_unknown(state, &taste, &books, &fits, EMBED_BUDGET).await;
+        fits = book_fits(state, library, &taste, &books).await;
+    }
+    fits.into_iter().map(shown).collect()
 }
 
 /// `items` as a list measures them for a caller of `scope`: a work they

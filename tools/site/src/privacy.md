@@ -10,7 +10,7 @@ Bookclerk is free software you run on your own computer. This page explains what
 - We count visits with Cloudflare Web Analytics, which uses no cookies and does not identify you.
 {{#demo}}- The live demo uses cookies only to keep your own private copy running, sends us problem reports so we can fix its bugs, and deletes that copy when you leave.
 {{/demo}}- The Bookclerk app sends us nothing unless you turn on problem reports or weekly usage check-ins.
-- The Discord bot keeps only which Discord account or server belongs to which library, and `/forget` ends your links and deletes them.
+- The Discord bot keeps which Discord account or server belongs to which library, and the reading list of a server that runs a book club. `/forget` deletes what it keeps about you.
 - This website{{#demo}}, the demo{{/demo}}, the report collector and the Discord bot run on Cloudflare; problem reports are stored with Backblaze.
 
 ## This website
@@ -90,18 +90,22 @@ You can turn check-ins off at any time, and `bookclerk diagnostics reset-id` giv
 
 ## The Discord bot
 
-Bookclerk's Discord bot connects a Discord account or server to someone's own Bookclerk library. It runs on Cloudflare, and nothing about you reaches it unless you use one of its commands, or someone who runs a server or a library connects it. It does not read chat messages.
+Bookclerk's Discord bot connects a Discord account or server to someone's own Bookclerk library, and helps a server's book club choose what to read. It runs on Cloudflare, and nothing about you reaches it unless you use one of its commands, or someone who runs a server or a library connects it. It does not read chat messages.
 
 What we keep:
 
-- **For a linked account:** your Discord user ID, which library you linked, when, and which one is your default. We do not keep your Discord name.
+- **For a linked account:** your Discord user ID, which library you linked, when, which one is your default, and whether your taste may help book clubs choose. We do not keep your Discord name.
 - **For a paired server:** the Discord server's ID, the ID of the channel the bot posts in and which library it belongs to.
+- **For a server's book club:** the server's ID, the books nominated for the next read, the books it picked before, and where its latest poll is. Until a book is in a vote we also keep the Discord user ID of who nominated it, so people can take their own books back.
+- **For club recommendations:** if you linked a library, which of these servers you used the bot in and the day you last did.
 - **For a library:** the name its owner gave it, a random ID, a scrambled (hashed) form of its key, and when it registered and last connected.
 - **For a linking code:** a scrambled form of the code. A code works for 10 minutes and is deleted within a day. So is a link or pairing that the library never confirmed.
 
-What only passes through: what you type to a command, together with your Discord user ID, goes to the library you linked, and its answer goes to Discord. When you link, your Discord name goes to that library too, so its owner sees whose link it is. We do not store or log what you searched for or which books came back. While the bot waits for the answer, at most 20 seconds, it keeps a note of who asked and where the answer goes. The people who run that library can see what you ask it. To stop abuse, Cloudflare counts how many commands each user sends in a minute. The bot does not keep that count.
+What only passes through: what you type to a command, together with your Discord user ID, goes to the library you linked, and its answer goes to Discord. When you link, your Discord name goes to that library too, so its owner sees whose link it is. A library also sends the bot the new books it posts in a paired server. We do not store or log what you searched for or which books came back. While the bot waits for the answer, at most 20 seconds, it keeps a note of who asked and where the answer goes. The people who run that library can see what you ask it. To stop abuse, Cloudflare counts how many commands each user sends in a minute. The bot does not keep that count.
 
-How long: until you delete it. `/unlink` ends one link, `/forget` ends all of yours, and `/unpair` ends a server's pairing. The bot deletes the entry at once and tells the library. If that library is offline, a note with your Discord user ID or the server's ID stays until it connects again or is deleted. The library also keeps its own list of links, which its owner controls. A library that has not connected for 180 days is deleted with its links and pairings. Cloudflare keeps restore points of all the bot's storage for up to 30 days, so deleted entries and notes can remain in those until then.
+Book clubs: once you link a library, your taste may help choose books in the servers where you use the bot. The bot asks your library how well a few books suit you and gets one word for each. It changes the order only when at least three people's answers count, never says whose they were, and keeps none of them. `/taste` turns this off. Suggested books come from Bookclerk's own book catalog, which gets what you typed but not who you are.
+
+How long: until you delete it. `/unlink` ends one link, `/forget` ends all of yours and deletes everything else about you, `/unpair` ends a server's pairing, and `/clearclub` deletes a book club's list. The bot deletes the entry at once and tells the library. If that library is offline, a note with your Discord user ID or the server's ID stays until it connects again or is deleted. The library also keeps its own list of links, which its owner controls. A library that has not connected for 180 days is deleted with its links and pairings. We delete a book nobody settles after 180 days, the servers you used the bot in after 90 days, and a book club once the bot is no longer in its server. Cloudflare keeps restore points of all the bot's storage for up to 30 days, so deleted entries and notes can remain in those until then.
 
 Discord handles everything you do in Discord under the [Discord privacy policy](https://discord.com/privacy). Bookclerk is not affiliated with Discord. We do not sell what the bot keeps, use it for advertising or use it to train AI models.
 

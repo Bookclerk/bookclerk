@@ -1434,7 +1434,7 @@ artifacts = ["bookclerk"]
 
 [targets.public_url]
 crate = "bookclerk-library"
-boundary = "The address of a cover, as a store or a metadata source gave it, before a plugin is given it"
+boundary = "The address of a cover, an audio sample or a store page, as a store or a metadata source gave it, before a plugin is given it"
 input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
