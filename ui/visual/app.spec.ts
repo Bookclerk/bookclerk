@@ -224,6 +224,7 @@ const PAGES: AppPage[] = [
       await main.evaluate((el) => el.parentElement?.scrollTo({ top: 0 }));
     },
   },
+  { name: "book-page-store", viewer: "owner", path: "/books/libro/p-sign" },
   { name: "library-series", viewer: "owner", path: "/library?browse=series" },
   { name: "library-narrators", viewer: "owner", path: "/library?browse=narrators" },
   { name: "series-page", viewer: "owner", path: "/series/ser-sherlock-holmes?from=library" },
@@ -4780,6 +4781,28 @@ test("a dramatised edition can be wished for beside a held narration", async ({ 
   await page.reload();
   await expect(main.getByRole("button", { name: "Add to shelf" })).toBeVisible();
   await expect(button).toHaveCount(0);
+});
+
+test("a store's sale, its credits and its price history are on a book's page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/books/libro/p-sign");
+  const main = page.getByRole("main", { name: "The Sign of the Four" });
+  const offers = main.getByRole("region", { name: "Where to get it" });
+  await expect(offers.getByText("$19.99")).toBeVisible();
+  await expect(offers.getByText("or 1 credit")).toBeVisible();
+  await expect(offers.getByText("Sale ends Jan 3")).toBeVisible();
+  const history = main.getByRole("region", { name: "Price history", exact: true });
+  await expect(history.getByText(/Lowest seen: \$4\.99 at .*, Jul 1, 2025\./)).toBeVisible();
+  // The arrow keys read each change, the last day first.
+  const chart = history.getByRole("group", { name: /^Price history/ });
+  await chart.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(chart.getByText("Nov 30, 2025").last()).toBeVisible();
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowLeft");
+  await expect(chart.getByText("Jul 1, 2025")).toBeVisible();
+  await expect(chart.getByText(/\$4\.99/)).toBeVisible();
+  await history.getByText("Show as a table").click();
+  await expect(history.getByRole("row")).toHaveCount(5);
 });
 
 /** Serves a store of free books, whose book 47 the library holds as `held` says. */

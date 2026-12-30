@@ -877,7 +877,14 @@ function hintsFor(title: string) {
     return { hints, best, incomplete: false };
   }
   if (title === SIGN_OF_FOUR.title) {
-    const [best] = SIGN_OF_FOUR.purchase_hints;
+    const best = {
+      ...SIGN_OF_FOUR.purchase_hints[0]!,
+      regular_price_cents: 1999,
+      regular_price_label: "$19.99",
+      sale_ends_at: "2099-01-03T12:00:00Z",
+      credit_price: 1,
+      credits_accepted: true,
+    };
     return { hints: [best], best, incomplete: false };
   }
   const translation = TRANSLATIONS.find((card) => card.title === title);
@@ -898,6 +905,44 @@ function hintsFor(title: string) {
   };
   // The member price is the viewer's own: they have an account there.
   return { hints: [hint], best: hint, member_stores: [t.store], incomplete: false };
+}
+
+/**
+ * What the sample store title cost at its store.
+ *
+ * @param title - The title asked about.
+ * @returns Some months with two sales; no store for other titles.
+ */
+function priceHistoryFor(title: string) {
+  const [hint] = SIGN_OF_FOUR.purchase_hints;
+  const period = (from: string, until: string, cents: number, usual?: number) => ({
+    from: `${from}T12:00:00Z`,
+    until: `${until}T12:00:00Z`,
+    price_cents: cents,
+    price_label: `$${(cents / 100).toFixed(2)}`,
+    ...(usual
+      ? { regular_price_cents: usual, regular_price_label: `$${(usual / 100).toFixed(2)}` }
+      : {}),
+  });
+  return {
+    stores:
+      hint && title === SIGN_OF_FOUR.title
+        ? [
+            {
+              source: hint.source,
+              product_id: hint.product_id,
+              member: false,
+              currency: "USD",
+              periods: [
+                period("2025-02-01", "2025-06-30", 1599),
+                period("2025-07-01", "2025-07-10", 499, 1599),
+                period("2025-07-11", "2025-10-31", 1999),
+                period("2025-11-01", "2025-11-30", hint.price_cents ?? 1299, 1999),
+              ],
+            },
+          ]
+        : [],
+  };
 }
 
 /**
@@ -3026,6 +3071,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "POST /api/discover/purchase-hints": (body) => ({
       json: hintsFor((body as { title?: string } | null)?.title ?? ""),
+    }),
+    "POST /api/discover/price-history": (body) => ({
+      json: priceHistoryFor((body as { title?: string } | null)?.title ?? ""),
     }),
     "POST /api/discover/purchase-hints/batch": (body) => ({
       json: { results: queries(body).map(hintsFor) },

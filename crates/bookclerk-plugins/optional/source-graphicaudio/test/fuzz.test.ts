@@ -462,6 +462,16 @@ function checkGrid(data: Uint8Array): void {
       [hit.priceCents, hit.currency, hit.priceLabel],
       [BigInt(price.cents), "USD", expected],
     );
+    // The old price beside it is a sale's, so it is above the price.
+    const old = price.regular;
+    assert.deepEqual(
+      [hit.regularPriceCents, hit.regularPriceLabel],
+      [old && BigInt(old.cents), old?.label],
+    );
+    if (old === undefined) continue;
+    assert.ok(text.includes("oldPrice"), "a regular price from a grid with no old price");
+    assert.ok(Number.isInteger(old.cents) && old.cents <= 10_000_000, `old cents ${old.cents}`);
+    assert.ok(old.cents > price.cents, `on sale from ${old.cents} to ${price.cents}`);
   }
 }
 
@@ -500,6 +510,12 @@ test("named graphicaudio_grid seeds keep their meaning", () => {
     ["2001", "FREE"],
   ]);
   assert.deepEqual(grid("grid_no_price"), [["42", undefined]]);
+  const usual = parseCatalogGrid(
+    TEXT.decode(
+      readFileSync(new URL("../fuzz/graphicaudio_grid/grid_final_and_old_price", import.meta.url)),
+    ),
+  ).map((p) => p.price?.regular?.label);
+  assert.deepEqual(usual, ["$14.99", undefined]);
   const span = (name: string) =>
     parseGridSpan(
       TEXT.decode(readFileSync(new URL(`../fuzz/graphicaudio_grid/${name}`, import.meta.url))),

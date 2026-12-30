@@ -190,6 +190,9 @@ PriceLookup = Literal["unspecified", "product", "isbn", "asin", "title"]
 Abridgement = Literal["unknown", "unabridged", "abridged"]
 """Whether an edition is abridged."""
 
+CreditSale = Literal["unknown", "accepted", "refused"]
+"""Whether a store sells an edition for its membership credits."""
+
 Explicitness = Literal["unknown", "clean", "explicit"]
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
@@ -5893,8 +5896,9 @@ class CatalogHit(TypedDict):
         genres: Genre labels as the source gives them, ladders whole.
         language: Content language code when known. Omitted when absent (wire zero
             value).
-        priceCents: Current price in minor units (cents). Omitted when absent (wire zero
-            value).
+        priceCents: What someone without an account at the store pays now, in minor
+            units of `currency`: cents for most, whole yen for `JPY`, which has none.
+            Omitted when absent (wire zero value).
         currency: ISO currency code for `priceCents`. Omitted when absent (wire zero
             value).
         priceLabel: Pre-formatted price for display. Omitted when absent (wire zero
@@ -5925,6 +5929,22 @@ class CatalogHit(TypedDict):
             it through a same-origin path, fetched by a `mediaDownload` plugin with
             `media = audio` and re-encoded in the media worker. Empty when the store has
             none. Omitted when absent (wire zero value).
+        regularPriceCents: What `priceCents` is reduced from while a sale open to
+            everyone runs, in minor units. Absent when the price is the store's usual
+            one. A member price is not a sale. Omitted when absent (wire zero value).
+        regularPriceLabel: Pre-formatted regular price. Omitted when absent (wire zero
+            value).
+        saleEndsAt: When the sale ends, as an RFC 3339 time, when the store says.
+            Omitted when absent (wire zero value).
+        creditPrice: Whole credits the store takes for the edition. Set it only from
+            what the store reports, never as an assumed 1. Omitted when absent (wire
+            zero value).
+        creditSale: Whether the store sells the edition for credits. A `creditPrice`
+            counts as `accepted`. Omitted when absent (wire zero value).
+        memberPriceCents: Member or cart price in minor units, when the store tells it
+            apart from `priceCents`. Omitted when absent (wire zero value).
+        memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
+            value).
     """
 
     productId: str
@@ -5955,6 +5975,13 @@ class CatalogHit(TypedDict):
     rankHint: NotRequired[int]
     explicitness: Explicitness
     sampleUrl: NotRequired[str]
+    regularPriceCents: NotRequired[int]
+    regularPriceLabel: NotRequired[str]
+    saleEndsAt: NotRequired[str]
+    creditPrice: NotRequired[int]
+    creditSale: NotRequired[CreditSale]
+    memberPriceCents: NotRequired[int]
+    memberPriceLabel: NotRequired[str]
 
 
 class CatalogHits(TypedDict):
@@ -6365,17 +6392,31 @@ class PurchaseHint(TypedDict):
         productId: Storefront product id.
         title: Title when resolved. Omitted when absent (wire zero value).
         url: Purchase or product-page URL. Omitted when absent (wire zero value).
-        priceCents: Current price in minor units. Omitted when absent (wire zero value).
+        priceCents: Current price in minor units of `currency`: cents for most, whole
+            yen for `JPY`, which has none. Omitted when absent (wire zero value).
         currency: ISO currency code for price fields. Omitted when absent (wire zero
             value).
         priceLabel: Pre-formatted current price. Omitted when absent (wire zero value).
-        listPriceCents: List / MSRP price in minor units. Omitted when absent (wire zero
-            value).
+        listPriceCents: What someone without an account at the store pays, in minor
+            units: the sale price while a sale open to everyone runs. Omitted when
+            absent (wire zero value).
         listPriceLabel: Pre-formatted list price. Omitted when absent (wire zero value).
         memberPriceCents: Member / Plus price in minor units. Omitted when absent (wire
             zero value).
         memberPriceLabel: Pre-formatted member price. Omitted when absent (wire zero
             value).
+        regularPriceCents: What `listPriceCents` is reduced from while a sale open to
+            everyone runs, in minor units. Absent when the price is the store's usual
+            one. A member price is not a sale. Omitted when absent (wire zero value).
+        regularPriceLabel: Pre-formatted regular price. Omitted when absent (wire zero
+            value).
+        saleEndsAt: When the sale ends, as an RFC 3339 time, when the store says.
+            Omitted when absent (wire zero value).
+        creditPrice: Whole credits the store takes for the edition. Set it only from
+            what the store reports, never as an assumed 1. Omitted when absent (wire
+            zero value).
+        creditSale: Whether the store sells the edition for credits. A `creditPrice`
+            counts as `accepted`. Omitted when absent (wire zero value).
     """
 
     productId: str
@@ -6388,6 +6429,11 @@ class PurchaseHint(TypedDict):
     listPriceLabel: NotRequired[str]
     memberPriceCents: NotRequired[int]
     memberPriceLabel: NotRequired[str]
+    regularPriceCents: NotRequired[int]
+    regularPriceLabel: NotRequired[str]
+    saleEndsAt: NotRequired[str]
+    creditPrice: NotRequired[int]
+    creditSale: NotRequired[CreditSale]
 
 
 class PurchaseHintResult(TypedDict):
@@ -15017,6 +15063,7 @@ __all__ = [
     "CatalogField",
     "PriceLookup",
     "Abridgement",
+    "CreditSale",
     "Explicitness",
     "FeedKind",
     "OfferedCodec",

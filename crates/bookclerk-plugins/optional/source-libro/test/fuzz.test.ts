@@ -28,7 +28,9 @@
  * - a details body's audiobook, related titles and sale flag follow the same
  *   rows and `purchase_info.for_sale` (missing means for sale); a price
  *   appears only when `purchase_info.price` does, always in USD and, for the
- *   API's `digits.dd` form, exactly that many cents; the audiobook's sample
+ *   API's `digits.dd` form, exactly that many cents; whether it is sold for
+ *   credits is `purchase_info.credit_restricted` turned around, and unsaid
+ *   when that is no boolean; the audiobook's sample
  *   is `data.sample_url` trimmed when that is a usable `https` link, and
  *   nothing otherwise;
  * - any refusal is an `unavailable` plugin error, and reading the same
@@ -365,6 +367,12 @@ function checkDetails(body: string): void {
   }
   const cents = typeof price === "string" ? plainCents(price) : undefined;
   if (cents !== undefined && cents > 0n) assert.equal(hit.priceCents, cents, "list price differs");
+  const restricted = purchase["credit_restricted"];
+  assert.equal(
+    hit.creditSale,
+    typeof restricted === "boolean" ? (restricted ? "refused" : "accepted") : undefined,
+    "whether it is sold for credits",
+  );
   const sample = typeof data["sample_url"] === "string" ? data["sample_url"] : undefined;
   if (sample !== undefined && usableSample(sample)) {
     assert.equal(hit.sampleUrl, oracleTrim(sample), "sample differs from sample_url");
@@ -552,6 +560,10 @@ test("named libro_catalog seeds keep their meaning", () => {
   });
   assert.ok(
     parseDetails(body("details_sample").text(1)).audiobook?.sampleUrl?.startsWith("https://"),
+  );
+  assert.equal(
+    parseDetails(body("details_credit_restricted").text(1)).audiobook?.creditSale,
+    "refused",
   );
   assert.equal(
     parseDetails(body("details_sample_unusable").text(1)).audiobook?.sampleUrl,

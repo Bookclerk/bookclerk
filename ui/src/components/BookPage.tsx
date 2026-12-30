@@ -14,6 +14,7 @@ import { BookTags } from "@/components/BookTags";
 import { BookVersions } from "@/components/BookVersions";
 import { ConvertBookPanel } from "@/components/ConvertBookPanel";
 import { LibraryTagsEditor } from "@/components/LibraryTagsEditor";
+import { PriceHistory } from "@/components/PriceHistory";
 import { RealignChaptersPanel } from "@/components/RealignChaptersPanel";
 import { StoredCopiesPanel } from "@/components/StoredCopiesPanel";
 import { SimilarWorks } from "@/components/SimilarWorks";
@@ -270,6 +271,7 @@ function BookBody({
           </div>
           <div className="space-y-9 empty:hidden lg:col-start-2 lg:row-span-3 lg:row-start-1 min-[125rem]:col-start-3 min-[125rem]:row-span-2">
             {detail.showCommerce ? <BookOffers offers={offers} busy={data.hintsBusy} /> : null}
+            <PriceHistory query={data.pricedQuery} />
             <TasteRadar
               workId={work?.id}
               knownWorkId={data.workId}

@@ -536,9 +536,33 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         price_cents INTEGER,
         price_label TEXT,
         currency TEXT,
+        regular_price_cents INTEGER,
+        regular_price_label TEXT,
+        sale_ends_at TEXT,
+        credit_price INTEGER,
+        credit_sale TEXT NOT NULL DEFAULT 'unknown' CHECK (credit_sale IN ('unknown', 'accepted', 'refused')),
         observed_at TEXT NOT NULL,
         PRIMARY KEY (listing_id, audience)
     )",
+    ),
+    // What a listing used to cost (docs/adr/store-prices.md): one row per
+    // stretch in which its price did not change. `last_seen_at` is written
+    // at most once an hour.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listing_price_history (
+        listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
+        audience TEXT NOT NULL CHECK (audience IN ('non_member', 'member')),
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        price_cents INTEGER,
+        currency TEXT,
+        regular_price_cents INTEGER,
+        credit_price INTEGER,
+        PRIMARY KEY (listing_id, audience, first_seen_at)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listing_price_history_seen ON listing_price_history(last_seen_at)",
     ),
     // An Administrator's decision the resolver obeys: pin a listing to an
     // edition, or keep the work matcher away from a work it split.
