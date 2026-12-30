@@ -275,11 +275,18 @@ fn find_under(
     if !is_device(&control, NVIDIA_MAJOR, CONTROL_MINOR) {
         return None;
     }
-    let mut found: Vec<CardInformation> = std::fs::read_dir(proc_root.join("driver/nvidia/gpus"))
+    // A folder lists its entries in no fixed order, so the cards are taken
+    // by bus address: the same ones are found, and named, on every look.
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(proc_root.join("driver/nvidia/gpus"))
         .ok()?
         .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort();
+    let mut found: Vec<CardInformation> = folders
+        .into_iter()
         .take(MAX_CARDS)
-        .filter_map(|entry| read_proc_text(&entry.path().join("information")))
+        .filter_map(|folder| read_proc_text(&folder.join("information")))
         .filter_map(|text| card_information(&text))
         .collect();
     found.sort_by_key(|card| card.minor);
