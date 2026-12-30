@@ -30,7 +30,7 @@ import {
 import { compareBytes } from "./identifiers.ts";
 import type { ReadBudget } from "./name-files.ts";
 import { COMPARE_SHIFT, SAME_RECORDING_ERROR, clipError } from "./prints.ts";
-import { blockFile, type BlockReader, type FooterCache } from "./storage.ts";
+import { blockFile, eachPrefix, type BlockReader, type FooterCache } from "./storage.ts";
 
 /**
  * Hashes of a clip looked up first. Over 993 measured books, 64 lookups
@@ -162,18 +162,19 @@ export async function lookupPrints(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, PrefixPrints>> {
-  const results = new Map<number, PrefixPrints>();
-  for (const prefix of prefixes) {
-    const rows: PrintRow[] = [];
-    let truncated = false;
-    for (const layer of manifest.layers) {
-      const budget: ReadBudget = { groups: PRINT_GROUPS_PER_PREFIX };
-      rows.push(...(await layerPrints(layer, prefix, readBlock, footers, budget)));
-      truncated ||= budget.stopped === true;
-    }
-    results.set(prefix, { prints: joined(rows), truncated });
-  }
-  return results;
+  return eachPrefix(prefixes, async (prefix) => {
+    const layers = await Promise.all(
+      manifest.layers.map(async (layer) => {
+        const budget: ReadBudget = { groups: PRINT_GROUPS_PER_PREFIX };
+        const rows = await layerPrints(layer, prefix, readBlock, footers, budget);
+        return { rows, stopped: budget.stopped === true };
+      }),
+    );
+    return {
+      prints: joined(layers.flatMap((layer) => layer.rows)),
+      truncated: layers.some((layer) => layer.stopped),
+    };
+  });
 }
 
 /**

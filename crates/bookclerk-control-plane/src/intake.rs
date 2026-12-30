@@ -372,6 +372,7 @@ mod tests {
                 package_version: "0.1.0",
                 schema: &schema,
                 families: &[crate::PluginFamily::Integration],
+                account_permissions: &[],
                 node_id: "node-test",
             },
         )

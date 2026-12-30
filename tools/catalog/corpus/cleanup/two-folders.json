@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "unused": [
+    { "folder": "index/ol-2026-11-30", "since": 1798500000 },
+    { "folder": "wikidata/wd-2026-12", "since": 0 }
+  ]
+}

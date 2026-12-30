@@ -1330,7 +1330,7 @@ bookclerk config get [OPTIONS] [KEY]
 
 Arguments:
 
-- `[KEY]`: Dotted key (`output.widevine`) or classic name (`UseWidevine`). Plugin settings are read with `bookclerk plugins config get`
+- `[KEY]`: Dotted key (`output.create_cue`) or classic name (`CreateCueSheet`). Plugin settings are read with `bookclerk plugins config get`
 
 Options:
 

@@ -132,7 +132,7 @@ pub fn remote_job_fence(node_id: &str, job_id: &str, generation: i64) -> JobFenc
 /// material.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JobSecretRef {
-    /// Secret kind (`source_auth`, `widevine`, ...).
+    /// Secret kind (`source_auth`, ...).
     pub kind: String,
     /// Plugin key that owns the secret.
     pub provider: String,

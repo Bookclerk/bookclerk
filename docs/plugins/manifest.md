@@ -313,6 +313,35 @@ the operator (`bookclerk library set-pace`) can replace the declared pace
 for one account with a custom pace or no limit. See
 [Download pacing](../internals/jobs.md#download-pacing).
 
+### `[[account_permissions]]` (outside services)
+
+A storefront that may need to send something about a store account to a
+service the store doesn't run declares it here, one row for each kind of
+service, at most eight. Only a plugin with the `storefront` entrypoint may
+carry them.
+
+```toml
+[[account_permissions]]
+key = "cover_lookup"
+title = "Look up covers"
+description = "Sends the titles of your books to this service. It doesn't get your sign-in."
+```
+
+- `key`: names the permission in the plugin's code: up to 64 lower-case
+  letters, digits and `_`, starting with a letter. The owner's answer is
+  kept under it.
+- `title`: what the plugin wants to do, on one line of up to 120
+  characters. The Accounts page shows the service's name after it.
+- `description`: what the service would get and why, on one line of up to
+  600 characters. The account's owner reads it before they decide, so say
+  what the service could do with it.
+
+Declaring a permission allows nothing. The owner is asked the first time a
+download needs the service, and answers for one service at a time. See
+[Account permissions](abi.md#account-permissions) for the plugin's side.
+The plugin also needs a [network grant](capabilities.md) for the service's
+host.
+
 ### `[metadata_files]` (metadata file dialects)
 
 A plugin with the `metadataFiles` entrypoint lists the file formats it
@@ -1108,8 +1137,9 @@ keys, labels and values, or the spawn is refused.
 ### Versions pin the schema
 
 The schema is pinned in the database at enrollment (`plugin_schemas`),
-together with the manifest's semver `version` and its entrypoint families,
-so writes are checked on any host.
+together with the manifest's semver `version`, its entrypoint families and
+its `[[account_permissions]]`, so any host can check writes and ask an
+account's owner, also for a plugin that runs elsewhere.
 
 - `version` is required. A manifest without one isn't enrolled, and the
   author CLI's `check`

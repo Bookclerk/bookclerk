@@ -1,11 +1,11 @@
 //! Per-fetch download options: the host's wire fetch knobs plus the
-//! instance's `bitrate` setting.
+//! instance's own settings.
 
 use audible_rs::downloader::Quality;
 use bookclerk_plugin_sdk::FetchOptions;
 use serde_json::Value;
 
-use crate::cdm::OwnDevice;
+use crate::cdm::{DeviceService, OwnDevice};
 
 /// Audible license bitrate tier, the instance's `bitrate` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,16 +66,15 @@ pub struct DownloadOptions {
     pub xhe_aac: bool,
     /// The operator's own Widevine device file, from the plugin's settings.
     pub own_device: Option<OwnDevice>,
-    /// The service that may hand out a Widevine device file: `default`
-    /// (AudibleCdm) or a URL; `None` = the account's owner has not allowed
-    /// it; `off` = the operator turned it off.
-    pub widevine_cdm_provider: Option<String>,
+    /// The service that hands out Widevine device files, and whether the
+    /// account's owner allows it.
+    pub device_service: DeviceService,
     /// Cover image size to request (`500`, `1215` or `native`).
     pub cover_size: String,
     /// Chapter API layout to request (`tree` or `flat`).
     pub chapter_layout: String,
     /// Trim Audible's brand intro and outro from the remux window.
-    pub strip_audible_brand_audio: bool,
+    pub strip_brand_audio: bool,
     /// Download speed cap in KB/s (`0` = unlimited).
     pub download_speed_limit_kbps: u32,
     /// Hand back the account's library record of the title as a
@@ -94,10 +93,10 @@ impl Default for DownloadOptions {
             widevine: false,
             xhe_aac: false,
             own_device: None,
-            widevine_cdm_provider: None,
+            device_service: DeviceService::Off,
             cover_size: String::from("500"),
             chapter_layout: String::from("tree"),
-            strip_audible_brand_audio: false,
+            strip_brand_audio: false,
             download_speed_limit_kbps: 0,
             save_metadata_json: false,
             download_clips_bookmarks: false,
@@ -107,34 +106,44 @@ impl Default for DownloadOptions {
 }
 
 impl DownloadOptions {
-    /// Builds the options for one fetch from the host's wire knobs.
+    /// Builds the options for one fetch from the host's wire knobs and the
+    /// instance's settings.
     ///
     /// Empty `cover_size` and `chapter_layout` keep the defaults (`500` and
-    /// `tree`). `own_device` stays unset: it comes from the plugin's sealed
-    /// settings, not with the call.
+    /// `tree`). `own_device` stays unset and `device_service` off: both need
+    /// the plugin's sealed settings, which do not come with the call.
     ///
     /// # Arguments
     ///
     /// * `fetch` - `FetchTitleParams.fetch` as the host sent it.
-    /// * `source_config` - The instance's settings document (for `bitrate`).
+    /// * `source_config` - The instance's settings document.
     #[must_use]
     pub fn from_host(fetch: &FetchOptions, source_config: &Value) -> Self {
         let defaults = Self::default();
         Self {
             quality: Bitrate::from_source_config(source_config),
-            widevine: fetch.widevine,
-            xhe_aac: fetch.xhe_aac,
+            widevine: switch(source_config, "widevine", false),
+            xhe_aac: switch(source_config, "xhe_aac", false),
             own_device: None,
-            widevine_cdm_provider: fetch.widevine_cdm_provider.clone(),
+            device_service: DeviceService::Off,
             cover_size: non_empty_or(&fetch.cover_size, defaults.cover_size),
             chapter_layout: non_empty_or(&fetch.chapter_layout, defaults.chapter_layout),
-            strip_audible_brand_audio: fetch.strip_audible_brand_audio,
+            strip_brand_audio: switch(source_config, "strip_brand_audio", false),
             download_speed_limit_kbps: fetch.download_speed_limit_kbps,
             save_metadata_json: fetch.save_metadata_json,
             download_clips_bookmarks: fetch.download_clips_bookmarks,
             download_pdf: fetch.download_pdf,
         }
     }
+}
+
+/// The on/off setting `key` of the instance's settings document, or
+/// `default` when the document holds no boolean there.
+pub(crate) fn switch(source_config: &Value, key: &str, default: bool) -> bool {
+    source_config
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
 }
 
 /// Returns `value` unless it is empty, in which case `fallback`.
@@ -169,21 +178,20 @@ mod tests {
     }
 
     #[test]
-    fn host_knobs_overlay_the_defaults() {
+    fn host_knobs_and_settings_overlay_the_defaults() {
         let fetch = FetchOptions {
-            widevine: true,
-            xhe_aac: true,
-            widevine_cdm_provider: Some("off".into()),
             cover_size: "1215".into(),
             chapter_layout: String::new(),
-            strip_audible_brand_audio: true,
             download_speed_limit_kbps: 512,
             save_metadata_json: true,
             download_clips_bookmarks: true,
             download_pdf: true,
             ..FetchOptions::default()
         };
-        let options = DownloadOptions::from_host(&fetch, &json!({"bitrate": "normal"}));
+        let settings = json!({
+            "bitrate": "normal", "widevine": true, "xhe_aac": true, "strip_brand_audio": true
+        });
+        let options = DownloadOptions::from_host(&fetch, &settings);
         assert_eq!(
             options,
             DownloadOptions {
@@ -191,15 +199,20 @@ mod tests {
                 widevine: true,
                 xhe_aac: true,
                 own_device: None,
-                widevine_cdm_provider: Some("off".into()),
+                device_service: DeviceService::Off,
                 cover_size: "1215".into(),
                 chapter_layout: "tree".into(),
-                strip_audible_brand_audio: true,
+                strip_brand_audio: true,
                 download_speed_limit_kbps: 512,
                 save_metadata_json: true,
                 download_clips_bookmarks: true,
                 download_pdf: true,
             }
         );
+        // An instance with no settings yet downloads the plain way.
+        for unset in [Value::Null, json!({"widevine": "true"})] {
+            let options = DownloadOptions::from_host(&fetch, &unset);
+            assert!(!options.widevine && !options.xhe_aac && !options.strip_brand_audio);
+        }
     }
 }

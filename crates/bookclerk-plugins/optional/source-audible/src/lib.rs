@@ -43,7 +43,10 @@ pub use audible_rs::auth::{
 };
 /// The Widevine device check, public so the `widevine_device` fuzz target
 /// and its replay test drive the code a fetch runs.
-pub use cdm::{check_wvd, OwnDevice, MAX_WVD_BYTES, OWN_DEVICE_SETTING};
+pub use cdm::{
+    check_wvd, DeviceService, OwnDevice, ServiceAddress, DEVICE_SERVICE_PERMISSION, MAX_WVD_BYTES,
+    OWN_DEVICE_SETTING,
+};
 pub use download::{request_content_license, summarize_license, LicenseSummary};
 /// The progressive decrypt passes, public so the `audible_decrypt` fuzz
 /// target and its replay test drive the code a fetch runs.

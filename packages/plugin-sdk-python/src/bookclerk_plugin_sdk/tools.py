@@ -1378,6 +1378,68 @@ def _validate_acquire(m: dict[str, Any]) -> None:
             raise ValueError(f"plugin.toml: `[acquire].{field}` must be between {low} and {high}")
 
 
+_MAX_ACCOUNT_PERMISSIONS = 8
+"""Most ``[[account_permissions]]`` rows one plugin may declare."""
+
+_MAX_PERMISSION_KEY_BYTES = 64
+"""Longest ``[[account_permissions]]`` key, in bytes."""
+
+_PERMISSION_KEY_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
+"""Grammar of an ``[[account_permissions]]`` key."""
+
+_ACCOUNT_PERMISSION_TEXTS = (("title", 120), ("description", 600))
+"""Each text of an ``[[account_permissions]]`` row with its longest length."""
+
+
+def _validate_account_permissions(m: dict[str, Any]) -> None:
+    """Check ``[[account_permissions]]`` against the entrypoints and its rules.
+
+    Uses the host's rules and messages (``manifest-cases.json``).
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: Naming the first bad row by its index.
+    """
+    rows = m.get("account_permissions", [])
+    if not isinstance(rows, list):
+        raise ValueError("plugin.toml: `account_permissions` must be an array of tables")
+    if not rows:
+        return
+    if "storefront" not in (m.get("entrypoints") or []):
+        raise ValueError("plugin.toml: `[[account_permissions]]` needs the `storefront` entrypoint")
+    if len(rows) > _MAX_ACCOUNT_PERMISSIONS:
+        raise ValueError(
+            f"plugin.toml: at most {_MAX_ACCOUNT_PERMISSIONS} [[account_permissions]] rows"
+        )
+    keys: set[str] = set()
+    for i, row in enumerate(rows):
+        field = f"plugin.toml: account_permissions[{i}]"
+        key = row.get("key") if isinstance(row, dict) else None
+        if (
+            not isinstance(key, str)
+            or not _PERMISSION_KEY_RE.match(key)
+            or len(key) > _MAX_PERMISSION_KEY_BYTES
+        ):
+            raise ValueError(
+                f"{field}.key must be `[a-z][a-z0-9_]*` and at most "
+                f"{_MAX_PERMISSION_KEY_BYTES} chars"
+            )
+        if key in keys:
+            raise ValueError(f"{field}.key repeats an earlier row")
+        keys.add(key)
+        for name, most in _ACCOUNT_PERMISSION_TEXTS:
+            value = row.get(name)
+            text = value.strip() if isinstance(value, str) else ""
+            if (
+                not text
+                or len(text) > most
+                or any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in text)
+            ):
+                raise ValueError(f"{field}.{name} must be one line of 1 to {most} characters")
+
+
 def _validate_media(m: dict[str, Any]) -> None:
     """Check ``[media]`` against the entrypoints with the host's rules and messages.
 
@@ -2324,6 +2386,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_media(m)
     _validate_source_ids(m)
     _validate_acquire(m)
+    _validate_account_permissions(m)
     _validate_metadata(m)
     _validate_webhooks(m)
     _validate_metadata_files(m)

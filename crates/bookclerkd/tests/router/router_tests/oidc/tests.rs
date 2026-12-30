@@ -316,6 +316,7 @@ async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: "host-test",
         },
     )

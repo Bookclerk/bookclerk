@@ -7,6 +7,7 @@ use std::path::Path;
 use bookclerk_model_pack::Pooling;
 use bookclerk_search_words::exports::{words_input, words_load, words_plan, words_vector};
 use bookclerk_search_words::model::{Loading, SearchModel, WordsError};
+use bookclerk_text_model::text::Role;
 
 #[path = "../../bookclerk-plugins/platform/ai-embedder/tests/support/tiny_model.rs"]
 mod tiny_model;
@@ -52,9 +53,9 @@ fn load(files: &Files) -> Result<SearchModel, WordsError> {
 }
 
 /// The bytes of the blocks a text needs.
-fn blocks(model: &SearchModel, files: &Files, text: &str) -> Vec<u8> {
+fn blocks(model: &SearchModel, files: &Files, text: &str, role: Role) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for block in model.plan(text).unwrap() {
+    for block in model.plan(text, role).unwrap() {
         let start = usize::try_from(block.offset).unwrap();
         bytes.extend_from_slice(&files.rows[start..start + block.bytes]);
     }
@@ -66,7 +67,13 @@ fn search_words_get_the_vector_the_model_defines() {
     let files = whole("");
     let model = load(&files).unwrap();
     for text in ["a ring", "A detective in Victorian London", "é", ""] {
-        let vector = model.vector(text, &blocks(&model, &files, text)).unwrap();
+        let vector = model
+            .vector(
+                text,
+                Role::Query,
+                &blocks(&model, &files, text, Role::Query),
+            )
+            .unwrap();
         tiny_model::assert_close(&vector, &tiny_model::expected(&tiny_model::framed(text)));
     }
 }
@@ -76,14 +83,30 @@ fn the_query_prefix_is_used_and_blocks_come_once() {
     let files = whole("Query: ");
     let model = load(&files).unwrap();
     let vector = model
-        .vector("a ring", &blocks(&model, &files, "a ring"))
+        .vector(
+            "a ring",
+            Role::Query,
+            &blocks(&model, &files, "a ring", Role::Query),
+        )
         .unwrap();
     tiny_model::assert_close(
         &vector,
         &tiny_model::expected(&tiny_model::framed("Query: a ring")),
     );
-    let plan = model.plan("a ring a ring a ring").unwrap();
+    let plan = model.plan("a ring a ring a ring", Role::Query).unwrap();
     assert!(plan.is_sorted_by(|a, b| a.offset < b.offset));
+}
+
+#[test]
+fn a_text_to_be_found_goes_without_the_query_prefix() {
+    let files = whole("Query: ");
+    let model = load(&files).unwrap();
+    let bytes = blocks(&model, &files, "a ring", Role::Document);
+    let vector = model.vector("a ring", Role::Document, &bytes).unwrap();
+    tiny_model::assert_close(
+        &vector,
+        &tiny_model::expected(&tiny_model::framed("a ring")),
+    );
 }
 
 #[test]
@@ -93,7 +116,11 @@ fn a_token_without_a_row_is_spelled_as_the_plugin_spells_it() {
     let files = read(&written.dir);
     let model = load(&files).unwrap();
     let vector = model
-        .vector("a ring", &blocks(&model, &files, "a ring"))
+        .vector(
+            "a ring",
+            Role::Query,
+            &blocks(&model, &files, "a ring", Role::Query),
+        )
         .unwrap();
     assert_eq!(vector.len(), tiny_model::WIDTH);
 }
@@ -119,19 +146,19 @@ fn files_and_blocks_that_were_changed_are_refused() {
     ));
 
     let model = load(&files).unwrap();
-    let good = blocks(&model, &files, "a ring");
+    let good = blocks(&model, &files, "a ring", Role::Query);
     let mut bad = good.clone();
     bad[0] ^= 1;
     assert!(matches!(
-        model.vector("a ring", &bad),
+        model.vector("a ring", Role::Query, &bad),
         Err(WordsError::Pack(_))
     ));
     assert_eq!(
-        model.vector("a ring", &good[..good.len() - 1]),
+        model.vector("a ring", Role::Query, &good[..good.len() - 1]),
         Err(WordsError::Blocks)
     );
     assert_eq!(
-        model.vector("a ring", &[good, vec![0]].concat()),
+        model.vector("a ring", Role::Query, &[good, vec![0]].concat()),
         Err(WordsError::Blocks)
     );
 }
@@ -152,8 +179,10 @@ fn a_model_with_a_part_missing_does_not_finish() {
 fn the_exported_calls_refuse_what_they_cannot_use() {
     // The loaded path runs in the Worker's own tests, through real Wasm.
     assert!(!words_input(2).is_null());
-    assert_eq!(words_plan(), 1);
-    assert_eq!(words_vector(), 1);
+    assert_eq!(words_plan(0), 1);
+    assert_eq!(words_plan(2), 1);
+    assert_eq!(words_vector(1), 1);
+    assert_eq!(words_vector(2), 1);
     assert_eq!(words_load(3), 1);
     assert_eq!(words_load(9), 1);
     assert_eq!(words_load(0), 1);

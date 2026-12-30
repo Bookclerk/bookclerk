@@ -527,6 +527,14 @@ assert_eq!(db.refused_begins(), 0);
   [Paging reads in host code](#paging-reads-in-host-code)) and store such
   values in pieces. A test's own look at the tables, which no plugin
   serves in production, goes through `uncapped(...)`.
+- **Plain statements type-checked.** A read or write outside a batch is
+  checked against the host schema before SQLite sees it, as the plugin
+  host's proxy checks it. SQL that SQLite runs but the
+  [SQL contract](sql-contract/v1.md) leaves out, such as
+  `COUNT(DISTINCT x)`, fails in the test instead of in production. The
+  simpler libraries tests open (`open_memory`, `open_library`,
+  `open_store` and `open_store_memory`) make the same check. A test's own
+  SQL that only SQLite understands goes through `uncapped(...)`.
 - **Every cap applied.** Each host batch is admitted against the profile
   (`maxStatements`, `maxBinds`, `maxPayloadBytes`, `maxRequestBytes`), run
   as one transaction under its result caps and its reply checked, so a

@@ -460,6 +460,28 @@ try {
   assert.deepEqual(err.details, limit);
   assert.deepEqual(err.limit, limit);
 }
+// A storefront names the outside service its account's owner must allow.
+const permissionErr = PluginError.accountPermissionNeeded("ask first", "covers", "covers.example");
+assert.equal(permissionErr.code, "forbidden");
+const permissionReply = encodeExecuteResultReply({
+  err: {
+    code: permissionErr.wireCode,
+    message: permissionErr.message,
+    details: permissionErr.detailsText,
+  },
+});
+assert.throws(
+  () => decodeExecuteResultReply(permissionReply),
+  (err) => {
+    assert.equal(err.code, "forbidden");
+    assert.deepEqual(err.details, {
+      reason: "account_permission_needed",
+      permission: "covers",
+      service: "covers.example",
+    });
+    return true;
+  },
+);
 // `details` round-trips as UTF-8 bytes: text within the scalar ceiling in
 // characters but over it in bytes is dropped, and mistyped or malformed
 // limit fields do not become a limit.

@@ -119,6 +119,24 @@ would cost about $100 a month at 300 million uncached block reads, and
 nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
+Because of that latency, a request never reads one piece after another
+when it can help it. Manifests, prefixes, sources and the blocks of a
+range are read side by side, eight prefixes at a time, since an
+invocation waits for at most six connections; a block two of them need
+is read once. The first live requests, which read one piece at a time,
+took 5 to 9 seconds for a handful of records. The Worker also runs next
+to the bucket (`[placement]` in `wrangler.toml`), not next to the caller:
+a request crosses the distance once instead of on every read, and the
+block cache, kept per data centre, is then shared by all callers.
+Parsed footers stay in an isolate's memory up to about 32 MB.
+
+B2 answers 503 when the server a file is on is busy, and wants the call
+made again. So a call that fails for a moment is repeated up to three times,
+after about 0.1, 0.4 and 1.2 seconds. An answer that read blocks carries a
+`Server-Timing` header: how many blocks the cache held and how many came
+from B2, how long both took together, and the slowest read from B2. It
+names no file.
+
 B2 does not accept conditional writes, so the one
 write that must succeed only once, an import's claim on a generation
 name, goes through a Durable Object (`CatalogClaims`) that serializes
@@ -673,6 +691,12 @@ service binding to its `SearchWords` entrypoint.
   128 MB an isolate gets.
 - The words are used for the one call and never logged or stored.
 
+The same Worker has a second entrypoint, `TextVectors`, for the texts of books
+and episodes that changed. It takes up to 64 texts a call and makes each vector
+as a library makes its own (`KindPlan`: the pieces averaged, then the genre
+line added). Search words and texts to be found get the prefix the model was
+trained with for each.
+
 We did not use a hosted embedding service: the vector must come from the
 same model and revision as the works' vectors, and the words would leave our
 own Workers.
@@ -766,15 +790,55 @@ of run:
 | Podcasts | Hourly, from the shows' own feeds ([Feed checks](#feed-checks)) | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
 
 Only a work whose text changed is embedded again. That runs in a Worker,
-with the model compiled to Wasm. At an assumed 2 million changed texts a
-month and 25 to 50 ms each it is under $2 of Workers CPU time (estimated,
-not measured). Embedding all 42 million works, which a new model needs,
+with the model compiled to Wasm. The model takes 9 ms for a title
+or a genre line and about 160 ms for a description (measured in Node on one
+core), and about one work in twenty has a description. So 2 million changed
+texts a month would take about $1 of Workers CPU time (estimated; nothing has
+run on Cloudflare). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
-> Built so far: both of Open Library's runs, Wikidata's, and both of the
-> podcasts'. Embedding on Cloudflare, joining Wikidata again after an Open
-> Library run and LibriVox's runs are not.
+> Built so far: both of Open Library's runs, Wikidata's, both of the
+> podcasts', and the embedding of what Open Library changed. The embedding
+> waits for the model's Worker to be deployed and bound. Joining Wikidata
+> again after an Open Library run and LibriVox's runs are not built.
+
+#### Embedding changes
+
+After an import of Open Library's changes, a Workflow
+(`embed-workflow.ts`, `embed-changes.ts`) makes vectors for the works whose
+text changed. The daily cron starts it when `SCHEDULED_IMPORTS` names
+`vectors` and the live changes have no vectors yet.
+
+1. It goes through the changed records in 256 ranges of ids, one step each,
+   and joins the other sources' statements to them as the records route does.
+2. It builds each changed work's text and hashes it. A work whose text hashes
+   to what its last vector was made from is skipped.
+3. The rest go to the model's Worker (`TextVectors`,
+   [Search words to a vector](#search-words-to-a-vector)), 64 texts a call.
+4. The new vectors, and those kept from the run before, become one file a
+   range. The manifest names them as the model's `changes`, in place of the
+   run's before. The files of the first bulk run are not touched. Each run
+   writes a folder of its own, since readers cache a file by its path.
+
+A reader takes a work's vector from the changes when it is there. A vector
+file of changes has one more column than the others: the text's hash.
+
+- The first run after a base embeds every work in the changes, since the bulk
+  run's files hold no hashes. At most 3.2% of the works changed in a month we
+  measured, about 1.3 million.
+- Works with neither genres nor a description are skipped. Their text would be
+  a title and authors' names, and finding the names costs more than the
+  vector is worth. Such a work keeps the bulk run's
+  vector, if it has one. One that lost its description after a later run is
+  embedded again without it.
+- A new base replaces the changes. So while `vectors` is on, the dump that
+  would become the new base is first imported as changes. The new base is
+  built from the same dump once those have their vectors.
+- A work only Wikidata, LibriVox or a contribution changed keeps its vector
+  until Open Library changes it too.
+- The files of [Search](#search) still hold the bulk run's vectors. They are
+  built from its output and are not updated here.
 
 #### Turning scheduled imports on
 
@@ -786,6 +850,34 @@ error in the Worker's log rather than an import left off unnoticed. The
 deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
 turning a source on or off is a changed variable and a run of
 `catalog-deploy.yml`, not a commit. It does not stop a run already going.
+
+#### Cleanup
+
+Every generation writes a folder of its own, and publishing one only
+changes a manifest. The folder it replaces, or that a failed import left,
+stays in the bucket and is paid for. A daily job (`cleanup.ts`) finds these
+folders:
+
+1. It lists the folders of `index/`, `names/`, `records/`, `import/`,
+   `wikidata/`, `librivox/`, `search/` and `vectors/`, and reads the
+   manifest that says which generation of each is in use. A set whose
+   manifest is missing or malformed is left alone.
+2. It notes in `maintenance/cleanup.json` since when each folder no
+   manifest names has been unused. B2 listings, as the Worker reads them,
+   give no dates.
+3. Once a folder has been unused for 30 days it may be deleted. That leaves
+   time to go back to the generation before, and is longer than any import
+   or upload takes. The manifest is read again before every 200 files, and
+   a run deletes at most 2,000.
+
+By default the job only logs what it finds. It deletes once the Actions
+variable `CATALOG_CLEANUP` is `delete`.
+
+What libraries contribute is outside the job: `inbox/`, `fingerprints/`,
+`postings/` and `contributed/` hold files their own folds merge and delete.
+Open Library's replaced generations
+of changes are deleted by its import, two weeks after they were replaced;
+the job leaves them alone for as long as the manifest lists them.
 
 ### Open Library import
 
@@ -894,7 +986,8 @@ starts the Workflow, if `SCHEDULED_IMPORTS` names `openlibrary`:
   deleted and merged records. A line whose `last_modified` is more than two
   days before the base's dump is skipped before its JSON is parsed.
 - **A full import** after that, so an old base never has more than about
-  three months of changes over it.
+  three months of changes over it. While changed works are embedded, one more
+  import of changes goes before it ([Embedding changes](#embedding-changes)).
 
 Each import of changes starts again from the base's date and replaces the
 one before it. That costs no more than reading one month, because the whole
@@ -1625,6 +1718,19 @@ of new and changed shows and the numbers of those taken off. The hourly run
 embeds them into rows under `podcasts/found/shows/`, and the set is built from
 all of those rows.
 
+A show is mostly looked for by its name, so unlike a book a show
+whose title is the search comes first, with a score of 1. Case, accents and
+punctuation make no difference, and a leading "the", "a" or "an" only decides
+between two such shows. Words are compared whole: "Politically" does not lead a
+search for politics. At most three shows lead this way, since dozens share a
+title such as "Conversations"; the others are weighed as usual. The set holds
+each whole title as one more term, so this costs one page and one short list,
+and it finds titles such as "The Business", whose every word is too common to
+have a list. An episode titled as the search leads the same way, but its title is
+no term: 39 million of them would add much to the files and to the memory a
+build needs. Only the titles of the 256 best matches are compared, which come
+with their rows.
+
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
@@ -1879,8 +1985,8 @@ bounds an hour, and so says when its key last offered that print. The
 upload removes the ask. An ask that lapses instead stays until its key
 next offers anything, or until the fold removes it an hour after it
 lapsed. No IP address is stored, and a print is never published with its
-witnesses. The binding is left out of `wrangler.toml` until the database
-exists; without it the three routes answer 503.
+witnesses. The first deploy creates the database, and every deploy applies
+the migrations it lacks. Without the binding the three routes answer 503.
 
 ### Edition claims
 

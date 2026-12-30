@@ -25,21 +25,47 @@ const FOLDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The stems of a text's words, in order, repeats kept.
+ * A text's words folded, in order, repeats kept.
  *
  * @param text - Any text.
- * @returns The stems.
+ * @returns The words.
  */
-export function searchTerms(text: string): string[] {
+export function foldedWords(text: string): string[] {
   const folded = text
     .normalize("NFKD")
     .toLowerCase()
     // An apostrophe joins: "don't" and "dont" are one word.
     .replace(/[\p{M}'’]/gu, "")
     .replace(/[ßæœøđðłþı]/g, (c) => FOLDS[c] ?? c);
-  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).flatMap((word) =>
-    word.length > MAX_WORD ? [] : [stemmer(word)],
-  );
+  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word.length <= MAX_WORD);
+}
+
+/**
+ * The stems of a text's words, in order, repeats kept.
+ *
+ * @param text - Any text.
+ * @returns The stems.
+ */
+export function searchTerms(text: string): string[] {
+  return foldedWords(text).map((word) => stemmer(word));
+}
+
+/** English articles; a title and a search for it may differ by the first word. */
+const ARTICLES = new Set(["the", "a", "an"]);
+
+/**
+ * The term that stands for a whole title, so that a search for exactly the
+ * title is found by one lookup. No word's stem is written like it. Its words
+ * stay whole: "Politically" is no show about politics.
+ *
+ * @param title - A title, or a search that may be one.
+ * @returns The title's words in order without a leading article, after an
+ *   equals sign; undefined for a text without words.
+ */
+export function titleTerm(title: string): string | undefined {
+  const words = foldedWords(title);
+  if (words.length > 1 && ARTICLES.has(words[0] as string)) words.shift();
+  return words.length === 0 ? undefined : `=${words.join(" ")}`;
 }
 
 /** A stem's hash: two 32-bit halves. */

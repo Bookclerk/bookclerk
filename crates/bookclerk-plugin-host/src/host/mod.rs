@@ -40,7 +40,9 @@ pub use plugin_backups::{
 pub use sign_in_refresh::RefreshLease;
 pub(crate) use sign_in_refresh::WAKE_LIMIT;
 pub(crate) use source::list_scope_accounts;
-pub use source::{ExternalSource, HandedPass, HandedScan, RefreshedCredentialSink};
+pub use source::{
+    ExternalSource, HandedPass, HandedPermissions, HandedScan, RefreshedCredentialSink,
+};
 
 /// Longest the host waits for one spawn-time `health` answer. A guest that
 /// stays alive but never answers would otherwise hold its deployment out of

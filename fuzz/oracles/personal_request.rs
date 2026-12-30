@@ -41,7 +41,9 @@
 //! - `s`: the rest is the body of
 //!   `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`,
 //!   read by [`parse_personal_sync_request`], and of its neighbour
-//!   `…/{account_id}/scan`, read by [`parse_account_scan_request`]. Accepted exactly when it is
+//!   `…/{account_id}/scan`, read by [`parse_account_scan_request`], and
+//!   `…/{account_id}/permissions/{permission}`, read by
+//!   [`parse_account_permission_request`]. Accepted exactly when it is
 //!   one JSON object whose only key is `enabled`, a boolean, written once.
 //!
 //! The bodies are checked against this file's own reading of the bytes,
@@ -49,8 +51,8 @@
 //! first byte is not checked.
 
 use bookclerk_library::{
-    parse_account_scan_request, parse_personal_sync_request, parse_review_request,
-    parse_widevine_device_request, parse_work_state_ratings, parse_work_state_reading,
+    parse_account_permission_request, parse_account_scan_request, parse_personal_sync_request,
+    parse_review_request, parse_work_state_ratings, parse_work_state_reading,
     parse_work_state_review, CheckedReviewEdit, FieldEdit, LibraryError, ReadingShelf,
 };
 use serde_json::Value;
@@ -390,8 +392,8 @@ fn check_sync(data: &[u8]) -> bool {
     let sync = check_switch(parse_personal_sync_request(data), data);
     let scan = check_switch(parse_account_scan_request(data), data);
     assert_eq!(sync, scan, "{:?}", String::from_utf8_lossy(data));
-    let device = check_switch(parse_widevine_device_request(data), data);
-    assert_eq!(sync, device, "{:?}", String::from_utf8_lossy(data));
+    let permission = check_switch(parse_account_permission_request(data), data);
+    assert_eq!(sync, permission, "{:?}", String::from_utf8_lossy(data));
     sync
 }
 

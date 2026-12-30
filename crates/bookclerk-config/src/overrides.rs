@@ -13,8 +13,8 @@ use crate::{BadBookAction, Config, Result};
 
 /// Apply classic-style `-o Setting=value` overrides onto `config`.
 ///
-/// Keys may be classic PascalCase (`UseWidevine`) or dotted TOML paths
-/// (`output.widevine`). Plugin settings are not `config.toml` keys; they are
+/// Keys may be classic PascalCase (`CreateCueSheet`) or dotted TOML paths
+/// (`output.create_cue`). Plugin settings are not `config.toml` keys; they are
 /// written on the plugin instance (`bookclerk plugins config set`).
 pub fn apply_setting_overrides(config: &mut Config, pairs: &[(&str, &str)]) {
     for (key, value) in pairs {
@@ -110,11 +110,6 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
             Ok(languages) => config.output.languages = languages,
             Err(err) => tracing::warn!(key, error = %err, "ignoring output.languages"),
         },
-        "output.widevine" => config.output.widevine = parse_bool(v).unwrap_or(false),
-        "output.xhe_aac" => config.output.xhe_aac = parse_bool(v).unwrap_or(false),
-        "output.widevine_cdm_provider" => {
-            config.output.widevine_cdm_provider = Some(v.to_string());
-        }
         "auth.allow_plaintext" => {
             tracing::warn!(key, "auth.allow_plaintext is no longer supported; Bookclerk always encrypts credentials via the master key (master.key)");
         }
@@ -244,9 +239,6 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
         }
         "output.strip_unabridged" => {
             config.output.strip_unabridged = parse_bool(v).unwrap_or(false);
-        }
-        "output.strip_audible_brand_audio" => {
-            config.output.strip_audible_brand_audio = parse_bool(v).unwrap_or(false);
         }
         "output.download_clips_bookmarks" => {
             config.output.download_clips_bookmarks = parse_bool(v).unwrap_or(false);
@@ -575,9 +567,6 @@ mod tests {
         ("output.format", "mp3"),
         ("output.copies", "mp3:64k-mono"),
         ("output.languages", "en,es"),
-        ("output.widevine", "true"),
-        ("output.xhe_aac", "true"),
-        ("output.widevine_cdm_provider", "libation"),
         ("output.naming_profile", "classic"),
         ("output.folder_template", "<author>"),
         ("output.file_template", "<title>"),
@@ -601,7 +590,6 @@ mod tests {
         ("output.combine_nested_chapter_titles", "true"),
         ("output.merge_opening_and_end_credits", "true"),
         ("output.strip_unabridged", "true"),
-        ("output.strip_audible_brand_audio", "true"),
         ("output.download_clips_bookmarks", "true"),
         ("output.download_speed_limit_kbps", "77"),
         ("output.lame.target", "bitrate-77"),
@@ -949,10 +937,10 @@ mod tests {
     }
 
     #[test]
-    fn dotted_override_sets_widevine() {
+    fn dotted_override_sets_an_output_switch() {
         let mut cfg = Config::default();
-        apply_setting_overrides(&mut cfg, &[("output.widevine", "true")]);
-        assert!(cfg.output.widevine);
+        apply_setting_overrides(&mut cfg, &[("output.create_cue", "true")]);
+        assert!(cfg.output.create_cue);
     }
 
     #[test]

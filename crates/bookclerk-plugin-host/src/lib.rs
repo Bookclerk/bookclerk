@@ -202,8 +202,9 @@ pub use host::{
     migrate_library_schema, open_library_store, open_library_store_for_plugin,
     restore_plugin_backup_units, storage_role, DatabaseRegistry, DeployedDestination,
     DeployedIntake, DestinationRegistry, DestinationSession, DestinationSettings, ExternalDatabase,
-    ExternalIntegration, ExternalSource, HandedPass, HandedScan, LiveBindingUnits,
-    MigrationPreviewError, PluginDatabases, RefreshLease, RefreshedCredentialSink, StorageRole,
+    ExternalIntegration, ExternalSource, HandedPass, HandedPermissions, HandedScan,
+    LiveBindingUnits, MigrationPreviewError, PluginDatabases, RefreshLease,
+    RefreshedCredentialSink, StorageRole,
 };
 pub use host_control_plane::{
     allow_credential_login, enroll_node, open_host_control_plane,

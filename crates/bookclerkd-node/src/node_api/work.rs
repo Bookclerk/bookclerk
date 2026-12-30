@@ -39,6 +39,7 @@
 
 use std::time::Duration;
 
+use bookclerk_config::task::boxed;
 use bookclerk_control_plane::{
     claim_remote_job, finish_remote_job, record_node_heartbeat, record_remote_observation,
     release_remote_job, remote_deployments_for_node, remote_instance_for_node, renew_remote_job,
@@ -49,10 +50,10 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{JobResourceClass, LibraryStore};
 use bookclerk_node_proto::{
-    open_secret_update, seal_instance_secrets, seal_secrets, Body, BranchOrigin, CdmServiceGrant,
-    ClaimFilter, Frame, HeldFence, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport,
-    ScanToken, SecretEntry, SecretRef, SecretValue, WorkJob, CDM_SERVICE_NOT_ALLOWED, ITEM_JOB,
-    MAX_FRAME_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, REFRESH_KEPT_ELSEWHERE,
+    open_secret_update, seal_instance_secrets, seal_secrets, AccountPermissionGrant, Body,
+    BranchOrigin, ClaimFilter, Frame, HeldFence, RemoteArtifact, RemoteDeployment, RemoteVersion,
+    ScanImport, ScanToken, SecretEntry, SecretRef, SecretValue, WorkJob, ACCOUNT_PERMISSION_NEEDED,
+    ITEM_JOB, MAX_FRAME_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, REFRESH_KEPT_ELSEWHERE,
     STORE_SIGN_IN_REFUSED,
 };
 use bookclerkd_core::job_alerts::{alert_failed_job, JobFailure};
@@ -179,7 +180,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 }),
                 gpu_model: None,
             };
-            record_node_heartbeat(library, &host.node_id, &heartbeat)
+            boxed(|| record_node_heartbeat(library, &host.node_id, &heartbeat))
                 .await
                 .map(|_| Frame::new(id.clone(), Body::Accepted {}))
         }
@@ -202,7 +203,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 Ok(filter) => filter,
                 Err(()) => return error(id, "invalid", "claim filter is too large"),
             };
-            claim(library, host, id.clone(), class, filter.as_ref()).await
+            boxed(|| claim(library, host, id.clone(), class, filter.as_ref())).await
         }
         Body::Release {
             job_id,
@@ -216,13 +217,13 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 reason = bounded(&reason),
                 "branch node gives a job back"
             );
-            finish_release(library, host, id.clone(), job_id, fence).await
+            boxed(|| finish_release(library, host, id.clone(), job_id, fence)).await
         }
         Body::DeploymentsList { after } => {
-            deployments(library, host, id.clone(), after.as_deref()).await
+            boxed(|| deployments(library, host, id.clone(), after.as_deref())).await
         }
         Body::InstanceConfigGet { instance_id } => {
-            instance_config(library, host, id.clone(), &instance_id).await
+            boxed(|| instance_config(library, host, id.clone(), &instance_id)).await
         }
         Body::Observation {
             deployment_id,
@@ -262,14 +263,16 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 return error(id, "unsupported", "only job leases are served");
             }
             let progress = progress.as_deref().map(bounded);
-            match renew_remote_job(
-                library,
-                &host.node_id,
-                &job_id,
-                fence,
-                host.settings,
-                progress,
-            )
+            match boxed(|| {
+                renew_remote_job(
+                    library,
+                    &host.node_id,
+                    &job_id,
+                    fence,
+                    host.settings,
+                    progress,
+                )
+            })
             .await
             {
                 Ok(RemoteRenew::Renewed { cancel }) => Ok(Frame::new(
@@ -282,13 +285,15 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 Ok(RemoteRenew::Lost) => {
                     // No upload under a lost fence can commit; drop what
                     // they received.
-                    super::uploads::discard_job_uploads(
-                        &host.state,
-                        library,
-                        &host.node_id,
-                        &job_id,
-                        fence,
-                    )
+                    boxed(|| {
+                        super::uploads::discard_job_uploads(
+                            &host.state,
+                            library,
+                            &host.node_id,
+                            &job_id,
+                            fence,
+                        )
+                    })
                     .await;
                     Ok(lost(id.clone(), job_id, fence))
                 }
@@ -305,21 +310,22 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 detail: detail.as_deref().map(bounded),
                 download_episodes,
             };
-            finish(library, host, id.clone(), job_id, fence, outcome).await
+            boxed(|| finish(library, host, id.clone(), job_id, fence, outcome)).await
         }
         Body::Fail {
             job_id,
             fence,
             error_kind,
             message,
+            account_permission,
         } => {
             // The handed accounts are read before the job ends (finishing
             // it drops their hand-off rows), and their keepers are asked
             // only once the library has accepted the failure: a lost
             // fence leaves no refresh request behind.
-            let cdm_refused = error_kind == CDM_SERVICE_NOT_ALLOWED;
-            let handed = if error_kind == REFRESH_KEPT_ELSEWHERE || cdm_refused {
-                handed_accounts(library, host, &job_id, fence).await
+            let needed = account_permission.filter(|_| error_kind == ACCOUNT_PERMISSION_NEEDED);
+            let handed = if error_kind == REFRESH_KEPT_ELSEWHERE || needed.is_some() {
+                boxed(|| handed_accounts(library, host, &job_id, fence)).await
             } else {
                 Vec::new()
             };
@@ -333,17 +339,17 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                 kind: bounded(&error_kind),
                 message: bounded(&message),
             };
-            let reply = finish(library, host, id.clone(), job_id, fence, outcome).await;
+            let reply = boxed(|| finish(library, host, id.clone(), job_id, fence, outcome)).await;
             if let Ok(Frame {
                 body: Body::Accepted {},
                 ..
             }) = &reply
             {
-                alert_failed_job(&host.state, library, &failed_job, failure).await;
-                if cdm_refused {
-                    ask_cdm_consents(library, &host.state, &handed).await;
+                boxed(|| alert_failed_job(&host.state, library, &failed_job, failure)).await;
+                if let Some(needed) = needed {
+                    boxed(|| ask_account_permission(library, &handed, &needed)).await;
                 } else {
-                    ask_keepers_for(library, &host.state, &host.node_id, &handed).await;
+                    boxed(|| ask_keepers_for(library, &host.state, &host.node_id, &handed)).await;
                 }
             }
             reply
@@ -389,17 +395,20 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                     None
                 };
             if secret_ref.kind == bookclerk_library::secrets::secret_kind::SOURCE_AUTH {
-                match bookclerk_control_plane::confirmed_keeping_branch(
-                    library,
-                    &secret_ref.provider,
-                    &secret_ref.account_id,
-                )
+                match boxed(|| {
+                    bookclerk_control_plane::confirmed_keeping_branch(
+                        library,
+                        &secret_ref.provider,
+                        &secret_ref.account_id,
+                    )
+                })
                 .await
                 {
                     Ok(None) => {}
                     Ok(Some(_)) => {
                         let shareable =
-                            super::branch::shareable_plugin_keys(&host.state, library).await;
+                            boxed(|| super::branch::shareable_plugin_keys(&host.state, library))
+                                .await;
                         if !shareable.contains(&secret_ref.provider) {
                             return error(id, "refused", "kept_by_branch");
                         }
@@ -410,14 +419,16 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                     }
                 }
             }
-            match write_back_job_secret(
-                library,
-                &host.node_id,
-                &job_id,
-                fence,
-                &secret_ref,
-                value.expose(),
-            )
+            match boxed(|| {
+                write_back_job_secret(
+                    library,
+                    &host.node_id,
+                    &job_id,
+                    fence,
+                    &secret_ref,
+                    value.expose(),
+                )
+            })
             .await
             {
                 Ok(WriteBack::Written) => {
@@ -451,18 +462,20 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             batch,
             books,
         } => {
-            super::host_results::scan_results(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                super::host_results::ScanBatch {
-                    plugin_key: &plugin_key,
-                    batch,
-                    rows: books,
-                },
-            )
+            boxed(|| {
+                super::host_results::scan_results(
+                    library,
+                    host,
+                    id.clone(),
+                    job_id,
+                    fence,
+                    super::host_results::ScanBatch {
+                        plugin_key: &plugin_key,
+                        batch,
+                        rows: books,
+                    },
+                )
+            })
             .await
         }
         Body::ScanRemoved {
@@ -473,21 +486,23 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             batch,
             product_ids,
         } => {
-            super::host_results::scan_pass_report(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                super::host_results::ScanPass {
-                    plugin_key: &plugin_key,
-                    account_id: &account_id,
-                    report: super::host_results::PassReport::Removed {
-                        batch,
-                        product_ids: &product_ids,
+            boxed(|| {
+                super::host_results::scan_pass_report(
+                    library,
+                    host,
+                    id.clone(),
+                    job_id,
+                    fence,
+                    super::host_results::ScanPass {
+                        plugin_key: &plugin_key,
+                        account_id: &account_id,
+                        report: super::host_results::PassReport::Removed {
+                            batch,
+                            product_ids: &product_ids,
+                        },
                     },
-                },
-            )
+                )
+            })
             .await
         }
         Body::ScanPassEnd {
@@ -499,56 +514,62 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             complete,
             full,
         } => {
-            super::host_results::scan_pass_report(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                super::host_results::ScanPass {
-                    plugin_key: &plugin_key,
-                    account_id: &account_id,
-                    report: super::host_results::PassReport::End(
-                        bookclerk_control_plane::HandedPassEnd {
-                            account_id: &account_id,
-                            sync_token: &sync_token,
-                            complete,
-                            full,
-                        },
-                    ),
-                },
-            )
+            boxed(|| {
+                super::host_results::scan_pass_report(
+                    library,
+                    host,
+                    id.clone(),
+                    job_id,
+                    fence,
+                    super::host_results::ScanPass {
+                        plugin_key: &plugin_key,
+                        account_id: &account_id,
+                        report: super::host_results::PassReport::End(
+                            bookclerk_control_plane::HandedPassEnd {
+                                account_id: &account_id,
+                                sync_token: &sync_token,
+                                complete,
+                                full,
+                            },
+                        ),
+                    },
+                )
+            })
             .await
         }
         Body::ScanRequest {
             account,
             plugin_instance_id,
         } => {
-            super::host_requests::scan_request(
-                library,
-                host,
-                id.clone(),
-                account,
-                plugin_instance_id,
-            )
+            boxed(|| {
+                super::host_requests::scan_request(
+                    library,
+                    host,
+                    id.clone(),
+                    account,
+                    plugin_instance_id,
+                )
+            })
             .await
         }
         Body::JobStatus { job_ids } => {
-            super::host_requests::job_status(library, host, id.clone(), job_ids).await
+            boxed(|| super::host_requests::job_status(library, host, id.clone(), job_ids)).await
         }
         Body::AcquirePlan {
             job_id,
             fence,
             after,
         } => {
-            super::host_results::acquire_plan(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                after.as_deref(),
-            )
+            boxed(|| {
+                super::host_results::acquire_plan(
+                    library,
+                    host,
+                    id.clone(),
+                    job_id,
+                    fence,
+                    after.as_deref(),
+                )
+            })
             .await
         }
         Body::CopyOffer {
@@ -557,23 +578,27 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             holding_id,
             files,
         } => {
-            super::host_results::copy_offer(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                &holding_id,
-                &files,
-            )
+            boxed(|| {
+                super::host_results::copy_offer(
+                    library,
+                    host,
+                    id.clone(),
+                    job_id,
+                    fence,
+                    &holding_id,
+                    &files,
+                )
+            })
             .await
         }
         Body::CatalogBegin {
             share_books,
             include_branches,
         } => {
-            super::host_catalog::begin(library, host, id.clone(), share_books, include_branches)
-                .await
+            boxed(|| {
+                super::host_catalog::begin(library, host, id.clone(), share_books, include_branches)
+            })
+            .await
         }
         Body::CatalogSync {
             fence,
@@ -582,18 +607,20 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             done,
             titles,
         } => {
-            super::host_catalog::sync(
-                library,
-                host,
-                id.clone(),
-                super::host_catalog::CatalogBatch {
-                    fence,
-                    batch,
-                    cursor,
-                    done,
-                    titles,
-                },
-            )
+            boxed(|| {
+                super::host_catalog::sync(
+                    library,
+                    host,
+                    id.clone(),
+                    super::host_catalog::CatalogBatch {
+                        fence,
+                        batch,
+                        cursor,
+                        done,
+                        titles,
+                    },
+                )
+            })
             .await
         }
         Body::CatalogOffer {
@@ -604,65 +631,93 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             digest,
             files,
         } => {
-            super::host_catalog::offer(
-                library,
-                host,
-                id.clone(),
-                fence,
-                &bookclerk_node_proto::CatalogRef {
-                    store,
-                    product_id,
-                    marketplace,
-                },
-                &digest,
-                &files,
-            )
+            let listing = bookclerk_node_proto::CatalogRef {
+                store,
+                product_id,
+                marketplace,
+            };
+            boxed(|| {
+                super::host_catalog::offer(
+                    library,
+                    host,
+                    id.clone(),
+                    fence,
+                    &listing,
+                    &digest,
+                    &files,
+                )
+            })
             .await
         }
         Body::AccountsAdd { sealed } => {
-            super::host_accounts::add(library, host, id.clone(), &sealed).await
+            boxed(|| super::host_accounts::add(library, host, id.clone(), &sealed)).await
         }
         Body::AccountsRemove {
             plugin_key,
             account_id,
         } => {
-            super::host_accounts::remove(library, host, id.clone(), &plugin_key, &account_id).await
+            boxed(|| {
+                super::host_accounts::remove(library, host, id.clone(), &plugin_key, &account_id)
+            })
+            .await
         }
         Body::AccountsUpdate {
             sealed,
             revision,
             keeps_own,
         } => {
-            super::host_accounts::update(library, host, id.clone(), &sealed, revision, keeps_own)
-                .await
+            boxed(|| {
+                super::host_accounts::update(
+                    library,
+                    host,
+                    id.clone(),
+                    &sealed,
+                    revision,
+                    keeps_own,
+                )
+            })
+            .await
         }
         Body::AccountsRefreshRequests {} => {
-            super::host_accounts::refresh_requests(library, host, id.clone()).await
+            boxed(|| super::host_accounts::refresh_requests(library, host, id.clone())).await
         }
-        Body::CatalogQuestions {} => super::host_lookup::questions(library, host, id.clone()).await,
+        Body::CatalogQuestions {} => {
+            boxed(|| super::host_lookup::questions(library, host, id.clone())).await
+        }
         Body::CatalogFound { answers, missing } => {
-            super::host_lookup::found(library, host, id.clone(), &answers, &missing).await
+            boxed(|| super::host_lookup::found(library, host, id.clone(), &answers, &missing)).await
         }
-        Body::RequestsClaim {} => super::host_interlibrary::claim(library, host, id.clone()).await,
+        Body::RequestsClaim {} => {
+            boxed(|| super::host_interlibrary::claim(library, host, id.clone())).await
+        }
         Body::RequestFinish {
             job,
             generation,
             outcome,
         } => {
-            super::host_interlibrary::finish(library, host, id.clone(), job, generation, outcome)
-                .await
+            boxed(|| {
+                super::host_interlibrary::finish(
+                    library,
+                    host,
+                    id.clone(),
+                    job,
+                    generation,
+                    outcome,
+                )
+            })
+            .await
         }
         Body::WindowBooks { after } => {
-            super::host_window::books(library, host, id.clone(), after).await
+            boxed(|| super::host_window::books(library, host, id.clone(), after)).await
         }
         Body::PersonPush { records } => {
-            super::host_person::push(library, host, id.clone(), &records).await
+            boxed(|| super::host_person::push(library, host, id.clone(), &records)).await
         }
         Body::PersonPull { after } => {
-            super::host_person::pull(library, host, id.clone(), after).await
+            boxed(|| super::host_person::pull(library, host, id.clone(), after)).await
         }
         Body::DiscoverFeed { cards } => {
-            super::host_linked_feed::feed(library, host, id.clone(), &cards).await
+            boxed(|| super::host_linked_feed::feed(library, host, id.clone(), &cards)).await
         }
         Body::CopyGrant {
             store,
@@ -670,17 +725,19 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             product_id,
             languages,
         } => {
-            super::copies::grant(
-                library,
-                host,
-                id.clone(),
-                bookclerk_control_plane::CopyListing {
-                    store: &store,
-                    marketplace: &marketplace,
-                    product_id: &product_id,
-                    languages: &languages,
-                },
-            )
+            boxed(|| {
+                super::copies::grant(
+                    library,
+                    host,
+                    id.clone(),
+                    bookclerk_control_plane::CopyListing {
+                        store: &store,
+                        marketplace: &marketplace,
+                        product_id: &product_id,
+                        languages: &languages,
+                    },
+                )
+            })
             .await
         }
         _ => {
@@ -895,12 +952,8 @@ async fn claim(
     .into_iter()
     .map(|secret_ref| secret_ref.account_id)
     .collect();
-    let cdm_services = cdm_services(
-        library,
-        &host.state,
-        secrets.iter().map(|secret| &secret.secret_ref),
-    )
-    .await;
+    let account_permissions =
+        account_permissions(library, secrets.iter().map(|secret| &secret.secret_ref)).await;
     drop(secrets);
     let scan_import = scan_import(host, job.kind).await;
     let work = sealed.ok().map(|sealed_secrets| {
@@ -917,7 +970,7 @@ async fn claim(
                     for_node_owner,
                     scan_tokens,
                     refresh_kept_elsewhere,
-                    cdm_services,
+                    account_permissions,
                     trace_parent: job.trace_parent.as_ref().map(ToString::to_string),
                 },
                 fence,
@@ -1001,75 +1054,70 @@ fn store_accounts<'a>(
         .collect()
 }
 
-/// The Widevine device service this library's setting names, unless it is
-/// off.
-async fn cdm_service(
-    state: &std::sync::Arc<crate::api::AppState>,
-) -> Option<bookclerk_library::CdmService> {
-    let config = state.config.read().await;
-    bookclerk_library::CdmService::from_setting(config.output.widevine_cdm_provider.as_deref())
-}
-
-/// The Widevine device service for each account among `refs` whose owner
-/// allowed it ([`WorkJob::cdm_services`]). A failed read is logged and
-/// leaves the account out.
+/// The outside services the owner of each account among `refs` allows
+/// ([`WorkJob::account_permissions`]). A failed read is logged and leaves
+/// the account out.
 #[doc(hidden)]
-pub async fn cdm_services<'a>(
+pub async fn account_permissions<'a>(
     library: &LibraryStore,
-    state: &std::sync::Arc<crate::api::AppState>,
     refs: impl IntoIterator<Item = &'a JobSecretRef>,
-) -> Vec<CdmServiceGrant> {
-    let accounts = store_accounts(refs);
-    if accounts.is_empty() {
-        return Vec::new();
-    }
-    let Some(service) = cdm_service(state).await else {
-        return Vec::new();
-    };
+) -> Vec<AccountPermissionGrant> {
     let mut grants = Vec::new();
-    for (plugin_key, account_id) in accounts {
+    for (plugin_key, account_id) in store_accounts(refs) {
         match library
-            .cdm_service_allowed(plugin_key, account_id, &service)
+            .allowed_account_permissions(plugin_key, account_id)
             .await
         {
-            Ok(true) => grants.push(CdmServiceGrant {
-                account_id: account_id.to_owned(),
-                service: service.as_wire().to_owned(),
-            }),
-            Ok(false) => {}
+            Ok(allowed) => {
+                grants.extend(allowed.into_iter().map(|allowed| AccountPermissionGrant {
+                    account_id: account_id.to_owned(),
+                    permission: allowed.permission.as_str().to_owned(),
+                    service: allowed.service.as_str().to_owned(),
+                }));
+            }
             Err(err) => tracing::warn!(
                 account_id,
                 error = %err,
-                "could not read whether the owner allows the Widevine device service"
+                "could not read what the account's owner allows"
             ),
         }
     }
     grants
 }
 
-/// Asks the owner of each account among `handed` about the Widevine device
-/// service a host's guest needed. Failures are logged: the next download
-/// that needs it asks again.
+/// Asks an account's owner about the outside service a host's guest needed,
+/// when the account is among `handed` and `needed` is well formed. A failure
+/// is logged: the next download that needs the service asks again.
 #[doc(hidden)]
-pub async fn ask_cdm_consents(
+pub async fn ask_account_permission(
     library: &LibraryStore,
-    state: &std::sync::Arc<crate::api::AppState>,
     handed: &[JobSecretRef],
+    needed: &AccountPermissionGrant,
 ) {
-    let Some(service) = cdm_service(state).await else {
+    let Some(about) =
+        bookclerk_plugin_abi::AccountPermission::parse(&needed.permission, &needed.service)
+    else {
+        tracing::warn!(
+            "a host needed an outside service it did not name properly; nobody is asked"
+        );
         return;
     };
-    for (plugin_key, account_id) in store_accounts(handed) {
-        if let Err(err) = library
-            .ask_cdm_consent(plugin_key, account_id, &service)
-            .await
-        {
-            tracing::warn!(
-                account_id,
-                error = %err,
-                "could not ask the account's owner about the Widevine device service"
-            );
-        }
+    let account = store_accounts(handed)
+        .into_iter()
+        .find(|(_, account_id)| *account_id == needed.account_id);
+    let Some((plugin_key, account_id)) = account else {
+        tracing::warn!("a host needed an outside service for an account it was not handed");
+        return;
+    };
+    if let Err(err) = library
+        .ask_account_permission(plugin_key, account_id, &about)
+        .await
+    {
+        tracing::warn!(
+            account_id,
+            error = %err,
+            "could not ask the account's owner about an outside service"
+        );
     }
 }
 

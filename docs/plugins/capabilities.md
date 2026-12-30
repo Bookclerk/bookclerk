@@ -399,8 +399,7 @@ reason = "Shared AWS credentials and profiles."
   - Bookclerk's own state in the files directory: `master.key`,
     `operator.token`, the database and its sidecars, `node-identity.json`,
     `config.toml`, `plugin-grants.json`, `plugin-databases`, `plugins`,
-    `plugin-state`, the Widevine device files (`widevine.wvd`, `cdm`), the
-    search index, `library-work`, `uploads`, `avatars`, `backups`,
+    `plugin-state`, the search index, `library-work`, `uploads`, `avatars`, `backups`,
     `stage-journal` and `logs`, and the configuration file, database,
     search index and log folder wherever the configuration actually keeps
     them.

@@ -1,12 +1,13 @@
 // Which sources the Worker's schedule may import by itself
 // (docs/adr/global-catalog.md#turning-scheduled-imports-on).
 
-/** The sources that have a scheduled import. */
+/** The sources that have a scheduled import; `vectors` embeds what Open Library changed. */
 export const IMPORT_SOURCES = [
   "openlibrary",
   "wikidata",
   "podcast-index",
   "podcast-feeds",
+  "vectors",
 ] as const;
 
 /** A source with a scheduled import. */

@@ -313,8 +313,6 @@ pub fn apply_replacements(input: &str, rules: &[ReplacementRule]) -> String {
 pub fn classic_key_aliases() -> HashMap<&'static str, &'static str> {
     HashMap::from([
         ("DecryptToLossy", "output.format"),
-        ("UseWidevine", "output.widevine"),
-        ("Request_xHE_AAC", "output.xhe_aac"),
         ("NamingProfile", "output.naming_profile"),
         ("FolderTemplate", "output.folder_template"),
         ("FileTemplate", "output.file_template"),
@@ -354,7 +352,6 @@ pub fn classic_key_aliases() -> HashMap<&'static str, &'static str> {
             "output.merge_opening_and_end_credits",
         ),
         ("StripUnabridged", "output.strip_unabridged"),
-        ("StripAudibleBrandAudio", "output.strip_audible_brand_audio"),
         ("DownloadClipsBookmarks", "output.download_clips_bookmarks"),
         ("DownloadSpeedLimit", "output.download_speed_limit_kbps"),
         ("LameTarget", "output.lame.target"),

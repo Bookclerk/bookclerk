@@ -711,11 +711,8 @@ export interface PortalConnection {
   pace: PortalPace;
   /** The patron's own state that syncs with this account; absent when its store syncs none. */
   personal_sync?: PortalPersonalSync;
-  /**
-   * Whether an outside service may be asked for a Widevine device file;
-   * absent until a download from the account needed one.
-   */
-  widevine_device?: PortalWidevineDevice;
+  /** Outside services a download from the account needed, each with its owner's answer. */
+  permissions: PortalConnectionPermission[];
 }
 
 /** `GET /api/portal/connections`. */
@@ -739,14 +736,20 @@ export interface PortalScan {
   title_count: number;
 }
 
-/** Whether an outside service may be asked for a Widevine device file with a store account. */
-export interface PortalWidevineDevice {
+/** Whether a store's plugin may use one outside service with a store account. */
+export interface PortalConnectionPermission {
+  /** Key of the permission in the plugin's manifest; names it in the answering route. */
+  permission: string;
+  /** The plugin's own short name for what it asks for. */
+  title: string;
+  /** The plugin's own account of what the service gets and why. */
+  description: string;
+  /** Plain name or host of the outside service. */
+  service: string;
   /** Id of this question, sent back with the answer; new when the service changes. */
   question: string;
   /** `asked` until the account's owner answers; nothing is sent unless `allowed`. */
   answer: "asked" | "allowed" | "refused";
-  /** Host of a service the administrator chose; absent for the store plugin's own. */
-  service_host?: string;
 }
 
 /** A personal-state field a store syncs. */
@@ -4646,23 +4649,24 @@ export async function portalSetConnectionScan(
 }
 
 /**
- * Answers whether an outside service may be asked for a Widevine device file
- * with one of the caller's store accounts.
+ * Answers whether a store's plugin may use an outside service with one of the
+ * caller's store accounts.
  *
  * @param source - Source id or PluginKey from {@link portalConnections}.
  * @param accountId - Store account id from {@link portalConnections}.
- * @param question - The {@link PortalWidevineDevice.question} the owner saw.
- * @param enabled - Whether the service may be asked.
+ * @param permission - The permission as the owner saw it; an answer covers
+ *   its {@link PortalConnectionPermission.question} only.
+ * @param enabled - Whether the plugin may use the service.
  * @returns The question as it now stands.
  */
-export async function portalSetWidevineDevice(
+export async function portalSetConnectionPermission(
   source: string,
   accountId: string,
-  question: string,
+  permission: PortalConnectionPermission,
   enabled: boolean,
-): Promise<PortalWidevineDevice> {
+): Promise<PortalConnectionPermission> {
   const res = await fetch(
-    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/widevine-device?question=${encodeURIComponent(question)}`,
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/permissions/${encodeURIComponent(permission.permission)}?question=${encodeURIComponent(permission.question)}`,
     {
       method: "POST",
       credentials: "include",
@@ -4670,7 +4674,7 @@ export async function portalSetWidevineDevice(
       body: JSON.stringify({ enabled }),
     },
   );
-  return parseJson<PortalWidevineDevice>(res);
+  return parseJson<PortalConnectionPermission>(res);
 }
 
 /**
