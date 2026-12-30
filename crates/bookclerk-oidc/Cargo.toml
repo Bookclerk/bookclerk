@@ -1,0 +1,35 @@
+[package]
+name = "bookclerk-oidc"
+description = "What a sign-in provider's answers mean: ID tokens, key sets, discovery documents and profiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+# The test signing key and tokens made with it, shared with the daemon's
+# router tests and the fuzz targets. Never enabled by product builds.
+test-support = ["dep:base64"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+jsonwebtoken.workspace = true
+openidconnect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+chrono.workspace = true
+# The corpus replay test shares its oracles with the fuzz targets.
+bookclerk-oidc = { path = ".", features = ["test-support"] }
+aws-lc-rs.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

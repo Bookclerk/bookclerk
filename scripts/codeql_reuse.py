@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Finds main's Rust CodeQL results for a pull request's base commit.
+"""Finds main's Rust CodeQL results for a pull request that changes no Rust.
 
 A pull request that changes no Rust input (``scripts/codeql_languages.py``
 decides) would get exactly the Rust results ``main`` got for the commit the
-pull request merges into. Instead of a 20-minute re-analysis, the
+pull request merges into. Instead of an hour's re-analysis, the
 ``Analyze (rust)`` job of ``.github/workflows/codeql.yml`` uploads that
 analysis's SARIF again for the pull request. Code scanning then sees the
 same Rust alerts on both sides: nothing new and nothing fixed, which is
 what a re-analysis would report. See ``docs/contributing/ci.md#codeql``.
 
-Only an exact match is reused. The run must be a ``codeql.yml`` run on
-``main`` started by a push, the schedule or a manual dispatch (never a pull
-request), for exactly the base commit, and its ``Analyze (rust)`` job must
-have succeeded. The SARIF it kept as the ``codeql-rust-sarif`` artifact
+The run must be a ``codeql.yml`` run on ``main`` started by a push, the
+schedule or a manual dispatch (never a pull request), and its
+``Analyze (rust)`` job must have succeeded. It is the base commit's own when
+that has finished. Main's analysis takes an hour too, so after a merge it often
+hasn't, and then the newest analyzed commit before it is used. Such results can
+differ from the base's by what main itself merged in between, never by
+anything in the pull request, and main's own run still reports that. The SARIF it kept as the ``codeql-rust-sarif`` artifact
 must look like a CodeQL Rust analysis. Anything else prints why and writes
 no output, and the job falls back to analyzing Rust.
 
@@ -46,6 +49,10 @@ ARTIFACT = "codeql-rust-sarif"
 # Events whose runs analyze every language on main's own code. Pull request
 # runs are never trusted as a source: their workflow is the author's.
 SOURCE_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
+
+# How many of main's commits before the base are looked at. Main merges about 25
+# a day and analyzes each within hours, so an analyzed one is much nearer.
+HISTORY = 30
 
 # A full commit id, as `git rev-parse` prints it.
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -99,6 +106,30 @@ def candidate_runs(raw: bytes, base: str) -> list[int]:
             picked.append((str(run.get("created_at") or ""), run_id))
     picked.sort(reverse=True)
     return [run_id for _, run_id in picked]
+
+
+def earlier_commits(raw: bytes, base: str) -> list[str]:
+    """Reads main's commits before the base commit.
+
+    Args:
+        raw: The JSON body of ``GET /repos/{repo}/commits?sha={base}``.
+        base: The full commit id the pull request merges into.
+
+    Returns:
+        The full commit ids after the base in the listing, which is newest
+        first; empty when the body is not a listing that starts at the base.
+        Main's history is linear, so each is an ancestor of the one before.
+    """
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(doc, list):
+        return []
+    shas = [entry.get("sha") if isinstance(entry, dict) else None for entry in doc]
+    if not shas or shas[0] != base:
+        return []
+    return [sha for sha in shas[1:] if isinstance(sha, str) and SHA_RE.fullmatch(sha)]
 
 
 def rust_job_succeeded(raw: bytes) -> bool:
@@ -163,7 +194,7 @@ def sarif_problem(raw: bytes, category: str = RUST_CATEGORY) -> str | None:
 
 
 def find(repo: str, base: str, dest: Path, gh: Gh) -> tuple[Path | None, str]:
-    """Downloads main's Rust SARIF for the base commit when it can be reused.
+    """Downloads main's Rust SARIF for the base commit, or the nearest before it.
 
     Args:
         repo: ``owner/name``.
@@ -176,28 +207,46 @@ def find(repo: str, base: str, dest: Path, gh: Gh) -> tuple[Path | None, str]:
     """
     if not SHA_RE.fullmatch(base):
         return None, f"the base commit {base!r} is not a full commit id"
+    listing = f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs"
+    common = ["-f", "branch=main", "-f", "status=completed", "-f", "per_page=100"]
+    last = f"main has no finished CodeQL run for {base[:12]} or its last {HISTORY} commits"
     try:
-        runs = gh(
-            [
-                "api",
-                "-X",
-                "GET",
-                f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs",
-                "-f",
-                f"head_sha={base}",
-                "-f",
-                "branch=main",
-                "-f",
-                "per_page=50",
-            ]
+        exact = gh(["api", "-X", "GET", listing, "-f", f"head_sha={base}", *common])
+        sarif, why = _download(repo, base, exact, dest, gh)
+        if sarif is not None:
+            return sarif, why
+        commits = earlier_commits(
+            gh(["api", "-X", "GET", f"repos/{repo}/commits", "-f", f"sha={base}", "-f", f"per_page={HISTORY + 1}"]), base
         )
+        runs = gh(["api", "-X", "GET", listing, *common])
     except subprocess.CalledProcessError:
         return None, "listing main's CodeQL runs failed"
-    ids = candidate_runs(runs, base)
-    if not ids:
-        return None, f"main has no finished CodeQL run for {base[:12]}"
-    last = f"no CodeQL run on main kept Rust results for {base[:12]}"
-    for run_id in ids:
+    last = why or last
+    for commit in commits:
+        sarif, why = _download(repo, commit, runs, dest, gh)
+        if sarif is not None:
+            return sarif, f"{why}, the newest analyzed commit before {base[:12]}"
+        last = why or last
+    return None, last
+
+
+def _download(repo: str, commit: str, runs: bytes, dest: Path, gh: Gh) -> tuple[Path | None, str]:
+    """Downloads the Rust SARIF main kept for one commit.
+
+    Args:
+        repo: ``owner/name``.
+        commit: The full commit id the run must have analyzed.
+        runs: The listing of ``codeql.yml`` runs to look in.
+        dest: The directory to download into.
+        gh: Runs the GitHub CLI.
+
+    Returns:
+        The SARIF file and which run it came from, or None and why a run for
+        the commit could not be used (empty when there is no such run).
+    """
+    last = ""
+    for run_id in candidate_runs(runs, commit):
+        last = last or f"no CodeQL run on main kept Rust results for {commit[:12]}"
         try:
             jobs = gh(["api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/jobs", "-f", "per_page=100"])
         except subprocess.CalledProcessError:
@@ -216,7 +265,7 @@ def find(repo: str, base: str, dest: Path, gh: Gh) -> tuple[Path | None, str]:
         if problem is not None:
             last = f"run {run_id}: {problem}"
             continue
-        return files[0], f"reused the Rust results of main's run {run_id} for {base[:12]}"
+        return files[0], f"reused the Rust results of main's run {run_id} for {commit[:12]}"
     return None, last
 
 

@@ -1037,7 +1037,7 @@ mod scope_tests {
     }
 }
 
-pub(crate) use bookclerkd_auth::branch_authorize::{branch_request_problem, BranchAuthorizeParams};
+pub(crate) use bookclerk_node_proto::{branch_request_problem, BranchAuthorizeParams};
 
 /// `redirect_uri` with `pairs` appended to its query.
 #[doc(hidden)]

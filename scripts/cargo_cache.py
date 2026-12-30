@@ -83,6 +83,12 @@ RECORDING_REVISION = "2"
 # rustc's own, and the C toolchain's that build scripts read. The cache
 # step's `env-vars` input names more (CI build plan digests).
 ENV_PREFIXES = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
+# Hashed as this value whatever it is set to: it only changes what Cargo
+# prints, and the OSV remediation run (`private-head`) sets it to "true", which
+# would otherwise hide every cache from it. A fixed value rather than a skipped
+# variable, so the caches saved with it stay valid.
+QUIET_ENV = "CARGO_TERM_QUIET"
+QUIET_HASHED_AS = "false"
 # Set by the cache step for this script's own use, not part of a build.
 UNITS_DIR_ENV = "CI_CARGO_UNITS_DIR"
 # Tools that run Cargo themselves (the cargo aliases' `bookclerk-dev`, the
@@ -152,7 +158,8 @@ def env_digest(environ: Mapping[str, str], toolchain: str) -> str:
     hasher = hashlib.sha256(toolchain.encode())
     for name in sorted(environ):
         if environ[name] and name.startswith(ENV_PREFIXES):
-            hasher.update(json.dumps([name, environ[name]]).encode())
+            value = QUIET_HASHED_AS if name == QUIET_ENV else environ[name]
+            hasher.update(json.dumps([name, value]).encode())
     return hasher.hexdigest()[:16]
 
 

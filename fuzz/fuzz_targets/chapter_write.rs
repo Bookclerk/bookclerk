@@ -7,6 +7,9 @@
 
 use libfuzzer_sys::fuzz_target;
 
+#[path = "../oracles/mp4_audio.rs"]
+mod mp4_audio;
+
 #[path = "../oracles/chapter_write.rs"]
 mod oracle;
 

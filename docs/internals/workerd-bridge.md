@@ -384,10 +384,18 @@ sparse workerd configs run it, with the same re-export.
 Both embeds are **built**, not hand-written: `npm run build` in
 `packages/plugin-sdk` bundles `dist/workerd.js` (author runtime, generated
 codecs, typed SQL helpers) into one ES module with `scripts/build-embed.mjs`
-(esbuild; only `cloudflare:workers` stays external). CI rebuilds them and fails
-on drift; `scripts/gen-plugin-abi.py --check` and `scripts/sync-workerd-pin.py --check`
+(esbuild; only `cloudflare:workers` stays external). Only the readable one is
+committed. CI rebuilds it and fails on drift; `scripts/gen-plugin-abi.py --check` and `scripts/sync-workerd-pin.py --check`
 keep the Rust (`crates/bookclerk-plugin-sdk/embed/`) and Python
-(`bookclerk_plugin_sdk/bridge/`) mirrors of the readable one byte-identical.
+(`bookclerk_plugin_sdk/bridge/`) mirrors of it byte-identical.
+
+The minified one is not committed, because any two changes to the SDK would
+conflict in it. Its first line names the SHA-256 of the readable one it was
+built from, and `crates/bookclerk-workerd/build.rs` embeds it only when that
+matches. Without a current one it embeds the readable one, so a plain
+`cargo build` or `cargo test` needs no Node.js. `cargo build-app --release` and
+the `cargo package-*` commands make it first and stop when they can't, and the
+container image makes it in its Node.js stage.
 
 A Python isolate gets the Python SDK the same way: the launcher injects
 `bookclerk_plugin_sdk/__init__.py` (a stub), `workerd.py` and every module

@@ -92,6 +92,12 @@ bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
 bookclerk-tray = { path = "../crates/bookclerk-tray" }
 # title_meta_fill checks title-meta queries and the store lookups they plan.
 bookclerk-discover = { path = "../crates/bookclerk-discover" }
+# id_token and sign_in_profile read a sign-in provider's answers; the test
+# key signs the tokens id_token makes.
+bookclerk-oidc = { path = "../crates/bookclerk-oidc", features = ["test-support"] }
+openidconnect = { version = "4", default-features = false }
+# storage_naming spells storage keys as an acquire does.
+bookclerk-acquire = { path = "../crates/bookclerk-acquire" }
 http = "1"
 # The storage_reply oracle reads per-key outcomes straight from the message.
 capnp = "0.28"
@@ -112,6 +118,10 @@ rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 
 [workspace]
 members = ["."]
+
+# The same openidconnect as the workspace (Cargo.toml), which says why.
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
 
 [[bin]]
 name = "sql_parse"
@@ -1480,6 +1490,55 @@ bench = false
 [[bin]]
 name = "transcript_words"
 path = "fuzz_targets/transcript_words.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "branch_authorize"
+path = "fuzz_targets/branch_authorize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_address"
+path = "fuzz_targets/client_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "id_token"
+path = "fuzz_targets/id_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign_in_profile"
+path = "fuzz_targets/sign_in_profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tag_fixup"
+path = "fuzz_targets/tag_fixup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "storage_naming"
+path = "fuzz_targets/storage_naming.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package_registry"
+path = "fuzz_targets/package_registry.rs"
 test = false
 doc = false
 bench = false
