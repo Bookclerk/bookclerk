@@ -308,6 +308,39 @@ seconds, is logged and dropped. The dashboard's Demo page shows live runs
 and the daily trends (see
 [`docs/server/diagnostics.md`](../../docs/server/diagnostics.md#hosted-demo-runs)).
 
+## Visitor totals
+
+To show which translations would help most, the Worker counts the demos
+started each UTC day by country and by browser language
+(`src/visitor-totals.ts`), in the `visitor_totals` table of its own D1
+database. It needs no setting and no secret.
+
+- **Totals only.** Each admitted session adds one to its country's row and
+  one to its language's row. The two are counted apart, so no row pairs a
+  country with a language, and none holds a session, run, address, cookie
+  or time of day.
+- **Country** is `request.cf.country`, with `XX` for unknown and `T1` for
+  Tor.
+- **Language** is the first preference in `Accept-Language`, reduced to the
+  translation its reader would use: `de-AT` counts as `de`, Chinese as
+  `zh-Hans` or `zh-Hant`, and Portuguese as `pt-BR` or `pt-PT`. A missing or
+  unknown language counts as `und`, so no text a visitor chose is stored.
+- **Demos, not people.** Somebody who starts three demos counts three times.
+  Telling them apart would mean using the address hash for statistics.
+
+Counting runs after the redirect to the waiting page; a failure is logged
+and dropped. The sweep deletes totals after 400 days. The website's
+[privacy page](../site/src/privacy.md) describes them, so change both
+together.
+
+To read the last 90 days (`country` works the same way):
+
+```bash
+npx wrangler d1 execute DB --remote --command "SELECT value, SUM(count) AS demos
+  FROM visitor_totals WHERE kind = 'language' AND day >= date('now', '-90 days')
+  GROUP BY value ORDER BY demos DESC"
+```
+
 ## Discord alerts
 
 With the `DISCORD_WEBHOOK_URL` secret set, the Worker posts one message

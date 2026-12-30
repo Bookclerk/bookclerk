@@ -4227,14 +4227,17 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `live_request/`, `live_message/`. Oracle: a socket only for a GET whose
   `Upgrade` is `websocket` in ASCII letters of either case, from this
   origin, with a session; a command only for exactly the text `sync`.
-- **New-session alert inputs** (`acceptedLanguages`, `requestCountry`).
+- **New-session alert and total inputs** (`acceptedLanguages`,
+  `requestCountry`, `countedLanguage`).
   The visitor's `Accept-Language` header and the request's `cf.country`
-  choose what a Discord alert names. Corpora `accept_language/`,
+  choose what a Discord alert names and which daily totals grow. Corpora `accept_language/`,
   `cf_country/`. Oracle: a separate walk's tags (subtags of 1–8 letters,
   then letters or digits; at most 35 characters), with weights checked
   character by character, zero weights, `*` and repeats dropped, ordered
   by weight and cut to three; a country only when `country` is a string of
-  an uppercase letter and an uppercase letter or digit.
+  an uppercase letter and an uppercase letter or digit. The language
+  counted is always a two- or three-letter code, `zh-Hans`, `zh-Hant`,
+  `pt-BR` or `pt-PT`.
 - **Cloudflare API answers at deploy time** (`decodeApiResponse`,
   `findWidget`, `widgetKeys` in `scripts/worker-secrets.ts`). Corpus
   `cf_api/`. Oracle: `result` only on a 2xx with `success: true`, otherwise

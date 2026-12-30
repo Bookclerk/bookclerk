@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed 25 December 2026
+Last changed 30 December 2026
 
 Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}} or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.
 
@@ -8,7 +8,7 @@ Bookclerk is free software you run on your own computer. This page explains what
 
 - This website sets no cookies. The documentation pages remember display preferences, such as the language of a code sample, in your browser only; nothing identifying is stored or sent.
 - We count visits with Cloudflare Web Analytics, which uses no cookies and does not identify you.
-{{#demo}}- The live demo uses cookies only to keep your own private copy running, sends us problem reports so we can fix its bugs, and deletes that copy when you leave.
+{{#demo}}- The live demo uses cookies only to keep your own private copy running, sends us problem reports so we can fix its bugs, and deletes that copy when you leave. We count demos by country and browser language, as totals only.
 {{/demo}}- The Bookclerk app sends us nothing unless you turn on problem reports or weekly usage check-ins.
 - This website{{#demo}}, the demo{{/demo}} and the report collector run on Cloudflare; problem reports are stored with Backblaze.
 
@@ -49,6 +49,8 @@ The [live demo]({{demoUrl}}) starts a private copy of Bookclerk just for you, on
 - **Problem reports.** Your copy sends problem reports, the same ones the app sends when you turn them on (described below), so we hear about bugs in the demo. They have your passwords, sign-in tokens, book titles and account IDs removed, and never your IP address.
 - **What we keep.** For each demo we keep a record of when it started and ended, why it ended, how many store sign-ins were started and signed out, and the daily code above. The records name no one. We delete them after 30 days, and the daily counts after two days.
 - **Usage figures.** So we can see how much the demo is used, each demo also sends our diagnostics dashboard when it started, how long it took to start, and when and why it ended, under a random number made for that demo alone. It does not include your IP address, the daily code or your cookie. We keep these figures for 400 days.
+- **Countries and languages.** To decide which languages to translate Bookclerk into first, we count how many demos start each day from each country and in each browser language. The country is the one Cloudflare works out from your connection, and the language is the first one your browser asks for. These are two separate sets of daily totals: they do not say which country went with which language, and hold nothing about you or your demo. We keep the totals for 400 days.
+- **New demo messages.** When a demo starts, we may also get a message on Discord, a chat service, with the country, the first three languages your browser asks for, how many demos are running and when this one ends. It has no IP address, cookie or anything else that names you, but it stays on Discord until we delete it.
 {{/demo}}
 ## Problem reports from the app
 
@@ -97,7 +99,8 @@ Members can also connect an AI agent of their choosing to the dashboard, so it r
 
 - **Cloudflare** hosts this website{{#demo}}, the demo{{/demo}} and the report collector, runs the visit counter{{#demo}} and the demo's bot check{{/demo}}, and processes requests in many countries. See the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/).
 - **Backblaze** stores problem reports.
-- **GitHub** handles sign-in to the dashboard and hosts our code and public issues, and runs the job that groups problem reports. See the [GitHub privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+{{#demo}}- **Discord** carries the new demo messages described above. See the [Discord privacy policy](https://discord.com/privacy).
+{{/demo}}- **GitHub** handles sign-in to the dashboard and hosts our code and public issues, and runs the job that groups problem reports. See the [GitHub privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 - The **stores** you sign in to in the app{{#demo}} or the demo{{/demo}} see that sign-in under their own privacy policies. Bookclerk is not affiliated with them.
 
 ## Your choices

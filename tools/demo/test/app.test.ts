@@ -414,12 +414,19 @@ describe("launch and admission", () => {
       deps,
     );
     assert.equal(res.status, 303);
-    assert.equal(later.length, 1, "the alert waits for after the response");
+    assert.equal(later.length, 1, "the count and the alert wait for after the response");
     await Promise.all(later);
     assert.equal(posts.length, 1);
     const text = (JSON.parse(posts[0]!) as { content: string }).content;
     assert.match(text, /pt-BR/);
     assert.match(text, /Running now: 1 of 20/);
+    const { results } = await env.DB.prepare(
+      "SELECT kind, value, count FROM visitor_totals ORDER BY kind",
+    ).all();
+    assert.deepEqual(results, [
+      { kind: "country", value: "XX", count: 1 },
+      { kind: "language", value: "pt-BR", count: 1 },
+    ]);
     assert.doesNotMatch(text, /203\.0\.113\.7/);
     // A second session counts toward the hour's alerts too.
     await startSession(env, deps, "198.51.100.1");
