@@ -405,7 +405,7 @@ pub fn grant_has_gpu(grant: &PluginGrant) -> bool {
 /// Whether `plugin` may be given the node's graphics card.
 ///
 /// It must ask for one in its manifest. One of Bookclerk's own model plugins
-/// ([`crate::model_delivery::own_model_plugin`]: the verified package, not
+/// (`model_delivery::own_model_plugin`: the verified package, not
 /// a tree that borrows its name) then needs nothing more; any other plugin
 /// needs the operator's approval on its grant.
 ///
