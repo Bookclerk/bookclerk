@@ -64,6 +64,7 @@ import { readShowEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, { FEED_CRON, type Env } from "./worker.ts";
+import { CONTEXT } from "./test-support/context.ts";
 
 /** The hour of these tests, hours since the Unix epoch. */
 const HOUR = 499_587;
@@ -933,9 +934,17 @@ describe("the hourly run", () => {
     const run = { cron: FEED_CRON, scheduledTime: NOW * 1000 } as ScheduledController;
     const env = { PODCAST_FEEDS: { create: async (options: unknown) => made.push(options) } };
     for (const setting of [undefined, "", "wikidata"])
-      await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env);
+      await worker.scheduled(
+        run,
+        { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env,
+        CONTEXT,
+      );
     assert.equal(made.length, 0);
-    await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env);
+    await worker.scheduled(
+      run,
+      { ...env, SCHEDULED_IMPORTS: "podcast-feeds" } as unknown as Env,
+      CONTEXT,
+    );
     assert.equal(made.length, 1);
   });
 
