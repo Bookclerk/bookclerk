@@ -552,18 +552,16 @@ pub(super) fn entity_merge_events(
     // Read from the credits, so a merge looks only at the books it touches.
     let named = match table {
         EntityTable::Contributor => {
-            "SELECT c.target_id AS work_id FROM entity_merges m \
-                JOIN credits c ON c.contributor_id = m.loser_id \
-                WHERE m.id = ? AND c.target_kind = 'work' \
-             UNION SELECT o.work_id AS work_id FROM entity_merges m \
-                JOIN credits c ON c.contributor_id = m.loser_id \
-                JOIN expressions o ON o.id = c.target_id \
-                WHERE m.id = ? AND c.target_kind = 'expression' \
-             UNION SELECT o.work_id AS work_id FROM entity_merges m \
-                JOIN credits c ON c.contributor_id = m.loser_id \
-                JOIN editions d ON d.id = c.target_id \
-                JOIN expressions o ON o.id = d.expression_id \
-                WHERE m.id = ? AND c.target_kind = 'edition'"
+            // One read of the credits by the person: with a condition on the
+            // kind, SQLite reads every credit of that kind for each merge.
+            "SELECT CASE c.target_kind WHEN 'work' THEN c.target_id \
+                WHEN 'expression' THEN \
+                   (SELECT o.work_id FROM expressions o WHERE o.id = c.target_id) \
+                ELSE (SELECT o.work_id FROM editions d \
+                   JOIN expressions o ON o.id = d.expression_id WHERE d.id = c.target_id) \
+                END AS work_id \
+             FROM entity_merges m JOIN credits c ON c.contributor_id = m.loser_id \
+             WHERE m.id = ?"
         }
         EntityTable::Series => {
             "SELECT DISTINCT s.work_id AS work_id FROM entity_merges m \

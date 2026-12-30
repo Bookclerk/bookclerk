@@ -446,6 +446,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "notify_report"
+path = "fuzz_targets/notify_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ai_run_reply"
 path = "fuzz_targets/ai_run_reply.rs"
 test = false

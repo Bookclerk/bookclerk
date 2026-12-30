@@ -22,8 +22,10 @@ pub(crate) enum MeteredBinding {
     Activity,
     /// `env.PATRONS`.
     Patrons,
-    /// `env.NOTIFY`.
+    /// `env.NOTIFY.raise`.
     Notify,
+    /// `env.NOTIFY.report`.
+    NotifyReport,
 }
 
 /// Counts the calls of a rolling minute. Clones share the count, so every

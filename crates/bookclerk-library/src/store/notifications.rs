@@ -161,6 +161,101 @@ pub(super) fn fenced(
     }
 }
 
+/// How a pending delivery that had already reached somebody ends.
+#[derive(Debug, Clone, Copy)]
+struct Keep<'a> {
+    /// What the last attempt said; `None` keeps the stored reason.
+    reason: Option<&'a str>,
+    /// Attempts this ending spends.
+    attempts: i64,
+}
+
+impl<'a> Keep<'a> {
+    /// Keeps the stored reason and spends no attempt.
+    const AS_IS: Self = Self {
+        reason: None,
+        attempts: 0,
+    };
+
+    /// Records `reason` and spends one attempt.
+    fn counting(reason: &'a str) -> Self {
+        Self {
+            reason: Some(reason),
+            attempts: 1,
+        }
+    }
+}
+
+/// The two writes that end pending deliveries of which an earlier attempt
+/// had reached some recipients (`accepted`), or may have reached someone
+/// (`ambiguous`). They come first in a batch that then fails or drops what
+/// is still pending, so neither claims that nothing was sent.
+///
+/// # Arguments
+///
+/// * `scope` - SQL condition choosing the deliveries.
+/// * `binds` - Its bound values.
+/// * `keep` - The reason and attempts to record.
+/// * `now` - Time of the write.
+/// * `fence` - The send job's claim, for a write made by one.
+fn keep_sent(
+    scope: &str,
+    binds: &[DbValue],
+    keep: Keep<'_>,
+    now: &str,
+    fence: Option<&JobFence>,
+) -> Vec<TypedDbStatement> {
+    let reached = |states: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM notify_delivery_recipients WHERE \
+             notify_delivery_recipients.delivery_id = notify_deliveries.id \
+             AND notify_delivery_recipients.state IN ({states}))"
+        )
+    };
+    let write = |state: DeliveryState, condition: &str| {
+        let mut parameters = vec![batch::text(state.as_str()), batch::int(keep.attempts)];
+        let reason = match keep.reason {
+            Some(reason) => {
+                parameters.push(batch::text(reason));
+                "reason = ?, "
+            }
+            None => "",
+        };
+        parameters.push(batch::text(now));
+        parameters.extend(binds.iter().cloned());
+        fenced(
+            &format!(
+                "UPDATE notify_deliveries SET state = ?, attempts = attempts + ?, {reason}\
+                 updated_at = ? WHERE state = 'pending' AND {scope} AND {condition}"
+            ),
+            parameters,
+            fence,
+        )
+    };
+    vec![
+        write(
+            DeliveryState::Accepted,
+            &reached("'accepted', 'delivered'"),
+        ),
+        write(
+            DeliveryState::Ambiguous,
+            &format!("(ambiguous_attempts > 0 OR {})", reached("'ambiguous'")),
+        ),
+    ]
+}
+
+/// What the first two writes of a batch ([`keep_sent`]) ended one delivery
+/// as, when they did.
+fn kept(reply: &bookclerk_plugin_abi::ExecuteReply) -> Option<DeliveryState> {
+    if batch::rows_affected(reply, 0) == 1 {
+        Some(DeliveryState::Accepted)
+    } else if batch::rows_affected(reply, 1) == 1 {
+        Some(DeliveryState::Ambiguous)
+    } else {
+        None
+    }
+}
+
 /// A destination from its row.
 fn destination(row: notify_destinations::Model) -> Result<Destination> {
     let kind = DestinationKind::parse(&row.kind).ok_or_else(|| {
@@ -221,7 +316,7 @@ fn check_label(label: &str) -> Result<()> {
 }
 
 /// `created_at < ? OR (created_at = ? AND id < ?)` for a newest-first page.
-fn before_cursor<C: ColumnTrait>(created: C, id: C, cursor: &NotifyCursor) -> Condition {
+pub(super) fn before_cursor<C: ColumnTrait>(created: C, id: C, cursor: &NotifyCursor) -> Condition {
     Condition::any()
         .add(created.lt(cursor.created_at.as_str()))
         .add(
@@ -261,13 +356,13 @@ pub struct FollowSeen {
 
 /// How one listing read is sized under the database's result-row cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PageWindow {
+pub(super) struct PageWindow {
     /// Rows the page holds: the asked size, clamped, and never more than
     /// the cap.
-    size: u64,
+    pub(super) size: u64,
     /// Rows the first read asks for: one past `size` (the look-ahead that
     /// says another page follows) when the cap leaves room, else `size`.
-    read: u64,
+    pub(super) read: u64,
 }
 
 impl PageWindow {
@@ -281,7 +376,7 @@ impl PageWindow {
 
     /// Whether a full page read without its look-ahead row needs a
     /// one-row probe past its last row to learn whether more follow.
-    fn needs_probe(self, got: usize, more: bool) -> bool {
+    pub(super) fn needs_probe(self, got: usize, more: bool) -> bool {
         !more && self.read == self.size && u64::try_from(got).is_ok_and(|n| n == self.size)
     }
 }
@@ -297,7 +392,7 @@ pub struct NotifyPage<T> {
 }
 
 /// Splits `rows`, read with one row beyond `size`, into a page.
-fn split_page<T>(mut rows: Vec<T>, size: u64) -> (Vec<T>, bool) {
+pub(super) fn split_page<T>(mut rows: Vec<T>, size: u64) -> (Vec<T>, bool) {
     let size = usize::try_from(size).unwrap_or(usize::MAX);
     let more = rows.len() > size;
     rows.truncate(size);
@@ -307,7 +402,7 @@ fn split_page<T>(mut rows: Vec<T>, size: u64) -> (Vec<T>, bool) {
 impl LibraryStore {
     /// The read window for a listing page of `limit` rows under this
     /// database's result-row cap.
-    fn page_window(&self, limit: u64) -> PageWindow {
+    pub(super) fn page_window(&self, limit: u64) -> PageWindow {
         PageWindow::new(limit, self.result_row_cap())
     }
 
@@ -1275,16 +1370,24 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("notify-orphans-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    "UPDATE notify_deliveries SET state = 'dropped', \
-                     reason = 'the send job ended without a result', updated_at = ? \
-                     WHERE state = 'pending' AND job_id IS NOT NULL AND job_id NOT IN \
-                     (SELECT id FROM jobs WHERE state IN ('pending', 'running'))",
-                    vec![batch::text(&super::now_str())],
-                )],
+                {
+                    let now = super::now_str();
+                    let orphaned = "job_id IS NOT NULL AND job_id NOT IN \
+                                    (SELECT id FROM jobs WHERE state IN ('pending', 'running'))";
+                    let mut statements = keep_sent(orphaned, &[], Keep::AS_IS, &now, None);
+                    statements.push(batch::exec(
+                        &format!(
+                            "UPDATE notify_deliveries SET state = 'dropped', \
+                             reason = 'the send job ended without a result', updated_at = ? \
+                             WHERE state = 'pending' AND {orphaned}"
+                        ),
+                        vec![batch::text(&now)],
+                    ));
+                    statements
+                },
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0))
+        Ok(batch::rows_affected(&reply, 2))
     }
 
     /// One page of send jobs still pending although they have been ready
@@ -1520,6 +1623,19 @@ impl LibraryStore {
                     AND error_kind = 'notify_stalled' AND updated_at = ?)";
         let ours = "state = 'pending' AND (job_id IS NULL OR job_id = ?)";
         if let Some(delivery_id) = &stalled.delivery_id {
+            // One that had reached somebody already ends as that.
+            statements.extend(keep_sent(
+                &format!("id = ? AND (job_id IS NULL OR job_id = ?) AND {gate}"),
+                &[
+                    batch::text(delivery_id),
+                    batch::text(&stalled.job_id),
+                    batch::text(&stalled.job_id),
+                    batch::text(&now),
+                ],
+                Keep::counting(&reason),
+                &now,
+                None,
+            ));
             // A paused destination's delivery is dropped, as a send would
             // drop it: no attempt and no failure are counted.
             statements.push(batch::exec(
@@ -1585,20 +1701,26 @@ impl LibraryStore {
                 ],
             ));
         } else if let Some(mail_id) = &stalled.account_mail_id {
-            statements.push(batch::exec(
-                &format!(
-                    "UPDATE account_mail SET state = 'failed', attempts = attempts + 1, \
-                     reason = ?, updated_at = ? WHERE id = ? AND {ours} AND {gate}"
-                ),
-                vec![
-                    batch::text(&reason),
-                    batch::text(&now),
-                    batch::text(mail_id),
-                    batch::text(&stalled.job_id),
-                    batch::text(&stalled.job_id),
-                    batch::text(&now),
-                ],
-            ));
+            for (state, extra) in [
+                (DeliveryState::Ambiguous, " AND ambiguous_attempts > 0"),
+                (DeliveryState::Failed, ""),
+            ] {
+                statements.push(batch::exec(
+                    &format!(
+                        "UPDATE account_mail SET state = ?, attempts = attempts + 1, \
+                         reason = ?, updated_at = ? WHERE id = ? AND {ours} AND {gate}{extra}"
+                    ),
+                    vec![
+                        batch::text(state.as_str()),
+                        batch::text(&reason),
+                        batch::text(&now),
+                        batch::text(mail_id),
+                        batch::text(&stalled.job_id),
+                        batch::text(&stalled.job_id),
+                        batch::text(&now),
+                    ],
+                ));
+            }
         }
         statements.push(crate::store_support::bump_if_stamped(
             crate::store_support::LiveTopic::Jobs,
@@ -1613,19 +1735,21 @@ impl LibraryStore {
         if batch::rows_affected(&reply, 0) != 1 {
             return Ok(StallOutcome::NotStalled);
         }
-        if stalled.delivery_id.is_some() && batch::rows_affected(&reply, 1) == 1 {
+        // The statements after the cancel: two that keep a delivery that
+        // reached somebody, the drop, the count, the pause, the failure.
+        if stalled.delivery_id.is_some() && batch::rows_affected(&reply, 3) == 1 {
             return Ok(StallOutcome::Dropped);
         }
-        if stalled.delivery_id.is_some() && batch::rows_affected(&reply, 4) == 1 {
+        if stalled.delivery_id.is_some() && batch::rows_affected(&reply, 6) == 1 {
             return Ok(StallOutcome::Failed(
-                if batch::rows_affected(&reply, 3) == 1 {
+                if batch::rows_affected(&reply, 5) == 1 {
                     FailureEffect::Paused
                 } else {
                     FailureEffect::Counted
                 },
             ));
         }
-        if stalled.account_mail_id.is_some() && batch::rows_affected(&reply, 1) == 1 {
+        if stalled.account_mail_id.is_some() && batch::rows_affected(&reply, 2) == 1 {
             // Account mail has no destination to pause.
             return Ok(StallOutcome::Failed(FailureEffect::Counted));
         }
@@ -1662,15 +1786,22 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("notify-unlinked-{delivery_id}-{}", uuid::Uuid::new_v4()),
-                vec![batch::exec(
-                    "UPDATE notify_deliveries SET state = 'dropped', \
-                     reason = 'the send job ended without a result', updated_at = ? \
-                     WHERE id = ? AND state = 'pending' AND job_id IS NULL",
-                    vec![batch::text(&super::now_str()), batch::text(delivery_id)],
-                )],
+                {
+                    let now = super::now_str();
+                    let id = [batch::text(delivery_id)];
+                    let mut statements =
+                        keep_sent("id = ? AND job_id IS NULL", &id, Keep::AS_IS, &now, None);
+                    statements.push(batch::exec(
+                        "UPDATE notify_deliveries SET state = 'dropped', \
+                         reason = 'the send job ended without a result', updated_at = ? \
+                         WHERE id = ? AND state = 'pending' AND job_id IS NULL",
+                        vec![batch::text(&now), batch::text(delivery_id)],
+                    ));
+                    statements
+                },
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok((0..3).any(|step| batch::rows_affected(&reply, step) == 1))
     }
 
     /// Everything the send job of `delivery_id` needs; `None` when the row
@@ -1700,7 +1831,12 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?
             .map(destination)
             .transpose()?;
+        let recipients = self
+            .delivery_recipients(std::slice::from_ref(&row.id))
+            .await?;
+        let audience = parse_audience(&note.audience)?;
         Ok(Some(SendWork {
+            remaining: super::notify_reports::remaining(&recipients, audience)?,
             delivery_id: row.id,
             state: parse_state(&row.state)?,
             attempts: row.attempts,
@@ -1708,69 +1844,6 @@ impl LibraryStore {
             notification: stored(note)?,
             destination: dest,
         }))
-    }
-
-    /// Records a delivered send: the delivery is done and its destination's
-    /// failure count is cleared.
-    ///
-    /// # Returns
-    ///
-    /// `false` when the delivery was no longer pending (a replayed job).
-    ///
-    /// # Arguments
-    ///
-    /// * `provider_id` - The service's id for the message, when it gave one.
-    /// * `place` - Where the message landed, when the notifier said. The
-    ///   destination keeps the last one it was told, so a send still on its
-    ///   way can be matched to a place.
-    /// * `fence` - The send job's claim; the write is skipped (and answers
-    ///   as if the delivery were no longer pending) once that claim has lost
-    ///   the job.
-    ///
-    /// # Errors
-    ///
-    /// An error when the batch fails.
-    pub async fn record_notify_delivered(
-        &self,
-        delivery_id: &str,
-        provider_id: Option<&str>,
-        place: Option<&str>,
-        fence: Option<&JobFence>,
-    ) -> Result<bool> {
-        let now = super::now_str();
-        let reply = self
-            .execute_host_batch(batch::request(
-                &format!("notify-delivered-{delivery_id}-{}", uuid::Uuid::new_v4()),
-                vec![
-                    fenced(
-                        "UPDATE notify_destinations SET failure_count = 0, \
-                         last_place = COALESCE(?, last_place), updated_at = ? \
-                         WHERE id IN (SELECT destination_id FROM notify_deliveries \
-                         WHERE id = ? AND state = 'pending')",
-                        vec![
-                            batch::text_opt(place),
-                            batch::text(&now),
-                            batch::text(delivery_id),
-                        ],
-                        fence,
-                    ),
-                    fenced(
-                        "UPDATE notify_deliveries SET state = 'delivered', \
-                         attempts = attempts + 1, provider_id = ?, place = ?, reason = NULL, \
-                         updated_at = ? \
-                         WHERE id = ? AND state = 'pending'",
-                        vec![
-                            batch::text_opt(provider_id),
-                            batch::text_opt(place),
-                            batch::text(&now),
-                            batch::text(delivery_id),
-                        ],
-                        fence,
-                    ),
-                ],
-            ))
-            .await?;
-        Ok(batch::rows_affected(&reply, 1) == 1)
     }
 
     /// Records a send attempt the notifier asked to retry.
@@ -1823,12 +1896,14 @@ impl LibraryStore {
 
     /// Records a send the notifier refused for good (or that ran out of
     /// attempts): the delivery fails and its destination's failure count
-    /// rises, pausing it at [`PAUSE_AFTER_FAILURES`].
+    /// rises, pausing it at [`PAUSE_AFTER_FAILURES`]. A delivery an earlier
+    /// attempt got to some recipients, or may have, ends as accepted or
+    /// ambiguous instead and counts as no failure.
     ///
     /// # Returns
     ///
-    /// Whether this failure paused the destination; `None` when the
-    /// delivery was no longer pending.
+    /// Whether this failure paused the destination, or what the delivery
+    /// was kept as; `None` when the delivery was no longer pending.
     ///
     /// # Arguments
     ///
@@ -1856,7 +1931,18 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("notify-failed-{delivery_id}-{}", uuid::Uuid::new_v4()),
-                vec![
+                [
+                    keep_sent(
+                        "id = ?",
+                        &[batch::text(delivery_id)],
+                        Keep {
+                            reason: Some(&reason),
+                            attempts: spent,
+                        },
+                        &now,
+                        fence,
+                    ),
+                    vec![
                     fenced(
                         "UPDATE notify_destinations SET failure_count = failure_count + 1, \
                          updated_at = ? WHERE id IN (SELECT destination_id FROM \
@@ -1889,13 +1975,18 @@ impl LibraryStore {
                         ],
                         fence,
                     ),
-                ],
+                    ],
+                ]
+                .concat(),
             ))
             .await?;
-        if batch::rows_affected(&reply, 2) != 1 {
+        if let Some(kept) = kept(&reply) {
+            return Ok(Some(FailureEffect::Kept(kept)));
+        }
+        if batch::rows_affected(&reply, 4) != 1 {
             return Ok(None);
         }
-        Ok(Some(if batch::rows_affected(&reply, 1) == 1 {
+        Ok(Some(if batch::rows_affected(&reply, 3) == 1 {
             FailureEffect::Paused
         } else {
             FailureEffect::Counted
@@ -1904,7 +1995,8 @@ impl LibraryStore {
 
     /// Records a delivery that was not sent (its destination is paused or
     /// gone, or its notifier instance is gone). The destination's failure
-    /// count is untouched.
+    /// count is untouched. A delivery an earlier attempt got to some
+    /// recipients, or may have, ends as accepted or ambiguous instead.
     ///
     /// # Returns
     ///
@@ -1929,19 +2021,29 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("notify-dropped-{delivery_id}-{}", uuid::Uuid::new_v4()),
-                vec![fenced(
-                    "UPDATE notify_deliveries SET state = 'dropped', reason = ?, updated_at = ? \
-                     WHERE id = ? AND state = 'pending'",
-                    vec![
-                        batch::text(&reason),
-                        batch::text(&super::now_str()),
-                        batch::text(delivery_id),
-                    ],
-                    fence,
-                )],
+                {
+                    let now = super::now_str();
+                    let id = [batch::text(delivery_id)];
+                    let keep = Keep {
+                        reason: Some(&reason),
+                        attempts: 0,
+                    };
+                    let mut statements = keep_sent("id = ?", &id, keep, &now, fence);
+                    statements.push(fenced(
+                        "UPDATE notify_deliveries SET state = 'dropped', reason = ?, \
+                         updated_at = ? WHERE id = ? AND state = 'pending'",
+                        vec![
+                            batch::text(&reason),
+                            batch::text(&now),
+                            batch::text(delivery_id),
+                        ],
+                        fence,
+                    ));
+                    statements
+                },
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok((0..3).any(|step| batch::rows_affected(&reply, step) == 1))
     }
 
     /// Creates a destination.
@@ -2155,19 +2257,25 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Resumes a paused destination and clears its failure count.
+    /// Resumes a paused destination and clears its failure count. A later
+    /// report about a message sent before this does not pause it again.
     ///
     /// # Errors
     ///
     /// [`LibraryError::NotFound`] when the destination does not exist.
     pub async fn resume_notify_destination(&self, id: &str) -> Result<()> {
+        let now = super::now_str();
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("notify-resume-{id}-{}", uuid::Uuid::new_v4()),
                 vec![batch::exec(
                     "UPDATE notify_destinations SET paused_at = NULL, paused_reason = NULL, \
-                     failure_count = 0, updated_at = ? WHERE id = ?",
-                    vec![batch::text(&super::now_str()), batch::text(id)],
+                     failure_count = 0, resumed_at = ?, updated_at = ? WHERE id = ?",
+                    vec![
+                        batch::text(&now),
+                        batch::text(&now),
+                        batch::text(id),
+                    ],
                 )],
             ))
             .await?;
@@ -2197,6 +2305,11 @@ impl LibraryStore {
                         vec![batch::text(id)],
                     ),
                     batch::exec(
+                        "DELETE FROM notify_delivery_recipients WHERE delivery_id IN \
+                         (SELECT id FROM notify_deliveries WHERE destination_id = ?)",
+                        vec![batch::text(id)],
+                    ),
+                    batch::exec(
                         "DELETE FROM notify_deliveries WHERE destination_id = ?",
                         vec![batch::text(id)],
                     ),
@@ -2207,7 +2320,7 @@ impl LibraryStore {
                 ],
             ))
             .await?;
-        if batch::rows_affected(&reply, 3) == 0 {
+        if batch::rows_affected(&reply, 4) == 0 {
             return Err(LibraryError::not_found(EntityKind::NotifyDestination, id));
         }
         Ok(())
@@ -2732,6 +2845,33 @@ impl LibraryStore {
         before: Option<&NotifyCursor>,
         limit: u64,
     ) -> Result<NotifyPage<DeliveryRecord>> {
+        self.notify_deliveries_of(destination_id, None, kind, before, limit)
+            .await
+    }
+
+    /// [`Self::notify_deliveries`], of one notifier instance when
+    /// `instance_id` is set.
+    ///
+    /// # Arguments
+    ///
+    /// * `destination_id` - Only this destination's rows, when set.
+    /// * `instance_id` - Only rows this notifier instance sends, when set.
+    /// * `kind` - Only rows to channels, or only to patrons' own addresses,
+    ///   when set.
+    /// * `before` - Where the page starts (the previous page's last row).
+    /// * `limit` - Page size, clamped to `1..=`[`MAX_NOTIFY_PAGE`].
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails or a stored value is malformed.
+    pub async fn notify_deliveries_of(
+        &self,
+        destination_id: Option<&str>,
+        instance_id: Option<&str>,
+        kind: Option<DestinationKind>,
+        before: Option<&NotifyCursor>,
+        limit: u64,
+    ) -> Result<NotifyPage<DeliveryRecord>> {
         let read = |after: Option<&NotifyCursor>, rows: u64| {
             let mut query = notify_deliveries::Entity::find()
                 .order_by_desc(notify_deliveries::Column::CreatedAt)
@@ -2739,6 +2879,9 @@ impl LibraryStore {
                 .limit(rows);
             if let Some(dest) = destination_id {
                 query = query.filter(notify_deliveries::Column::DestinationId.eq(dest));
+            }
+            if let Some(instance) = instance_id {
+                query = query.filter(notify_deliveries::Column::PluginInstanceId.eq(instance));
             }
             if let Some(kind) = kind {
                 let of_kind = notify_destinations::Entity::find()
@@ -2789,6 +2932,14 @@ impl LibraryStore {
             .into_iter()
             .map(|n| (n.id.clone(), n))
             .collect();
+        let delivery_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        let mut recipients: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for row in self.delivery_recipients(&delivery_ids).await? {
+            recipients
+                .entry(row.delivery_id.clone())
+                .or_default()
+                .push(super::notify_reports::recipient(row)?);
+        }
         let items = rows
             .into_iter()
             .map(|row| {
@@ -2799,6 +2950,13 @@ impl LibraryStore {
                         .unwrap_or_default(),
                     title: note.map(|n| n.title.clone()).unwrap_or_default(),
                     state: parse_state(&row.state)?,
+                    recipients: recipients.remove(&row.id).unwrap_or_default(),
+                    message_id: row.message_id,
+                    report: super::notify_reports::report(
+                        row.report,
+                        row.report_code,
+                        row.reported_at,
+                    )?,
                     id: row.id,
                     notification_id: row.notification_id,
                     destination_id: row.destination_id,
@@ -3007,7 +3165,8 @@ impl LibraryStore {
     }
 
     /// Deletes notifications older than [`NOTIFICATION_RETENTION_DAYS`] as
-    /// of `now`, with their inbox entries and delivery-log rows.
+    /// of `now`, with their inbox entries and delivery-log rows, and the
+    /// record of delivery reports and of services' message ids as old.
     ///
     /// # Returns
     ///
@@ -3028,6 +3187,20 @@ impl LibraryStore {
                         vec![batch::text(&cutoff)],
                     ),
                     batch::exec(
+                        "DELETE FROM notify_delivery_recipients WHERE delivery_id IN \
+                         (SELECT id FROM notify_deliveries WHERE notification_id IN \
+                         (SELECT id FROM notifications WHERE created_at < ?))",
+                        vec![batch::text(&cutoff)],
+                    ),
+                    batch::exec(
+                        "DELETE FROM notify_report_events WHERE created_at < ?",
+                        vec![batch::text(&cutoff)],
+                    ),
+                    batch::exec(
+                        "DELETE FROM notify_sent_ids WHERE created_at < ?",
+                        vec![batch::text(&cutoff)],
+                    ),
+                    batch::exec(
                         "DELETE FROM notify_deliveries WHERE notification_id IN \
                          (SELECT id FROM notifications WHERE created_at < ?)",
                         vec![batch::text(&cutoff)],
@@ -3039,7 +3212,7 @@ impl LibraryStore {
                 ],
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 2))
+        Ok(batch::rows_affected(&reply, 5))
     }
 }
 

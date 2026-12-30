@@ -31,11 +31,13 @@ bookclerk plugins deploy example             # run the default instance on this 
 bookclerk plugins uninstall example          # clear the active version; undeploy everywhere
 ```
 
-`--approve-capabilities` approves what the version asks for, except the
-optional [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
-you refused in the plugin's earlier approval. `plugins approve --reset`
-forgets those refusals. While an updated version waits for approval, the
-version before it keeps running, with what it was approved for.
+`--approve-capabilities` approves what the version asks for and
+[keeps your earlier answers](../plugins/capabilities.md#approving-on-the-command-line):
+network destinations you denied and optional
+[scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends)
+you refused stay out. `plugins approve --reset` forgets those answers.
+While an updated version waits for approval, the version before it keeps
+running, with what it was approved for.
 
 ### What installing checks
 
@@ -194,7 +196,7 @@ The daemon offers the same operations to an operator session:
 | `GET` | `/api/config/plugins/{key}` | One plugin with its versions and pinned settings `schema`; 404 when not installed |
 | `DELETE` | `/api/config/plugins/{key}` | Uninstall: clear the active version, drop placements, undeploy everywhere |
 | `PUT` | `/api/config/plugins/{key}/active` | `{version}`: update or roll back |
-| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets earlier refusals |
+| `POST` | `/api/config/plugins/{key}/versions/{version}/approve` | Record the requested consent. An optional body `{refuse_scopes?, reset?}` refuses [scopes](../plugins/capabilities.md#scopes-what-a-plugin-learns-and-sends) or forgets the earlier approval, whose denied destinations and refused scopes otherwise stay out |
 
 `{key}` is the percent-encoded PluginKey. A conflict with an installed
 version or alias is `409`, and an unknown plugin or version is `404`.

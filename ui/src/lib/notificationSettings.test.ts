@@ -7,6 +7,9 @@ import {
   namesInShort,
   patronKinds,
   readDeliveries,
+  sendOutcome,
+  testResult,
+  type Delivery,
   readLibraryNotifications,
   removeChannel,
   rolesFor,
@@ -169,5 +172,48 @@ describe("requests", () => {
     );
     stubFetch(() => Response.json({ error: "no such destination" }, { status: 404 }));
     await expect(removeChannel("x")).rejects.toThrow("no such destination");
+  });
+});
+
+describe("how a send fared", () => {
+  /**
+   * A send in the log.
+   *
+   * @param over - What sets it apart from one that was delivered.
+   * @returns The send.
+   */
+  const sent = (over: Partial<Delivery>): Delivery => ({
+    id: "d1",
+    title: "Test",
+    destination_id: "c1",
+    state: "delivered",
+    attempts: 1,
+    reason: null,
+    report: null,
+    created_at: "2026-01-01T00:00:00Z",
+    ...over,
+  });
+
+  it("names the end, and a later report over it", () => {
+    expect(sendOutcome(sent({}))).toEqual({ label: "Sent", detail: "" });
+    expect(sendOutcome(sent({ state: "accepted" }))).toEqual({ label: "Handed over", detail: "" });
+    expect(sendOutcome(sent({ state: "failed", reason: "the link is gone" }))).toEqual({
+      label: "Failed",
+      detail: ". The link is gone.",
+    });
+    const report = { kind: "bounced", code: "5.1.1", at: "2026-01-01T00:00:00Z" } as const;
+    expect(sendOutcome(sent({ state: "accepted", report }))).toEqual({
+      label: "Returned",
+      detail: ". The address does not take mail (5.1.1).",
+    });
+  });
+
+  it("claims a test arrived only when the service said so", () => {
+    expect(testResult(sent({}), "Ops")).toEqual({ notice: "The test reached Ops." });
+    expect(testResult(sent({ state: "accepted" }), "Ops").notice).toMatch(/took the test/);
+    expect(testResult(sent({ state: "ambiguous" }), "Ops").notice).toMatch(/may or may not/);
+    expect(testResult(sent({ state: "failed", reason: "no such channel" }), "Ops")).toEqual({
+      error: "The test did not reach Ops. No such channel.",
+    });
   });
 });

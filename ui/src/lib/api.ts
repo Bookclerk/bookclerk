@@ -4,6 +4,7 @@ import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
 import type { PluginNames } from "@/lib/pluginNames";
 import { announceSessionChange } from "@/lib/sessionSync";
+import type { AccountMailView, DeliveryReportKind, DeliveryView } from "@/lib/deliveries";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
 import { LIVE_MARKS_HEADER, liveClient, noteReadFailed, parseLiveMarks } from "@/lib/live";
 import { liveFetch as fetch } from "@/lib/liveFetch";
@@ -56,6 +57,8 @@ export interface AuthMeUser {
   has_password?: boolean;
   /** True when the email address was proven by a link mailed to it. */
   email_verified?: boolean;
+  /** `bounced` or `complaint` when mail to the address fails. */
+  email_problem?: string | null;
   /** True when a profile picture file is stored for this user. */
   has_avatar?: boolean;
   /** `auto`, `monogram`, `gravatar`, `upload`, or `sso:{id}`. */
@@ -1779,6 +1782,8 @@ export interface ListedUser {
   has_password: boolean;
   /** True when the email address was proven by a link mailed to it. */
   email_verified?: boolean;
+  /** `bounced` or `complaint` when mail to the address fails. */
+  email_problem?: string | null;
   /** Non-expired portal session present (`true` even when idle). */
   online?: boolean;
   /** Most recent unexpired portal session activity (RFC 3339). Active vs idle is ~5 minutes. */
@@ -7276,7 +7281,7 @@ export interface AccountMailStatus {
   ready: boolean;
   /** Why not, when not ready. */
   not_ready: AccountMailNotReady | null;
-  /** When a test message last arrived (RFC 3339), or `null`. */
+  /** When the mail service last took a test message (RFC 3339), or `null`. */
   tested_at: string | null;
 }
 
@@ -7288,6 +7293,8 @@ export interface NotifierOption {
   name: string;
   /** Whether it can send account mail. */
   account_mail: boolean;
+  /** What it reports after its service took a message; empty for nothing. */
+  delivery_reports: DeliveryReportKind[];
 }
 
 /**
@@ -7308,6 +7315,42 @@ export async function listNotifiers(): Promise<NotifierOption[]> {
  */
 export async function getAccountMail(): Promise<AccountMailStatus> {
   const res = await fetch("/api/notifications/account-mail", { credentials: "include" });
+  return parseJson(res);
+}
+
+/**
+ * Reads one page of the messages a notifier sent, newest first.
+ *
+ * @param instanceId - The notifier's plugin instance id.
+ * @param cursor - `next_cursor` of the previous page, or `null` for the first.
+ * @returns The page.
+ */
+export async function fetchDeliveries(
+  instanceId: string,
+  cursor: string | null,
+): Promise<{ deliveries: DeliveryView[]; next_cursor: string | null }> {
+  const query = new URLSearchParams({ plugin_instance_id: instanceId, limit: "20" });
+  if (cursor) query.set("cursor", cursor);
+  const res = await fetch(`/api/notifications/deliveries?${query.toString()}`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Reads one page of the account mail that was sent, newest first.
+ *
+ * @param cursor - `next_cursor` of the previous page, or `null` for the first.
+ * @returns The page.
+ */
+export async function fetchAccountMailLog(
+  cursor: string | null,
+): Promise<{ messages: AccountMailView[]; next_cursor: string | null }> {
+  const query = new URLSearchParams({ limit: "20" });
+  if (cursor) query.set("cursor", cursor);
+  const res = await fetch(`/api/notifications/account-mail/messages?${query.toString()}`, {
+    credentials: "include",
+  });
   return parseJson(res);
 }
 

@@ -3025,7 +3025,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination })` → `{ providerId?, place? }`. Deliver one message; `providerId` is the service's id for it, when it gives one, and `place` is where it landed, as `service:kind:id` (`discord:channel:1234`). The library keeps the place so another plugin that posts there can tell what is already there; never put a secret or the address in it |
+| `send` | `({ message, destination, recipients })` → `{ providerId?, messageId?, place?, state?, recipients? }`. Send one message and say how far it got; see [What a send answers](#what-a-send-answers) |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 
@@ -3051,6 +3051,38 @@ footer; other notifiers may show it as a link. The destination is `channel` (its
 the instance's settings, and `addressJson` is empty) or `personal` (its
 `addressJson` is a JSON object of the declared address fields, which may
 hold secrets and is never logged).
+
+#### What a send answers
+
+`send` returns once the service took the message:
+
+- `providerId` is the service's id for it, and `messageId` the id the
+  plugin itself gave it (an email's `Message-ID`).
+  [Delivery reports](#delivery-reports) name a message by either. Derive
+  `messageId` from `message.notificationId` and the destination's
+  `destinationId`: a repeat of the same message then has the same id. Account
+  mail with a link gets a new link, and so new ids, on each attempt. The host keeps the ids of every
+  attempt, so a report may name any of them.
+- `place` is where it landed, as `service:kind:id` (`discord:channel:1234`),
+  when the service says. The library keeps it so another plugin that posts
+  there can tell what is already there. Never put a secret or the address in
+  it.
+- `state` says how far it got, `accepted` when left out. Answer `delivered`
+  only when the recipient's own service confirmed it (a chat API that
+  posted the message; never an SMTP server's `250`). Answer `ambiguous`
+  when the connection was lost after the whole message was handed over, so
+  that the host, not the plugin, decides whether a second copy is worth
+  it.
+- `recipients` is for a channel that sends to several addresses: one row
+  each, with a stable `recipient` key that is not the address, a masked
+  `label`, a `state` and an optional machine `code` (`550 5.1.1`). Rows may
+  also be `deferred` (tried again) or `rejected` (not). `state` is then
+  ignored. The next attempt's `recipients` parameter lists the keys to
+  send to; it is empty when everyone is due.
+
+A row with a bad key, a repeated recipient or one past
+`MAX_NOTIFY_RECIPIENTS` is dropped. An answer left with none of the rows it
+had counts as `ambiguous` for the whole message.
 
 How `send` fails decides what happens next:
 
@@ -3086,13 +3118,13 @@ The host checks both directions:
   one line at its cap (256 bytes for names and titles, 1 KiB otherwise), a
   report link is dropped unless it is a credential-free `https` URL,
   `skipped` advice is shown as `warning`, and at most 8 sources are kept.
-- A provider id that is empty, longer than 1 KiB or not one line is
-  dropped; the message still counts as delivered. An error's text is cut
+- A provider id or place that is empty, longer than 1 KiB or not one line is
+  dropped; the message still counts as accepted. An error's text is cut
   to one line of 512 bytes for the delivery log.
 
 ```ts
 export class Notifier extends NotifierEntrypoint<Env> {
-  async send({ message }: NotifySendParams): Promise<NotifySent> {
+  async send({ message }: NotifySendParams): Promise<NotifySendResult> {
     const res = await fetch(this.env.CONFIG.webhook_url, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -3113,7 +3145,9 @@ export class Notifier extends NotifierEntrypoint<Env> {
 
 The host gives `send` 30 seconds and `validateDestination` 6 seconds;
 a call that runs longer is dropped and answers `unavailable`, so a send
-is retried.
+is retried. Keep your own time limit under it: a notifier that has handed
+the message over and is still waiting for the answer should return
+`ambiguous` before the host drops the call, or the message may go out twice.
 
 The host calls `send` from one `notify_send` job per delivery and
 records the answer in the delivery log; see
@@ -3122,10 +3156,69 @@ records the answer in the delivery log; see
 For a complete notifier, see the first-party `webhook` plugin under
 `crates/bookclerk-plugins/optional/notifier-webhook`.
 
+### Delivery reports
+
+Some services say later what became of a message, usually by webhook. A
+notifier passes that on with `env.NOTIFY.report`. It needs:
+
+- `delivery_reports` under [`[notifier]`](manifest.md#notifier-notifiers),
+  naming the kinds it can report: `delivered`, `delayed`, `bounced` (for
+  good) and `complaint` (marked as spam). Declaring any gives it the
+  `NOTIFY` binding.
+- A way to hear from the service, such as a [webhook](#inbound-webhooks-webhooks)
+  row with `respond = true`: the host checks the signature, wakes the
+  plugin, and the plugin's status tells the service whether to try again.
+
+```ts
+async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
+  const events = readEvents(request.body); // the service's own format
+  if (!events) return new Response(null, { status: 400 });
+  const { unmatched } = await this.env.NOTIFY.report(
+    events.map((event) => ({
+      eventId: event.id,
+      kind: event.type === "hard_bounce" ? "bounced" : "delivered",
+      message: event.messageId,
+      code: event.status,
+      occurredAtMs: event.time,
+    })),
+  );
+  // It may name a message whose `send` is still being recorded.
+  return new Response(null, { status: unmatched.length > 0 ? 503 : 204 });
+}
+```
+
+- `eventId` is the service's id for the report. The host applies each id
+  once per instance, so a repeated or replayed request does nothing.
+- `message` is the `providerId` or `messageId` the send answered.
+- `recipient` names one row of a message to several, by its key. Without it
+  the report is about everyone the named attempt was handed over for: those
+  who got no answer are settled by it. Recipients the service put off, or
+  that only another attempt was for, are still tried again, and the log
+  shows the report with the recipients it is about. When attempts share an
+  id, it counts only for recipients of all of them, and is `ignored` when
+  there are none, so prefer a report that names its recipient.
+- `code` is a short machine code. Never pass the service's text on: it can
+  hold addresses.
+- `occurredAtMs` is stored as now when it is missing or in the future.
+
+`report` takes 1 to `MAX_NOTIFY_REPORTS` reports and answers `recorded`,
+`ignored` (repeats, or older news than the log has) and `unmatched`, the
+`eventId`s that name no message this instance sent. It never finds another
+instance's message. Reports may come in any order: `complaint` outranks
+`bounced`, which outranks `delivered`, which outranks `delayed`. A
+malformed report refuses the whole call with `invalid_params`, and an
+undeclared kind with `forbidden`; more than 60 calls a minute are
+`rate_limited`.
+
+The host decides what follows from a report, such as pausing a patron's
+address (see [Notifications](../server/notifications.md#retries-pausing-and-the-delivery-log)).
+Without reports the log says `accepted` and no page claims more. Python
+authors call `env.NOTIFY.report([...])` with the same keys.
+
 ### Raising notifications
 
 A plugin that declares [`[[notifications.types]]`](manifest.md#notificationstypes-notifications-a-plugin-raises)
-gets an `env.NOTIFY` binding with one method, `raise`, for the types an
+gets an `env.NOTIFY` binding whose `raise` takes the types an
 Administrator approved (`notify:<type>` on the consent request); with none
 approved there is no binding. The host routes
 each raise by the administrators' rules and each patron's preferences;

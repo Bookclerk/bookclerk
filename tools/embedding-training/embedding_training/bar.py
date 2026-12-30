@@ -20,6 +20,7 @@ AGAINST_BASE = (
     "next in series",
     "right series first, held-out books",
     "description, other language",
+    "description, other language, many books",
     "titles en-de",
     "titles en-es",
     "titles en-fr",
@@ -99,9 +100,9 @@ def report(environment: Environment, recipe: Recipe, name: str) -> tuple[str, bo
         for which in ("base", name)
     )
     verdicts = judge(base, model, recipe.bar)
-    lines = [f"{'measure':38} {'base':>8} {'bar':>8} {'model':>8}"]
+    lines = [f"{'measure':40} {'base':>8} {'bar':>8} {'model':>8}"]
     lines += [
-        f"{v.measure:38} {v.base:8.5g} {v.bar:8.5g} {v.model:8.5g}  {'ok' if v.passes else 'MISSES'}"
+        f"{v.measure:40} {v.base:8.5g} {v.bar:8.5g} {v.model:8.5g}  {'ok' if v.passes else 'MISSES'}"
         for v in verdicts
     ]
     passes = all(verdict.passes for verdict in verdicts)

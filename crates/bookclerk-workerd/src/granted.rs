@@ -32,9 +32,9 @@ use bookclerk_plugin_abi::{
     EventPublisher, EventReadPage, EventReadRequest, ExecuteStream, ExecuteStreamLimits,
     GuestDatabase, KvDeleteOk, KvGetOk, KvListOk, KvListOptions, KvNamespace, KvPutOk,
     KvPutOptions, MetricsDataset, NotificationRaiser, NotifyRaiseParams, NotifyRaised,
-    ObjectMetadata, Origin, PluginEvent, ProgressSink, PublishOk, QueueProducer, QueueSendMessage,
-    QueueSendOk, Sockets, Source, Webhooks, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE,
-    MAX_SCALAR_BYTES,
+    NotifyReportParams, NotifyReported, ObjectMetadata, Origin, PluginEvent, ProgressSink,
+    PublishOk, QueueProducer, QueueSendMessage, QueueSendOk, Sockets, Source, Webhooks,
+    WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE, MAX_SCALAR_BYTES,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -66,6 +66,10 @@ pub const MAX_EVENT_PUBLISH_BODY_BYTES: u32 = MAX_EVENT_PAYLOAD_BYTES * 2 + 8 * 
 /// `maxNotificationFields` fields at their caps with every character
 /// JSON-escaped to two bytes (about 70 KiB), plus the envelope.
 pub const MAX_NOTIFY_RAISE_BODY_BYTES: u32 = 128 * 1024;
+
+/// Largest `/notify/report` request body: `maxNotifyReports` reports with
+/// ids of ordinary length. Longer ids fit in several calls.
+pub const MAX_NOTIFY_REPORT_BODY_BYTES: u32 = 256 * 1024;
 
 /// Largest `/ai/run` request body. The largest ordinary run is speech to
 /// text: `maxAiSpeechAudioBytes` of audio is 2.56 MB as base64, plus its
@@ -778,6 +782,15 @@ enum GrantedCmd {
         /// Where the raised id or the typed error goes.
         resp: oneshot::Sender<Result<NotifyRaised, PluginError>>,
     },
+    /// `env.NOTIFY.report` through the grant.
+    NotifyReport {
+        /// Grant the isolate presented.
+        invocation: String,
+        /// The delivery reports, parsed but not yet checked.
+        params: NotifyReportParams,
+        /// Where the tally or the typed error goes.
+        resp: oneshot::Sender<Result<NotifyReported, PluginError>>,
+    },
     /// `env.<BINDING>.writeDataPoint` through a dataset grant.
     MetricsWrite {
         /// Grant the isolate presented.
@@ -951,6 +964,13 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                     resp,
                 } => {
                     let _ = resp.send(dispatch_notify(&table, invocation, params).await);
+                }
+                GrantedCmd::NotifyReport {
+                    invocation,
+                    params,
+                    resp,
+                } => {
+                    let _ = resp.send(dispatch_notify_report(&table, invocation, params).await);
                 }
                 GrantedCmd::MetricsWrite {
                     invocation,
@@ -1386,6 +1406,28 @@ async fn dispatch_publish(
     events.publish(event).await
 }
 
+/// The `NOTIFY` binding of a live grant.
+///
+/// # Errors
+///
+/// `forbidden` when the grant is unknown, expired or carries no `NOTIFY`.
+fn granted_notify(
+    table: &GrantedTable,
+    invocation: &str,
+) -> Result<Rc<dyn NotificationRaiser>, PluginError> {
+    let mut table = table.borrow_mut();
+    let slot = table
+        .get_mut(invocation)
+        .ok_or_else(|| PluginError::forbidden("unknown or revoked grant"))?;
+    if slot.expires <= std::time::Instant::now() {
+        table.remove(invocation);
+        return Err(PluginError::forbidden("grant expired"));
+    }
+    slot.notify
+        .clone()
+        .ok_or_else(|| PluginError::forbidden("notify not granted"))
+}
+
 /// `NOTIFY.raise` through the grant: the slot must carry the `NOTIFY`
 /// binding, and the raise must pass
 /// [`bookclerk_plugin_abi::notifications::check_raise_params`] before the
@@ -1395,21 +1437,23 @@ async fn dispatch_notify(
     invocation: String,
     params: NotifyRaiseParams,
 ) -> Result<NotifyRaised, PluginError> {
-    let notify = {
-        let mut table = table.borrow_mut();
-        let slot = table
-            .get_mut(&invocation)
-            .ok_or_else(|| PluginError::forbidden("unknown or revoked grant"))?;
-        if slot.expires <= std::time::Instant::now() {
-            table.remove(&invocation);
-            return Err(PluginError::forbidden("grant expired"));
-        }
-        slot.notify
-            .clone()
-            .ok_or_else(|| PluginError::forbidden("notify not granted"))?
-    };
+    let notify = granted_notify(table, &invocation)?;
     bookclerk_plugin_abi::notifications::check_raise_params(&params)?;
     notify.raise(params).await
+}
+
+/// `NOTIFY.report` through the grant: the slot must carry the `NOTIFY`
+/// binding, and the reports must pass
+/// [`bookclerk_plugin_abi::notifications::check_report_params`] before the
+/// host's delivery log sees them.
+async fn dispatch_notify_report(
+    table: &GrantedTable,
+    invocation: String,
+    params: NotifyReportParams,
+) -> Result<NotifyReported, PluginError> {
+    let notify = granted_notify(table, &invocation)?;
+    bookclerk_plugin_abi::notifications::check_report_params(&params)?;
+    notify.report(params).await
 }
 
 /// `writeDataPoints` through the grant: the slot must carry one dataset
@@ -2510,6 +2554,45 @@ where
                 writer.write_all(&payload).await?;
                 writer.flush().await?;
             }
+            Err(err) => write_plugin_error(&mut writer, &err).await?,
+        }
+        return Ok(());
+    }
+
+    if method == "POST" && path_only == "/notify/report" {
+        if declared_content_length_over_cap(&headers, MAX_NOTIFY_REPORT_BODY_BYTES) {
+            write_status(&mut writer, 413, "payload too large").await?;
+            return Ok(());
+        }
+        let rest =
+            match read_content(&mut reader, &headers, prefix, MAX_NOTIFY_REPORT_BODY_BYTES).await {
+                Ok(body) => body,
+                Err(err) => {
+                    let Some((status, reason)) = body_error_response(&err) else {
+                        return Err(err);
+                    };
+                    write_status(&mut writer, status, &reason).await?;
+                    return Ok(());
+                }
+            };
+        let params: NotifyReportParams = match serde_json::from_slice(&rest) {
+            Ok(params) => params,
+            Err(err) => {
+                let err = PluginError::invalid_params(format!("malformed reports: {err}"));
+                write_plugin_error(&mut writer, &err).await?;
+                return Ok(());
+            }
+        };
+        let (resp_tx, resp_rx) = oneshot::channel();
+        cmds.send(GrantedCmd::NotifyReport {
+            invocation,
+            params,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
+        match resp_rx.await.context("granted notify dropped")? {
+            Ok(ok) => write_json(&mut writer, &serde_json::to_value(&ok)?).await?,
             Err(err) => write_plugin_error(&mut writer, &err).await?,
         }
         return Ok(());
@@ -4313,6 +4396,52 @@ mod tests {
                 notification_id: format!("n:{}", params.notification_type),
             })
         }
+
+        async fn report(&self, params: NotifyReportParams) -> Result<NotifyReported, PluginError> {
+            self.0.set(self.0.get() + params.reports.len());
+            Ok(NotifyReported {
+                recorded: 1,
+                ..NotifyReported::default()
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn report_requires_a_live_notify_grant_and_valid_reports() {
+        use bookclerk_plugin_abi::{NotifyDeliveryReport, PluginErrorCode};
+        let raiser = Rc::new(CountingRaiser(std::cell::Cell::new(0)));
+        let table: GrantedTable = Rc::new(RefCell::new(HashMap::new()));
+        for (grant, expires) in [
+            ("g-notify", Instant::now() + Duration::from_secs(60)),
+            ("g-expired", Instant::now()),
+        ] {
+            table.borrow_mut().insert(
+                grant.into(),
+                GrantedSlot::notify_only(raiser.clone(), expires),
+            );
+        }
+        let report = |event_id: &str| NotifyReportParams {
+            reports: vec![NotifyDeliveryReport {
+                event_id: event_id.into(),
+                message: "m_1".into(),
+                ..NotifyDeliveryReport::default()
+            }],
+        };
+        let ok = dispatch_notify_report(&table, "g-notify".into(), report("e_1"))
+            .await
+            .expect("granted report");
+        assert_eq!(ok.recorded, 1);
+        for (grant, event, code) in [
+            ("g-notify", "", PluginErrorCode::InvalidParams),
+            ("g-expired", "e_1", PluginErrorCode::Forbidden),
+            ("g-missing", "e_1", PluginErrorCode::Forbidden),
+        ] {
+            let err = dispatch_notify_report(&table, grant.into(), report(event))
+                .await
+                .expect_err(grant);
+            assert_eq!(err.code, code, "{grant}");
+        }
+        assert_eq!(raiser.0.get(), 1, "refused reports never reach the host");
     }
 
     #[tokio::test(flavor = "current_thread")]

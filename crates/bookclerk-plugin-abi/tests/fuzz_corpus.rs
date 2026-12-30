@@ -900,11 +900,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 268;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 273;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 269;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 274;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 270;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 275;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -3005,8 +3005,9 @@ fn notifier_reply_deliverability_seeds_are_current() {
     }
 }
 
-/// Seeds for `notifier_reply`: delivered replies with and without a usable
-/// provider id, a rate limit with and past the hour cap, an unavailable
+/// Seeds for `notifier_reply`: sent replies with and without a usable
+/// provider id, one per state, recipients that are fine, repeated, badly
+/// keyed or too many, a rate limit with and past the hour cap, an unavailable
 /// service, a permanent failure with a multi-line message, and address
 /// documents that fit, repeat a key, use a bad key or a non-string value.
 /// Refresh with `UPDATE_FUZZ_SEEDS=1`.
@@ -3015,8 +3016,16 @@ fn notifier_reply_deliverability_seeds_are_current() {
 #[test]
 fn notifier_reply_seeds_are_current() {
     use bookclerk_plugin_abi::notifications::encode_notify_send_reply_bytes;
-    use bookclerk_plugin_abi::{NotifySent, PluginError, PluginErrorCode};
+    use bookclerk_plugin_abi::{
+        NotifyRecipientResult, NotifySendState, NotifySent, PluginError, PluginErrorCode,
+    };
 
+    let recipient = |key: &str, state, code: Option<&str>| NotifyRecipientResult {
+        recipient: key.into(),
+        label: "a***@example.com".into(),
+        state,
+        code: code.map(str::to_owned),
+    };
     let limited = |ms: u64| {
         let mut details = serde_json::Map::new();
         details.insert("retryAfterMs".into(), serde_json::Value::from(ms));
@@ -3030,7 +3039,9 @@ fn notifier_reply_seeds_are_current() {
             "delivered.bin",
             Ok(NotifySent {
                 provider_id: Some("msg-1234".into()),
-                place: None,
+                state: NotifySendState::Delivered,
+                message_id: Some("<n1@example.com>".into()),
+                ..NotifySent::default()
             }),
         ),
         ("delivered_no_id.bin", Ok(NotifySent::default())),
@@ -3039,20 +3050,66 @@ fn notifier_reply_seeds_are_current() {
             Ok(NotifySent {
                 provider_id: Some("1234".into()),
                 place: Some("discord:channel:5678".into()),
+                ..NotifySent::default()
             }),
         ),
         (
             "delivered_bad_place.bin",
             Ok(NotifySent {
-                provider_id: None,
                 place: Some("discord:channel:\u{202e}5678".into()),
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "ambiguous.bin",
+            Ok(NotifySent {
+                state: NotifySendState::Ambiguous,
+                message_id: Some("<n1@example.com>".into()),
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "whole_rejected.bin",
+            Ok(NotifySent {
+                state: NotifySendState::Rejected,
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "recipients.bin",
+            Ok(NotifySent {
+                recipients: vec![
+                    recipient("k1", NotifySendState::Accepted, None),
+                    recipient("k2", NotifySendState::Rejected, Some("550 5.1.1")),
+                    recipient("k3", NotifySendState::Deferred, Some("450")),
+                    recipient("k1", NotifySendState::Rejected, None),
+                    recipient("k 4", NotifySendState::Accepted, None),
+                    recipient("k5", NotifySendState::Rejected, Some("ada@example.com")),
+                ],
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "recipients_none_usable.bin",
+            Ok(NotifySent {
+                recipients: vec![recipient("", NotifySendState::Accepted, None)],
+                ..NotifySent::default()
+            }),
+        ),
+        (
+            "recipients_too_many.bin",
+            Ok(NotifySent {
+                recipients: (0..51)
+                    .map(|n| recipient(&format!("k{n}"), NotifySendState::Accepted, None))
+                    .collect(),
+                ..NotifySent::default()
             }),
         ),
         (
             "delivered_bad_id.bin",
             Ok(NotifySent {
                 provider_id: Some("line\nbreak".into()),
-                place: None,
+                ..NotifySent::default()
             }),
         ),
         ("rate_limited.bin", Err(limited(5_000))),
@@ -3221,6 +3278,110 @@ fn notify_raise_seeds_are_current() {
         let mut capnp = vec![1];
         capnp.extend(encode_notify_raise_params_bytes(&raise).expect("encode"));
         assert_notify_seed("notify_raise", &format!("{name}.capnp.bin"), &capnp);
+    }
+}
+
+#[path = "../../../fuzz/oracles/notify_report.rs"]
+mod notify_report_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/notify_report.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_notify_report_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("notify_report") {
+        notify_report_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no notify_report seed");
+}
+
+/// Seeds for `notify_report`: full reports, and ones breaking each rule, as
+/// JSON bodies and as Cap'n Proto messages. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn notify_report_seeds_are_current() {
+    use bookclerk_plugin_abi::notifications::encode_notify_report_params_bytes;
+    use bookclerk_plugin_abi::{NotifyDeliveryReport, NotifyReportKind, NotifyReportParams};
+
+    let full = NotifyDeliveryReport {
+        event_id: "evt_01".into(),
+        kind: NotifyReportKind::Bounced,
+        message: "<n1@example.com>".into(),
+        recipient: Some("k1".into()),
+        code: Some("550 5.1.1".into()),
+        occurred_at_ms: 1_700_000_000_000,
+    };
+    let one = |report: NotifyDeliveryReport| NotifyReportParams {
+        reports: vec![report],
+    };
+    let calls = [
+        ("full", one(full.clone())),
+        (
+            "all_kinds",
+            NotifyReportParams {
+                reports: [
+                    NotifyReportKind::Delivered,
+                    NotifyReportKind::Delayed,
+                    NotifyReportKind::Bounced,
+                    NotifyReportKind::Complaint,
+                ]
+                .into_iter()
+                .map(|kind| NotifyDeliveryReport {
+                    kind,
+                    recipient: None,
+                    code: None,
+                    ..full.clone()
+                })
+                .collect(),
+            },
+        ),
+        ("empty", NotifyReportParams::default()),
+        (
+            "too_many",
+            NotifyReportParams {
+                reports: vec![NotifyDeliveryReport::default(); 101],
+            },
+        ),
+        (
+            "event_id_two_lines",
+            one(NotifyDeliveryReport {
+                event_id: "a\nb".into(),
+                ..full.clone()
+            }),
+        ),
+        (
+            "message_blank",
+            one(NotifyDeliveryReport {
+                message: String::new(),
+                ..full.clone()
+            }),
+        ),
+        (
+            "recipient_with_space",
+            one(NotifyDeliveryReport {
+                recipient: Some("k 1".into()),
+                ..full.clone()
+            }),
+        ),
+        (
+            "code_with_address",
+            one(NotifyDeliveryReport {
+                code: Some("ada@example.com".into()),
+                ..full.clone()
+            }),
+        ),
+    ];
+    for (name, call) in calls {
+        let mut json = vec![0];
+        json.extend(serde_json::to_vec(&call).expect("json"));
+        assert_notify_seed("notify_report", &format!("{name}.json.bin"), &json);
+        let mut capnp = vec![1];
+        capnp.extend(encode_notify_report_params_bytes(&call).expect("encode"));
+        assert_notify_seed("notify_report", &format!("{name}.capnp.bin"), &capnp);
     }
 }
 

@@ -407,6 +407,12 @@ pub struct AuthMeUser {
     /// True when the email address was proven by a link mailed to it.
     #[schema(example = false)]
     pub email_verified: bool,
+    /// What the mail service reported about the address, by the newest
+    /// account mail to it: `bounced` (it takes no mail) or `complaint` (the
+    /// mail was marked as spam); omitted from JSON when nothing was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "bounced")]
+    pub email_problem: Option<String>,
     /// True when a JPEG avatar is stored under `files_dir/avatars/{id}.*`.
     #[schema(example = false)]
     pub has_avatar: bool,
@@ -1260,6 +1266,7 @@ pub fn auth_me_user(user: &bookclerk_library::UserRecord) -> AuthMeUser {
         email: user.email.clone(),
         has_password: user.has_password,
         email_verified: user.email_verified,
+        email_problem: None,
         has_avatar: false,
         avatar_source: crate::profile::avatar_source_wire(user.avatar_source.as_deref()),
         gravatar_hash: crate::profile::gravatar_hash_for(user.email.as_deref()),

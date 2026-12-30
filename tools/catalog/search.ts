@@ -20,6 +20,7 @@ import {
   type Centers,
   type SearchFile,
   type SearchManifest,
+  type TermEntry,
 } from "./search-files.ts";
 import { searchTerms, termHash } from "./search-terms.ts";
 
@@ -38,17 +39,25 @@ const MAX_LOOKUPS = 64;
 /** Most words of a search that count, the rarest ones. */
 const MAX_TERMS = 32;
 
-/** Most bytes of posting lists one search reads; the most common words go first. */
-const MAX_POSTING_BYTES = 4 * 1024 * 1024;
+/** How much one search reads. */
+export interface SearchReads {
+  /** Most bytes of posting lists; the most common words go first. */
+  readonly postingBytes: number;
+  /** Works near in meaning, in whole clusters. */
+  readonly nearWorks: number;
+  /** Most clusters. */
+  readonly nearClusters: number;
+  /** Works outside those clusters, for their words alone. */
+  readonly wordWorks: number;
+}
 
-/** Works near in meaning that one search reads, in whole clusters. */
-export const NEAR_WORKS = 8192;
-
-/** Most clusters one search reads. */
-export const NEAR_CLUSTERS = 24;
-
-/** Works outside those clusters read for their words alone. */
-export const WORD_WORKS = 32;
+/** What a search for books reads. */
+export const BOOK_READS: SearchReads = {
+  postingBytes: 4 * 1024 * 1024,
+  nearWorks: 8192,
+  nearClusters: 24,
+  wordWorks: 32,
+};
 
 /** Works weighed for each one asked for, since copies of one book fold together. */
 const WEIGHED_PER_FOUND = 4;
@@ -144,78 +153,156 @@ function wordWorth(works: number, holding: number): number {
   return Math.log(1 + (works - holding + 0.5) / (holding + 0.5));
 }
 
-/**
- * What each work's text holds of the search's words, as a share of the
- * most any text could hold. A word no work holds counts toward the most.
- *
- * @param text - The search.
- * @param set - The search set.
- * @returns One share per work, or undefined when no word of the search
- *   tells works apart.
- */
-async function wordShares(text: string, set: SearchSet): Promise<Float32Array | undefined> {
-  const { manifest, readRange } = set;
-  const { works, sizes, generation } = manifest;
-  const path = (file: SearchFile): string => searchFilePath(generation, file);
-  const pages = sizes.terms / TERM_PAGE;
-  const terms = [...new Set(searchTerms(text))].slice(0, MAX_LOOKUPS);
-  const reads = new Map<number, Promise<Uint8Array>>();
-  const entries = await Promise.all(
-    terms.map(async (term) => {
-      const hash = termHash(term);
-      const page = termPage(hash, pages);
-      let read = reads.get(page);
-      if (read === undefined) {
-        read = readRange(path("terms"), page * TERM_PAGE, TERM_PAGE);
-        reads.set(page, read);
-      }
-      return findTerm(await read, hash, sizes.postings) ?? { works: 0, offset: 0, length: 0 };
-    }),
-  );
-  const counted = entries
-    .filter((entry) => entry.works === 0 || entry.length > 0)
-    .sort((a, b) => a.works - b.works)
-    .slice(0, MAX_TERMS);
-  let most = 0;
-  let bytes = 0;
-  const lists: Promise<{ list: Uint8Array; worth: number }>[] = [];
-  for (const { works: holding, offset, length } of counted) {
-    bytes += length;
-    if (bytes > MAX_POSTING_BYTES) break;
-    const worth = wordWorth(works, Math.min(holding, works));
-    most += worth;
-    if (length > 0)
-      lists.push(readRange(path("postings"), offset, length).then((list) => ({ list, worth })));
-  }
-  if (lists.length === 0) return undefined;
-  const shares = new Float32Array(works);
-  for (const { list, worth } of await Promise.all(lists)) addPostings(list, worth / most, shares);
-  return shares;
+/** One of the sets a search goes over, and how to read it. */
+export interface ReadSet {
+  /** Its manifest. */
+  readonly manifest: SearchManifest;
+  /** Reads bytes of one of its files. */
+  readonly read: (file: SearchFile, offset: number, length: number) => Promise<Uint8Array>;
+  /** Its centers; undefined when the file is damaged. */
+  readonly centers: () => Promise<Centers | undefined>;
+  /** Tells by its key whether a work is gone; without it none is. */
+  readonly gone?: () => Promise<(key: string) => boolean>;
 }
 
 /**
- * The clusters a search reads: the nearest ones, until they hold
- * NEAR_WORKS works.
+ * Most works read for their words in place of ones that turn out to be gone.
+ * That a work is gone shows only once its row is read.
+ */
+const MAX_REPLACED = 512;
+
+/** The posting lists of a search's words in one set. */
+type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[];
+
+/**
+ * Finds a word in a set.
+ *
+ * @param set - The set.
+ * @param terms - The words' stems.
+ * @returns Each one's entry, in order; one no work holds has no works.
+ */
+async function lookUp({ manifest, read }: ReadSet, terms: readonly string[]): Promise<TermEntry[]> {
+  const { terms: size, postings } = manifest.sizes;
+  const reads = new Map<number, Promise<Uint8Array>>();
+  return Promise.all(
+    terms.map(async (term) => {
+      const hash = termHash(term);
+      const page = termPage(hash, size / TERM_PAGE);
+      let bytes = reads.get(page);
+      if (bytes === undefined) {
+        bytes = read("terms", page * TERM_PAGE, TERM_PAGE);
+        reads.set(page, bytes);
+      }
+      return findTerm(await bytes, hash, postings) ?? { works: 0, offset: 0, length: 0 };
+    }),
+  );
+}
+
+/**
+ * Reads the posting lists of a search's words. A word counts the same in
+ * every set: by how many works of all sets hold it. One that no work holds
+ * counts toward the most a text could hold.
+ *
+ * @param text - The search.
+ * @param sets - The sets.
+ * @param most - Most bytes read.
+ * @returns Each set's lists, or undefined when no word of the search tells
+ *   works apart.
+ */
+async function wordLists(
+  text: string,
+  sets: readonly ReadSet[],
+  most: number,
+): Promise<WordLists[] | undefined> {
+  const terms = [...new Set(searchTerms(text))].slice(0, MAX_LOOKUPS);
+  const found = await Promise.all(sets.map((set) => lookUp(set, terms)));
+  const works = sets.reduce((sum, { manifest }) => sum + manifest.works, 0);
+  const counted = terms
+    .map((_, i) => {
+      const entries = found.map((entries) => entries[i] as TermEntry);
+      return {
+        entries,
+        works: entries.reduce((sum, entry) => sum + entry.works, 0),
+        length: entries.reduce((sum, entry) => sum + entry.length, 0),
+      };
+    })
+    .filter((term) => term.works === 0 || term.length > 0)
+    .sort((a, b) => a.works - b.works)
+    .slice(0, MAX_TERMS);
+  let bytes = 0;
+  const kept = counted
+    // Rarest first, so one list too many ends it.
+    .filter((term) => (bytes += term.length) <= most)
+    .map((term) => ({ ...term, worth: wordWorth(works, Math.min(term.works, works)) }));
+  if (!kept.some(({ length }) => length > 0)) return undefined;
+  const total = kept.reduce((sum, { worth }) => sum + worth, 0);
+  return Promise.all(
+    sets.map(({ read }, set) =>
+      Promise.all(
+        kept.flatMap(({ entries, worth }) => {
+          const { offset, length } = entries[set] as TermEntry;
+          if (length === 0) return [];
+          return [
+            read("postings", offset, length).then((list) => ({ list, share: worth / total })),
+          ];
+        }),
+      ),
+    ),
+  );
+}
+
+/** Rows of one set. */
+interface RowRange {
+  /** The set's number. */
+  readonly set: number;
+  /** The first row. */
+  readonly first: number;
+  /** How many. */
+  readonly count: number;
+}
+
+/**
+ * The clusters a search reads: the nearest ones of all sets, until they
+ * hold enough works.
  *
  * @param query - The search's vector.
- * @param centers - The set's centers.
- * @returns First row and row count of each.
+ * @param centers - Each set's centers; undefined for a set to leave out.
+ * @param reads - How much may be read.
+ * @returns Their rows.
  */
-function nearClusters(query: Float32Array, centers: Centers): [number, number][] {
-  const near = closenessTo(query, centers.centers, centers.centerUnits);
-  const byNearness = Array.from(near, (_, i) => i).sort(
-    (a, b) => (near[b] as number) - (near[a] as number),
-  );
-  const out: [number, number][] = [];
+function nearClusters(
+  query: Float32Array,
+  centers: readonly (Centers | undefined)[],
+  reads: SearchReads,
+): RowRange[] {
+  // The nearest few of each set are enough to find the nearest of all.
+  const byNearness = centers
+    .flatMap((own, set) => {
+      if (own === undefined) return [];
+      const near = closenessTo(query, own.centers, own.centerUnits);
+      const filled = Array.from(near, (_, cluster) => cluster).filter(
+        (cluster) => own.starts[cluster] !== own.starts[cluster + 1],
+      );
+      return filled
+        .sort((a, b) => (near[b] as number) - (near[a] as number))
+        .slice(0, reads.nearClusters)
+        .map((cluster) => ({
+          set,
+          first: own.starts[cluster] as number,
+          count: (own.starts[cluster + 1] as number) - (own.starts[cluster] as number),
+          near: near[cluster] as number,
+        }));
+    })
+    .sort((a, b) => b.near - a.near)
+    .slice(0, reads.nearClusters);
+  const out: RowRange[] = [];
   let rows = 0;
-  for (const cluster of byNearness) {
-    if (out.length === NEAR_CLUSTERS || rows >= NEAR_WORKS) break;
-    const first = centers.starts[cluster] as number;
+  for (const { set, first, count } of byNearness) {
+    if (rows >= reads.nearWorks) break;
     // One huge cluster is read only as far as a search may read at all.
-    const count = Math.min((centers.starts[cluster + 1] as number) - first, NEAR_WORKS - rows);
-    if (count === 0) continue;
-    rows += count;
-    out.push([first, count]);
+    const part = Math.min(count, reads.nearWorks - rows);
+    rows += part;
+    out.push({ set, first, count: part });
   }
   return out;
 }
@@ -226,11 +313,14 @@ function nearClusters(query: Float32Array, centers: Centers): [number, number][]
  * from eight.
  *
  * @param query - The search's vector.
- * @param centers - The set's sample.
+ * @param centers - The samples of the sets searched.
  * @returns A function from a cosine to 0 up to 1.
  */
-function meaningScale(query: Float32Array, centers: Centers): (cosine: number) => number {
-  const sample = closenessTo(query, centers.sample, centers.sampleUnits);
+function meaningScale(
+  query: Float32Array,
+  centers: readonly Centers[],
+): (cosine: number) => number {
+  const sample = centers.flatMap((own) => [...closenessTo(query, own.sample, own.sampleUnits)]);
   const mean = sample.reduce((sum, c) => sum + c, 0) / sample.length;
   const spread = Math.sqrt(sample.reduce((sum, c) => sum + (c - mean) ** 2, 0) / sample.length);
   return (cosine) => {
@@ -240,7 +330,9 @@ function meaningScale(query: Float32Array, centers: Centers): (cosine: number) =
 }
 
 /** A work under consideration. */
-interface Candidate {
+export interface Candidate {
+  /** The number of the set it is in. */
+  readonly set: number;
   /** The rows it was read with. */
   readonly rows: SearchRows;
   /** Its place among them. */
@@ -253,12 +345,11 @@ interface Candidate {
  * The best of some numbered values.
  *
  * @param values - The values.
- * @param skip - Numbers to leave out, marked 1.
  * @param most - How many to keep.
  * @returns Numbers of the highest values above 0, best first; of equals,
  *   the lower number.
  */
-function best(values: Float32Array, skip: Uint8Array, most: number): number[] {
+function best(values: Float32Array, most: number): number[] {
   // A heap would do; a rising floor does too, and stays short.
   let kept: number[] = [];
   let floor = 0;
@@ -269,12 +360,147 @@ function best(values: Float32Array, skip: Uint8Array, most: number): number[] {
     if (kept.length === most) floor = values[kept[most - 1] as number] as number;
   };
   for (let i = 0; i < values.length; i++) {
-    if ((values[i] as number) <= floor || skip[i] === 1) continue;
+    if ((values[i] as number) <= floor) continue;
     kept.push(i);
     if (kept.length >= 4 * most) settle();
   }
   settle();
   return kept;
+}
+
+/**
+ * How many results a search answers.
+ *
+ * @param limit - What was asked for.
+ * @returns It, held within 1 to MAX_FOUND; DEFAULT_FOUND for no whole number.
+ */
+export function wantedOf(limit: number): number {
+  return Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : DEFAULT_FOUND;
+}
+
+/**
+ * Weighs works of one or more sets by words and meaning.
+ *
+ * The reads of all sets go side by side, but one set's totals are held at a
+ * time: they take four bytes a work, and an isolate has 128 MB for all it does.
+ *
+ * @param text - The search.
+ * @param wanted - Works wanted.
+ * @param vector - The search's vector; a set another revision made is
+ *   compared by words only.
+ * @param sets - The sets.
+ * @param reads - How much may be read, in all.
+ * @returns The works that fit at all, best first, and whether any set was
+ *   compared by meaning. Some may be gone: those near in meaning are not
+ *   looked up, since all of them are here.
+ */
+export async function weighSets(
+  text: string,
+  wanted: number,
+  vector: Promise<SearchVector | undefined>,
+  sets: readonly ReadSet[],
+  reads: SearchReads,
+): Promise<{ candidates: Candidate[]; meaning: boolean }> {
+  const read = async ({ set, first, count }: RowRange): Promise<SearchRows> => {
+    const { manifest, read } = sets[set] as ReadSet;
+    const size = rowBytes(manifest.dims);
+    return new SearchRows(first, await read("works", first * size, count * size), manifest.dims);
+  };
+  const byMeaning = async (): Promise<
+    | {
+        query: Float32Array;
+        scale: (cosine: number) => number;
+        compared: readonly boolean[];
+        near: { set: number; rows: SearchRows }[];
+      }
+    | undefined
+  > => {
+    const [made, all] = await Promise.all([
+      vector,
+      Promise.all(sets.map(({ centers }) => centers())),
+    ]);
+    if (made === undefined) return undefined;
+    const query = made.vector;
+    const centers = all.map((own, i) => {
+      const { revision, dims } = (sets[i] as ReadSet).manifest;
+      return made.revision === revision && query.length === dims ? own : undefined;
+    });
+    const usable = centers.filter((own) => own !== undefined);
+    if (usable.length === 0) return undefined;
+    const near = await Promise.all(
+      nearClusters(query, centers, reads).map(async (range) => ({
+        set: range.set,
+        rows: await read(range),
+      })),
+    );
+    const compared = centers.map((own) => own !== undefined);
+    return { query, scale: meaningScale(query, usable), compared, near };
+  };
+  const [lists, meaning, gone] = await Promise.all([
+    wordLists(text.slice(0, MAX_SEARCH), sets, reads.postingBytes),
+    byMeaning(),
+    Promise.all(sets.map(({ gone }) => gone?.())),
+  ]);
+
+  const candidates: Candidate[] = [];
+  const weigh = (set: number, rows: SearchRows, shareOf: (row: number) => number): void => {
+    const cosines = meaning?.compared[set] === true ? rows.closeness(meaning.query) : undefined;
+    for (let at = 0; at < rows.count; at++) {
+      const near = meaning === undefined ? 0 : meaning.scale(cosines?.[at] ?? 0);
+      const share = shareOf(rows.first + at);
+      const score = meaning === undefined ? share : (near + share) / 2;
+      if (score > 0) candidates.push({ set, rows, at, score });
+    }
+  };
+  const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
+  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0);
+  const byWords: { set: number; row: number; share: number }[] = [];
+  let totals = new Float32Array(0);
+  sets.forEach(({ manifest: { works } }, set) => {
+    const own = lists?.[set] ?? [];
+    const near = (meaning?.near ?? []).filter((read) => read.set === set);
+    if (own.length === 0) {
+      for (const { rows } of near) weigh(set, rows, () => 0);
+      return;
+    }
+    if (totals.length < works) totals = new Float32Array(works);
+    const shares = totals.subarray(0, works).fill(0);
+    for (const { list, share } of own) addPostings(list, share, shares);
+    for (const { rows } of near) {
+      weigh(set, rows, (row) => shares[row] ?? 0);
+      // Weighed, so not to be read again for their words.
+      shares.fill(0, rows.first, rows.first + rows.count);
+    }
+    for (const row of best(shares, listed))
+      byWords.push({ set, row, share: shares[row] as number });
+  });
+  const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
+  // Each round after the first doubles what was read, so there are few.
+  for (let at = 0, live = 0; at < alone.length && live < most;) {
+    const batch = alone.slice(at, at + Math.max(at, most));
+    at += batch.length;
+    const rows = await Promise.all(
+      batch.map(({ set, row }) => read({ set, first: row, count: 1 })),
+    );
+    batch.forEach(({ set, share }, i) => {
+      const own = rows[i] as SearchRows;
+      if (gone[set]?.(own.key(0)) === true) return;
+      live++;
+      weigh(set, own, () => share);
+    });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return { candidates, meaning: meaning !== undefined };
+}
+
+/**
+ * A score as it is answered.
+ *
+ * @param score - From 0 to 1.
+ * @returns It with three decimals.
+ */
+export function roundScore(score: number): number {
+  return Math.round(score * 1000) / 1000;
 }
 
 /**
@@ -294,59 +520,28 @@ export async function searchBooks(
   set: SearchSet,
 ): Promise<Found> {
   const { manifest, readRange } = set;
-  const { dims, works, generation } = manifest;
-  const size = rowBytes(dims);
-  const read = async (first: number, count: number): Promise<SearchRows> => {
-    const path = searchFilePath(generation, "works");
-    return new SearchRows(first, await readRange(path, first * size, count * size), dims);
-  };
-  const byMeaning = async (): Promise<
-    { query: Float32Array; scale: (cosine: number) => number; near: SearchRows[] } | undefined
-  > => {
-    const [made, centers] = await Promise.all([vector, set.centers.get(manifest, readRange)]);
-    if (made === undefined || centers === undefined) return undefined;
-    if (made.revision !== manifest.revision || made.vector.length !== dims) return undefined;
-    const query = made.vector;
-    const near = await Promise.all(
-      nearClusters(query, centers).map(([first, count]) => read(first, count)),
-    );
-    return { query, scale: meaningScale(query, centers), near };
-  };
-  const [shares, meaning] = await Promise.all([
-    wordShares(text.slice(0, MAX_SEARCH), set),
-    byMeaning(),
-  ]);
-
-  const candidates: Candidate[] = [];
-  const weigh = (rows: SearchRows): void => {
-    const cosines = meaning === undefined ? undefined : rows.closeness(meaning.query);
-    for (let at = 0; at < rows.count; at++) {
-      const near = meaning === undefined ? 0 : meaning.scale(cosines?.[at] ?? 0);
-      const share = shares?.[rows.first + at] ?? 0;
-      const score = meaning === undefined ? share : (near + share) / 2;
-      if (score > 0) candidates.push({ rows, at, score });
-    }
-  };
-  const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : DEFAULT_FOUND;
-  const seen = new Uint8Array(works);
-  for (const rows of meaning?.near ?? []) {
-    weigh(rows);
-    seen.fill(1, rows.first, rows.first + rows.count);
-  }
-  if (shares !== undefined) {
-    const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : WORD_WORKS;
-    (await Promise.all(best(shares, seen, most).map((row) => read(row, 1)))).forEach(weigh);
-  }
-
-  candidates.sort((a, b) => b.score - a.score);
+  const wanted = wantedOf(limit);
+  const { candidates, meaning } = await weighSets(
+    text,
+    wanted,
+    vector,
+    [
+      {
+        manifest,
+        read: (file, offset, length) =>
+          readRange(searchFilePath(manifest.generation, file), offset, length),
+        centers: () => set.centers.get(manifest, readRange),
+      },
+    ],
+    BOOK_READS,
+  );
   const books = new Map<bigint, FoundBook>();
   for (const { rows, at, score } of candidates) {
     if (books.size === wanted) break;
     const work = rows.work(at);
     if (work === undefined || work.title === "") continue;
     const { copyKey, ...book } = work;
-    if (!books.has(copyKey))
-      books.set(copyKey, { ...book, score: Math.round(score * 1000) / 1000 });
+    if (!books.has(copyKey)) books.set(copyKey, { ...book, score: roundScore(score) });
   }
-  return { books: [...books.values()], meaning: meaning !== undefined };
+  return { books: [...books.values()], meaning };
 }

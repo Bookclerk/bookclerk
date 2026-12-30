@@ -95,6 +95,9 @@ pub struct LibraryStore {
     /// jobs of one pass read them once
     /// ([`taste_titles::TasteTitlesCache`]). Shared by clones.
     taste_titles_cache: taste_titles::TasteTitlesCache,
+    /// Counts the batches of people and series written through this store
+    /// ([`Self::entities_written`]). Shared by clones.
+    entities_written: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// What [`LibraryStore::refine_title_request`] did to a wish.
@@ -139,7 +142,16 @@ impl LibraryStore {
             browse_changes: Arc::default(),
             window_snapshot: Arc::default(),
             taste_titles_cache: taste_titles::TasteTitlesCache::default(),
+            entities_written: Arc::default(),
         }
+    }
+
+    /// Changes each time this store or a clone of it wrote people or series,
+    /// which may be held already ([`Self::reconcile_entities`]). Writes of
+    /// other nodes, and those before the call, are not told.
+    #[must_use]
+    pub fn entities_written(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.entities_written.subscribe()
     }
 
     /// Leftover SQL is physically lowered by the adapter SDK (in-process tests).
@@ -8030,6 +8042,7 @@ test_visible_mod! {
     mod listing_ids;
     mod listing_reads;
     mod notifications;
+    mod notify_reports;
     mod oidc_grants;
     mod overrides;
     mod pacing;

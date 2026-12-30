@@ -143,6 +143,7 @@ jobs:
       push: ${{ steps.plan.outputs.push }}
       build: ${{ steps.plan.outputs.build }}
       retag: ${{ steps.plan.outputs.retag }}
+      descriptions: ${{ steps.plan.outputs.descriptions }}
       desktop: ${{ steps.plan.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,6 +257,7 @@ jobs:
             echo "push=$push"
             echo "build=$(printf '%s\n' "${build[@]}" | jq -R 'select(length > 0)' | jq -cs .)"
             echo "retag=$retag"
+            echo "descriptions=$(jq -c . .github/actions/image-build/descriptions.json)"
           } >> "$GITHUB_OUTPUT"
           echo "build: ${build[*]:-none}; retag: $retag; tags: $tags; push: $push; desktop: $desktop"
 
@@ -404,17 +406,22 @@ jobs:
           DIGESTS: ${{ runner.temp }}/image-digests
           METADATA: ${{ runner.temp }}/image-metadata.json
           INDEX_DIGEST: ${{ runner.temp }}/index-digest
+          DESCRIPTION: ${{ fromJSON(needs.plan.outputs.descriptions)[matrix.image] }}
         run: |
           set -euo pipefail
           repo="$REGISTRY/$IMAGE"
           built=false
           sources=()
+          annotations=()
           add() {
             [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$IMAGE: not a digest"; exit 1; }
             sources+=("$repo@$1")
           }
           if jq -e --arg i "$IMAGE" 'index($i) != null' <<<"$BUILD" >/dev/null; then
             built=true
+            # The package page reads the index, not the images' labels. Only
+            # a new index gets it: a retag must keep the tested digest.
+            annotations+=(--annotation "index:org.opencontainers.image.description=$DESCRIPTION")
             for arch in $ARCHES; do add "$(<"$DIGESTS/$arch.digest")"; done
           elif jq -e --arg i "$IMAGE" 'has($i)' <<<"$RETAG" >/dev/null; then
             add "$(jq -r --arg i "$IMAGE" '.[$i]' <<<"$RETAG")"
@@ -427,7 +434,7 @@ jobs:
           for tag in $TAGS; do tag_args+=(-t "$repo:$tag"); done
           # buildx says which index it pushed; reading the tag back would
           # trust whoever moved it since.
-          docker buildx imagetools create --metadata-file "$METADATA" "${tag_args[@]}" "${sources[@]}"
+          docker buildx imagetools create --metadata-file "$METADATA" "${annotations[@]}" "${tag_args[@]}" "${sources[@]}"
           digest="$(jq -r '."containerimage.descriptor".digest' "$METADATA")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           if [[ "$built" == true ]]; then
@@ -499,6 +506,23 @@ jobs:
           # "linked artifacts" registry entry) is not used here, and its API
           # refused these images with a warning on every run.
           create-storage-record: false
+
+      # GitHub shows the description of a package's newest version, and that is
+      # now the index the step above stored the attestation under (the tag
+      # `sha256-<the digest>`), which has none. This writes the same
+      # index again with the description; what it lists is unchanged. The
+      # attestation is already in place, so a failure here only warns.
+      - name: Describe the package's newest version
+        env:
+          REPO: ${{ needs.plan.outputs.registry }}/${{ matrix.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          DESCRIPTION: ${{ fromJSON(needs.plan.outputs.descriptions)[matrix.image] }}
+        run: |
+          set -euo pipefail
+          ref="$REPO:sha256-${DIGEST#sha256:}"
+          docker buildx imagetools create -t "$ref" \
+            --annotation "index:org.opencontainers.image.description=$DESCRIPTION" "$ref" \
+            || echo "::warning::$REPO: the package page shows no description until the next publish"
 
   desktop:
     name: desktop packages

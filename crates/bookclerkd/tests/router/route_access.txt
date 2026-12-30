@@ -273,6 +273,7 @@ POST /api/node/v1/uploads/{upload_id}/commit Public -
 PUT /api/node/v1/uploads/{upload_id}/files/{index} Public -
 GET /api/notifications/account-mail OperatorOrUser require_operator_or_user_auth
 PUT /api/notifications/account-mail OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/account-mail/messages OperatorOrUser require_operator_or_user_auth
 POST /api/notifications/account-mail/test OperatorOrUser require_operator_or_user_auth
 GET /api/notifications/catalog OperatorOrUser require_operator_or_user_auth
 GET /api/notifications/channels OperatorOrUser require_operator_or_user_auth

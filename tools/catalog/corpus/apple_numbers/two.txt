@@ -1,0 +1,2 @@
+7 feeds.example.com/b.xml?id=7
+1200361736 feeds.example.com/daily

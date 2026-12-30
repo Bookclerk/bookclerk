@@ -82,7 +82,7 @@ boundary extends it.
 | `metadata_passages_reply`    | A metadata provider's `passages` reply: how many passages it carries, each one's kind, its language against the languages asked, the size and control characters of its text, its `https://` source address, revision, SPDX licence and title                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-plugin-abi::validate_metadata_passages`                                                                                                                                                                                                                                                                                                                                                          |
 | `metadata_file_record`       | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::validate_metadata_file_record`                                                                                                                                                                                                                                                                                                                                                       |
 | `listening_history_reply` | An integration's `listeningSessions` reply: how many sessions a page holds, each one's ids, book identifiers, times and seconds heard, and the cursor the host keeps | `bookclerk-plugin-abi::read_listening_history` |
-| `notifier_reply`             | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::notifications`                                                                                                                                                                                                                                                                                                                                                                       |
+| `notifier_reply`             | A notifier's `send` reply (sent, whole or per recipient, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-abi::notifications`                                                                                                                                                                                                                                                                                                                                                                       |
 | `observability_reply`        | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-plugin-abi::observability`                                                                                                                                                                                                                                                                                                                                                                       |
 | `observability_hot_rows`     | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip or read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-plugin-abi::observability::checked_hot_rows`                                                                                                                                                                                                                                                                                                                                                     |
 | `observability_query_reply`  | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps, the truncated flag and the keys of files it left out, before the web API and CLI show it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-plugin-abi::observability::checked_query_rows`                                                                                                                                                                                                                                                                                                                                                   |
@@ -96,6 +96,7 @@ boundary extends it.
 | `content_coding`             | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `bookclerk-plugin-sdk::http::content_coding::Decoder`                                                                                                                                                                                                                                                                                                                                                       |
 | `otlp_response`              | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-plugin-sdk::otlp::otlp_outcome`                                                                                                                                                                                                                                                                                                                                                                  |
 | `notify_raise`               | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-plugin-abi::notifications::check_raise_params`                                                                                                                                                                                                                                                                                                                                                   |
+| `notify_report` | A notifier's `NOTIFY.report`: the `/notify/report` JSON body and the Cap'n Proto reports, their count, event and message ids, recipient keys and codes | `bookclerk-plugin-abi::notifications::check_report_params` |
 | `ai_run_reply`               | A model plugin's reply to a run (for text embeddings the vector count, length, finite values, revision and fallback indexes; for speech to text the text, revision, language, confidence and word times; each against the run it answers) and its model listing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-plugin-abi::ai::check_run_output`, `check_models`                                                                                                                                                                                                                                                                                                                                                |
 | `ai_run`                     | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task (texts to embed, or audio with its language and hints)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-plugin-abi::ai::check_binding_run_params`                                                                                                                                                                                                                                                                                                                                                        |
 | `bucket_request`             | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket`                                                                                                                                                                                                                                                                                                                                         |
@@ -996,9 +997,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   from `bookclerk-plugin-abi`.
 - **`notifier_reply`**: byte 0 modulo 3 picks a `NotifySendReply` message
   (0), an address document as text (1) or a `NotifyDeliverabilityReply`
-  message (2). A reply is delivered exactly when
-  it is the `ok` arm, keeping a provider id only when it is a non-empty line
-  within the field cap; it is retried exactly for `rate_limited`,
+  message (2). A reply counts as sent exactly when
+  it is the `ok` arm (a whole message answered `deferred` is retried and one
+  answered `rejected` failed), keeping a provider or message id only when it
+  is a non-empty line within the field cap; of the first 50 recipients those
+  with a well-formed new key stay, with a code only when it is short and of
+  the code alphabet, and a reply left with none of the recipients it named is
+  ambiguous. An `err` reply is retried exactly for `rate_limited`,
   `unavailable`, `deadline_exceeded` and `cancelled`, waiting only on
   `rate_limited` and never past an hour; and every reason is the error
   text with control, line-separator and bidi characters blanked, cut to
@@ -1193,6 +1198,14 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   action is not `none`. An accepted raise round-trips through the codec and
   is accepted again. The shared oracle is `fuzz/oracles/notify_raise.rs`,
   replayed from `bookclerk-plugin-abi`.
+- **`notify_report`**: byte 0 modulo 2 picks the bridge's JSON body (0) or a
+  Cap'n Proto `NotifyReportParams` (1). The call is accepted exactly when an
+  independent restatement agrees: 1 to 100 reports, each with one-line event
+  and message ids within the field cap, a printable recipient key of at most
+  64 bytes, and a code of at most 32 letters, digits and inner separators.
+  Accepted reports round-trip through the codec and are accepted again. The
+  shared oracle is `fuzz/oracles/notify_report.rs`, replayed from
+  `bookclerk-plugin-abi`.
 - **`ai_run_reply`**: byte 0 modulo 3 picks a reply to a text-embedding
   run (0), a model listing (1) or a reply to a speech-to-text run (2). A
   text-embedding case carries the number of texts sent and the vector
@@ -3715,6 +3728,63 @@ The tests and corpora live in `tools/catalog/` (see the
     hand, accept exactly the same documents (rising shards, first keys in
     their shard, no file both live and waiting to be deleted); what is
     accepted writes back to the same manifest and the same state text.
+- **Podcast feeds** (`readXml` in `xml.ts`, `parseFeed` in
+  `podcast-feed.ts`, and `showTags` and `episodeTags` in
+  `podcast-tags.ts`). They read the feeds of the listed shows, which
+  anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
+  - Oracle: feeds that a separate writer makes from known episodes and
+    Podcasting 2.0 tags, with links to a hub and to themselves, in random
+    order and with random escaping, read back
+    as those. For
+    any document every element that opens closes, episodes are unique,
+    dated ones come newest first, texts are well formed and within their
+    limits, lists hold no more than theirs and nothing twice, every address
+    kept is an open web address, and the wait planned
+    from it is between an hour and 30 days. Documents of 200,000 repeated
+    markers are read within the test's time limit.
+- **Podcast episode files and requests** (`parseShowEpisodes` and
+  `parseEpisodesRequest` in `show-episodes.ts`). They read a show's file
+  back from the bucket and the body of `POST /catalog/v1/podcasts/episodes`.
+  - Test and corpus: `show-episodes.fuzz.test.ts`,
+    `corpus/show_episodes/`, `corpus/episodes_request/`.
+  - Oracle: checks that take both apart by hand accept the same requests and
+    no file with a repeated or missing id; an accepted file writes back to
+    the same. After random rounds of changes a file holds what a plain map of
+    the episodes holds, newest first.
+- **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
+  `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
+  `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
+  replies, in which anyone can write a notice, the start of Podcast Index's
+  change files, the announcements a run keeps, and a library's request for
+  changed shows.
+  - Test and corpus: `podcast-signals.fuzz.test.ts`,
+    `corpus/podcast_signals/`.
+  - Oracle: a separate walk over the reply's operations finds the same
+    feeds; a change file read whole names the same feeds as its start, and
+    every start of a file gives either nothing or that answer; the file
+    before it is always on Podcast Index's own host; an accepted request
+    holds one number and nothing else.
+- **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
+  `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
+  feed's answer, which anyone can write, and the calls to
+  `/catalog/v1/podcasts/notices/`, which anyone can make.
+  - Test and corpus: `podcast-hubs.fuzz.test.ts`, `corpus/hub_link/`,
+    `corpus/hub_call/`; `feed-state.fuzz.test.ts` for what is remembered of
+    a hub.
+  - Oracle: a reader that goes through a header one character at a time finds
+    the same links in every well-formed one; the first value of each name,
+    decoded by hand, decides which calls are accepted, and a challenge that
+    is sent back holds no character that could be markup; no changed address
+    is taken for one the catalog made.
+- **Podcast feed state and feed lists** (`parseFeedState` and
+  `parseFeedList` in `feed-state.ts`). They read back what the last check
+  left and the addresses `scripts/import-podcasts.ts` published.
+  - Test and corpus: `feed-state.fuzz.test.ts`, `corpus/feed_state/`.
+  - Oracle: an independent validator accepts exactly the same state files;
+    what is accepted writes back to the same state and the same list. Over
+    random edits of a feed, `compareFeed` finds from its hashes what a
+    comparison of the whole lists finds.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3758,6 +3828,51 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
+- **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
+  The same job asks the Worker for the catalog's files over a host only its
+  Container can reach. What it asks for decides which bucket object it
+  gets.
+  - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
+  - Oracle: an independent reading of the URL (the exact host, then
+    `manifest.json` or a folder, a generation and a file name of the index
+    or the records) gives exactly the same key, and none for any other
+    text or method.
+- **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
+  `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
+  `catalog-outbound.ts`). They read the date Podcast Index's server gives its
+  export, the start the import's Container is posted and what that Container
+  asks the Worker for. The manifest it makes goes through
+  `parsePodcastManifest`, fuzzed above.
+  - Test and corpus: `podcast-job.fuzz.test.ts`, `corpus/export_date/`,
+    `corpus/podcast_start/`, `corpus/podcast_catalog_file/`.
+  - Oracle: a calendar counted by hand accepts exactly the same dates, their
+    weekday included, and the same starts; a reading of the URL by its parts
+    gives exactly the same key.
+- **Apple Podcasts numbers** (`parseAppleRequest` and `parseAppleNumbers` in
+  `apple-claim.ts`). They read the pairs of number and feed address that a
+  library posts, and the vested ones the weekly import gets from the Worker.
+  - Test and corpus: `apple-claim.fuzz.test.ts`, `corpus/apple_request/`,
+    `corpus/apple_numbers/`.
+  - Oracle: an independent reading refuses the same shows, each in its place,
+    and spells the feeds of the others the same; the import's text is taken
+    apart line by line and holds the same numbers. Every accepted pair
+    survives that text.
+- **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
+  `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
+  `episode-job.ts`, and `foundKey` in
+  `catalog-outbound.ts`). They read the manifest of the episodes' search
+  sets, the start the daily build's Container is posted and the sets it
+  reports, the keys a set takes
+  from older ones, and what that Container asks the Worker for. The search
+  files themselves are read by the code fuzzed above.
+  - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
+    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_catalog_file/`.
+  - Oracle: a check field by field accepts exactly the same manifests, whose
+    files add up to the sizes they state, and the same starts and results of
+    the sets a day may build; a reading of the URL by its parts
+    gives exactly the same key; and a list of gone keys holds exactly what a
+    plain set of them holds.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it
@@ -4095,6 +4210,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+- **The application's record** (`parseApplication` in `scripts/setup.ts`).
+  The deploy reads it to check that the bot's secrets belong together.
+  - Corpus: `corpus/application/`.
+  - Oracle: an independent reading of the JSON. It is accepted exactly when
+    it holds an id of 17 to 20 digits and a public key of 64 hex digits.
 
 ### Search-words Worker
 

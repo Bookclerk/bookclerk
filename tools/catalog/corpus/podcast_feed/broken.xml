@@ -1,0 +1,4 @@
+<rss><channel><title>Tom & Jerry's < show</title><item><title>One</b> two</title><guid>1</guid>
+<description>Costs < 5 & more<br>next line <a href="x>y">link</a>
+<enclosure url="https://a.example.net/1.mp3" type="audio/mpeg">
+</item><item><title>Two</title><guid>2</guid><pubDate>Xyz, 03 Nov 2026 10:00 QQT</pubDate><enclosure url="https://a.example.net/2.mp3" type=audio/mpeg></item>

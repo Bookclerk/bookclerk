@@ -797,10 +797,9 @@ an upgrade) keeps your earlier answers:
 Everything new in this version is approved, and the structural
 capabilities (entrypoints, events, jobs, bindings, flags) and budgets
 are what the version declares. The command lists the destinations it
-keeps. This applies to a host-local tree's grant. An installed version
-records its package's request, without the optional scopes you refused for it
-or, when it is new, for the version you approved last. To approve the
-package's request as is instead, pass `--reset`:
+keeps. This applies to a host-local tree's grant and to an installed
+version alike. A new installed version follows the version you approved
+last. To approve the package's request as is instead, pass `--reset`:
 
 ```sh
 bookclerk plugins approve echo --reset

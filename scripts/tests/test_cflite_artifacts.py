@@ -289,6 +289,7 @@ class CheckBuildsTests(unittest.TestCase):
         self.target("two", self.GOOD)
         (self.out / "one_seed_corpus.zip").write_bytes(b"")
         self.target("one.dict", "exit 1")
+        self.target(ca.SYMBOLIZER, "exit 1")
         passed, printed = self.check()
         self.assertTrue(passed)
         self.assertIn("started 2 fuzz targets, 0 broken", printed)

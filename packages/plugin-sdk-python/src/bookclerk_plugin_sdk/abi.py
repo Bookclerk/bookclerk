@@ -264,6 +264,12 @@ close incidents.
 NotifyDestinationKind = Literal["channel", "personal"]
 """Kind of destination a `Notifier` sends to."""
 
+NotifySendState = Literal["accepted", "delivered", "ambiguous", "deferred", "rejected"]
+"""How far a message, or one recipient's copy, got when `send` returned."""
+
+NotifyReportKind = Literal["delivered", "delayed", "bounced", "complaint"]
+"""What a service reported about a message after it was accepted."""
+
 NotifyCheckOutcome = Literal["passed", "warning", "failed", "skipped"]
 """How one deliverability check or piece of advice came out."""
 
@@ -946,8 +952,9 @@ class Bindings(TypedDict):
             guest sleeps; null unless `[sockets]` is declared and granted. Null when the
             guest does not export this capability.
         notify: `NOTIFY`: raises the notification types the plugin declares in
-            `[[notifications.types]]`; null when it declares none. Null when the guest
-            does not export this capability.
+            `[[notifications.types]]` and takes a notifier's delivery reports; null when
+            it declares neither types nor `[notifier].delivery_reports`. Null when the
+            guest does not export this capability.
         network: `NETWORK`: what the operator granted this plugin's network, including
             the destination each network setting names and whether it is approved, so a
             guest can tell an unapproved destination from an unreachable one.
@@ -4102,9 +4109,9 @@ class Notifier(Protocol):
 
 class NotificationRaiser(Protocol):
     """`NOTIFY` binding: raises a notification type the plugin declared in
-    `[[notifications.types]]`. The host router applies the administrators'
-    routing and each patron's preferences; the raising plugin never learns
-    where the notification went.
+    `[[notifications.types]]`, and takes a notifier's delivery reports. The
+    host router applies the administrators' routing and each patron's
+    preferences; the raising plugin never learns where the notification went.
     """
 
     async def raise_(self, params: NotifyRaiseParams) -> NotifyRaiseReply:
@@ -4115,6 +4122,20 @@ class NotificationRaiser(Protocol):
 
         Returns:
             ``NotifyRaiseReply``
+        """
+        ...
+
+    async def report(self, params: NotifyReportParams) -> NotifyReportReply:
+        """Report what became of messages this instance sent, as its service told
+        it later (a signed webhook, a status poll). Only a notifier that declares
+        `[notifier].delivery_reports` may call it, only for the kinds it lists,
+        and only about its own instance's messages.
+
+        Args:
+            params: Reports, oldest first.
+
+        Returns:
+            ``NotifyReportReply``
         """
         ...
 
@@ -8348,26 +8369,148 @@ class NotifySendParams(TypedDict):
     Attributes:
         message: What to send.
         destination: Where to send it.
+        recipients: Recipient keys this attempt is for: the ones an earlier `NotifySent`
+            said were deferred or left unanswered. Empty sends to every recipient. A
+            plugin that never answers recipients never gets any.
     """
 
     message: NotificationMessage
     destination: NotifyDestination
+    recipients: list[str]
+
+
+class NotifyRecipientResult(TypedDict):
+    """What happened to one recipient of a message with several.
+
+    Attributes:
+        recipient: The plugin's own stable key for the recipient, at most
+            `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+            address itself: it is stored in the delivery log.
+        label: Masked name for administrators (`a***@example.com`); at most
+            `maxNotificationTitleBytes`.
+        state: How far this recipient's copy got.
+        code: Short machine code of the answer (`550 5.1.1`), at most
+            `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never the
+            service's own text. Omitted when absent (wire zero value).
+    """
+
+    recipient: str
+    label: str
+    state: NotifySendState
+    code: NotRequired[str]
 
 
 class NotifySent(TypedDict):
     """Success payload of `Notifier.send`.
 
     Attributes:
-        providerId: The service's id for the delivered message, when it gives one.
-            Omitted when absent (wire zero value).
+        providerId: The service's id for the message, when it gives one. Delivery
+            reports name the message by it or by `messageId`. Omitted when absent (wire
+            zero value).
         place: Where the message landed, as `service:kind:id` (`discord:channel:1234`),
             when the service says. The library keeps it so another plugin that posts
             there can tell what is already there. Never a secret, and never the address
             the message was sent through. Omitted when absent (wire zero value).
+        state: How far the message got. Ignored when `recipients` is not empty.
+            `deferred` and `rejected` are not valid here.
+        messageId: The id the plugin itself gave the message (an email's `Message-ID`),
+            the same on every attempt with one `notificationId`. It correlates copies
+            and reports; it does not stop a service from delivering twice. Omitted when
+            absent (wire zero value).
+        recipients: One entry per recipient tried, at most `maxNotifyRecipients`; empty
+            when the destination is a single recipient the plugin does not name.
     """
 
     providerId: NotRequired[str]
     place: NotRequired[str]
+    state: NotifySendState
+    messageId: NotRequired[str]
+    recipients: list[NotifyRecipientResult]
+
+
+class NotifyDeliveryReport(TypedDict):
+    """One report about one message.
+
+    Attributes:
+        eventId: The service's id for this report, at most `maxNotificationFieldBytes`;
+            the host applies each id once per instance.
+        kind: What happened.
+        message: The `providerId` or `messageId` the send answered.
+        recipient: The recipient key it is about; absent for the whole message. Omitted
+            when absent (wire zero value).
+        code: Short machine code, as `NotifyRecipientResult.code`. Omitted when absent
+            (wire zero value).
+        occurredAtMs: When the service says it happened, in Unix milliseconds; zero when
+            it does not say. The host never stores a time in the future.
+    """
+
+    eventId: str
+    kind: NotifyReportKind
+    message: str
+    recipient: NotRequired[str]
+    code: NotRequired[str]
+    occurredAtMs: int
+
+
+class NotifyReportParams(TypedDict):
+    """Params of `NotificationRaiser.report`.
+
+    Attributes:
+        reports: 1 to `maxNotifyReports` reports.
+    """
+
+    reports: list[NotifyDeliveryReport]
+
+
+class NotifyReported(TypedDict):
+    """Success payload of `NotificationRaiser.report`.
+
+    Attributes:
+        recorded: Reports that changed the delivery log.
+        ignored: Reports that changed nothing: repeats, or older news than the log has.
+        unmatched: `eventId`s that name no message this instance sent. A report can
+            outrun the `send` it is about, so offer these again later (leave the webhook
+            delivery unacknowledged) before giving up.
+    """
+
+    recorded: int
+    ignored: int
+    unmatched: list[str]
+
+
+class NotifyReportReplyOk(TypedDict):
+    """``NotifyReportReply`` member ``ok``.
+
+    The reports were read.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The reports were read.
+    """
+
+    kind: Literal["ok"]
+    value: NotifyReported
+
+
+class NotifyReportReplyErr(TypedDict):
+    """``NotifyReportReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+NotifyReportReply = Union[
+    NotifyReportReplyOk,
+    NotifyReportReplyErr,
+]
+"""Result union of `NotificationRaiser.report`."""
 
 
 class NotifySendReplyOk(TypedDict):
@@ -14887,6 +15030,8 @@ __all__ = [
     "NotificationAudience",
     "NotificationAlertAction",
     "NotifyDestinationKind",
+    "NotifySendState",
+    "NotifyReportKind",
     "NotifyCheckOutcome",
     "AiTask",
     "AiTextRole",
@@ -15322,7 +15467,14 @@ __all__ = [
     "NotificationMessage",
     "NotifyDestination",
     "NotifySendParams",
+    "NotifyRecipientResult",
     "NotifySent",
+    "NotifyDeliveryReport",
+    "NotifyReportParams",
+    "NotifyReported",
+    "NotifyReportReplyOk",
+    "NotifyReportReplyErr",
+    "NotifyReportReply",
     "NotifySendReplyOk",
     "NotifySendReplyErr",
     "NotifySendReply",

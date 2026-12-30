@@ -3188,11 +3188,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
-    // the instance's own settings point at (`user_id` NULL, no
-    // address) or one patron's personal address (the fields the notifier's
+    // the instance's own settings point at (`user_id` NULL, no address) or
+    // one patron's personal address (the fields the notifier's
     // `[[notifier.address_fields]]` declare). An address can hold a secret
-    // (a webhook link), so it is sealed with the library key. Consecutive permanent failures
-    // are counted, and the destination is paused after too many.
+    // (a webhook link), so it is sealed with the library key. Consecutive
+    // permanent failures are counted, and the destination is paused after too
+    // many; a personal one is also paused when its service reports a
+    // permanent bounce or a spam complaint, unless the message was older than
+    // `resumed_at`, when someone last resumed it.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_destinations (
         id TEXT PRIMARY KEY NOT NULL,
@@ -3205,6 +3208,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         failure_count INTEGER NOT NULL DEFAULT 0,
         paused_at TEXT,
         paused_reason TEXT,
+        resumed_at TEXT,
         last_place TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -3319,17 +3323,25 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE INDEX IF NOT EXISTS idx_notification_works_work ON notification_works(work_id)",
     ),
     // The delivery log: one row per notification and destination, written
-    // by the router and finished by that row's `notify_send` job.
+    // by the router and finished by that row's `notify_send` job. `state`
+    // is what the submission came to; `report` is what the notifier's
+    // service said about the message later, for the notifiers that hear
+    // back. `ambiguous_attempts` counts the sends that ended with no answer.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS notify_deliveries (
         id TEXT PRIMARY KEY NOT NULL,
         notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
         destination_id TEXT NOT NULL REFERENCES notify_destinations(id) ON DELETE CASCADE,
         plugin_instance_id TEXT NOT NULL,
-        state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'dropped')),
+        state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'accepted', 'delivered', 'ambiguous', 'failed', 'dropped')),
         attempts INTEGER NOT NULL DEFAULT 0,
+        ambiguous_attempts INTEGER NOT NULL DEFAULT 0,
         provider_id TEXT,
         place TEXT,
+        message_id TEXT,
+        report TEXT CHECK (report IS NULL OR report IN ('delayed', 'delivered', 'bounced', 'complaint')),
+        report_code TEXT,
+        reported_at TEXT,
         reason TEXT,
         job_id TEXT,
         created_at TEXT NOT NULL,
@@ -3344,6 +3356,64 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_destination ON notify_deliveries(destination_id, created_at)",
+    ),
+    // One notifier's page of the log, newest first.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notify_deliveries_instance ON notify_deliveries(plugin_instance_id, created_at)",
+    ),
+    // What became of each recipient of a delivery to several (a channel
+    // that mails a list). `recipient` is the notifier's own key and `label`
+    // a masked name; no address is stored.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notify_delivery_recipients (
+        delivery_id TEXT NOT NULL REFERENCES notify_deliveries(id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL,
+        label TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('accepted', 'delivered', 'ambiguous', 'deferred', 'rejected')),
+        ambiguous_attempts INTEGER NOT NULL DEFAULT 0,
+        code TEXT,
+        report TEXT CHECK (report IS NULL OR report IN ('delayed', 'delivered', 'bounced', 'complaint')),
+        report_code TEXT,
+        reported_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (delivery_id, recipient)
+    )",
+    ),
+    // Delivery reports already applied, so a service that repeats one (or a
+    // webhook handled twice) changes nothing. The event id is kept as its
+    // SHA-256; `batch_id` names the write that recorded it, which the rest
+    // of that write is conditioned on.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notify_report_events (
+        plugin_instance_id TEXT NOT NULL,
+        event_hash TEXT NOT NULL,
+        batch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_instance_id, event_hash)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notify_report_events_created ON notify_report_events(created_at)",
+    ),
+    // Every id a service or its notifier gave a message, by attempt: each may
+    // get its own, and a report may be about any of them. `recipients` is a
+    // JSON list of the keys the attempt handed the message over for, NULL
+    // when it was for everyone. `owner_id` is a
+    // `notify_deliveries` or `account_mail` id; a row left behind by a
+    // deleted owner matches nothing until it is pruned.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS notify_sent_ids (
+        plugin_instance_id TEXT NOT NULL,
+        sent_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        recipients TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_instance_id, sent_id, owner_id, attempt)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_notify_sent_ids_created ON notify_sent_ids(created_at)",
     ),
     // The in-app inbox: every patron-audience notification reaches its
     // patron here whatever else they set up.
@@ -3388,8 +3458,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         address TEXT NOT NULL,
         plugin_instance_id TEXT NOT NULL,
-        state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed', 'dropped')),
+        state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'accepted', 'delivered', 'ambiguous', 'failed', 'dropped')),
         attempts INTEGER NOT NULL DEFAULT 0,
+        ambiguous_attempts INTEGER NOT NULL DEFAULT 0,
+        provider_id TEXT,
+        message_id TEXT,
+        report TEXT CHECK (report IS NULL OR report IN ('delayed', 'delivered', 'bounced', 'complaint')),
+        report_code TEXT,
+        reported_at TEXT,
         reason TEXT,
         job_id TEXT,
         requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -3399,6 +3475,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_mail_state ON account_mail(state, created_at)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_account_mail_created ON account_mail(created_at, id)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_mail_user ON account_mail(user_id, created_at)",

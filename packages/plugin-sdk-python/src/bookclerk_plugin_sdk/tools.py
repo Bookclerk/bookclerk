@@ -1981,9 +1981,19 @@ def _validate_metadata_files(m: dict[str, Any]) -> None:
 
 
 _NOTIFIER_KEYS = frozenset(
-    ("destinations", "account_mail", "deliverability_check", "formats", "address_fields")
+    (
+        "destinations",
+        "account_mail",
+        "deliverability_check",
+        "delivery_reports",
+        "formats",
+        "address_fields",
+    )
 )
 """Keys ``[notifier]`` may carry (the host's fields)."""
+
+_DELIVERY_REPORT_KINDS = frozenset(("delivered", "delayed", "bounced", "complaint"))
+"""Kinds ``[notifier].delivery_reports`` may name."""
 
 _ADDRESS_FIELD_KEYS = frozenset(("key", "label", "required", "secret"))
 """Keys a ``[[notifier.address_fields]]`` row may carry."""
@@ -2010,8 +2020,8 @@ def _validate_notifier(m: dict[str, Any]) -> None:
     Raises:
         ValueError: If a ``notifier`` plugin has no table or another plugin has
             one, or the table has no, unknown or repeated destinations, formats
-            without ``text``, address fields that do not match ``personal``, a
-            bad, repeated or unlabelled field, no required field, or
+            without ``text``, unknown or repeated delivery reports, address
+            fields that do not match ``personal``, a bad, repeated or unlabelled field, no required field, or
             ``account_mail`` without a required, non-secret ``email`` field.
     """
     exported = "notifier" in (m.get("entrypoints") or [])
@@ -2047,6 +2057,14 @@ def _validate_notifier(m: dict[str, Any]) -> None:
         raise ValueError("plugin.toml: `[notifier].formats` names a format twice")
     if "text" not in formats:
         raise ValueError("plugin.toml: `[notifier].formats` must include `text`")
+    reports = list(table.get("delivery_reports") or [])
+    for kind in reports:
+        if kind not in _DELIVERY_REPORT_KINDS:
+            raise ValueError(
+                f"plugin.toml: `[notifier].delivery_reports` names unknown kind `{kind}`"
+            )
+    if len(set(reports)) != len(reports):
+        raise ValueError("plugin.toml: `[notifier].delivery_reports` names a kind twice")
     fields = list(table.get("address_fields") or [])
     personal = "personal" in destinations
     if personal and not fields:
@@ -2601,6 +2619,8 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("sockets", str(sockets.get("binding") or "SOCKETS"), 0))
     if (m.get("notifications") or {}).get("types") or []:
         named.append(("notifications", "NOTIFY", 0))
+    elif (m.get("notifier") or {}).get("delivery_reports") or []:
+        named.append(("notifier.delivery_reports", "NOTIFY", 0))
     if (m.get("ai") or {}).get("calls") or []:
         named.append(("ai", "AI", 0))
     asked = m.get("bindings")

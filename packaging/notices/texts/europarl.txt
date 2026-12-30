@@ -1,0 +1,11 @@
+The embedding model bookclerk-a8m-1 was trained with paragraphs from the
+European Parliament Proceedings Parallel Corpus (Europarl):
+
+  Philipp Koehn, "Europarl: A Parallel Corpus for Statistical Machine
+  Translation", MT Summit 2005
+  https://www.statmt.org/europarl/
+
+Its publisher states there that it knows of no copyright restrictions of the
+material. The paragraphs were sampled by language and used to keep the
+model's vectors for general text where they were. None of them is in the
+model or in this package.
