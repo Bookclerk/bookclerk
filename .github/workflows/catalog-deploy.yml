@@ -4,7 +4,8 @@
 #
 # GitHub repository secrets:
 #   CLOUDFLARE_API_TOKEN   needs the Worker `bookclerk-catalog`, Containers
-#                          edit and Workers Routes edit on the DOMAIN zone,
+#                          edit, Queues edit and Workers Routes edit on the
+#                          DOMAIN zone,
 #                          and the first deploy needs the Worker to exist, see
 #                          docs/contributing/automation.md#cloudflare-worker-deploys
 #   CLOUDFLARE_ACCOUNT_ID

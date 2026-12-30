@@ -112,6 +112,7 @@ import {
   parseSimilarRequest,
   similarPodcasts,
 } from "./podcast-similar.ts";
+import { consumeChanges, type EmbedMessage } from "./embed-queue.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
@@ -306,6 +307,8 @@ export interface Env extends BucketEnv {
   readonly INTAKE?: D1Database;
   /** Embeds texts as the catalog's are (tools/search-words), bound where it is deployed. */
   readonly TEXT_VECTORS?: TextVectorsService;
+  /** Files of new shows and episodes to embed (embed-queue.ts), bound where the checks are deployed. */
+  readonly EMBED_QUEUE?: Queue<EmbedMessage>;
   /** The podcast feed checks, bound where they are deployed. */
   readonly PODCAST_FEEDS?: Workflow<FeedRun>;
   /** What the feeds' hubs say between two runs, bound where the checks are deployed. */
@@ -1888,7 +1891,19 @@ export default {
       wikidataGeneration(controller.scheduledTime),
     );
   },
-} satisfies ExportedHandler<Env>;
+  // The feed checks' switch turns embedding off too: messages that are left
+  // are dropped, and the files they name wait in the bucket.
+  async queue(batch: MessageBatch<EmbedMessage>, env: Env): Promise<void> {
+    const { EMBED_QUEUE: queue, TEXT_VECTORS: vectors } = env;
+    const on = importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds");
+    await consumeChanges(
+      batch.messages,
+      !on || queue === undefined || vectors === undefined
+        ? undefined
+        : { bucket: b2Bucket(bucketConfig(env)), queue, vectors, clock: () => Date.now() },
+    );
+  },
+} satisfies ExportedHandler<Env, EmbedMessage>;
 
 /**
  * Runs a book read over the live files.

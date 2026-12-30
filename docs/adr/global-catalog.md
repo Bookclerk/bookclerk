@@ -1576,9 +1576,11 @@ December 2026).
 
 #### Episode vectors
 
-The hourly run ends by embedding what its checks found (`episode-embed.ts`).
-It has the texts embedded by the same model that embeds a search, compiled to
-Wasm in a Worker of its own, and never by the parts themselves.
+The hourly run ends by naming each file of changes its checks left in a
+message on a queue (`embed-queue.ts`), and the queue's consumers embed the
+files side by side (`episode-embed.ts`). The texts go to the same model that
+embeds a search, compiled to Wasm in a Worker of its own, and never through
+the parts themselves.
 
 - An episode is embedded from its title, its show's title and the first 500
   characters of its notes. The model takes about a quarter of a millisecond a
@@ -1593,11 +1595,26 @@ Wasm in a Worker of its own, and never by the parts themselves.
   `podcasts/found/<month>/`: each episode's words and vector, and the ids of
   episodes that went or changed. Only then is the file of changes deleted, so
   what failed, or came while no model was bound, waits for the next hour.
-- An hour embeds at most 256 files of changes; more wait.
+- A message is one piece of a file, at most 512 episodes. Its consumer sends
+  the next piece as a message of its own, so different files do not wait for
+  each other. At most 20 run at once (`max_concurrency` in `wrangler.toml`),
+  which also limits what a mistake can cost.
+- The files in the bucket say what is left, not the queue. A piece that fails
+  four times is given up, and the next hour names its file again, so there is
+  no dead-letter queue. A message that comes twice does the same work again.
+- The switch of the feed checks turns the consumers off too: they then drop
+  their messages, and the files wait.
+- An hour names at most 256 files of changes; more wait.
 
-From 68 shows we estimate 1.3 million new episodes a month, which is about
-$2 of computing. One show gave almost half of the sample's, so the number is
-rough.
+Embedding side by side costs no more than one after another: Workers are
+billed by CPU time, and a piece is three queue operations
+([Workers](https://developers.cloudflare.com/workers/platform/pricing/) and
+[Queues](https://developers.cloudflare.com/queues/platform/pricing/) prices,
+December 2026).
+
+The 54,372 shows of a trial published 289,000 episodes in 30 days, so all of
+them may publish about 1.2 million a month (estimated), which is about $3 of
+computing at a quarter of a millisecond a character.
 
 #### Podcast search
 

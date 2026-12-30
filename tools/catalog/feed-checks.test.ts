@@ -59,7 +59,7 @@ import {
 import type { Push } from "./podcast-hubs.ts";
 import type { HubNotices } from "./podcast-notices.ts";
 import { NEWEST_CHANGES, type Signals } from "./podcast-signals.ts";
-import { waitingChanges, type TextVectorsService } from "./episode-embed.ts";
+import { waitingChanges } from "./episode-embed.ts";
 import { readShowEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
@@ -993,20 +993,15 @@ describe("the hourly run", () => {
     ]);
     assert.equal(leases.size, 0);
 
-    // With the model bound the next hour embeds what waits; a failure leaves it waiting.
-    const waiting = changesKeys(HOUR, 1, 0).changes;
-    const later = { ...run, start: async () => undefined };
-    const embed = async (texts: readonly string[]): ReturnType<TextVectorsService["embed"]> => ({
-      ok: true,
-      model: "bookclerk-a8m-1",
-      revision: "0".repeat(32),
-      vectors: texts.map(() => new Float32Array(16).fill(1)),
-    });
-    const failing = { embed: () => Promise.reject(new Error("down")) };
-    const broken = await runHour(HOUR + 1, NOW, steps().step, { ...later, vectors: failing });
-    assert.deepEqual([broken.embedded, objects.has(waiting)], [0, true]);
-    const made = await runHour(HOUR + 2, NOW, steps().step, { ...later, vectors: { embed } });
-    assert.deepEqual([made.embedded, objects.has(waiting)], [1, false]);
+    // With the queue and the model bound the next hour names what waits.
+    const sent: unknown[] = [];
+    const embedding = {
+      sendBatch: async (messages: Iterable<{ body: unknown }>) =>
+        void sent.push(...[...messages].map(({ body }) => body)),
+    } as unknown as NonNullable<RunTools["embedding"]>;
+    const later = { ...run, start: async () => undefined, embedding };
+    assert.equal((await runHour(HOUR + 1, NOW, steps().step, later)).queued, 1);
+    assert.deepEqual(sent, [{ file: changesKeys(HOUR, 1, 0).changes, piece: 0 }]);
 
     // A part whose last hour is still going is left for the next.
     leases.set("leases/podcast-feeds-01", "another");

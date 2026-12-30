@@ -1265,6 +1265,8 @@ Worker the workflows deploy:
   its API reference lists that role as enough.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
+- **Account → Queues → Edit**. Its first deploy creates the queue
+  `bookclerk-catalog-embed`, and every deploy updates the queue's consumer.
 
 ### First deploy of a new Worker
 

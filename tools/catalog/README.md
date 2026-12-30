@@ -87,7 +87,8 @@ plugin. The design is in the
 | `feed-parts.ts` | One part's round over the bucket, the hour's announcements and the lists of changed shows |
 | `feed-runs.ts` | The Workflow that runs the feed checks every hour |
 | `apple-claim.ts` | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on |
-| `episode-embed.ts` | Has new episodes and changed shows embedded every hour and keeps their words and vectors as rows |
+| `embed-queue.ts`   | The queue that has files of new episodes and changed shows embedded side by side                 |
+| `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
 | `episode-search.ts` | Searches the episodes' sets at once, and the shows' |
 | `episode-set-build.ts` | Builds one of them from the rows |

@@ -12,13 +12,8 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 
 import { b2Bucket, bucketConfig, type CatalogBucket } from "./bucket.ts";
 import { shardName } from "./claim-files.ts";
-import {
-  embedPiece,
-  embedShows,
-  waitingChanges,
-  waitingShows,
-  type TextVectorsService,
-} from "./episode-embed.ts";
+import { queueChanges, type EmbedMessage, type EmbedSender } from "./embed-queue.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import type { RoundTools } from "./feed-check.ts";
 import {
   checkPart,
@@ -81,6 +76,8 @@ export function parseFeedRun(payload: unknown): FeedRun | undefined {
 export interface FeedEnv extends ImportEnv {
   /** Embeds the texts of new episodes; without it their changes wait. */
   readonly TEXT_VECTORS?: TextVectorsService;
+  /** Has the files of changes embedded side by side (embed-queue.ts). */
+  readonly EMBED_QUEUE?: Queue<EmbedMessage>;
   /** Itself, to start the parts. */
   readonly PODCAST_FEEDS: Workflow<FeedRun>;
   /** What hubs said since the last run. */
@@ -103,8 +100,8 @@ export interface RunTools extends RoundTools {
   readonly bucket: CatalogBucket;
   /** Takes or renews a lease; see CatalogClaims.lease. */
   readonly lease: (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
-  /** Embeds texts, where the model is bound. */
-  readonly vectors?: TextVectorsService | undefined;
+  /** Takes the files to embed, where the queue and the model are bound. */
+  readonly embedding?: EmbedSender | undefined;
   /** The hubs' calls after the one with a number, where hubs can call. */
   readonly notices?: ((after: number) => Promise<HubNotices>) | undefined;
   /** Starts instances; one whose id was used before is left out. */
@@ -113,7 +110,7 @@ export interface RunTools extends RoundTools {
 
 /**
  * Runs an hour: announcements, the parts, the list of changed shows, and
- * the vectors of what they published.
+ * the messages that have what they published embedded.
  *
  * @param hour - The hour.
  * @param started - When the instance was started, milliseconds since the Unix epoch.
@@ -126,7 +123,7 @@ export async function runHour(
   started: number,
   step: WorkflowStep,
   tools: RunTools,
-): Promise<{ announced: number; problems: string[]; changed: number; embedded: number }> {
+): Promise<{ announced: number; problems: string[]; changed: number; queued: number }> {
   const { bucket, clock, fetcher } = tools;
   const signals = await step.do("announcements", STEP_CONFIG, async () => {
     let before: Signals | undefined;
@@ -153,52 +150,12 @@ export async function runHour(
   });
   await step.sleepUntil("while the parts run", new Date(started + PUBLISH_AFTER * 60_000));
   const changed = await step.do("changed shows", STEP_CONFIG, () => publishChanged(bucket, hour));
-  return { ...signals, changed, embedded: await embedChanges(hour, step, tools) };
-}
-
-/** Files of changed shows one hour embeds; a usual week leaves two or three. */
-const SHOW_FILES = 10;
-
-/**
- * Embeds the shows and episodes that wait, a step for each piece. A piece whose
- * retries all fail ends the hour's embedding; its file and the later ones
- * wait for the next hour.
- *
- * @param hour - The run's hour.
- * @param step - The Workflow's step runner.
- * @param tools - The bucket and the model.
- * @returns How many episodes were embedded.
- */
-async function embedChanges(hour: number, step: WorkflowStep, tools: RunTools): Promise<number> {
-  const { bucket, vectors } = tools;
-  if (vectors === undefined) return 0;
-  let embedded = 0;
-  try {
-    const shows = await step.do("shows to embed", STEP_CONFIG, () => waitingShows(bucket));
-    for (const [number, file] of shows.slice(0, SHOW_FILES).entries()) {
-      let more = true;
-      for (let piece = 0; more; piece++)
-        more = (
-          await step.do(`embed ${file} ${piece}`, STEP_CONFIG, () =>
-            embedShows(bucket, file, number, piece, hour, vectors),
-          )
-        ).more;
-    }
-    const files = await step.do("episodes to embed", STEP_CONFIG, () => waitingChanges(bucket));
-    for (const file of files) {
-      let more = true;
-      for (let piece = 0; more; piece++) {
-        const done = await step.do(`embed ${file} ${piece}`, STEP_CONFIG, () =>
-          embedPiece(bucket, file, piece, hour, vectors),
-        );
-        embedded += done.embedded;
-        more = done.more;
-      }
-    }
-  } catch (error) {
-    console.error(error);
-  }
-  return embedded;
+  const { embedding } = tools;
+  const queued =
+    embedding === undefined
+      ? 0
+      : await step.do("changes to embed", STEP_CONFIG, () => queueChanges(bucket, embedding, hour));
+  return { ...signals, changed, queued };
 }
 
 /**
@@ -268,7 +225,7 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
       fetcher: (input, init) => fetch(input, init),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       clock: () => Date.now(),
-      vectors: this.env.TEXT_VECTORS,
+      embedding: this.env.TEXT_VECTORS === undefined ? undefined : this.env.EMBED_QUEUE,
       lease: (...lease) => claims.lease(...lease),
       start: async (instances) => {
         await this.env.PODCAST_FEEDS.createBatch([...instances]);

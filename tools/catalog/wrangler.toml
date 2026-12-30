@@ -120,6 +120,25 @@ name = "bookclerk-catalog-podcast-feeds"
 binding = "PODCAST_FEEDS"
 class_name = "PodcastFeeds"
 
+# Has the files of changes those runs leave embedded side by side
+# (embed-queue.ts). A message is one piece of a file, at most 512 texts,
+# which takes the model about a minute; max_concurrency is how many run at
+# once and so the most computing an hour can use. A piece that fails three
+# more times is given up: its file stays in the bucket, and the next hour's
+# run names it again. A deploy creates the queue, for which its API token
+# needs the Queues Edit permission.
+[[queues.producers]]
+binding = "EMBED_QUEUE"
+queue = "bookclerk-catalog-embed"
+
+[[queues.consumers]]
+queue = "bookclerk-catalog-embed"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 20
+max_retries = 3
+retry_delay = 60
+
 # What the feeds' hubs say between two of those runs (podcast-notices.ts).
 [[durable_objects.bindings]]
 name = "PODCAST_NOTICES"

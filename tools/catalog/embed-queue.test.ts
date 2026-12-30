@@ -1,0 +1,193 @@
+// The queue of files to embed, against a bucket and a queue in memory.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import {
+  consumeChanges,
+  queueChanges,
+  type EmbedMessage,
+  type EmbedSender,
+  type EmbedTools,
+} from "./embed-queue.ts";
+import { PIECE_EPISODES, type TextVectorsService } from "./episode-embed.ts";
+import { changesKeys } from "./feed-parts.ts";
+import { memoryBucket } from "./test-support/memory-bucket.ts";
+import worker, { type Env } from "./worker.ts";
+
+/** An hour of 29 December 2026. */
+const HOUR = Date.UTC(2026, 11, 29, 8) / 3_600_000;
+
+/** A file of shows the weekly list left. */
+const SHOWS = "podcasts/show-changes/2026-12-26/texts-000.jsonl";
+
+/** A model that answers a vector a text. */
+const MODEL: TextVectorsService = {
+  embed: async (texts) => ({
+    ok: true,
+    model: "bookclerk-a8m-1",
+    revision: "0".repeat(32),
+    vectors: texts.map(() => new Float32Array(16).fill(1)),
+  }),
+};
+
+/**
+ * A changes file.
+ *
+ * @param count - Its new episodes.
+ * @returns Its bytes.
+ */
+function change(count: number): Uint8Array {
+  const episodes = Array.from({ length: count }, (_, i) => ({
+    id: i.toString(16).padStart(16, "0"),
+    guid: `g${i}`,
+    title: `Episode ${i}`,
+    notes: "",
+    kind: "full",
+    explicit: false,
+  }));
+  return new TextEncoder().encode(
+    `${JSON.stringify({ show: 7, title: "Show", episodes, removed: [] })}\n`,
+  );
+}
+
+/**
+ * A queue that keeps what is sent.
+ *
+ * @returns The queue, its messages, and the size of each batch.
+ */
+function memoryQueue(): { queue: EmbedSender; sent: EmbedMessage[]; batches: number[] } {
+  const sent: EmbedMessage[] = [];
+  const batches: number[] = [];
+  const queue = {
+    send: async (body: EmbedMessage) => void sent.push(body),
+    sendBatch: async (messages: Iterable<{ body: EmbedMessage }>) => {
+      const bodies = [...messages].map(({ body }) => body);
+      batches.push(bodies.length);
+      sent.push(...bodies);
+    },
+  } as unknown as EmbedSender;
+  return { queue, sent, batches };
+}
+
+/**
+ * Delivers a message.
+ *
+ * @param body - The message.
+ * @param tools - What the consumer has.
+ * @returns What the consumer answered.
+ */
+async function deliver(body: EmbedMessage, tools: EmbedTools | undefined): Promise<string[]> {
+  const answers: string[] = [];
+  const message = { body, ack: () => answers.push("ack"), retry: () => answers.push("retry") };
+  await consumeChanges([message], tools);
+  return answers;
+}
+
+describe("the queue of files to embed", () => {
+  it("names every file that waits, shows by their number", async () => {
+    const objects = new Map([[SHOWS, new Uint8Array(1)]]);
+    for (let round = 0; round < 3; round++)
+      for (let part = 0; part < 50; part++)
+        objects.set(changesKeys(HOUR, part, round).changes, new Uint8Array(1));
+    const { queue, sent, batches } = memoryQueue();
+    assert.equal(await queueChanges(memoryBucket(objects), queue, HOUR), 151);
+    assert.deepEqual(batches, [100, 51]);
+    assert.deepEqual(sent[0], { file: SHOWS, piece: 0, shows: { hour: HOUR, number: 0 } });
+    assert.deepEqual(sent[1], { file: changesKeys(HOUR, 0, 0).changes, piece: 0 });
+    assert.deepEqual(new Set(sent.map(({ file }) => file)), new Set(objects.keys()));
+  });
+
+  it("sends nothing when nothing waits", async () => {
+    const { queue, batches } = memoryQueue();
+    assert.equal(await queueChanges(memoryBucket(new Map()), queue, HOUR), 0);
+    assert.deepEqual(batches, []);
+  });
+
+  it("embeds a file's pieces one after another, and its file goes with the last", async () => {
+    const file = changesKeys(HOUR, 1, 0).changes;
+    const objects = new Map([[file, change(PIECE_EPISODES + 1)]]);
+    const { queue, sent } = memoryQueue();
+    const tools = {
+      bucket: memoryBucket(objects),
+      queue,
+      vectors: MODEL,
+      clock: () => HOUR * 3_600_000 + 1,
+    };
+    assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["ack"]);
+    assert.deepEqual([sent, objects.has(file)], [[{ file, piece: 1 }], true]);
+    assert.deepEqual(await deliver({ file, piece: 1 }, tools), ["ack"]);
+    const rows = [0, 1].map((piece) => `podcasts/found/2026-12/${HOUR}-01-0-${piece}.jsonl.gz`);
+    assert.deepEqual([...objects.keys()].sort(), rows);
+    // A message that comes twice finds the file gone.
+    assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["ack"]);
+    assert.deepEqual([sent.length, [...objects.keys()].sort()], [1, rows]);
+  });
+
+  it("embeds shows under the hour that named them, however late", async () => {
+    const line = JSON.stringify({ id: "0".repeat(32), show: 7, title: "Show", text: "Show" });
+    const objects = new Map([[SHOWS, new TextEncoder().encode(`${line}\n`)]]);
+    const { queue } = memoryQueue();
+    const tools = {
+      bucket: memoryBucket(objects),
+      queue,
+      vectors: MODEL,
+      clock: () => (HOUR + 5) * 3_600_000,
+    };
+    const message = { file: SHOWS, piece: 0, shows: { hour: HOUR, number: 3 } };
+    assert.deepEqual(await deliver(message, tools), ["ack"]);
+    assert.deepEqual([...objects.keys()], [`podcasts/found/shows/${HOUR}-ff-3-0.jsonl.gz`]);
+  });
+
+  it("tries a piece again when the model fails, and keeps its file", async () => {
+    const file = changesKeys(HOUR, 1, 0).changes;
+    const objects = new Map([[file, change(1)]]);
+    const { queue, sent } = memoryQueue();
+    const vectors: TextVectorsService = {
+      embed: async () => ({ ok: false, reason: "not_loaded" }),
+    };
+    const tools = { bucket: memoryBucket(objects), queue, vectors, clock: () => 0 };
+    assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["retry"]);
+    assert.deepEqual([sent, [...objects.keys()]], [[], [file]]);
+  });
+
+  it("drops the messages while the feed checks are off or no model is bound", async () => {
+    const { queue, sent } = memoryQueue();
+    const message = { file: changesKeys(HOUR, 1, 0).changes, piece: 0 };
+    const embed = (): never => assert.fail("nothing may be embedded");
+    const off = { EMBED_QUEUE: queue, TEXT_VECTORS: { embed }, SCHEDULED_IMPORTS: "wikidata" };
+    const unbound = { EMBED_QUEUE: queue, SCHEDULED_IMPORTS: "podcast-feeds" };
+    for (const env of [off, unbound]) {
+      const answers: string[] = [];
+      const messages = [
+        { body: message, ack: () => answers.push("ack"), retry: () => answers.push("retry") },
+      ];
+      await worker.queue(
+        { messages } as unknown as MessageBatch<EmbedMessage>,
+        env as unknown as Env,
+      );
+      assert.deepEqual(answers, ["ack"]);
+    }
+    assert.deepEqual(sent, []);
+  });
+
+  it("reads the bucket once everything is bound and on", async () => {
+    const { queue } = memoryQueue();
+    const answers: string[] = [];
+    const body = { file: "not/a/changes-file", piece: 0 };
+    const messages = [{ body, ack: () => answers.push("ack"), retry: () => answers.push("retry") }];
+    const env = {
+      EMBED_QUEUE: queue,
+      TEXT_VECTORS: MODEL,
+      SCHEDULED_IMPORTS: "podcast-feeds",
+      B2_BUCKET: "bucket",
+      B2_KEY_ID: "id",
+      B2_APPLICATION_KEY: "key",
+    };
+    await worker.queue(
+      { messages } as unknown as MessageBatch<EmbedMessage>,
+      env as unknown as Env,
+    );
+    assert.deepEqual(answers, ["retry"]);
+  });
+});
