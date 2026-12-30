@@ -81,6 +81,7 @@ plugin. The design is in the
 | `podcast-tags.ts` | What a feed's Podcasting 2.0 tags say of a show and of its episodes |
 | `feed-values.ts` | Texts, numbers, dates and web addresses as feeds write them |
 | `podcast-schedule.ts` | When a podcast's feed is checked again |
+| `podcast-similar.ts` | The podcasts most like one, by meaning |
 | `podcast-hubs.ts` | WebSub: the hub a feed names, asking it to call, and the calls it makes |
 | `podcast-notices.ts` | The Durable Object that keeps hubs' calls until the hourly run |
 | `open-address.ts` | Which addresses may be asked: hosts on the open internet only |
