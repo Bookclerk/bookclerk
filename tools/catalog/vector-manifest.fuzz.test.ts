@@ -52,7 +52,12 @@ interface Expected {
       revision: string | undefined;
       files: { path: string; first: string; size: number }[];
       changes:
-        { generation: string; files: { path: string; first: string; size: number }[] } | undefined;
+        | {
+            generation: string;
+            records: string;
+            files: { path: string; first: string; size: number }[];
+          }
+        | undefined;
     }
   >;
 }
@@ -122,9 +127,13 @@ function oracle(value: unknown): Expected | undefined {
       const newer = spec.changes.generation;
       if (typeof newer !== "string" || newer.length < 1 || newer.length > 40) return undefined;
       if (!only(newer, ALNUM + "-") || newer === generation) return undefined;
+      const { records } = spec.changes;
+      if (typeof records !== "string" || records.length < 1 || records.length > 40)
+        return undefined;
+      if (!only(records, ALNUM + "-")) return undefined;
       const list = oracleFiles(spec.changes.files, "vectors/" + newer + "/" + name + "/");
       if (list === undefined) return undefined;
-      changes = { generation: newer, files: list };
+      changes = { generation: newer, records, files: list };
     }
     models[name] = { dims, textFormat, revision, files, changes };
   }

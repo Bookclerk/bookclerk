@@ -818,7 +818,8 @@ text changed. The daily cron starts it when `SCHEDULED_IMPORTS` names
    [Search words to a vector](#search-words-to-a-vector)), 64 texts a call.
 4. The new vectors, and those kept from the run before, become one file a
    range. The manifest names them as the model's `changes`, in place of the
-   run's before. The files of the first bulk run are not touched.
+   run's before. The files of the first bulk run are not touched. Each run
+   writes a folder of its own, since readers cache a file by its path.
 
 A reader takes a work's vector from the changes when it is there. A vector
 file of changes has one more column than the others: the text's hash.

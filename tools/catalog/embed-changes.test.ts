@@ -170,6 +170,29 @@ describe("embedding what changed", () => {
     assert.equal(model.asked.length, 2);
     assert.ok(model.asked.includes("Emma\nA matchmaker errs."));
     assert.equal((await vectorsUnder("10"))[0]?.vector[1], quantize([32, 1]).vector[1]);
+    // The same changes over a newly packed set go to files of other names,
+    // since readers keep what a path once held.
+    const live = async () => {
+      const bytes = await store.get(VECTOR_MANIFEST_KEY);
+      const manifest = parseVectorManifest(JSON.parse(new TextDecoder().decode(bytes)));
+      return manifest?.models[EMBED_MODEL]?.changes;
+    };
+    const first = await live();
+    assert.equal(first?.records, FIRST);
+    const packed = { [EMBED_MODEL]: { dims: DIMS, text_format: 4, files: [] } };
+    const good = await store.get(VECTOR_MANIFEST_KEY);
+    await putJson(VECTOR_MANIFEST_KEY, { version: 1, generation: "v-2", models: packed });
+    await assert.rejects(
+      publishVectors(store, FIRST, EMBED_MODEL, first?.files ?? []),
+      /packed anew/,
+    );
+    await run(FIRST);
+    const second = await live();
+    assert.equal(second?.files.length, first?.files.length);
+    for (const { path } of second?.files ?? [])
+      assert.ok(!first?.files.some((file) => file.path === path));
+    assert.ok(good);
+    await store.put(VECTOR_MANIFEST_KEY, good);
     // An untouched work keeps the base's.
     assert.equal((await vectorsUnder("11"))[0]?.vector[1], -127);
     assert.equal((await vectorsUnder("12")).length, 1);

@@ -104,7 +104,7 @@ export function unembedded(
 ): string | undefined {
   const live = Object.hasOwn(vectors.models, model) ? vectors.models[model] : undefined;
   const generation = manifest.changes?.generation;
-  return live === undefined || generation === live.changes?.generation ? undefined : generation;
+  return live === undefined || generation === live.changes?.records ? undefined : generation;
 }
 
 /**
@@ -142,6 +142,19 @@ async function readLive(store: Store, generation: string, model: string): Promis
   if (live.textFormat !== EMBED_TEXT_FORMAT)
     throw new Error(`${model}'s vectors are not of text format ${EMBED_TEXT_FORMAT}`);
   return { manifest, vectors, model: live };
+}
+
+/**
+ * The generation of the vectors one run makes. Readers keep a file's blocks
+ * by its path for a year, so a path never gets other bytes: the same record
+ * changes embedded again over a newly packed set go to another folder.
+ *
+ * @param records - The record changes.
+ * @param base - The packed set's generation.
+ * @returns `changes-` and 16 hex digits.
+ */
+async function changesGeneration(records: string, base: string): Promise<string> {
+  return `changes-${await textHash(`${records} ${base}`)}`;
 }
 
 /**
@@ -307,7 +320,11 @@ export async function embedRange(
   const first = sorted[0]?.key;
   if (first === undefined) return { made: 0, kept: 0 };
   const bytes = new Uint8Array(writeVectorFile(sorted, dims));
-  const path = vectorFilePath(generation, model, range);
+  const path = vectorFilePath(
+    await changesGeneration(generation, live.vectors.generation),
+    model,
+    range,
+  );
   await store.put(path, bytes);
   return { file: { path, first, size: bytes.length }, made: made.length, kept };
 }
@@ -320,6 +337,7 @@ export async function embedRange(
  * @param generation - The record changes they follow.
  * @param model - The model.
  * @param files - The files, in key order.
+ * @throws Error when another set was packed while the files were made.
  */
 export async function publishVectors(
   store: Store,
@@ -328,9 +346,12 @@ export async function publishVectors(
   files: readonly NameFile[],
 ): Promise<void> {
   const live = await readLive(store, generation, model);
+  const own = await changesGeneration(generation, live.vectors.generation);
+  if (files.some(({ path }) => !path.startsWith(`vectors/${own}/`)))
+    throw new Error("the vectors were packed anew during the run");
   const models = {
     ...live.vectors.models,
-    [model]: { ...live.model, changes: { generation, files } },
+    [model]: { ...live.model, changes: { generation: own, records: generation, files } },
   };
   const json = vectorManifestJson({ ...live.vectors, models });
   await store.put(VECTOR_MANIFEST_KEY, new TextEncoder().encode(json));

@@ -65,8 +65,10 @@ export interface VectorRow {
 
 /** Vectors made since a model's files were packed, over those files. */
 export interface VectorChanges {
-  /** The generation of record changes they follow; their files are in its folder. */
+  /** Their own generation, whose folder holds their files: a new one each run. */
   readonly generation: string;
+  /** The generation of record changes they follow. */
+  readonly records: string;
   /** The files, in key order. A work in them has its vector there, not in the base. */
   readonly files: readonly NameFile[];
 }
@@ -314,11 +316,12 @@ function parseFiles(value: unknown, generation: string, model: string): NameFile
  */
 function parseChanges(value: unknown, base: string, model: string): VectorChanges | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { generation, files } = value as Record<string, unknown>;
+  const { generation, records, files } = value as Record<string, unknown>;
   if (typeof generation !== "string" || !GENERATION_PATTERN.test(generation)) return undefined;
+  if (typeof records !== "string" || !GENERATION_PATTERN.test(records)) return undefined;
   if (generation === base) return undefined;
   const list = parseFiles(files, generation, model);
-  return list === undefined ? undefined : { generation, files: list };
+  return list === undefined ? undefined : { generation, records, files: list };
 }
 
 /**

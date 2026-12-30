@@ -95,7 +95,7 @@ export async function startEmbedding(
   const model = vectors?.models[EMBED_MODEL];
   if (vectors === undefined || model === undefined)
     return { outcome: { state: "current" }, embedded: undefined };
-  const embedded = model.changes?.generation ?? "none";
+  const embedded = model.changes?.records ?? "none";
   const generation =
     manifest === undefined ? undefined : unembedded(manifest, vectors, EMBED_MODEL);
   if (generation === undefined) return { outcome: { state: "current" }, embedded };

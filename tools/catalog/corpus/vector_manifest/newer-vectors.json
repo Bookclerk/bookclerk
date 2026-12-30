@@ -13,15 +13,16 @@
         }
       ],
       "changes": {
-        "generation": "ol-2026-12-31-changes",
+        "generation": "changes-0f3a5c7e9b1d2468",
+        "records": "ol-2026-12-31-changes",
         "files": [
           {
-            "path": "vectors/ol-2026-12-31-changes/bookclerk-a8m-1/000-000.parquet",
+            "path": "vectors/changes-0f3a5c7e9b1d2468/bookclerk-a8m-1/000-000.parquet",
             "first": "0001",
             "size": 10
           },
           {
-            "path": "vectors/ol-2026-12-31-changes/bookclerk-a8m-1/000-255.parquet",
+            "path": "vectors/changes-0f3a5c7e9b1d2468/bookclerk-a8m-1/000-255.parquet",
             "first": "ff01",
             "size": 12
           }
