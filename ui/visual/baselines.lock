@@ -216,9 +216,9 @@ desktop/app--library-formats-series--dark.png 3b63cc3e6877c318fca308fafe42743d1d
 
 desktop/app--library-formats-series--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-desktop/app--library-harbor--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+desktop/app--library-harbor--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--library-harbor--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+desktop/app--library-harbor--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 desktop/app--library-list--dark.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
@@ -240,9 +240,9 @@ desktop/app--library-other-libraries--dark.png 3b63cc3e6877c318fca308fafe42743d1
 
 desktop/app--library-other-libraries--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-desktop/app--library-reading-room--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+desktop/app--library-reading-room--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--library-reading-room--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+desktop/app--library-reading-room--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 desktop/app--library-series--dark.png 3ee2962b004f2ce59d390a55666b1db9b84986db
 
@@ -396,9 +396,9 @@ desktop/app--settings-branches-operator--dark.png 451a36325a0788ec7da636141d1659
 
 desktop/app--settings-branches-operator--light.png 451a36325a0788ec7da636141d1659a6f1702c90
 
-desktop/app--settings-connected-services--dark.png 451a36325a0788ec7da636141d1659a6f1702c90
+desktop/app--settings-connected-services--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--settings-connected-services--light.png 451a36325a0788ec7da636141d1659a6f1702c90
+desktop/app--settings-connected-services--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 desktop/app--settings-devices--dark.png 451a36325a0788ec7da636141d1659a6f1702c90
 
@@ -456,13 +456,13 @@ desktop/app--settings-plugin-detail--dark.png 451a36325a0788ec7da636141d1659a6f1
 
 desktop/app--settings-plugin-detail--light.png 451a36325a0788ec7da636141d1659a6f1702c90
 
-desktop/app--settings-plugin-link-code--dark.png da31b03ff669e556f30eace82c22860e18d12f7e
+desktop/app--settings-plugin-link-code--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--settings-plugin-link-code--light.png da31b03ff669e556f30eace82c22860e18d12f7e
+desktop/app--settings-plugin-link-code--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--settings-plugin-notifier--dark.png 8044262beeb420f2a43b567d7d958154b8077b29
+desktop/app--settings-plugin-notifier--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-desktop/app--settings-plugin-notifier--light.png 8044262beeb420f2a43b567d7d958154b8077b29
+desktop/app--settings-plugin-notifier--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 desktop/app--settings-plugins--dark.png 451a36325a0788ec7da636141d1659a6f1702c90
 
@@ -1436,13 +1436,13 @@ phone/app--library-formats-series--dark.png 3b63cc3e6877c318fca308fafe42743d1d7a
 
 phone/app--library-formats-series--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-phone/app--library-harbor--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-harbor--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-harbor--full--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-harbor--full--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-harbor--full--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-harbor--full--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-harbor--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-harbor--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 phone/app--library-list--dark.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
@@ -1472,13 +1472,13 @@ phone/app--library-other-libraries--full--light.png 3b63cc3e6877c318fca308fafe42
 
 phone/app--library-other-libraries--light.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
-phone/app--library-reading-room--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-reading-room--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-reading-room--full--dark.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-reading-room--full--dark.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-reading-room--full--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-reading-room--full--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
-phone/app--library-reading-room--light.png 3a0b13529611d39c69f9183ea0e839612e59dafb
+phone/app--library-reading-room--light.png d35be0d12c909ca46f4da1fdeedd41945172dd28
 
 phone/app--library-series--dark.png 3b63cc3e6877c318fca308fafe42743d1d7a4ecc
 
