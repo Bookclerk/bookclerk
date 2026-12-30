@@ -84,6 +84,9 @@ they like. So a request for a link proves nothing about a person.
    acquisition or listening says more, and only when the message or shelf
    named that one book. Opens, requests and unconfirmed clicks count
    nothing. A suggestion somebody passed over is never evidence against it.
+   A book they left out of their taste, hid or rated low is no seed however
+   often they visit it, and turning visits off, for one patron or for the
+   library, makes the stored tastes old at once.
 8. **Exposure is biased, and is treated so.** A visit can only happen to a
    book the library chose to show, so learning from visits alone would
    teach the library its own habits. The cap in decision 7 bounds that, and

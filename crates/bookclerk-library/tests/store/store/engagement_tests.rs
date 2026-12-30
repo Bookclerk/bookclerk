@@ -471,6 +471,34 @@ async fn only_visits_nothing_else_followed_may_count_toward_taste() {
     assert!(store.engagement_taste_visits(ada).await.unwrap().is_empty());
 }
 
+/// Only the visit switch makes stored tastes old, and only when it moves.
+#[tokio::test]
+async fn the_visit_switch_makes_stored_tastes_old_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let ada = DiscoverSubject::User(patron(&store, "Ada", ALL).await);
+        let save =
+            |visits, opens| store.set_engagement_settings(EngagementSettings { visits, opens });
+        save(true, false).await.unwrap();
+        for (visits, opens, moves) in [
+            (true, true, false),
+            (false, true, true),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let before = store.taste_input_fence(&ada).await.unwrap();
+            save(visits, opens).await.unwrap();
+            let after = store.taste_input_fence(&ada).await.unwrap();
+            assert_eq!(
+                !after.same_decisions(&before),
+                moves,
+                "{name}: visits {visits}, opens {opens}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn shelf_visits_are_capped_each_week() {
     let store = memory(Profile::ALL[0]).await.into_store();

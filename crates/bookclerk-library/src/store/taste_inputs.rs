@@ -56,7 +56,7 @@ pub enum TasteInputKey<'a> {
     /// What patrons may see: a visibility rule or a membership changed.
     Scope,
     /// Evidence people give: ratings, finishes, tags, wishes, listening
-    /// and store account links.
+    /// and store account links; and whether the library counts visits.
     Evidence,
     /// Machine writes to the catalog that no live topic counts: a work
     /// vector stored or made again, an edition's metadata filled in.

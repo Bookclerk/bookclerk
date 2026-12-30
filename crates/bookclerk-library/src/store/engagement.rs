@@ -300,7 +300,9 @@ impl LibraryStore {
     /// Saves what the administrators allow.
     ///
     /// Turning visits off stops new records at once and keeps the ones
-    /// there are until they are due for deletion.
+    /// there are until they are due for deletion. Changing that switch, on
+    /// or off, makes every stored taste old, since it may count visits that
+    /// no longer do or lack ones that do again.
     ///
     /// # Errors
     ///
@@ -311,9 +313,13 @@ impl LibraryStore {
             batch::int(i64::from(settings.opens)),
             batch::text(&super::now_str()),
         ];
-        self.execute_host_batch(batch::request(
-            &format!("engagement-settings-{}", uuid::Uuid::new_v4()),
-            vec![
+        // Before the settings are written, while the old switch can be read.
+        let mut statements = Vec::from(taste_input_bump_when(
+            TasteInputKey::Evidence,
+            "NOT EXISTS (SELECT 1 FROM engagement_settings WHERE id = 1 AND visits = ?)",
+            vec![batch::int(i64::from(settings.visits))],
+        ));
+        statements.extend([
                 batch::exec(
                     "UPDATE engagement_settings SET visits = ?, opens = ?, updated_at = ? \
                      WHERE id = 1",
@@ -324,7 +330,10 @@ impl LibraryStore {
                      VALUES (1, ?, ?, ?)",
                     values.to_vec(),
                 ),
-            ],
+        ]);
+        self.execute_host_batch(batch::request(
+            &format!("engagement-settings-{}", uuid::Uuid::new_v4()),
+            statements,
         ))
         .await?;
         Ok(())

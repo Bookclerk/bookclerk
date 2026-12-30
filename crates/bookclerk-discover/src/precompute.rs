@@ -1054,7 +1054,7 @@ async fn gather_subject_taste(
         DiscoverSubject::User(user_id) => library.engagement_taste_visits(*user_id).await?,
         DiscoverSubject::Operator | DiscoverSubject::Portal(_) => Vec::new(),
     };
-    visited_work_ids.retain(|work| !barred.contains(work));
+    visited_work_ids.retain(|work| !barred.contains(work) && !choices.excluded.contains(work));
     // Their wishes are dated by their own wishing alone.
     let wished_at = wish_times(open_wishes.iter().filter(|r| own_wish(r)));
     let wishes: Vec<_> = open_wishes
@@ -6517,6 +6517,48 @@ mod tests {
         // The operator's taste is as it was.
         let (_, operator) = Reach::of(&library, &DiscoverSubject::Operator).await;
         assert!(operator.has(&bobs, "Bob Book"));
+    }
+
+    /// A visit does not bring back a book the person left out of their
+    /// taste.
+    #[tokio::test]
+    async fn a_visited_work_left_out_shapes_no_taste() {
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        let bobs = library
+            .taste_titles()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|book| book.title == "Bob Book")
+            .unwrap()
+            .work_id;
+        let consent = bookclerk_library::engagement::EngagementConsent {
+            visits: true,
+            taste: true,
+            opens: false,
+        };
+        library.set_engagement_consent(ana, consent).await.unwrap();
+        library
+            .record_discover_visit(ana, "similar", &bobs, Utc::now())
+            .await
+            .unwrap();
+        let visited = || async {
+            load_subject_taste(&library, &subject, &RecommendOptions::default())
+                .await
+                .unwrap()
+                .visited_work_ids
+        };
+        assert_eq!(visited().await, std::slice::from_ref(&bobs));
+        let work = bookclerk_library::TasteWorkId::parse(&bobs).unwrap();
+        for (left_out, seeds) in [(true, Vec::new()), (false, vec![bobs.clone()])] {
+            library
+                .set_taste_exclusion(&subject, &work, left_out)
+                .await
+                .unwrap();
+            assert_eq!(visited().await, seeds, "left out: {left_out}");
+        }
     }
 
     /// A wish for a book of a kind the person may not see shapes nothing
