@@ -363,7 +363,7 @@ describe("a search over episodes", () => {
   it("lets three shows of one title lead, the one spelled as the search first", async () => {
     const shows = [
       ...[1, 2, 3, 4].map((n) => row(n, 0, { title: "Crime", near: { 5: 1 } })),
-      row(5, 0, { title: "The Crime", near: { 6: 1 } }),
+      row(5, 0, { title: "The Crime", notes: "Told slowly. ".repeat(20), near: { 6: 1 } }),
       row(6, 0, { title: "Criminal cases", notes: "Crime, told weekly.", near: { 1: 1 } }),
       row(7, 0, { title: "Crimes", near: { 6: 1 } }),
     ];
@@ -391,7 +391,45 @@ describe("a search over episodes", () => {
     );
     assert.deepEqual(new Set(crime.map(({ show }) => show)), new Set([1, 2, 3, 4, 5, 6, 7]));
     assert.equal((await search("The crime"))[0]?.title, "The Crime");
+    // However few are wanted, and by words alone.
+    const { podcasts } = await searchPodcasts(
+      "the crime",
+      1,
+      Promise.resolve(undefined),
+      set,
+      memoryRanges(objects),
+      new SetCache(),
+    );
+    assert.deepEqual(
+      podcasts.map(({ show }) => show),
+      [5],
+    );
     assert.equal((await search("crimes"))[0]?.title, "Crimes");
+  });
+
+  it("lets no episode that is gone take the place of one with the same title", async () => {
+    const old = [1, 2, 3].map((n) => row(1, n, { title: "Crime", near: { 1: 1 } }));
+    const live = row(2, 1, {
+      title: "Crime",
+      notes: "Told slowly. ".repeat(20),
+      near: { 1: 1, 2: 1 },
+    });
+    const other = row(3, 1, { title: "Crime and others", near: { 1: 1 } });
+    await publish("seed-00", [found([...FILLER, ...old, live, other])]);
+    await publish("2026-12", [found([row(4, 1, { title: "Taxes" })], [episodeKey(1, "")])]);
+    const [first] = (await find("crime", { 1: 1 })).episodes;
+    assert.deepEqual([first?.show, first?.score], [2, 1]);
+  });
+
+  it("tells a long title from one that starts like it", async () => {
+    // The row holds 160 bytes of it, up to "news".
+    const start = `${"whale ".repeat(26)}news`;
+    const long = row(1, 1, { title: `${start} extra`, near: { 5: 1 } });
+    const other = row(2, 1, { title: "Whale news", near: { 1: 1 } });
+    await publish("seed-00", [found([...FILLER, long, other])]);
+    const [whole] = (await find(`${start} extra`, { 1: 1 })).episodes;
+    assert.deepEqual([whole?.show, whole?.score], [1, 1]);
+    assert.ok((await find(start, { 1: 1 })).episodes.every(({ score }) => score < 1));
   });
 
   it("answers no episode twice", async () => {

@@ -186,6 +186,9 @@ const TITLE_SHARE = 2;
 /** Most works whose title is the search that lead; dozens can share one such as "True Crime". */
 const MAX_TITLED = 3;
 
+/** Most works read because their indexed title is the search, to choose those that lead. */
+const TITLED_READ = 64;
+
 /** Best works whose titles are compared with the search where they are no terms. */
 const TITLES_READ = 256;
 
@@ -490,7 +493,10 @@ export async function weighSets(
     }
   };
   const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
-  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0);
+  const listed = Math.max(
+    most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0),
+    sets.some(({ titles }) => titles === "indexed") ? TITLED_READ : 0,
+  );
   const byWords: { set: number; row: number; share: number }[] = [];
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
@@ -512,9 +518,15 @@ export async function weighSets(
       byWords.push({ set, row, share: shares[row] as number });
   });
   const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
+  // All of one title are read, however few works are wanted: which of them
+  // lead is decided by how each is spelled.
+  const needed = Math.max(
+    most,
+    Math.min(alone.filter(({ share }) => share >= TITLE_SHARE).length, TITLED_READ),
+  );
   // Each round after the first doubles what was read, so there are few.
-  for (let at = 0, live = 0; at < alone.length && live < most;) {
-    const batch = alone.slice(at, at + Math.max(at, most));
+  for (let at = 0, live = 0; at < alone.length && live < needed;) {
+    const batch = alone.slice(at, at + Math.max(at, needed));
     at += batch.length;
     const rows = await Promise.all(
       batch.map(({ set, row }) => read({ set, first: row, count: 1 })),
@@ -532,14 +544,16 @@ export async function weighSets(
   // say; a leading article counts between them. The rest are works like any other.
   const asked = foldedWords(text).join(" ");
   const title = titleTerm(text);
-  const titleOf = ({ rows, at }: Candidate): string => rows.work(at)?.title ?? "";
+  const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
   candidates.sort(byFit);
   const others = candidates.filter((own, i) => {
     const same =
       i < TITLES_READ &&
       sets[own.set]?.titles === "read" &&
       title !== undefined &&
-      titleTerm(titleOf(own)) === title;
+      titleTerm(titleOf(own)) === title &&
+      // One that is gone is left out later, and must not take a live one's place.
+      gone[own.set]?.(own.rows.key(own.at)) !== true;
     if (same) titled.push(own);
     return !same;
   });
