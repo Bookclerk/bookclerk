@@ -257,7 +257,7 @@ async fn job_accounts(
 /// library at once.
 ///
 /// Episodes of a followed show are left out: a remote node cannot fetch
-/// them ([`is_followed_episode`]).
+/// them (`is_followed_episode`).
 ///
 /// # Errors
 ///

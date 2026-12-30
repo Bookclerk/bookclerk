@@ -163,6 +163,10 @@ pub fn web_address_ok(url: &str) -> bool {
 
 /// Checks the rules a show and an episode share: a sound product id, no
 /// account, and a podcast's kinds within the plugin's declaration.
+///
+/// # Errors
+///
+/// Returns the rule the record breaks.
 fn check_record(
     book: &ScanBook,
     record: EpisodeRecord,
@@ -186,6 +190,10 @@ fn check_record(
 }
 
 /// Checks `episode` alone, as an episode of `show_id`.
+///
+/// # Errors
+///
+/// Returns the first rule the episode breaks.
 fn check_episode(
     episode: &Episode,
     index: usize,
