@@ -18,6 +18,10 @@ import type {
   NotificationAlertAction,
   NotificationField,
   NotifyRaised,
+  NotifyRecipientResult,
+  NotifyReportKind,
+  NotifyReported,
+  NotifySendState,
   PluginEvent,
   PublishOk,
   QueueSendOk,
@@ -467,9 +471,47 @@ export interface NotifyRaise {
   alertKey?: string;
 }
 
+/** What a notifier's `send` answers: any part of a `NotifySent`. */
+export interface NotifySendResult {
+  /** The service's id for the message, when it gives one. */
+  providerId?: string;
+  /** The id the plugin itself gave the message, the same on every attempt. */
+  messageId?: string;
+  /**
+   * Where the message landed, as `service:kind:id` (`discord:channel:1234`),
+   * when the service says. Never a secret, and never the address.
+   */
+  place?: string;
+  /**
+   * How far the message got; `accepted` when left out. `deferred` and
+   * `rejected` are for {@link recipients} only: throw an error when the
+   * whole message was put off or refused.
+   */
+  state?: NotifySendState;
+  /** What happened to each recipient of a message with several. */
+  recipients?: NotifyRecipientResult[];
+}
+
+/** One report a notifier makes through {@link NotifyBinding.report}. */
+export interface NotifyReport {
+  /** The service's id for this report; the host applies each id once per instance. */
+  eventId: string;
+  /** What happened; must be listed in `[notifier].delivery_reports`. */
+  kind: NotifyReportKind;
+  /** The `providerId` or `messageId` the send answered. */
+  message: string;
+  /** Recipient key the report is about; leave out for the whole message. */
+  recipient?: string;
+  /** Short machine code (`5.1.1`), never the service's own text. */
+  code?: string;
+  /** When the service says it happened, in Unix milliseconds. */
+  occurredAtMs?: number;
+}
+
 /**
  * `NOTIFY` binding, present when `plugin.toml` declares
- * `[[notifications.types]]`. The host routes each raise by the
+ * `[[notifications.types]]`, or for a notifier that declares
+ * `[notifier].delivery_reports`. The host routes each raise by the
  * administrators' rules and each patron's preferences; the plugin never
  * learns where it went.
  */
@@ -484,6 +526,20 @@ export interface NotifyBinding {
    *   past the per-instance raise budget.
    */
   raise(raise: NotifyRaise): Promise<NotifyRaised>;
+  /**
+   * Report what the service says became of messages this instance sent, from
+   * a `[[webhooks]]` handler that has verified the service's signature. The
+   * host applies each `eventId` once and in any order.
+   *
+   * @param reports - 1 to `MAX_NOTIFY_REPORTS` reports.
+   * @returns How many were recorded or ignored, and the `eventId`s that name
+   *   no message of this instance (offer those again later: a report can
+   *   outrun the `send` it is about).
+   * @throws PluginError `invalid_params` for a malformed report, `forbidden`
+   *   for a kind the manifest does not declare, `rate_limited` past the
+   *   plugin's report budget.
+   */
+  report(reports: NotifyReport[]): Promise<NotifyReported>;
 }
 
 /** Per-send options for a {@link QueueBinding}. */

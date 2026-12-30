@@ -143,6 +143,7 @@ async fn pool(library: &LibraryStore, product: &str, dramatised: bool) {
                 price_cents: Some(cents),
                 price_label: Some(format!("${}.99", cents / 100)),
                 currency: Some("USD".into()),
+                terms: bookclerk_library::OfferTerms::default(),
                 observed_at: chrono::Utc::now(),
             }],
         }])

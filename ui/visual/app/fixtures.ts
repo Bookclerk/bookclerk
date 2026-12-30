@@ -877,7 +877,14 @@ function hintsFor(title: string) {
     return { hints, best, incomplete: false };
   }
   if (title === SIGN_OF_FOUR.title) {
-    const [best] = SIGN_OF_FOUR.purchase_hints;
+    const best = {
+      ...SIGN_OF_FOUR.purchase_hints[0]!,
+      regular_price_cents: 1999,
+      regular_price_label: "$19.99",
+      sale_ends_at: "2099-01-03T12:00:00Z",
+      credit_price: 1,
+      credits_accepted: true,
+    };
     return { hints: [best], best, incomplete: false };
   }
   const translation = TRANSLATIONS.find((card) => card.title === title);
@@ -898,6 +905,44 @@ function hintsFor(title: string) {
   };
   // The member price is the viewer's own: they have an account there.
   return { hints: [hint], best: hint, member_stores: [t.store], incomplete: false };
+}
+
+/**
+ * What the sample store title cost at its store.
+ *
+ * @param title - The title asked about.
+ * @returns Some months with two sales; no store for other titles.
+ */
+function priceHistoryFor(title: string) {
+  const [hint] = SIGN_OF_FOUR.purchase_hints;
+  const period = (from: string, until: string, cents: number, usual?: number) => ({
+    from: `${from}T12:00:00Z`,
+    until: `${until}T12:00:00Z`,
+    price_cents: cents,
+    price_label: `$${(cents / 100).toFixed(2)}`,
+    ...(usual
+      ? { regular_price_cents: usual, regular_price_label: `$${(usual / 100).toFixed(2)}` }
+      : {}),
+  });
+  return {
+    stores:
+      hint && title === SIGN_OF_FOUR.title
+        ? [
+            {
+              source: hint.source,
+              product_id: hint.product_id,
+              member: false,
+              currency: "USD",
+              periods: [
+                period("2025-02-01", "2025-06-30", 1599),
+                period("2025-07-01", "2025-07-10", 499, 1599),
+                period("2025-07-11", "2025-10-31", 1999),
+                period("2025-11-01", "2025-11-30", hint.price_cents ?? 1299, 1999),
+              ],
+            },
+          ]
+        : [],
+  };
 }
 
 /**
@@ -2722,6 +2767,64 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         tested_at: ago(2 * DAY),
       },
     }),
+    "GET /api/notifications/account-mail/messages": () => ({
+      json: {
+        messages: [
+          {
+            mail_id: "mail-2",
+            kind: "invite",
+            user_id: 4,
+            user_name: "Robin",
+            plugin_instance_id: "email-1",
+            state: "accepted",
+            attempts: 1,
+            reason: null,
+            report: null,
+            created_at: ago(DAY),
+            updated_at: ago(DAY),
+          },
+          {
+            mail_id: "mail-1",
+            kind: "test",
+            user_id: 1,
+            user_name: "Alex",
+            plugin_instance_id: "email-1",
+            state: "failed",
+            attempts: 5,
+            reason: "unavailable: the server could not be reached",
+            report: null,
+            created_at: ago(3 * DAY),
+            updated_at: ago(3 * DAY),
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
+    "GET /api/notifications/deliveries": () => ({
+      json: {
+        deliveries: [
+          {
+            id: "delivery-1",
+            notification_id: "note-1",
+            notification_type: "scan_failed",
+            destination_id: "destination-1",
+            plugin_instance_id: "email-1",
+            title: "A scan failed",
+            state: "accepted",
+            attempts: 1,
+            reason: "1 of 2 recipients did not get it",
+            report: null,
+            recipients: [
+              { label: "a***@example.org", state: "accepted", code: null, report: null },
+              { label: "b***@example.org", state: "rejected", code: "550 5.1.1", report: null },
+            ],
+            created_at: ago(DAY),
+            updated_at: ago(DAY),
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
     "GET /api/notifications/catalog": () => ({
       json: {
         types: [],
@@ -2736,6 +2839,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               { key: "email", label: "Email address", required: true, secret: false },
             ],
             account_mail: true,
+            delivery_reports: [],
           },
         ],
       },
@@ -2967,6 +3071,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "POST /api/discover/purchase-hints": (body) => ({
       json: hintsFor((body as { title?: string } | null)?.title ?? ""),
+    }),
+    "POST /api/discover/price-history": (body) => ({
+      json: priceHistoryFor((body as { title?: string } | null)?.title ?? ""),
     }),
     "POST /api/discover/purchase-hints/batch": (body) => ({
       json: { results: queries(body).map(hintsFor) },
@@ -3858,6 +3965,7 @@ const DISCORD_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "webhook_url", label: "Webhook link", required: true, secret: true }],
   account_mail: false,
+  delivery_reports: [],
 };
 
 /** The email notifier, as the notifications catalog lists it. */
@@ -3869,6 +3977,7 @@ const EMAIL_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "email", label: "Email address", required: true, secret: false }],
   account_mail: true,
+  delivery_reports: [],
 };
 
 /**
@@ -3938,6 +4047,9 @@ function delivery(id: string, title: string, to: string, state: string, reason: 
     state,
     attempts: 1,
     provider_id: null,
+    message_id: null,
+    report: null,
+    recipients: [],
     place: null,
     reason,
     created_at: ago(HOUR),

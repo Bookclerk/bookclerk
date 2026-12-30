@@ -173,10 +173,11 @@ Build and agent conventions for this repository live in
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
 - [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
-- [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id, a work, a series or a co-author they share, never by name alone
+- [Series and contributor identity](adr/entity-identity.md): when two series or people are one: by a store id, a work, a series or a co-author they share, and people also by their name
 - [Work formats and shared pages](adr/work-formats.md): a format is worked out from a title's records, every page has one row of format tabs, and one card and one page show a book in all its formats
 - [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
+- [Store prices](adr/store-prices.md): every price a store quotes is kept in its own currency with its sale and credit terms, answers before the store is asked again, and becomes a price history
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback, sealed, to the library that started the sign-in, and never holds a secret or a verifier
 - [Sign-ins finish where they started](adr/sign-ins-finish-where-they-started.md): a finish code typed into the person's own library ends every relay sign-in, and a store's sign-in pages open only for the person who started them

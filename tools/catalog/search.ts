@@ -339,6 +339,8 @@ export interface Candidate {
   readonly at: number;
   /** Its score. */
   readonly score: number;
+  /** How close in meaning it is, a cosine; 0 when meaning was not compared. */
+  readonly cosine: number;
 }
 
 /**
@@ -446,10 +448,11 @@ export async function weighSets(
   const weigh = (set: number, rows: SearchRows, shareOf: (row: number) => number): void => {
     const cosines = meaning?.compared[set] === true ? rows.closeness(meaning.query) : undefined;
     for (let at = 0; at < rows.count; at++) {
-      const near = meaning === undefined ? 0 : meaning.scale(cosines?.[at] ?? 0);
+      const cosine = cosines?.[at] ?? 0;
+      const near = meaning === undefined ? 0 : meaning.scale(cosine);
       const share = shareOf(rows.first + at);
       const score = meaning === undefined ? share : (near + share) / 2;
-      if (score > 0) candidates.push({ set, rows, at, score });
+      if (score > 0) candidates.push({ set, rows, at, score, cosine });
     }
   };
   const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
@@ -489,7 +492,8 @@ export async function weighSets(
       weigh(set, own, () => share);
     });
   }
-  candidates.sort((a, b) => b.score - a.score);
+  // The scale ends at 1, so the very near ones are told apart by their closeness.
+  candidates.sort((a, b) => b.score - a.score || b.cosine - a.cosine);
   return { candidates, meaning: meaning !== undefined };
 }
 

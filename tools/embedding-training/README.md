@@ -9,7 +9,7 @@ explains the method and how to run each step.
 | `recipe.toml` | How `bookclerk-a8m-1` was made: models, goals, settings and the bar |
 | `environment.example.toml` | Your paths, graphics card and servers; copy it to `environment.toml` |
 | `embedding_training/` | One module a step; `python -m embedding_training --help` lists them |
-| `test-sets/` | The test books: ids, titles and labels |
+| `test-sets/` | The test books: ids, titles and labels; `unseen-works.jsonl` holds ids and languages only |
 | `requirements.in`, `requirements.txt` | The packages, and the same locked with hashes |
 
 The tests run without the packages:

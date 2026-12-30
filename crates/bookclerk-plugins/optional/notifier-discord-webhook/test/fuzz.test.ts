@@ -241,6 +241,7 @@ function checkReply(input: string): void {
   try {
     const sent = readReply(reply);
     assert.equal(code, null);
+    assert.equal(sent.state, "delivered");
     const known = (id: unknown) => typeof id === "string" && isId(id);
     assert.equal(sent.providerId, known(body.id) ? body.id : undefined);
     assert.equal(

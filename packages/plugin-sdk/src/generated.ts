@@ -40,6 +40,7 @@ import type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -52,6 +53,8 @@ import type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -102,6 +105,7 @@ export type {
   CatalogField,
   PriceLookup,
   Abridgement,
+  CreditSale,
   Explicitness,
   FeedKind,
   OfferedCodec,
@@ -114,6 +118,8 @@ export type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -655,7 +661,8 @@ export interface Bindings {
   sockets?: Sockets | null;
   /**
    * `NOTIFY`: raises the notification types the plugin declares in
-   * `[[notifications.types]]`; null when it declares none.
+   * `[[notifications.types]]` and takes a notifier's delivery reports; null
+   * when it declares neither types nor `[notifier].delivery_reports`.
    * Null when the guest does not export this capability.
    */
   notify?: NotificationRaiser | null;
@@ -2586,9 +2593,9 @@ export interface Notifier {
 
 /**
  * `NOTIFY` binding: raises a notification type the plugin declared in
- * `[[notifications.types]]`. The host router applies the administrators'
- * routing and each patron's preferences; the raising plugin never learns
- * where the notification went.
+ * `[[notifications.types]]`, and takes a notifier's delivery reports. The
+ * host router applies the administrators' routing and each patron's
+ * preferences; the raising plugin never learns where the notification went.
  */
 export interface NotificationRaiser {
   /**
@@ -2598,6 +2605,16 @@ export interface NotificationRaiser {
    * @returns {@link NotifyRaiseReply}
    */
   raise(params: NotifyRaiseParams): Promise<NotifyRaiseReply>;
+  /**
+   * Report what became of messages this instance sent, as its service told
+   * it later (a signed webhook, a status poll). Only a notifier that declares
+   * `[notifier].delivery_reports` may call it, only for the kinds it lists,
+   * and only about its own instance's messages.
+   *
+   * @param params - Reports, oldest first.
+   * @returns {@link NotifyReportReply}
+   */
+  report(params: NotifyReportParams): Promise<NotifyReportReply>;
 }
 
 /**
@@ -4150,7 +4167,8 @@ export interface CatalogHit {
    */
   language?: string;
   /**
-   * Current price in minor units (cents).
+   * What someone without an account at the store pays now, in minor units of
+   * `currency`: cents for most, whole yen for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4215,6 +4233,46 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   sampleUrl?: string;
+  /**
+   * What `priceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
+  /**
+   * Member or cart price in minor units, when the store tells it apart from
+   * `priceCents`.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceCents?: bigint;
+  /**
+   * Pre-formatted member price.
+   * Omitted when absent (wire zero value).
+   */
+  memberPriceLabel?: string;
 }
 
 /** Success payload of the catalog list methods. */
@@ -4491,7 +4549,8 @@ export interface PurchaseHint {
    */
   url?: string;
   /**
-   * Current price in minor units.
+   * Current price in minor units of `currency`: cents for most, whole yen
+   * for `JPY`, which has none.
    * Omitted when absent (wire zero value).
    */
   priceCents?: bigint;
@@ -4506,7 +4565,8 @@ export interface PurchaseHint {
    */
   priceLabel?: string;
   /**
-   * List / MSRP price in minor units.
+   * What someone without an account at the store pays, in minor units: the
+   * sale price while a sale open to everyone runs.
    * Omitted when absent (wire zero value).
    */
   listPriceCents?: bigint;
@@ -4525,6 +4585,35 @@ export interface PurchaseHint {
    * Omitted when absent (wire zero value).
    */
   memberPriceLabel?: string;
+  /**
+   * What `listPriceCents` is reduced from while a sale open to everyone runs, in
+   * minor units. Absent when the price is the store's usual one. A member
+   * price is not a sale.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceCents?: bigint;
+  /**
+   * Pre-formatted regular price.
+   * Omitted when absent (wire zero value).
+   */
+  regularPriceLabel?: string;
+  /**
+   * When the sale ends, as an RFC 3339 time, when the store says.
+   * Omitted when absent (wire zero value).
+   */
+  saleEndsAt?: string;
+  /**
+   * Whole credits the store takes for the edition. Set it only from what
+   * the store reports, never as an assumed 1.
+   * Omitted when absent (wire zero value).
+   */
+  creditPrice?: bigint;
+  /**
+   * Whether the store sells the edition for credits. A `creditPrice` counts
+   * as `accepted`.
+   * Omitted when absent (wire zero value).
+   */
+  creditSale?: CreditSale;
 }
 
 /** Success payload of `ContentSource.purchaseHint`. */
@@ -5914,12 +6003,43 @@ export interface NotifySendParams {
   message: NotificationMessage;
   /** Where to send it. */
   destination: NotifyDestination;
+  /**
+   * Recipient keys this attempt is for: the ones an earlier `NotifySent`
+   * said were deferred or left unanswered. Empty sends to every recipient.
+   * A plugin that never answers recipients never gets any.
+   */
+  recipients: string[];
+}
+
+/** What happened to one recipient of a message with several. */
+export interface NotifyRecipientResult {
+  /**
+   * The plugin's own stable key for the recipient, at most
+   * `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+   * address itself: it is stored in the delivery log.
+   */
+  recipient: string;
+  /**
+   * Masked name for administrators (`a***@example.com`); at most
+   * `maxNotificationTitleBytes`.
+   */
+  label: string;
+  /** How far this recipient's copy got. */
+  state: NotifySendState;
+  /**
+   * Short machine code of the answer (`550 5.1.1`), at most
+   * `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never
+   * the service's own text.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
 }
 
 /** Success payload of `Notifier.send`. */
 export interface NotifySent {
   /**
-   * The service's id for the delivered message, when it gives one.
+   * The service's id for the message, when it gives one. Delivery reports
+   * name the message by it or by `messageId`.
    * Omitted when absent (wire zero value).
    */
   providerId?: string;
@@ -5931,7 +6051,77 @@ export interface NotifySent {
    * Omitted when absent (wire zero value).
    */
   place?: string;
+  /**
+   * How far the message got. Ignored when `recipients` is not empty.
+   * `deferred` and `rejected` are not valid here.
+   */
+  state: NotifySendState;
+  /**
+   * The id the plugin itself gave the message (an email's `Message-ID`), the
+   * same on every attempt with one `notificationId`. It correlates copies and
+   * reports; it does not stop a service from delivering twice.
+   * Omitted when absent (wire zero value).
+   */
+  messageId?: string;
+  /**
+   * One entry per recipient tried, at most `maxNotifyRecipients`; empty when
+   * the destination is a single recipient the plugin does not name.
+   */
+  recipients: NotifyRecipientResult[];
 }
+
+/** One report about one message. */
+export interface NotifyDeliveryReport {
+  /**
+   * The service's id for this report, at most `maxNotificationFieldBytes`;
+   * the host applies each id once per instance.
+   */
+  eventId: string;
+  /** What happened. */
+  kind: NotifyReportKind;
+  /** The `providerId` or `messageId` the send answered. */
+  message: string;
+  /**
+   * The recipient key it is about; absent for the whole message.
+   * Omitted when absent (wire zero value).
+   */
+  recipient?: string;
+  /**
+   * Short machine code, as `NotifyRecipientResult.code`.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * When the service says it happened, in Unix milliseconds; zero when it
+   * does not say. The host never stores a time in the future.
+   */
+  occurredAtMs: number;
+}
+
+/** Params of `NotificationRaiser.report`. */
+export interface NotifyReportParams {
+  /** 1 to `maxNotifyReports` reports. */
+  reports: NotifyDeliveryReport[];
+}
+
+/** Success payload of `NotificationRaiser.report`. */
+export interface NotifyReported {
+  /** Reports that changed the delivery log. */
+  recorded: number;
+  /** Reports that changed nothing: repeats, or older news than the log has. */
+  ignored: number;
+  /**
+   * `eventId`s that name no message this instance sent. A report can outrun
+   * the `send` it is about, so offer these again later (leave the webhook
+   * delivery unacknowledged) before giving up.
+   */
+  unmatched: string[];
+}
+
+/** Result union of `NotificationRaiser.report`. */
+export type NotifyReportReply =
+  | { kind: "ok"; value: NotifyReported } // The reports were read.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Result union of `Notifier.send`. */
 export type NotifySendReply =

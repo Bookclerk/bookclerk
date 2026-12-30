@@ -129,6 +129,10 @@ as tiles, with how many of each you have. Under those are their books: yours
 first, then the ones the stores sell, newest first. A narrator's page does
 the same with the authors they read.
 
+Stores often don't say whether two people of one name are the same person.
+Bookclerk takes them for one, authors and narrators alike, unless a store
+lists them as two people. New books join their author's page within about a minute.
+
 A book two stores sell counts once, and a book that isn't out yet doesn't
 count until you have it. A box set isn't a book of its own: having one counts
 as having the books in it. The book's own page and
@@ -365,6 +369,16 @@ have the book in, such as **Another edition in your library (German)**,
 counting a second language that came inside the same audiobook file.
 
 ### Prices and order
+
+A book's page lists what each store asks under **Where to get it**. On a
+sale the usual price is crossed out beside it, with the day the sale ends
+when the store says. A store that takes credits says so there too, such as
+**or 1 credit**.
+
+**Price history** below it draws what the book cost at each store since your
+library first saw it, and names the lowest price. Point at the chart, or
+press the left and right arrow keys, to read a day. It appears once a price
+has changed or two weeks have passed.
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.

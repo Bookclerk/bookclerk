@@ -1435,6 +1435,52 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             ("read", [{"after": "v1.start", "types": ["pinged"], "limit": 0}]),
         )
 
+    async def test_notify_report_forwards_reports_in_wire_shape(self) -> None:
+        """``env.NOTIFY.report`` fills the time in, drops blanks and refuses no reports."""
+        from bookclerk_plugin_sdk.workerd import NotifyBinding
+
+        calls: list[tuple[str, list]] = []
+
+        class _ReportStub:
+            async def settle(self, method: str, args: list) -> dict:
+                calls.append((method, args[0]))
+                return {"ok": {"recorded": 1, "ignored": 0, "unmatched": ["ev-2"]}}
+
+        notify = NotifyBinding(_ReportStub())
+        reported = await notify.report(
+            [
+                {"eventId": "ev-1", "kind": "bounced", "message": "m-1", "code": "5.1.1"},
+                {"eventId": "ev-2", "kind": "delivered", "message": "m-2", "recipient": ""},
+            ]
+        )
+        self.assertEqual(reported, {"recorded": 1, "ignored": 0, "unmatched": ["ev-2"]})
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "report",
+                    [
+                        {
+                            "eventId": "ev-1",
+                            "kind": "bounced",
+                            "message": "m-1",
+                            "occurredAtMs": 0,
+                            "code": "5.1.1",
+                        },
+                        {
+                            "eventId": "ev-2",
+                            "kind": "delivered",
+                            "message": "m-2",
+                            "occurredAtMs": 0,
+                        },
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(PluginError) as refused:
+            await notify.report([])
+        self.assertEqual(refused.exception.code, "invalid_params")
+
     async def test_notify_binding_wraps_the_granted_stub(self) -> None:
         """``env.NOTIFY`` forwards raises in wire shape and refuses a raise without a type."""
         from bookclerk_plugin_sdk.workerd import NotifyBinding

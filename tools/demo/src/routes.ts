@@ -253,6 +253,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Discover: searching the stores is what the demo is for.
   ["POST", "/api/discover/purchase-hints", "allow"],
   ["POST", "/api/discover/purchase-hints/batch", "allow"],
+  ["POST", "/api/discover/price-history", "allow"],
   ["GET", "/api/discover/recommendations", "allow"],
   ["POST", "/api/discover/refresh", "allow"],
   ["GET", "/api/discover/search", "allow"],
@@ -403,6 +404,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Account mail goes to real addresses, so the demo may only read it.
   ["GET", "/api/notifications/account-mail", "allow"],
   ["PUT", "/api/notifications/account-mail", "deny"],
+  ["GET", "/api/notifications/account-mail/messages", "allow"],
   ["POST", "/api/notifications/account-mail/test", "deny"],
   ["GET", "/api/notifications/routes", "allow"],
   ["PUT", "/api/notifications/routes/{type}", "allow"],

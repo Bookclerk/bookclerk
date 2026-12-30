@@ -20,7 +20,7 @@ export const REVISION = "r1";
 /** A work of the set. */
 export interface TestWork {
   /** Its number, which its id is made of. */
-  readonly n: number;
+  readonly n: number | bigint;
   /** Its title. */
   readonly title: string;
   /** Its authors. */
@@ -49,7 +49,7 @@ export function vectorOf(near: Readonly<Record<number, number>>): Float32Array {
  * @param n - Its number.
  * @returns 32 hex digits.
  */
-export function keyOf(n: number): string {
+export function keyOf(n: number | bigint): string {
   return n.toString(16).padStart(32, "0");
 }
 

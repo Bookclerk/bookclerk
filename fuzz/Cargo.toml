@@ -70,8 +70,9 @@ bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes,
 # widevine_device its check of provisioned Widevine device files,
-# audible_library_item its reading of a library item, audible_sign_in its
-# reading of the sign-in form and of Amazon's answer.
+# audible_library_item its reading of a library item, audible_price its
+# reading of a catalog price, audible_sign_in its reading of the sign-in form
+# and of Amazon's answer.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 # local_identity makes a library key from known bytes.
@@ -434,6 +435,13 @@ bench = false
 [[bin]]
 name = "notify_raise"
 path = "fuzz_targets/notify_raise.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notify_report"
+path = "fuzz_targets/notify_report.rs"
 test = false
 doc = false
 bench = false
@@ -1111,6 +1119,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audible_price"
+path = "fuzz_targets/audible_price.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audible_catalog"
 path = "fuzz_targets/audible_catalog.rs"
 test = false
@@ -1148,6 +1163,13 @@ bench = false
 [[bin]]
 name = "html_parse"
 path = "fuzz_targets/html_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "offer_terms"
+path = "fuzz_targets/offer_terms.rs"
 test = false
 doc = false
 bench = false

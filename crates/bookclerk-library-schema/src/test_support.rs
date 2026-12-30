@@ -89,6 +89,8 @@ pub struct ProfileExec {
     lose_replies: Mutex<u32>,
     /// Batches still to be refused as lock contention.
     lock_requests: Mutex<u32>,
+    /// Batches still to step aside once before they run.
+    yield_requests: Mutex<u32>,
     /// When set, armed faults reach only batches with a statement whose SQL
     /// starts with this text; other batches pass untouched.
     fault_target: Mutex<Option<String>>,
@@ -104,6 +106,7 @@ impl ProfileExec {
             sizes: Mutex::new(Vec::new()),
             lose_replies: Mutex::new(0),
             lock_requests: Mutex::new(0),
+            yield_requests: Mutex::new(0),
             fault_target: Mutex::new(None),
         }
     }
@@ -132,6 +135,12 @@ impl ProfileExec {
     /// sees `unavailable` naming `SQLITE_BUSY`.
     pub fn lock_next_requests(&self, n: u32) {
         *Self::counter(&self.lock_requests) = n;
+    }
+
+    /// Arms `n` batches to step aside once before they run, holding no lock,
+    /// so a test that polls the write by hand can let another one go first.
+    pub fn yield_next_requests(&self, n: u32) {
+        *Self::counter(&self.yield_requests) = n;
     }
 
     /// Aims armed faults at batches with a statement whose SQL starts with
@@ -223,6 +232,9 @@ impl TypedAtomicExec for ProfileExec {
             return Err(PluginError::unavailable(
                 "database is locked (SQLITE_BUSY): injected lock contention",
             ));
+        }
+        if targeted && Self::take(&self.yield_requests) {
+            tokio::task::yield_now().await;
         }
         // The adapters run the batch under the request's deadline (zero
         // means none), so an expired batch is refused, not committed.

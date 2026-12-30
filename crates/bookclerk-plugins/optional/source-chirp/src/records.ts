@@ -278,41 +278,66 @@ export function listingHint(record: CatalogHit): PurchaseHint {
   return hint;
 }
 
+/** Largest price believed, in cents. */
+const MAX_PRICE_CENTS = 10_000_000;
+
+/** Most days ahead a deal's end is believed. */
+const MAX_DEAL_DAYS = 3660;
+
+/**
+ * The time a deal ends. Chirp gives whole days left, so it is the end of
+ * that day (UTC).
+ *
+ * @param days - Whole days left.
+ * @param now - The time now, in milliseconds.
+ * @returns An RFC 3339 time, or `undefined` for a count that makes no sense.
+ */
+function dealEnd(days: number, now: number): string | undefined {
+  if (days < 0 || days > MAX_DEAL_DAYS) return undefined;
+  const last = new Date(now + days * 86_400_000).toISOString().slice(0, 10);
+  return `${last}T23:59:59Z`;
+}
+
+/**
+ * A dollar label for whole cents (`$4.99`).
+ *
+ * @param cents - The price.
+ * @returns The label.
+ */
+function usdLabel(cents: number): string {
+  return `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+}
+
 /**
  * Sets a hint's price from Chirp's pricing: free listings as `FREE`, else
- * the price in cents (with its label, or `$x.yy` when Chirp sent none), else
- * the cents a label states. A pricing with none of these leaves the hint as
- * it is.
+ * the price the label states, else `salePriceCents`. Chirp's
+ * `discountedPriceCents` is what it charges outside deals, so it is the
+ * regular price while a deal is below it, and the price itself only when
+ * Chirp sent no other. An amount below zero or above $100,000 counts as not
+ * sent, and a pricing with no price leaves the hint as it is.
  *
  * @param hint - The hint, changed in place.
  * @param pricing - The title's pricing.
+ * @param now - The time now in milliseconds, which a deal's end counts from.
  */
-export function applyPricing(hint: PurchaseHint, pricing: ProductPricing): void {
+export function applyPricing(hint: PurchaseHint, pricing: ProductPricing, now = Date.now()): void {
   const label = trim(pricing.discountPrice);
-  const lower = label.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  let cents: number;
-  let shown: string;
-  if (
-    pricing.isFreeListing ||
-    lower === "free" ||
-    lower === "free!" ||
-    pricing.discountedPriceCents === 0
-  ) {
-    cents = 0;
-    shown = "FREE";
-  } else if (pricing.discountedPriceCents !== undefined && pricing.discountedPriceCents > 0) {
-    cents = pricing.discountedPriceCents;
-    const c = cents;
-    shown = label === "" ? `$${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")}` : label;
-  } else {
-    const parsed = moneyLabelCents(label);
-    if (parsed === undefined) return;
-    cents = parsed;
-    shown = label;
-  }
-  hint.priceCents = BigInt(Math.max(0, cents));
+  const plausible = (cents: number | undefined): number | undefined =>
+    cents !== undefined && cents >= 0 && cents <= MAX_PRICE_CENTS ? cents : undefined;
+  const usual = plausible(pricing.discountedPriceCents);
+  const stated = plausible(moneyLabelCents(label));
+  const cents = pricing.isFreeListing ? 0 : (stated ?? plausible(pricing.salePriceCents) ?? usual);
+  if (cents === undefined) return;
+  hint.priceCents = BigInt(cents);
   hint.currency = "USD";
-  hint.priceLabel = shown;
+  hint.priceLabel = cents === 0 ? "FREE" : stated === undefined ? usdLabel(cents) : label;
+  if (usual !== undefined && usual > cents) {
+    hint.regularPriceCents = BigInt(usual);
+    hint.regularPriceLabel = usdLabel(usual);
+    const days = pricing.timeLeftInDays;
+    const ends = days === undefined ? undefined : dealEnd(days, now);
+    if (ends !== undefined) hint.saleEndsAt = ends;
+  }
   if (pricing.purchaseUrl !== undefined) hint.url = absolute(pricing.purchaseUrl);
 }
 

@@ -14929,7 +14929,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node.",
+        "summary": "`POST /api/config/plugins/{key}/versions/{version}/approve`: record the\nversion's requested consent as approved for every node. Destinations and\nscopes the operator turned down in the plugin's earlier approval stay out,\nand destinations they added stay in, unless `reset` is set.",
         "operationId": "approve_plugin_version",
         "parameters": [
           {
@@ -14952,7 +14952,7 @@
           }
         ],
         "requestBody": {
-          "description": "What to leave out; no body approves everything but the scopes refused before.",
+          "description": "What to leave out; no body approves everything but what the earlier approval denied or refused.",
           "content": {
             "application/json": {
               "schema": {
@@ -22920,6 +22920,15 @@
             }
           },
           {
+            "name": "plugin_instance_id",
+            "in": "query",
+            "description": "Only what this notifier instance sends.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "kind",
             "in": "query",
             "description": "Only deliveries to library channels (`channel`), or only those to\npatrons' own addresses (`personal`). Any other value is refused with a\nplain-text 400.",
@@ -23430,12 +23439,187 @@
         "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
       }
     },
+    "/api/notifications/account-mail/messages": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Pages the account mail of the last 30 days, newest first: invites,\nverification and reset links, and account notices, with what became of\neach.",
+        "description": "Access: the operator, an Owner or an Administrator.",
+        "operationId": "list_account_mail",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50), read as the delivery log's `limit` is.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of messages.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountMailPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "invalid page cursor"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: limit: invalid digit found in string"
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can manage account mail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read or changed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Owner or Administrator."
+      }
+    },
     "/api/notifications/account-mail/test": {
       "post": {
         "tags": [
           "Notifications"
         ],
-        "summary": "Sends a test message to the caller's own email address through the\naccount-mail notifier. Its delivery marks the notifier tested, which\nself-service password reset requires.",
+        "summary": "Sends a test message to the caller's own email address through the\naccount-mail notifier. Its service taking the message marks the notifier\ntested, which self-service password reset requires.",
         "description": "Access: an Owner or an Administrator with an email address.",
         "operationId": "post_account_mail_test",
         "responses": {
@@ -38591,6 +38775,206 @@
                   "type": "string"
                 },
                 "example": "purchase-hints batch task cancelled"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/price-history": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Returns what one title cost at each store since the library first saw a\nprice for it.",
+        "description": "Reads only prices the library kept, so no store is asked. Prices are the\nones the caller pays: a member's where they have an account at the store.",
+        "operationId": "discover_price_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseHintsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One history per store; none when the caller may not see prices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, isbn, or candidate_product_id is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `title` at line 1 column 2"
               }
             }
           },
@@ -76053,6 +76437,128 @@
           "abridged"
         ]
       },
+      "AccountMailJson": {
+        "type": "object",
+        "description": "One message in the account-mail log. It never holds the link the\nmessage carried.",
+        "required": [
+          "mail_id",
+          "kind",
+          "user_id",
+          "plugin_instance_id",
+          "state",
+          "attempts",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "mail_id": {
+            "type": "string",
+            "description": "Message id.",
+            "example": "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccountMailKind",
+            "description": "What it says."
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The user it is for.",
+            "example": 7
+          },
+          "user_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user's name, sign-in name or address, the first one set.",
+            "example": "Sam Reader"
+          },
+          "plugin_instance_id": {
+            "type": "string",
+            "description": "The notifier instance that sends it.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+          },
+          "state": {
+            "type": "string",
+            "description": "What sending it came to, as in the delivery log: `pending`,\n`accepted`, `delivered`, `ambiguous`, `failed` or `dropped`.",
+            "example": "accepted"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send attempts made.",
+            "example": 1
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt failed, or why it was dropped.",
+            "example": "unavailable: the server could not be reached"
+          },
+          "report": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryReportJson",
+                "description": "What the service said later, for a notifier with `delivery_reports`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When it was queued (RFC 3339).",
+            "example": "2026-11-23T10:00:00+00:00"
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "When it last changed (RFC 3339).",
+            "example": "2026-11-23T10:00:02+00:00"
+          }
+        }
+      },
+      "AccountMailKind": {
+        "type": "string",
+        "description": "What an account-mail message says.",
+        "enum": [
+          "test",
+          "invite",
+          "verify_email",
+          "password_reset",
+          "password_changed",
+          "recovery_started",
+          "recovery_completed",
+          "recovery_alert"
+        ]
+      },
+      "AccountMailPage": {
+        "type": "object",
+        "description": "One page of the account-mail log.",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountMailJson"
+            },
+            "description": "Newest first."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; `null` on the last page.",
+            "example": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMVQxMDowMDowMCswMDowMCIsImlkIjoiOWU4ZCJ9"
+          }
+        }
+      },
       "AccountMailQueued": {
         "type": "object",
         "description": "The answer to a queued account mail.",
@@ -76121,7 +76627,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When a test message through this instance was last delivered.",
+            "description": "When this instance's service last took a test message.",
             "example": "2026-11-23T10:00:00Z"
           }
         }
@@ -77160,6 +77666,14 @@
             "type": "boolean",
             "description": "True when the email address was proven by a link mailed to it.",
             "example": false
+          },
+          "email_problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the mail service reported about the address, by the newest\naccount mail to it: `bounced` (it takes no mail) or `complaint` (the\nmail was marked as spam); omitted from JSON when nothing was.",
+            "example": "bounced"
           },
           "has_avatar": {
             "type": "boolean",
@@ -81818,6 +82332,7 @@
           "plugin_instance_id",
           "state",
           "attempts",
+          "recipients",
           "created_at",
           "updated_at"
         ],
@@ -81854,8 +82369,8 @@
           },
           "state": {
             "type": "string",
-            "description": "`pending`, `delivered`, `failed` or `dropped`.",
-            "example": "delivered"
+            "description": "What sending it came to: `pending`, `accepted` (the service took it;\nnot proof that it arrived), `delivered` (the recipient's own service\nhas it), `ambiguous` (no answer came, so it may or may not have been\nsent), `failed` or `dropped`.",
+            "example": "accepted"
           },
           "attempts": {
             "type": "integer",
@@ -81868,7 +82383,7 @@
               "string",
               "null"
             ],
-            "description": "The service's id for the delivered message.",
+            "description": "The service's id for the message.",
             "example": "1700000000.000200"
           },
           "place": {
@@ -81878,6 +82393,32 @@
             ],
             "description": "Where the message landed in the service, when its notifier says.",
             "example": "discord:channel:112233445566778899"
+          },
+          "message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id the notifier gave the message, such as an email's\n`Message-ID`.",
+            "example": "1b2c3d4e.8a7b6c5d@example.com"
+          },
+          "report": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryReportJson",
+                "description": "What the service said later, for a notifier with `delivery_reports`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRecipientJson"
+            },
+            "description": "Each recipient, for a destination that sends to several."
           },
           "reason": {
             "type": [
@@ -81920,6 +82461,73 @@
             ],
             "description": "Pass as `cursor` for the next page; `null` on the last page, where\npaging stops.",
             "example": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMVQxMDowMDowMCswMDowMCIsImlkIjoiOWU4ZCJ9"
+          }
+        }
+      },
+      "DeliveryRecipientJson": {
+        "type": "object",
+        "description": "What became of one recipient of a delivery to several.",
+        "required": [
+          "label",
+          "state"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Masked name of the recipient.",
+            "example": "o***@example.com"
+          },
+          "state": {
+            "type": "string",
+            "description": "`accepted`, `delivered`, `ambiguous`, `deferred` or `rejected`.",
+            "example": "rejected"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service's short machine code, when it gave one.",
+            "example": "550 5.1.1"
+          },
+          "report": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryReportJson",
+                "description": "What the service said later."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DeliveryReportJson": {
+        "type": "object",
+        "description": "What the service said about a message after it took it.",
+        "required": [
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`delivered` (the recipient's own service has it), `delayed`,\n`bounced` (returned for good) or `complaint` (reported as spam).",
+            "example": "bounced"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service's short machine code, when it gave one.",
+            "example": "5.1.1"
+          },
+          "at": {
+            "type": "string",
+            "description": "When it happened (RFC 3339).",
+            "example": "2026-11-21T10:05:00+00:00"
           }
         }
       },
@@ -90548,7 +91156,8 @@
           "channel",
           "personal",
           "address_fields",
-          "account_mail"
+          "account_mail",
+          "delivery_reports"
         ],
         "properties": {
           "plugin_instance_id": {
@@ -90587,6 +91196,17 @@
             "type": "boolean",
             "description": "Whether it can send account mail (invites, email verification and\npassword resets).",
             "example": false
+          },
+          "delivery_reports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it reports about messages after its service took them:\n`delivered`, `delayed`, `bounced` and `complaint`. Empty for one that\nhears nothing back, whose log can only say `accepted`.",
+            "example": [
+              "delivered",
+              "bounced"
+            ]
           }
         }
       },
@@ -97447,7 +98067,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "Forgets the scopes refused in the plugin's earlier approval, so that\nonly `refuse_scopes` is left out.",
+            "description": "Forgets the plugin's earlier approval: the network destinations denied\nor added in it, a network it turned off and the scopes it refused. Only\n`refuse_scopes` is left out of the request then.",
             "example": false
           }
         },
@@ -97970,6 +98590,74 @@
           }
         }
       },
+      "PriceHistory": {
+        "type": "object",
+        "description": "What a title cost at the stores since the library first saw a price.",
+        "required": [
+          "stores"
+        ],
+        "properties": {
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorePriceHistory"
+            },
+            "description": "One history per store, in the order the library lists its stores. A\nstore no price is known from is left out."
+          }
+        }
+      },
+      "PricePeriod": {
+        "type": "object",
+        "description": "A stretch of time in which a store's price stayed the same.",
+        "required": [
+          "from",
+          "until",
+          "price_cents",
+          "price_label"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store was first seen asking this.",
+            "example": "2026-11-24T09:00:00Z"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was last seen asking this. Between this and the next period's\n`from` nobody looked.",
+            "example": "2026-12-01T21:00:00Z"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price in minor units of the currency; `0` is free.",
+            "example": 499
+          },
+          "price_label": {
+            "type": "string",
+            "description": "The price as text.",
+            "example": "$4.99"
+          },
+          "regular_price_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The usual price while this was a sale, in minor units.",
+            "example": 1999
+          },
+          "regular_price_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The usual price as text.",
+            "example": "$19.99"
+          }
+        }
+      },
       "ProfileChanged": {
         "type": "object",
         "description": "JSON body after `PATCH /api/auth/profile`.",
@@ -98483,6 +99171,58 @@
             ],
             "description": "Human-readable member price from the storefront.",
             "example": "$14.99"
+          },
+          "regular_price_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+            "example": 2999
+          },
+          "regular_price_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store's text for the usual price.",
+            "example": "$29.99"
+          },
+          "sale_ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the sale ends, when the store says.",
+            "example": "2027-01-02T23:59:59Z"
+          },
+          "credit_price": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "What the title costs in the store's credits, when it states that.",
+            "example": 1
+          },
+          "credits_accepted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+            "example": true
+          },
+          "priced_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the store quoted these prices.",
+            "example": "2026-12-27T17:30:00Z"
           }
         }
       },
@@ -103962,6 +104702,46 @@
           }
         }
       },
+      "StorePriceHistory": {
+        "type": "object",
+        "description": "What one store asked for a title over time.",
+        "required": [
+          "source",
+          "product_id",
+          "member",
+          "currency",
+          "periods"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Storefront id.",
+            "example": "libro"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "The store's product the prices are for.",
+            "example": "9780441478125"
+          },
+          "member": {
+            "type": "boolean",
+            "description": "Whether these are the prices the caller pays with their account at the\nstore: a member's, and everyone's while the store had no member price.",
+            "example": false
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code of every price here.",
+            "example": "USD"
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricePeriod"
+            },
+            "description": "The prices, oldest first, each for the time nothing changed."
+          }
+        }
+      },
       "StoreSearchLayout": {
         "type": "string",
         "description": "How a person's store search shows its results.",
@@ -106753,6 +107533,14 @@
               "identities"
             ],
             "properties": {
+              "email_problem": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the mail service reported about the user's address, by the\nnewest account mail to it: `bounced` (it takes no mail) or\n`complaint` (the mail was marked as spam). Null when nothing was.",
+                "example": "bounced"
+              },
               "online": {
                 "type": "boolean",
                 "description": "Whether the user has a portal session that has not expired.",

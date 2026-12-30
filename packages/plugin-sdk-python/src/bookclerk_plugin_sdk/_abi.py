@@ -175,6 +175,20 @@ bytes.
 MAX_NOTIFIER_ADDRESS_BYTES: int = 4096
 """Longest destination address document (`addressJson`), in UTF-8 bytes."""
 
+MAX_NOTIFY_RECIPIENTS: int = 50
+"""Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+recipient keys `NotifySendParams.recipients` names.
+"""
+
+MAX_NOTIFY_RECIPIENT_KEY_BYTES: int = 64
+"""Longest recipient key, in bytes."""
+
+MAX_NOTIFY_CODE_BYTES: int = 32
+"""Longest diagnostic code (`550 5.1.1`), in bytes."""
+
+MAX_NOTIFY_REPORTS: int = 100
+"""Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes."""
+
 MAX_DELIVERABILITY_CHECKS: int = 8
 """Most `NotifyDeliverabilityCheck`s one deliverability report lists."""
 
@@ -915,6 +929,12 @@ ABRIDGEMENTS: tuple[str, ...] = ("unknown", "unabridged", "abridged")
 Ordinal-ordered ``Abridgement`` wire names (index = Cap'n Proto ordinal).
 """
 
+CREDIT_SALES: tuple[str, ...] = ("unknown", "accepted", "refused")
+"""Whether a store sells an edition for its membership credits.
+
+Ordinal-ordered ``CreditSale`` wire names (index = Cap'n Proto ordinal).
+"""
+
 EXPLICITNESSS: tuple[str, ...] = ("unknown", "clean", "explicit")
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
@@ -991,6 +1011,18 @@ NOTIFY_DESTINATION_KINDS: tuple[str, ...] = ("channel", "personal")
 """Kind of destination a `Notifier` sends to.
 
 Ordinal-ordered ``NotifyDestinationKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+NOTIFY_SEND_STATES: tuple[str, ...] = ("accepted", "delivered", "ambiguous", "deferred", "rejected")
+"""How far a message, or one recipient's copy, got when `send` returned.
+
+Ordinal-ordered ``NotifySendState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+NOTIFY_REPORT_KINDS: tuple[str, ...] = ("delivered", "delayed", "bounced", "complaint")
+"""What a service reported about a message after it was accepted.
+
+Ordinal-ordered ``NotifyReportKind`` wire names (index = Cap'n Proto ordinal).
 """
 
 NOTIFY_CHECK_OUTCOMES: tuple[str, ...] = ("passed", "warning", "failed", "skipped")
@@ -1178,6 +1210,10 @@ __all__ = [
     "MAX_NOTIFICATION_FIELDS",
     "MAX_NOTIFICATION_FIELD_BYTES",
     "MAX_NOTIFIER_ADDRESS_BYTES",
+    "MAX_NOTIFY_RECIPIENTS",
+    "MAX_NOTIFY_RECIPIENT_KEY_BYTES",
+    "MAX_NOTIFY_CODE_BYTES",
+    "MAX_NOTIFY_REPORTS",
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
@@ -1350,6 +1386,7 @@ __all__ = [
     "CATALOG_FIELDS",
     "PRICE_LOOKUPS",
     "ABRIDGEMENTS",
+    "CREDIT_SALES",
     "EXPLICITNESSS",
     "FEED_KINDS",
     "OFFERED_CODECS",
@@ -1362,6 +1399,8 @@ __all__ = [
     "NOTIFICATION_AUDIENCES",
     "NOTIFICATION_ALERT_ACTIONS",
     "NOTIFY_DESTINATION_KINDS",
+    "NOTIFY_SEND_STATES",
+    "NOTIFY_REPORT_KINDS",
     "NOTIFY_CHECK_OUTCOMES",
     "AI_TASKS",
     "AI_TEXT_ROLES",

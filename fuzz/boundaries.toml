@@ -357,6 +357,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.notify_report]
+crate = "bookclerk-plugin-abi"
+boundary = "A notifier's NOTIFY.report: the /notify/report JSON body and the Cap'n Proto reports, their count, event and message ids, recipient keys and codes"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.ai_run_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "A model plugin's AiModels.run reply (for text embeddings the vector count, length, finite values, revision and fallback indexes against the run it answers; for speech to text the text, revision, language, confidence and word times against the audio it answers) and its AiModels.models listing"
@@ -1212,6 +1219,13 @@ input_from = "third-party service"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_price]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The price object of an Audible catalog product: list, sale and member prices, currencies and the credit price"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"
@@ -1268,6 +1282,13 @@ input_from = "store"
 # installer decides registry download resumes with the same functions.
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
+
+[targets.offer_terms]
+crate = "bookclerk-storefront"
+boundary = "The offer on a storefront guest's catalog hit and purchase hint: prices, sale end and credits"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
 
 [targets.throttle_reason]
 crate = "bookclerk-storefront"

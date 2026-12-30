@@ -232,6 +232,16 @@ function knownTags(
       [{ guid }, { feed: page, title: "Other" }],
       `<q:podroll><q:remoteItem feedGuid="${guid}"/><q:remoteItem feedUrl="${attribute}" title="Other"/></q:podroll>`,
     );
+    add(
+      "live",
+      [
+        { title: name, on: true, start: 1_798_000_000, end: 1_798_003_600 },
+        { title, on: false, start: 1_799_000_000 },
+      ],
+      `<q:liveItem status="ended" start="2026-01-01T00:00:00Z"><title>Over</title></q:liveItem>`,
+      `<q:liveItem status="LIVE" start="${new Date(1_798_000_000_000).toISOString()}" end="${new Date(1_798_003_600_000).toISOString()}"><enclosure type="audio/mpeg" url="https://cdn.example.com/live"/><q:liveItem status="live"><title>Inner</title></q:liveItem><title>${written(rand, name)}</title><guid>live</guid><q:person>Not the show's</q:person></q:liveItem>`,
+      `<q:liveItem status="pending" start="${new Date(1_799_000_000_000).toISOString()}"><title>${written(rand, title)}</title></q:liveItem>`,
+    );
     add("publisher", { guid }, `<q:publisher><q:remoteItem feedGuid="${guid}"/></q:publisher>`);
   } else {
     add("seasonName", "Two", '<q:season name="Two">2</q:season>');
@@ -278,6 +288,7 @@ function known(rand: () => number): {
     const kind = choose(rand, ["full", "trailer", "bonus"] as const);
     const explicit = rand() < 0.5;
     const said = knownTags(rand, i + 1);
+    const watch = choose(rand, ["no", "main", "other"] as const);
     const { seasonName } = said.tags ?? {};
     const episode = {
       guid: `g${i} ${words(rand)}`,
@@ -287,6 +298,7 @@ function known(rand: () => number): {
       number,
       kind,
       explicit,
+      ...(watch === "no" ? {} : { video: true as const }),
       page: `https://example.com/${i}`,
       // A line in more than three episodes is the show's.
       notes: (count > 3 ? own : [...own, repeated]).join("\n"),
@@ -306,7 +318,12 @@ function known(rand: () => number): {
       `<x:explicit>${explicit ? "yes" : "no"}</x:explicit>`,
       `<link>${episode.page}</link>`,
       `<description>${written(rand, [...own, repeated].map((l) => `<p>${html(l)}</p>`).join(""))}</description>`,
-      `<enclosure type="audio/mpeg" url="https://cdn.example.com/${i}.mp3"/>`,
+      watch === "main"
+        ? `<enclosure ${rand() < 0.5 ? 'type="video/mp4" ' : ""}url="https://cdn.example.com/${i}.mp4"/>`
+        : `<enclosure type="audio/mpeg" url="https://cdn.example.com/${i}.mp3"/>`,
+      watch === "other"
+        ? `<q:alternateEnclosure type="video/mp4"><q:source uri="https://cdn.example.com/${i}.mp4"/></q:alternateEnclosure>`
+        : "",
       said.xml.join(""),
     ];
     items.push(`<item>${fields.sort(() => rand() - 0.5).join("\n")}</item>`);

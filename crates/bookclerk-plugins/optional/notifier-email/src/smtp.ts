@@ -196,6 +196,8 @@ export interface Capabilities {
   readonly auth: ReadonlySet<string>;
   /** `SIZE` limit in bytes, when the server states one above zero. */
   readonly size: number | undefined;
+  /** `DSN` is offered (RFC 3461): the server takes delivery-notice options. */
+  readonly dsn: boolean;
 }
 
 /**
@@ -231,12 +233,15 @@ export function parseEhlo(reply: Reply): Capabilities {
   let starttls = false;
   const auth = new Set<string>();
   let size: number | undefined;
+  let dsn = false;
   for (const line of reply.lines.slice(1)) {
     // `AUTH=LOGIN PLAIN` is an old spelling some servers still send.
     const words = line.split(/[ =]/).filter((w) => w !== "");
     const keyword = asciiUpper(words[0] ?? "");
     if (keyword === "STARTTLS") {
       starttls = true;
+    } else if (keyword === "DSN") {
+      dsn = true;
     } else if (keyword === "AUTH") {
       for (const mech of words.slice(1)) {
         if (mech.length >= 1 && mech.length <= 20 && /^[A-Za-z0-9_-]+$/.test(mech))
@@ -250,7 +255,43 @@ export function parseEhlo(reply: Reply): Capabilities {
       }
     }
   }
-  return { starttls, auth, size };
+  return { starttls, auth, size, dsn };
+}
+
+/** An enhanced status code (RFC 3463) at the start of a reply's text. */
+const ENHANCED_STATUS = /^([245])\.([0-9]{1,3})\.([0-9]{1,3})(?= |$)/;
+
+/**
+ * A reply's machine code, for the delivery log: the reply code, and the
+ * enhanced status code when the text starts with one of the same class
+ * (`550 5.1.1`). Never any other part of the server's text.
+ *
+ * @param reply - The reply.
+ * @returns The code.
+ */
+export function statusCode(reply: Reply): string {
+  const enhanced = ENHANCED_STATUS.exec(reply.lines[0] ?? "");
+  return enhanced !== null && Number(enhanced[1]) === Math.floor(reply.code / 100)
+    ? `${reply.code} ${enhanced[0]}`
+    : String(reply.code);
+}
+
+/** Longest `ENVID` a server must take, in characters (RFC 3461 section 4.4). */
+const MAX_ENVID_CHARS = 100;
+
+/**
+ * Writes text as `xtext` (RFC 3461 section 4), the form ESMTP parameters
+ * carry it in: printable ASCII as is, but `+` and `=` as `+` and two hex
+ * digits.
+ *
+ * @param text - Printable ASCII text without spaces.
+ * @returns The encoded text, or `undefined` when it has another character
+ *   or comes out longer than an `ENVID` may be.
+ */
+export function envelopeId(text: string): string | undefined {
+  if (text === "" || !/^[!-~]+$/.test(text)) return undefined;
+  const encoded = text.replace(/[+=]/g, (c) => (c === "+" ? "+2B" : "+3D"));
+  return encoded.length <= MAX_ENVID_CHARS ? encoded : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -432,7 +473,8 @@ export function dotStuff(message: string): string {
  * - `write`: write these ASCII bytes and wait for the next reply.
  * - `starttls`: upgrade the connection to TLS, then call
  *   {@link Session.tlsStarted}.
- * - `done`: write these bytes (`QUIT`) and close: the message was accepted.
+ * - `done`: write these bytes (`QUIT`) and close: every recipient has its
+ *   {@link RecipientResult}.
  */
 export type Step =
   | { readonly kind: "write"; readonly data: string }
@@ -461,6 +503,39 @@ export interface SessionOptions {
   readonly recipients: readonly string[];
   /** The message, built by `buildMessage`. */
   readonly message: string;
+  /**
+   * Asks the server to send delivery notices (RFC 3461) for a recipient it
+   * can't reach or is late to; the value identifies the message in them.
+   * Left out, or when the server has no `DSN`, nothing is asked. A notice is
+   * mail of its own to the envelope sender, with the headers only.
+   */
+  readonly noticesFor?: string;
+  /**
+   * Answer a refusal in {@link Session.results} even for the only recipient;
+   * with several recipients it always is.
+   */
+  readonly perRecipient?: boolean;
+}
+
+/**
+ * How far one recipient's copy got:
+ *
+ * - `accepted`: the server took responsibility for it. It may still bounce.
+ * - `deferred`: refused for now (a 4xx reply).
+ * - `rejected`: refused for good (a 5xx reply).
+ * - `ambiguous`: the whole message was written and the answer never came,
+ *   so the server may or may not have it.
+ */
+export type RecipientState = "accepted" | "deferred" | "rejected" | "ambiguous";
+
+/** What the session came to for one recipient. */
+export interface RecipientResult {
+  /** The address. */
+  readonly email: string;
+  /** How far its copy got. */
+  readonly state: RecipientState;
+  /** The refusing reply's {@link statusCode}. */
+  readonly code: string | undefined;
 }
 
 /** Which reply the session waits for. */
@@ -476,6 +551,7 @@ type State =
   | "rcpt"
   | "data"
   | "sent"
+  | "refused"
   | "finished";
 
 /**
@@ -523,10 +599,14 @@ export class Session {
   #state: State = "greeting";
   /** The connection is TLS (implicit, or upgraded by STARTTLS). */
   #tls: boolean;
-  /** Recipients accepted so far. */
-  #accepted = 0;
+  /** What the server said about each recipient asked so far, in order. */
+  readonly #results: RecipientResult[] = [];
   /** `SIZE` from the latest EHLO. */
   #size: number | undefined;
+  /** `DSN` from the latest EHLO. */
+  #dsn = false;
+  /** Whether the whole message was written ({@link written}). */
+  #handedOver = false;
 
   /**
    * Starts a session; the first reply fed in is the server's greeting.
@@ -544,12 +624,52 @@ export class Session {
   }
 
   /**
-   * Whether the server accepted the message.
+   * Whether the session came to an end with a result for each recipient.
    *
-   * @returns True once the message is accepted.
+   * @returns True once it has.
    */
   finished(): boolean {
     return this.#state === "finished";
+  }
+
+  /**
+   * What each recipient's copy came to, once {@link finished}.
+   *
+   * @returns One result per recipient, in the order given.
+   */
+  results(): readonly RecipientResult[] {
+    return this.#results;
+  }
+
+  /**
+   * Says that the last step's bytes were all written. Until the message's
+   * were, the server cannot have its end, so a lost connection means it was
+   * not sent.
+   */
+  written(): void {
+    if (this.#state === "sent") this.#handedOver = true;
+  }
+
+  /**
+   * Whether the message was written and its answer is still out. A
+   * connection lost now leaves it unknown whether the server has it.
+   *
+   * @returns True between the end of data ({@link written}) and its reply.
+   */
+  unanswered(): boolean {
+    return this.#state === "sent" && this.#handedOver;
+  }
+
+  /**
+   * Ends a session whose answer to the message will not come: the copies
+   * the server was given are `ambiguous`.
+   */
+  lost(): void {
+    if (!this.unanswered()) return;
+    this.#state = "finished";
+    this.#results.forEach((result, i) => {
+      if (result.state === "accepted") this.#results[i] = { ...result, state: "ambiguous" };
+    });
   }
 
   /**
@@ -563,6 +683,11 @@ export class Session {
 
   /**
    * Takes the next reply.
+   *
+   * A refused recipient does not stop the others: the message goes to the
+   * ones the server took, and {@link results} says what happened to each.
+   * With one recipient a refusal is the whole send's, and is thrown, unless
+   * {@link SessionOptions.perRecipient} asks otherwise.
    *
    * @param reply - A complete reply.
    * @returns What to do next.
@@ -579,6 +704,7 @@ export class Session {
         if (code !== 250) throw refusal(code, "EHLO");
         const caps = parseEhlo(reply);
         this.#size = caps.size;
+        this.#dsn = caps.dsn;
         return this.#afterEhlo(caps);
       }
       case "starttls":
@@ -600,28 +726,62 @@ export class Session {
         if (code !== 250) throw refusal(code, "the sender");
         return this.#rcpt();
       case "rcpt":
-        if (code === 250 || code === 251) {
-          this.#accepted += 1;
-          if (this.#accepted < this.#opts.recipients.length) return this.#rcpt();
-          this.#state = "data";
-          return { kind: "write", data: "DATA\r\n" };
-        }
-        if (code === 550 || code === 551 || code === 553) {
-          throw new SmtpFailure("not_found", `the server refused the recipient (${code})`);
-        }
-        throw refusal(code, "the recipient");
+        return this.#onRecipient(reply);
       case "data":
         if (code !== 354) throw refusal(code, "DATA");
         this.#state = "sent";
         return { kind: "write", data: dotStuff(this.#opts.message) };
       case "sent":
-        if (code !== 250) throw refusal(code, "the message");
+        // A 4xx or 5xx says the server does not have it. Any other answer
+        // says nothing, so the message stays unanswered.
+        if (code !== 250) {
+          if (code >= 400) this.#state = "refused";
+          throw refusal(code, "the message");
+        }
         this.#state = "finished";
         return { kind: "done", data: "QUIT\r\n" };
       case "tls":
+      case "refused":
       case "finished":
         throw unavailable("the server sent a reply out of turn");
     }
+  }
+
+  /**
+   * Records what the server said about the recipient just asked, then asks
+   * the next one, or starts the message when any was taken.
+   *
+   * @param reply - The reply to `RCPT TO`.
+   * @returns What to do next.
+   * @throws {SmtpFailure} When the server ends the session, answers with
+   *   something that is neither yes nor no, or refuses the only recipient.
+   */
+  #onRecipient(reply: Reply): Step {
+    const { code } = reply;
+    const taken = code === 250 || code === 251;
+    // 421 closes the connection, so nobody gets this message now.
+    if (!taken && (code < 400 || code === 421)) throw refusal(code, "the recipient");
+    if (!taken && this.#opts.recipients.length === 1 && this.#opts.perRecipient !== true) {
+      if (code === 550 || code === 551 || code === 553) {
+        throw new SmtpFailure(
+          "not_found",
+          `the server refused the recipient (${statusCode(reply)})`,
+        );
+      }
+      throw refusal(code, "the recipient");
+    }
+    this.#results.push({
+      email: this.#opts.recipients[this.#results.length] ?? "",
+      state: taken ? "accepted" : code < 500 ? "deferred" : "rejected",
+      code: taken ? undefined : statusCode(reply),
+    });
+    if (this.#results.length < this.#opts.recipients.length) return this.#rcpt();
+    if (this.#results.some((result) => result.state === "accepted")) {
+      this.#state = "data";
+      return { kind: "write", data: "DATA\r\n" };
+    }
+    this.#state = "finished";
+    return { kind: "done", data: "QUIT\r\n" };
   }
 
   /**
@@ -708,8 +868,25 @@ export class Session {
         throw invalid(`the message is larger than the server's ${this.#size}-byte limit`);
       param = ` SIZE=${size}`;
     }
+    if (this.#notices()) {
+      // Headers only: account mail holds one-time links, and a notice comes
+      // back through mail servers and into a mailbox of its own.
+      param += " RET=HDRS";
+      const id = envelopeId(this.#opts.noticesFor ?? "");
+      if (id !== undefined) param += ` ENVID=${id}`;
+    }
     this.#state = "mail";
     return { kind: "write", data: `MAIL FROM:<${this.#opts.from}>${param}\r\n` };
+  }
+
+  /**
+   * Whether delivery notices are asked for: the operator wants them and the
+   * server offers them.
+   *
+   * @returns True when the DSN parameters are sent.
+   */
+  #notices(): boolean {
+    return this.#dsn && this.#opts.noticesFor !== undefined;
   }
 
   /**
@@ -719,7 +896,8 @@ export class Session {
    */
   #rcpt(): Step {
     this.#state = "rcpt";
-    const to = this.#opts.recipients[this.#accepted] ?? "";
-    return { kind: "write", data: `RCPT TO:<${to}>\r\n` };
+    const to = this.#opts.recipients[this.#results.length] ?? "";
+    const param = this.#notices() ? " NOTIFY=FAILURE,DELAY" : "";
+    return { kind: "write", data: `RCPT TO:<${to}>${param}\r\n` };
   }
 }
