@@ -66,7 +66,9 @@ function fakeObject(job: (path: string, init: RequestInit) => Response, state?: 
       calls.push("stop");
     },
   };
-  return { self: fake as unknown as WikidataImport, storage, calls };
+  // The fake's own properties stand in for the Container's; the rest is the class's.
+  const self = Object.assign(Object.create(WikidataImport.prototype) as object, fake);
+  return { self: self as unknown as WikidataImport, storage, calls };
 }
 
 const url = WIKIDATA_DUMP_URL;

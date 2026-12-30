@@ -13,10 +13,9 @@ use crate::master_key::master_key_test_lock_async;
 use crate::store::LibraryStore;
 
 async fn file_store(path: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open_migrated(path)
+    let db = bookclerk_plugin_database_sqlite::open_library(path)
         .await
         .expect("open sqlite file");
-    crate::apply_host_schema(&db).await.expect("schema");
     LibraryStore::from_connection(db)
 }
 

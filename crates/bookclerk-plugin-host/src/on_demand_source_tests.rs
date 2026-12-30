@@ -315,12 +315,9 @@ fn proxy(idle: Duration) -> (Arc<OnDemandSource>, Arc<FakeSource>, Started) {
 
 /// A library scope backed by a fresh SQLite file.
 async fn scope(dir: &tempfile::TempDir) -> SourceScope {
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .expect("open sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     LibraryStore::from_connection(db).scope("local:fakestore", "fakestore")
 }
 

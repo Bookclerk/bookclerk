@@ -1,0 +1,53 @@
+{
+  "total_count": 8,
+  "jobs": [
+    {
+      "id": 1,
+      "name": "Choose languages",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 2,
+      "name": "Analyze (rust) · slot rust-3",
+      "status": "in_progress",
+      "conclusion": null
+    },
+    {
+      "id": 3,
+      "name": "Analyze (rust) · slot rust-3",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "id": 4,
+      "name": "Analyze (python) · slot other-1",
+      "status": "queued",
+      "conclusion": null
+    },
+    {
+      "id": 5,
+      "name": "Analyze (actions) · slot other-0",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "id": 6,
+      "name": "fuzz changed code (address) · slot fuzz-0",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "id": 7,
+      "name": "Analyze (rust) · slot rust-7",
+      "status": "pending",
+      "conclusion": null
+    },
+    {
+      "id": 8,
+      "name": "Analyze (rust)",
+      "status": "in_progress",
+      "conclusion": null
+    }
+  ]
+}

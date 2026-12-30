@@ -6,7 +6,6 @@
 //! Sign-in, user administration and enrollment handlers live in the daemon.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,57 +42,7 @@ pub const PORTAL_SESSION_COOKIE: &str = bookclerk_config::PORTAL_SESSION_COOKIE;
 #[doc(hidden)]
 pub const AUTH_DB_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether the peer IP matches a trusted-proxy entry (exact address or CIDR).
-#[doc(hidden)]
-pub fn peer_is_trusted(peer: IpAddr, trusted_proxies: &[String]) -> bool {
-    trusted_proxies.iter().any(|entry| {
-        let entry = entry.trim();
-        if entry.is_empty() {
-            return false;
-        }
-        if let Ok(cidr_ip) = entry.parse::<IpAddr>() {
-            return cidr_ip == peer;
-        }
-        // Prefix match for simple CIDR forms like `10.0.0.0/8` (IPv4 only).
-        if let Some((base, bits)) = entry.split_once('/') {
-            if let (Ok(base_ip), Ok(prefix)) = (base.parse::<IpAddr>(), bits.parse::<u8>()) {
-                return ip_in_prefix(peer, base_ip, prefix);
-            }
-        }
-        false
-    })
-}
-
-/// Whether `ip` falls in the IPv4/IPv6 prefix; mixed families and oversized prefixes fail closed.
-fn ip_in_prefix(ip: IpAddr, base: IpAddr, prefix: u8) -> bool {
-    match (ip, base) {
-        (IpAddr::V4(a), IpAddr::V4(b)) => {
-            if prefix > 32 {
-                return false;
-            }
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
-            (u32::from(a) & mask) == (u32::from(b) & mask)
-        }
-        (IpAddr::V6(a), IpAddr::V6(b)) => {
-            if prefix > 128 {
-                return false;
-            }
-            let a = u128::from(a);
-            let b = u128::from(b);
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
-            (a & mask) == (b & mask)
-        }
-        _ => false,
-    }
-}
+pub use bookclerk_config::peer_is_trusted;
 
 #[derive(Debug)]
 /// Per-client failure window used to lock out brute-force operator and password logins.

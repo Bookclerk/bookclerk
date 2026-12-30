@@ -242,9 +242,6 @@ mod tests {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("sqlite");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("schema");
         let store = LibraryStore::from_connection(db);
         let files = tempfile::tempdir().expect("files");
         let session = bookclerk_control_plane::bootstrap_control_plane(
@@ -297,12 +294,9 @@ mod tests {
     #[tokio::test]
     async fn cache_limits_follow_the_library_document_and_the_node_override() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
             .await
             .expect("open");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("schema");
         let store = LibraryStore::from_connection(db);
         let actor = ConfigActor::Operator { id: "test".into() };
 

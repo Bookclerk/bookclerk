@@ -55,8 +55,8 @@ not_shipped = [
   { path = "examples/plugins-echo-native-python/requirements-dev.txt", why = "reference example, dev tooling" },
   { path = "scripts/model-packs/requirements.txt", why = "CI-only tooling that builds and checks the embedding model packs; a pack holds model data and none of these packages" },
   { path = "scripts/tests/requirements.txt", why = "CI test tooling" },
+  { path = "tools/embedding-training/requirements.txt", why = "a maintainer's tooling that trains the embedding model by hand; the model holds none of these packages" },
   { path = "tools/catalog/package-lock.json", why = "the global catalog Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
-  { path = "tools/discord/package-lock.json", why = "the Discord bot Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
   { path = "tools/search-words/package-lock.json", why = "the search-words Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
   { path = "tools/codecov/package-lock.json", why = "CI-only Codecov Bundle Analysis uploader for coverage-upload.yml; never deployed or packaged" },
   { path = "packages/plugin-sdk/typedoc/package-lock.json", why = "TypeDoc for the plugin SDK's API reference, docs build only; the published SDK bundles none of it" },
@@ -115,6 +115,12 @@ version = "release-tag"
 title = "Sign-in relay Worker"
 ecosystem = "other"
 package = "bookclerk-link"
+version = "release-tag"
+
+[artifacts.discord]
+title = "Discord bot Worker"
+ecosystem = "other"
+package = "bookclerk-discord"
 version = "release-tag"
 
 # Which lockfile entries each artifact contains, and how that is proven:
@@ -185,6 +191,11 @@ evidence = "npm"
 [[shipped]]
 artifact = "link"
 lockfile = "tools/link/package-lock.json"
+evidence = "npm"
+
+[[shipped]]
+artifact = "discord"
+lockfile = "tools/discord/package-lock.json"
 evidence = "npm"
 
 [[shipped]]

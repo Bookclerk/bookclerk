@@ -1100,9 +1100,6 @@ async fn consent_test_state(cfg: Config) -> std::sync::Arc<super::AppState> {
     let db = bookclerk_plugin_database_sqlite::open_memory()
         .await
         .expect("sqlite memory");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let library = LibraryStore::from_connection(db);
     Arc::new(super::AppState {
         config: Arc::new(RwLock::new(cfg)),
@@ -2884,10 +2881,9 @@ async fn mixed_settings_request_does_not_commit_events() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
@@ -2973,10 +2969,9 @@ async fn refused_settings_reload_keeps_the_previous_config() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
@@ -3091,10 +3086,9 @@ async fn events_only_settings_patch_commits() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
@@ -3167,7 +3161,7 @@ async fn diagnostics_reports_list_newest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
     let store = LibraryStore::from_connection(db);
@@ -3229,10 +3223,9 @@ async fn cache_settings_patch_commits_to_the_database_only() {
     )
     .unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     bootstrap_control_plane(&store, dir.path(), &dir.path().join("cache"), None, &cfg)
         .await
@@ -3323,10 +3316,9 @@ async fn effective_output_values_are_the_applied_revision() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let session =
         bootstrap_control_plane(&store, dir.path(), &dir.path().join("cache"), None, &cfg)
@@ -3397,10 +3389,9 @@ async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
@@ -3522,10 +3513,9 @@ async fn output_settings_revision_tracks_the_document_not_the_applied_runtime() 
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
@@ -3643,10 +3633,9 @@ async fn reload_events_read_failure_keeps_the_previous_runtime() {
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     let scratch = dir.path().join("cache");
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)

@@ -1,0 +1,4 @@
+<rss xmlns:it="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:p="https://podcastindex.org/namespace/1.0">
+<channel><title>Zu Ende</title><it:complete>Yes</it:complete><p:updateFrequency complete="true"/>
+<item><title>Letzte</title><it:duration>10:00</it:duration><it:episodeType>bonus</it:episodeType>
+<enclosure url='http://media.example.org/a/letzte.m4a' /></item></channel></rss>

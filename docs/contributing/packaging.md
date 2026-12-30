@@ -329,6 +329,29 @@ The image and installer builds restore no [cache](ci.md#who-may-write-the-cache)
 Only the push jobs hold `packages: write`. Only the attest job holds
 `id-token: write` and `attestations: write`.
 
+### Package descriptions
+
+GitHub has no README per package: a package that belongs to a repository
+always shows that repository's README. What each package can have of its own
+is one plain-text description of at most 512 characters, shown under its name
+([GitHub's documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#labelling-container-images)).
+
+- **Images:** [`descriptions.json`](../../.github/actions/image-build/descriptions.json)
+  beside the build action has one entry per image. A new image needs an
+  entry, or its build fails.
+- **Model packs:** `summary` in `scripts/model-packs/models.json`. The
+  address the model was built from is added after it. A changed summary
+  changes the pack's manifest, so pin the new digest too
+  (`model_packs.py pin --write`). The model's files stay the same, and
+  nodes download nothing again.
+
+GitHub reads the description from the package's newest version, and for a
+multi-arch image from the index, not from the images' labels. Storing the
+attestation adds an index of its own (tagged `sha256-<digest>`), which then is
+the newest version. So the workflows write the description on the image's
+index and, last, on the attestation's index. If that last step fails, the run
+only warns, and the page shows no description until the next publish.
+
 ### Making the packages public
 
 The first publish creates each package as **private**, so `docker pull`
@@ -366,7 +389,8 @@ models until it does (see
 [Model packs](../internals/model-packs.md)).
 
 - The upstream files, and the digests the build must produce, are pinned
-  in `scripts/model-packs/models.json`. A build that produces other
+  in `scripts/model-packs/models.json`, with the text its
+  [package page](#package-descriptions) shows. A build that produces other
   bytes fails, on a pull request as on `main`.
 - The upstream files are cached under a key made of their pins, so a run
   downloads them only when a pin changes or the cache was evicted. A

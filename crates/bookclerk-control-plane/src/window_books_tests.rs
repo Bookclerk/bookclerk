@@ -27,10 +27,9 @@ pub(crate) const PLUGIN: &str = "path:file:///tmp/store#audible";
 pub(crate) const BRANCH: &str = "window-w";
 
 async fn store_in(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
-    crate::apply_host_schema(&db).await.expect("schema");
     crate::configure_master_key(dir).expect("master key");
     LibraryStore::from_connection(db)
 }
@@ -1075,10 +1074,9 @@ async fn snapshots_keep_published_editions_during_an_interleaved_orphan_sweep() 
     use sea_orm::ConnectionTrait;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
+    let db = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .unwrap();
-    crate::apply_host_schema(&db).await.unwrap();
     let writer = LibraryStore::from_connection(db);
     writer.db().execute_unprepared(
         "INSERT INTO library_links (parent_library_id, owner_origin, remote_node_id, library_key, state, enrolled_at) \
@@ -2415,7 +2413,11 @@ async fn a_holdings_read_wider_than_one_reply_reads_fewer_rows() {
 async fn many_editions_repeated_in_one_read_stay_within_the_bind_limit() {
     let _lock = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
-    let conn = rusqlite::Connection::open(dir.path().join("library.db")).unwrap();
+    let path = dir.path().join("library.db");
+    bookclerk_plugin_database_sqlite::library::create_library(&path)
+        .await
+        .unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
     let engine = TextCapped {
         sweep_on_part_page: Default::default(),
         inner: Box::new(bookclerk_plugin_database_sqlite::sqlite::SqliteProxy::new(conn).unwrap()),

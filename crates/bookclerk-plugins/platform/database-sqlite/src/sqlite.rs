@@ -12,8 +12,6 @@ use bookclerk_db_exec::{
     note_commit_rolled_back, note_rollback_failed, set_positional_result_columns, txn_broken_err,
     ExecBudget,
 };
-#[cfg(feature = "host-helpers")]
-use bookclerk_library_schema::apply_host_schema;
 use bookclerk_plugin_abi::{DbCapabilities, LimitExceeded};
 use bookclerk_plugin_sdk::{DbColumn, DbType};
 use rusqlite::Connection;
@@ -435,7 +433,7 @@ impl Drop for SnapshotConn {
 impl SqliteProxy {
     /// Wraps an already-opened rusqlite connection for SeaORM proxy queries.
     ///
-    /// Call after the host applies schema (see [`open`] / [`open_memory`]).
+    /// Call after the host applies schema (see [`open`]).
     ///
     /// # Errors
     ///
@@ -1468,7 +1466,7 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
 /// # Errors
 ///
 /// See [`open`].
-async fn open_proxy(path: &Path) -> std::result::Result<SqliteProxy, DbErr> {
+pub(crate) async fn open_proxy(path: &Path) -> std::result::Result<SqliteProxy, DbErr> {
     let path = validated_db_path(path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| DbErr::Custom(e.to_string()))?;
@@ -1498,43 +1496,6 @@ async fn open_proxy(path: &Path) -> std::result::Result<SqliteProxy, DbErr> {
     };
     tracing::debug!(path = %path.display(), plugin = "sqlite", wal, "opened library database");
     Ok(proxy)
-}
-
-/// Opens the library file at `path` for a test: applies the host schema,
-/// then type-checks every plain statement as [`open_memory`] does.
-///
-/// # Errors
-///
-/// Returns [`bookclerk_library_schema::LibraryError`] when the file cannot
-/// be opened ([`open`]) or the host schema fails.
-#[cfg(feature = "host-helpers")]
-pub async fn open_migrated(path: &Path) -> bookclerk_library_schema::Result<DatabaseConnection> {
-    let proxy = open_proxy(path)
-        .await
-        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
-    migrated_and_checked(proxy).await
-}
-
-/// Connects SeaORM to `proxy`, applies the host schema and from then on
-/// holds plain statements to the SQL contract.
-///
-/// # Errors
-///
-/// Returns [`bookclerk_library_schema::LibraryError`] when the connection or
-/// the host schema fails.
-#[cfg(feature = "host-helpers")]
-async fn migrated_and_checked(
-    proxy: SqliteProxy,
-) -> bookclerk_library_schema::Result<DatabaseConnection> {
-    let (gate, handle) = bookclerk_db_exec::begin_gate::BeginGate::new(proxy);
-    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(gate)))
-        .await
-        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
-    apply_host_schema(&db).await?;
-    handle.check_statements(Some(
-        bookclerk_library_schema::test_support::check_host_statement,
-    ));
-    Ok(db)
 }
 
 /// One attempt at setting up a library file's writer (and, under WAL, its
@@ -1906,46 +1867,6 @@ pub fn drop_unit_files(unit_ref: &str) -> std::result::Result<(), DbErr> {
     Ok(())
 }
 
-/// Opens an in-memory SQLite database, applies host schema, and returns a SeaORM proxy.
-///
-/// Intended for unit tests (no durable file). Version selection lives in
-/// [`bookclerk_library_schema::apply_host_schema`].
-///
-/// Once the schema is in place, every plain statement is type-checked
-/// against it the way the plugin host's proxy does
-/// ([`bookclerk_library_schema::test_support::check_host_statement`]): SQL that SQLite
-/// runs and the SQL contract leaves out is refused here too. A test's own
-/// engine-specific SQL goes through
-/// [`with_uncapped_reads`](bookclerk_db_exec::begin_gate::with_uncapped_reads);
-/// a test of the adapter itself opens [`open_memory_unchecked`].
-///
-/// # Errors
-///
-/// Returns [`bookclerk_library_schema::LibraryError`] when the SeaORM proxy or host schema fails.
-#[cfg(feature = "host-helpers")]
-pub async fn open_memory() -> bookclerk_library_schema::Result<DatabaseConnection> {
-    let proxy = rusqlite::Connection::open_in_memory()
-        .and_then(SqliteProxy::new)
-        .map_err(rusqlite_db_err)
-        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
-    migrated_and_checked(proxy).await
-}
-
-/// [`open_memory`] without the statement check, for tests of the adapter
-/// side, which runs SQL already lowered for SQLite.
-///
-/// # Errors
-///
-/// Returns [`bookclerk_library_schema::LibraryError`] when the SeaORM proxy or host schema fails.
-#[cfg(feature = "host-helpers")]
-pub async fn open_memory_unchecked() -> bookclerk_library_schema::Result<DatabaseConnection> {
-    let db = open_memory_unmigrated()
-        .await
-        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
-    apply_host_schema(&db).await?;
-    Ok(db)
-}
-
 /// Opens in-memory SQLite without applying schema (guest-shaped connect).
 ///
 /// # Errors
@@ -1953,7 +1874,18 @@ pub async fn open_memory_unchecked() -> bookclerk_library_schema::Result<Databas
 /// Returns [`DbErr`] when the in-memory database cannot be opened, the
 /// query-deadline handler cannot be installed, or the SeaORM proxy fails.
 pub async fn open_memory_unmigrated() -> std::result::Result<DatabaseConnection, DbErr> {
-    let conn = rusqlite::Connection::open_in_memory().map_err(rusqlite_db_err)?;
+    connect(rusqlite::Connection::open_in_memory().map_err(rusqlite_db_err)?).await
+}
+
+/// Wraps an open SQLite connection in a SeaORM proxy.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the query-deadline handler cannot be installed or
+/// the SeaORM proxy fails.
+pub(crate) async fn connect(
+    conn: rusqlite::Connection,
+) -> std::result::Result<DatabaseConnection, DbErr> {
     let db = Database::connect_proxy(
         DbBackend::Sqlite,
         Arc::new(Box::new(SqliteProxy::new(conn).map_err(rusqlite_db_err)?)),

@@ -446,7 +446,7 @@ mod tests {
         use bookclerk_library::LibraryStore;
         let mut cfg = bookclerk_config::Config::load(Some(dir.to_path_buf()), None).expect("cfg");
         cfg.diagnostics.collector_url = url.to_string();
-        let db = bookclerk_plugin_database_sqlite::open_migrated(&dir.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library(&dir.join("library.db"))
             .await
             .expect("db");
         let store = LibraryStore::from_connection(db);

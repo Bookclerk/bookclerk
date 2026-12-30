@@ -22,6 +22,7 @@ import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts"
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
 import { isFromDiscord, MAX_SKEW_SECONDS } from "./signature.ts";
+import { parseApplication } from "./scripts/setup.ts";
 import { PUBLIC_KEY, sign } from "./test-support/bot.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
@@ -657,5 +658,38 @@ describe("Discord's signature", () => {
       else seen.forged += 1;
     }
     assert.ok(seen.accepted > 0 && seen.late > 0 && seen.forged > 0, JSON.stringify(seen));
+  });
+});
+
+describe("the application's own record", () => {
+  it("is read only when it holds an id and a public key", () => {
+    /** Whether every character is in an alphabet. */
+    const only = (text: string, alphabet: string): boolean =>
+      [...text].every((ch) => alphabet.includes(ch));
+    const key = "0123456789abcdef".repeat(4);
+    fuzz("application", ['"id":', '"verify_key":', `"${key}"`, "null", "A", "00"], (text) => {
+      let expected: { id: string; key: string } | undefined;
+      try {
+        const json = JSON.parse(text) as Json;
+        if (json !== null && typeof json === "object" && !Array.isArray(json)) {
+          const id = Object.hasOwn(json, "id") ? json["id"] : undefined;
+          const found = Object.hasOwn(json, "verify_key") ? json["verify_key"] : undefined;
+          if (
+            typeof id === "string" &&
+            id.length > 16 &&
+            id.length < 21 &&
+            only(id, "0123456789") &&
+            typeof found === "string" &&
+            found.length === 64 &&
+            only(found, "0123456789abcdef")
+          )
+            expected = { id, key: found };
+        }
+      } catch {
+        expected = undefined;
+      }
+      assert.deepEqual(parseApplication(text), expected, text);
+      return expected !== undefined;
+    });
   });
 });

@@ -532,7 +532,7 @@ assert_eq!(db.refused_begins(), 0);
   host's proxy checks it. SQL that SQLite runs but the
   [SQL contract](sql-contract/v1.md) leaves out, such as
   `COUNT(DISTINCT x)`, fails in the test instead of in production. The
-  simpler libraries tests open (`open_memory`, `open_migrated`,
+  simpler libraries tests open (`open_memory`, `open_library`,
   `open_store` and `open_store_memory`) make the same check. A test's own
   SQL that only SQLite understands goes through `uncapped(...)`.
 - **Every cap applied.** Each host batch is admitted against the profile
@@ -570,6 +570,24 @@ candidates) has a test that walks it under every profile and compares the
 walk with the unpaged read. Ordinary SeaORM reads through the connection
 are held to the engine proxy's first-party caps, as on the shipped sqlite
 adapter.
+
+### Starting from the finished schema
+
+Applying the library schema to an empty database is most of a short
+database test. `bookclerk-plugin-database-sqlite` (feature `host-helpers`)
+does it once per test binary, keeps the result under
+`target/tmp/library-schema/`, and copies it for every test after that.
+`TestDatabase`, `ProfileStore` and the other kits start this way. A test
+that needs a connection of its own calls one of these instead of opening
+an empty database and applying the schema:
+
+- `open_memory()`: an in-memory library.
+- `open_library(path)`: a library file, created when it is missing. An
+  existing file is opened as it is.
+
+The copy belongs to one build of one test binary, so a schema change never
+meets an old one. A test of the schema or of a migration still opens an
+empty database with `sqlite::open` and applies the schema itself.
 
 ### A plugin's own binding
 

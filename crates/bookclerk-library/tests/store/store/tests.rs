@@ -3422,12 +3422,9 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
 async fn list_jobs_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
+    let db = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .expect("open");
-    crate::host_schema::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = LibraryStore::from_connection(db);
     let created = store
         .enqueue_job(scan_spec(None, 8))
@@ -3456,12 +3453,9 @@ async fn list_jobs_reads_through_a_peer_sqlite_lock() {
 async fn has_held_titles_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
-    let db = bookclerk_plugin_database_sqlite::open_migrated(&path)
+    let db = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .expect("open");
-    crate::host_schema::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = LibraryStore::from_connection(db);
     store
         .upsert_account("audible", "user-1", "us", None, true, "audible")
@@ -5203,11 +5197,10 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     let _barrier_owner = super::event_outbox::own_snapshot_claim_barrier().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lib.db");
-    let db1 = bookclerk_plugin_database_sqlite::open_migrated(&path)
+    let db1 = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .unwrap();
-    crate::apply_host_schema(&db1).await.unwrap();
-    let db2 = bookclerk_plugin_database_sqlite::open_migrated(&path)
+    let db2 = bookclerk_plugin_database_sqlite::open_library(&path)
         .await
         .unwrap();
     let store1 = LibraryStore::from_connection(db1.clone());
@@ -5263,7 +5256,7 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     ra.expect("join a").expect("dispatch a");
     rb.expect("join b").expect("dispatch b");
     let store = LibraryStore::from_connection(
-        bookclerk_plugin_database_sqlite::open_migrated(&path)
+        bookclerk_plugin_database_sqlite::open_library(&path)
             .await
             .unwrap(),
     );

@@ -3529,12 +3529,9 @@ mod tests {
     /// A WAL library file with the host schema, in a fresh temporary folder.
     async fn wal_library() -> (std::path::PathBuf, DatabaseConnection) {
         let dir = std::env::temp_dir().join(format!("bc-view-{}", uuid::Uuid::new_v4().simple()));
-        let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library_unchecked(&dir.join("library.db"))
             .await
             .expect("open library file");
-        bookclerk_library_schema::apply_host_schema(&db)
-            .await
-            .expect("host schema");
         (dir, db)
     }
 

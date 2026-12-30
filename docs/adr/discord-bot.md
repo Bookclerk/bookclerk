@@ -1,7 +1,7 @@
 # ADR: Discord bot
 
 - **Status:** Accepted; the Worker and the plugin are built, and the Worker
-  is not deployed
+  has a deploy workflow
 - **Date:** 2026-12-26
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Plugin activity bindings](plugin-activity-bindings.md),
@@ -122,7 +122,8 @@ books. Joining from Discord and achievements follow in that order.
 - The Worker is a single point of failure for Discord only. A library works
   as before without it.
 - The Worker sees what people type to the bot and what the library answers
-  while passing it on. The privacy text of the bot has to say so.
+  while passing it on. The [privacy page](https://bookclerk.app/privacy#discord)
+  says so.
 - Someone who took over the Worker could ask libraries questions as any
   linked patron and post in paired channels. They could not sign in to a
   library, change its settings or make an administrator, because the

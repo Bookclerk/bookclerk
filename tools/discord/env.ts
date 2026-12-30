@@ -8,15 +8,18 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-/** The Worker's bindings. */
+/**
+ * The Worker's bindings. The deploy sets the three `DISCORD_BOT_*` values as
+ * secrets; until then the interactions route answers 503.
+ */
 export interface Env {
-  /** The Discord application's public key, 64 hex digits. Unset until registered. */
-  readonly DISCORD_PUBLIC_KEY?: string;
-  /** The Discord application's id. Unset until registered. */
-  readonly DISCORD_APPLICATION_ID?: string;
-  /** The bot token, a secret. Unset until registered. */
+  /** The Discord application's public key, 64 hex digits. */
+  readonly DISCORD_BOT_KEY?: string;
+  /** The Discord application's id. */
+  readonly DISCORD_BOT_ID?: string;
+  /** The bot token. */
   readonly DISCORD_BOT_TOKEN?: string;
-  /** The routing database (migrations/). Absent until it is created. */
+  /** The routing database (migrations/). */
   readonly ROUTING?: D1Database;
   /** One object per library, holding its sockets. */
   readonly LIBRARIES: DurableObjectNamespace<LibrarySocket>;
