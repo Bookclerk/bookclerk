@@ -140,6 +140,10 @@ class KeyTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertNotEqual(digest, cc.env_digest({**base, **change}, "rustc 1.100.1"))
         self.assertNotEqual(digest, cc.env_digest(base, "rustc 1.101.0"))
+        # Quiet output compiles the same units, and "false" keeps its digest.
+        loud, quiet = ({**base, "CARGO_TERM_QUIET": value} for value in ("false", "true"))
+        self.assertEqual(cc.env_digest(loud, ""), cc.env_digest(quiet, ""))
+        self.assertNotEqual(cc.env_digest(loud, ""), cc.env_digest(base, ""))
         # Encoded per variable, so a value can't pose as another variable.
         self.assertNotEqual(cc.env_digest({"RUSTA": '1", "RUSTB": "2'}, ""), cc.env_digest({"RUSTA": "1", "RUSTB": "2"}, ""))
 

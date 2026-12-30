@@ -231,8 +231,8 @@ PLAN_JOB_TEST_PREFIX = "scripts/tests/"
 # mutation testing plans, reports, settings and starting commit only run in mutation.yml,
 # mutation-workers.yml and mutation-python.yml; the merge-queue re-enqueue
 # check only runs in merge-queue-requeue.yml; the ClusterFuzzLite artifact
-# lookup and the split of the fuzz targets only run inside the cflite-*.yml
-# fuzzing jobs; the demo deploy's
+# lookup, the split of the fuzz targets and the choice of a pull request's
+# only run inside the cflite-*.yml fuzzing jobs; the demo deploy's
 # registry and health readers only run in demo-deploy.yml; the pull request
 # lane picker runs in the plan job itself, after the plan is resolved; the
 # model pack builder, its pins, check texts and Python packages only run in
@@ -272,6 +272,7 @@ PLAN_JOB_SCRIPT_FILES = frozenset(
         "scripts/mutation_plan.py",
         "scripts/mutation_security.toml",
         "scripts/fuzz_shard.py",
+        "scripts/fuzz_affected.py",
     }
 )
 

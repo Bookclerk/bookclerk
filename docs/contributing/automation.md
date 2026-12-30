@@ -513,8 +513,10 @@ A bump is published only once it is known to pass:
    only `Cargo.lock`, `package-lock.json` and `uv.lock` files, and tests it
    with the full suite. Sealing and opening need OpenSSL 3 or later: macOS
    jobs use Homebrew's, and other runners the first `openssl` on `PATH`
-   (on Windows that is Git's own, already 4.x). As in the merge queue, caches aren't saved, cargo output is
-   quiet, and the first failed job cancels the run.
+   (on Windows that is Git's own, already 4.x). As in the merge queue, caches
+   are restored but not saved, cargo output is quiet, and the first failed
+   job cancels the run. Its macOS jobs take turns on the one Mac that pull
+   requests share, so they don't hold up the merge queue.
 4. **`publish`** runs only when that `CI Gate` passed. It pushes
    `deps/osv-remediation` and opens the pull request ready for review,
    skipping the draft stage because the suite has already passed. It turns

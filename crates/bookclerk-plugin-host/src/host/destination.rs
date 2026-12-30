@@ -870,7 +870,6 @@ mod registry_tests {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
         let store = bookclerk_library::LibraryStore::from_connection(db);
         let actor = ConfigActor::Operator {
             id: "operator:test".into(),

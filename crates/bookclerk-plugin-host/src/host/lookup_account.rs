@@ -570,9 +570,6 @@ mode = "deny"
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("memory store");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("host schema");
         let store = LibraryStore::from_connection(db);
         store
             .upsert_account(KEY, "reader", "", None, false, "lookup")

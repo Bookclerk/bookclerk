@@ -103,12 +103,9 @@ async fn begin(scope: &SessionScope, ms: u32) -> DbUnitHandle {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transaction_and_snapshot_handles_on_the_sqlite_library() {
     let dir = std::env::temp_dir().join(format!("bookclerk-txn-{}", uuid::Uuid::new_v4()));
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.join("library.db"))
         .await
         .expect("open library");
-    bookclerk_library_schema::apply_host_schema(&db)
-        .await
-        .expect("host schema");
     set_connection(db.clone()).await;
 
     two_handles_in_one_session_are_independent().await;
