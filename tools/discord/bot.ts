@@ -12,7 +12,14 @@ import type { CodeKind } from "./frames.ts";
 import type { Button, Command, Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import type { Asked, LibrarySocket } from "./library.ts";
-import { confirmMessage, EPHEMERAL, librariesMessage, message, TEXT } from "./render.ts";
+import {
+  addBotMessage,
+  confirmMessage,
+  EPHEMERAL,
+  librariesMessage,
+  message,
+  TEXT,
+} from "./render.ts";
 import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
 
 /**
@@ -226,6 +233,8 @@ export async function onCommand(
   switch (command.name) {
     case "help":
       return say(TEXT.help);
+    case "addbot":
+      return { type: RESPONSE.message, data: addBotMessage(origin.application) };
     case "link":
       return preview(context, origin, "patron", command.code);
     case "pair":

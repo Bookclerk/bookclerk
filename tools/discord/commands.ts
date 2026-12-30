@@ -168,6 +168,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     ],
   }),
   command("forget", "Delete everything the bot keeps about you"),
+  command("addbot", "Add the bot to another server, or to your own account"),
   command("help", "What the bot can do"),
   managers(
     command(

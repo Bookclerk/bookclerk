@@ -183,7 +183,7 @@ describe("credential", () => {
 describe("interaction", () => {
   /** Commands that take no option. */
   const BARE = [
-    ...["libraries", "unpair", "forget", "help"],
+    ...["libraries", "unpair", "forget", "addbot", "help"],
     ...["nominations", "picks", "pick", "clearclub"],
   ];
 

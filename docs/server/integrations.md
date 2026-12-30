@@ -295,6 +295,9 @@ In a server where you use the bot, your taste also helps its book club choose:
 see [Run a book club](#run-a-book-club). `/taste` turns that off. To end a link, choose
 **Remove** in Bookclerk or type `/unlink` in Discord.
 
+`/addbot` gives anyone a button that adds the bot to a server they manage, or
+to their own account, where it works in every conversation.
+
 ### Connect a server
 
 1. Open the plugin's page under **Settings → Plugins** and choose **Get a

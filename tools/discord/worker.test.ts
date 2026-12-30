@@ -11,7 +11,7 @@ import { PING } from "./frames.ts";
 import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
-import { TEXT } from "./render.ts";
+import { EPHEMERAL, SUPPRESS_EMBEDS, TEXT } from "./render.ts";
 import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, type Routing } from "./routing.ts";
 import {
   call,
@@ -168,6 +168,19 @@ describe("interactions", () => {
       managed.map((c) => c.name),
       names,
     );
+  });
+
+  it("hands out the page that adds the bot", async () => {
+    const { data } = await type("addbot");
+    assert.equal(data?.flags, EPHEMERAL | SUPPRESS_EMBEDS);
+    assert.deepEqual(data?.components?.[0]?.components, [
+      {
+        type: 2,
+        style: 5,
+        label: "Add Bookclerk",
+        url: "https://discord.com/oauth2/authorize?client_id=123456789012345678",
+      },
+    ]);
   });
 });
 

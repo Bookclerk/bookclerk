@@ -97,7 +97,7 @@ export interface ServerChannel {
 }
 
 /** Commands without options. */
-const BARE = ["libraries", "unpair", "forget", "help"] as const;
+const BARE = ["libraries", "unpair", "forget", "addbot", "help"] as const;
 
 /** Commands for a server's book club without options. */
 const BARE_CLUB = ["nominations", "picks", "pick", "clearclub"] as const;

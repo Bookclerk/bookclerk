@@ -44,6 +44,18 @@ interface ButtonComponent {
   readonly custom_id: string;
 }
 
+/** A button that opens a page. Discord tells the bot nothing about it. */
+interface LinkComponent {
+  /** Component type: button. */
+  readonly type: 2;
+  /** A link. */
+  readonly style: 5;
+  /** What it says. */
+  readonly label: string;
+  /** The page. */
+  readonly url: string;
+}
+
 /** A menu under a message. */
 interface MenuComponent {
   /** Component type: a menu with fixed entries. */
@@ -109,7 +121,7 @@ export interface Message {
     /** Component type: a row. */
     readonly type: 1;
     /** The row's buttons, or its one menu. */
-    readonly components: readonly (ButtonComponent | MenuComponent)[];
+    readonly components: readonly (ButtonComponent | LinkComponent | MenuComponent)[];
   }[];
   /** A poll under the text. Only a new message can have one. */
   readonly poll?: Poll;
@@ -360,6 +372,20 @@ export function librariesMessage(libraries: readonly ListedLibrary[]): Message {
   return message(`Your linked libraries\n${lines.join("\n")}`, EPHEMERAL);
 }
 
+/**
+ * A button that opens Discord's page for adding the bot.
+ *
+ * @param application - The Discord application's id.
+ * @returns The message, for the person who asked.
+ */
+export function addBotMessage(application: string): Message {
+  const url = `https://discord.com/oauth2/authorize?client_id=${application}`;
+  return {
+    ...message(TEXT.addBot, EPHEMERAL),
+    components: [{ type: 1, components: [{ type: 2, style: 5, label: "Add Bookclerk", url }] }],
+  };
+}
+
 /** The bot's fixed sentences. */
 export const TEXT = {
   noLink:
@@ -392,6 +418,8 @@ export const TEXT = {
   silent: "That library did not answer. Try again later.",
   busy: "That library is busy. Try again in a moment.",
   unknown: "The bot does not know that command. It may have changed; try `/help`.",
+  addBot:
+    "Add Bookclerk to a server you manage, or to your own account to use it anywhere on Discord.",
   help:
     [
       "Bookclerk brings your audiobook library to Discord.",
@@ -404,6 +432,7 @@ export const TEXT = {
       "`/pair` and `/unpair` choose where a server's new books are posted",
       "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
       "`/vote` and `/pick` settle it, `/picks` shows earlier ones",
+      "`/addbot` adds the bot to another server, or to your account",
     ].join("\n") + smallPrint("", " is a free audiobook library that you run yourself."),
 } as const;
 
