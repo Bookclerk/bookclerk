@@ -1576,8 +1576,12 @@ mod reconcile_integration {
             lists: Default::default(),
             heads: Default::default(),
         };
-        let (library, statements) =
-            counted_store(rusqlite::Connection::open_in_memory().unwrap()).await;
+        let (library, statements) = counted_store(
+            bookclerk_plugin_database_sqlite::library::memory_connection()
+                .await
+                .unwrap(),
+        )
+        .await;
         library
             .upsert_account("audible", "acct", "us", None, true, "audible")
             .await

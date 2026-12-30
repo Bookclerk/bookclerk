@@ -550,12 +550,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("library.db");
         let node_a = {
-            let db = bookclerk_plugin_database_sqlite::open(&path)
+            let db = bookclerk_plugin_database_sqlite::open_library(&path)
                 .await
                 .expect("open a");
-            crate::host_schema::apply_host_schema(&db)
-                .await
-                .expect("schema");
             LibraryStore::from_connection(db)
         };
         node_a

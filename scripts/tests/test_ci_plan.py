@@ -521,7 +521,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(stage["all"])
 
     def test_embedded_ts_sdk_selects_workerd_runtime_subset(self) -> None:
-        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.min.js")
+        p = plan("packages/plugin-sdk/embed/bookclerk_plugin.js")
         self.assertIn("bookclerk-workerd", p.test_packages())
         self.assertTrue(p.packages["bookclerk-workerd"].compiled)
         self.assertEqual(p.params("e2e")["scope"], WORKERD_RUNTIME)
@@ -999,8 +999,9 @@ class FullSuiteTests(unittest.TestCase):
         # test_mutation_report.py, test_stryker_report.py and
         # test_mutmut_report.py, test_mutation_base.py and
         # test_mutation_plan.py cover them, even under the .cargo/ prefix
-        # (and test_fuzz_crash_triage.py the split of the fuzz targets).
-        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py"):
+        # (and test_fuzz_crash_triage.py the split of the fuzz targets,
+        # test_fuzz_affected.py the choice of a pull request's).
+        for path in (".cargo/mutants.toml", "scripts/mutation_report.py", "scripts/stryker_report.py", "scripts/stryker.config.json", "scripts/mutmut_report.py", "scripts/mutation_base.py", "scripts/mutation_plan.py", "scripts/mutation_security.toml", "scripts/fuzz_shard.py", "scripts/fuzz_affected.py"):
             with self.subTest(path=path):
                 p = plan(path)
                 self.assertFalse(p.full_suite, p.reasons)
@@ -1415,7 +1416,7 @@ class NativeGatewayTests(unittest.TestCase):
             "crates/bookclerk-workerd/src/socket_proxy.rs",
             "crates/bookclerk-workerd/src/pipe_bind.rs",
             "crates/bookclerk-workerd/workerd-pin.json",
-            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+            "packages/plugin-sdk/embed/bookclerk_plugin.js",
             "crates/bookclerk-plugin-sdk/src/net.rs",
             "crates/bookclerk-sandbox/src/lib.rs",
             "crates/bookclerk-jail/src/main.rs",

@@ -25,10 +25,9 @@ pub(super) async fn memory_store() -> LibraryStore {
 }
 
 pub(super) async fn file_store(path: &Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(path)
+    let db = bookclerk_plugin_database_sqlite::open_library(path)
         .await
         .expect("open sqlite file");
-    crate::apply_host_schema(&db).await.expect("schema");
     LibraryStore::from_connection(db)
 }
 
@@ -1983,10 +1982,9 @@ async fn joining_revoking_and_leaving_change_the_libraries_topic() {
     };
     let _lock = crate::master_key::master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
-    crate::apply_host_schema(&db).await.unwrap();
     crate::configure_master_key(dir.path()).unwrap();
     let store = LibraryStore::from_connection(db);
     let link = NewLibraryLink {

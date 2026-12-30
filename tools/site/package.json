@@ -18,9 +18,9 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.2",
     "@cloudflare/workers-types": "^5.20261217.1",
-    "@shikijs/core": "4.7.0",
-    "@shikijs/engine-javascript": "4.7.0",
-    "@shikijs/langs": "4.7.0",
+    "@shikijs/core": "4.8.2",
+    "@shikijs/engine-javascript": "4.8.2",
+    "@shikijs/langs": "4.8.2",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",

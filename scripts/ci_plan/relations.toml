@@ -13,7 +13,7 @@
 [[embed]]
 package = "bookclerk-workerd"
 paths = [
-    "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+    "packages/plugin-sdk/embed/bookclerk_plugin.js",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/db_value.py",
     "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
@@ -1438,6 +1438,11 @@ full_paths = [
 
 # Recognized references the guardrail found that are intentionally not
 # declared, with the reason.
+[[reviewed]]
+package = "bookclerk-workerd"
+reference = "crates/bookclerk-workerd/sdk-workerd.js"
+reason = "written to OUT_DIR by build.rs from packages/plugin-sdk/embed, which is declared as an [[embed]]"
+
 [[reviewed]]
 package = "bookclerkd"
 reference = "ui/dist"
