@@ -77,8 +77,8 @@ async fn requests_past_the_limits_are_refused() {
     );
 }
 
-#[test]
-fn a_model_that_is_incomplete_or_changed_is_refused() {
+#[tokio::test]
+async fn a_model_that_is_incomplete_or_changed_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let model = tiny_model::write_whole_model(dir.path(), "tiny", Pooling::Mean, "").dir;
     let rows = std::fs::read(model.join("base.rows")).unwrap();
@@ -99,4 +99,61 @@ fn a_model_that_is_incomplete_or_changed_is_refused() {
     std::fs::write(model.join("base.rows"), changed).unwrap();
     let read = TextModel::read(&model).unwrap();
     assert!(format!("{read:?}").contains("tiny"));
+    let all: String = (' '..='\u{17f}').collect();
+    let failed = embed(routes(read, 1), texts(&["a ring", &all])).await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The program, started with some arguments.
+fn program(arguments: &[&std::ffi::OsStr]) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bookclerk-text-vectors"));
+    command.args(arguments);
+    command
+}
+
+#[test]
+fn the_program_says_why_it_cannot_start() {
+    let output = program(&[]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("usage: "));
+
+    let empty = tempfile::tempdir().unwrap();
+    let output = program(&[empty.path().as_os_str(), "127.0.0.1:0".as_ref()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("model.json could not be read"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_program_answers_until_it_is_told_to_stop() {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let model = tiny_model::write_whole_model(dir.path(), "tiny", Pooling::Mean, "").dir;
+    let mut child = program(&[model.as_os_str(), "127.0.0.1:0".as_ref()])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address = line.trim().strip_prefix("listening on ").unwrap();
+
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let told = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(told.success());
+    assert!(child.wait().unwrap().success());
 }

@@ -47,6 +47,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let model = TextModel::read(&PathBuf::from(folder))?;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let listener = tokio::net::TcpListener::bind(address).await?;
+    println!("listening on {}", listener.local_addr()?);
     axum::serve(listener, routes(model, cores))
         .with_graceful_shutdown(async {
             if let Err(error) = told_to_stop().await {
