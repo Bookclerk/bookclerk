@@ -832,10 +832,7 @@ describe("worker", () => {
 
   it("parses a footer once for the reads of one request, and once more for another's", async () => {
     const bytes = new Uint8Array(
-      writeIndexFile(
-        [{ key: new Uint8Array(16).fill(1), scheme: 1, cid: new Uint8Array(16) }],
-        1,
-      ),
+      writeIndexFile([{ key: new Uint8Array(16).fill(1), scheme: 1, cid: new Uint8Array(16) }], 1),
     );
     const footers = new FooterCache();
     const request = (): (() => Promise<unknown>) => {
