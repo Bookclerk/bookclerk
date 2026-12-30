@@ -42,6 +42,23 @@ export function searchTerms(text: string): string[] {
   );
 }
 
+/** English articles; a title and a search for it may differ by the first word. */
+const ARTICLES = new Set(["the", "a", "an"]);
+
+/**
+ * The term that stands for a whole title, so that a search for exactly the
+ * title is found by one lookup. No word's stem is written like it.
+ *
+ * @param title - A title, or a search that may be one.
+ * @returns The title's stems in order without a leading article, after an
+ *   equals sign; undefined for a text without words.
+ */
+export function titleTerm(title: string): string | undefined {
+  const stems = searchTerms(title);
+  if (stems.length > 1 && ARTICLES.has(stems[0] as string)) stems.shift();
+  return stems.length === 0 ? undefined : `=${stems.join(" ")}`;
+}
+
 /** A stem's hash: two 32-bit halves. */
 export type TermHash = readonly [number, number];
 

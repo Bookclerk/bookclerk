@@ -327,6 +327,36 @@ describe("a search over episodes", () => {
     assert.equal(none, undefined);
   });
 
+  it("puts the show titled as the search first, however common its words", async () => {
+    const notes = `Money and trade, ${"told at length, ".repeat(60)}`;
+    const shows = [
+      // More hold the word than a set lists.
+      ...Array.from({ length: 1200 }, (_, i) =>
+        row(100 + i, 0, { title: `Business ${i}`, near: { 1: 1, [8 + (i % 8)]: 0.2 } }),
+      ),
+      row(1, 0, { title: "The Business", notes, near: { 5: 1 } }),
+    ];
+    const set = await publish(SHOWS_SET, [found([...shows, ...FILLER])]);
+    const first = async (text: string, near?: Readonly<Record<number, number>>) => {
+      const { podcasts } = await searchPodcasts(
+        text,
+        3,
+        Promise.resolve(near && { revision: MADE.revision, vector: vectorOf(near) }),
+        set,
+        memoryRanges(objects),
+        new SetCache(),
+      );
+      return podcasts[0];
+    };
+    for (const near of [undefined, { 1: 1 }])
+      for (const text of ["The Business", "business", " the BUSINESS! "])
+        assert.deepEqual(await first(text, near), { show: 1, title: "The Business", score: 1 });
+    assert.notEqual((await first("a business hour", { 1: 1 }))?.show, 1);
+    // An episode's title earns nothing extra.
+    await publish("seed-00", [found([...shows, ...FILLER])]);
+    assert.notEqual((await find("business", { 1: 1 })).episodes[0]?.show, 1);
+  });
+
   it("answers no episode twice", async () => {
     await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
     await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);

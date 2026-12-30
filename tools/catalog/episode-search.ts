@@ -241,6 +241,7 @@ async function weighShows(
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
         centers: () => kept.centers,
+        titles: true,
       },
     ],
     BOOK_READS,
@@ -256,7 +257,8 @@ async function weighShows(
 }
 
 /**
- * Finds shows by words and meaning.
+ * Finds shows by words and meaning. Shows titled exactly as the search come
+ * first, since a show is mostly looked for by its name.
  *
  * @param text - The search.
  * @param limit - Most shows wanted, held within 1 to MAX_FOUND.

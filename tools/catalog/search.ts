@@ -22,7 +22,7 @@ import {
   type SearchManifest,
   type TermEntry,
 } from "./search-files.ts";
-import { searchTerms, termHash } from "./search-terms.ts";
+import { searchTerms, termHash, titleTerm } from "./search-terms.ts";
 
 /** Longest search read, in characters; the rest of a longer one is ignored. */
 export const MAX_SEARCH = 1600;
@@ -163,6 +163,8 @@ export interface ReadSet {
   readonly centers: () => Promise<Centers | undefined>;
   /** Tells by its key whether a work is gone; without it none is. */
   readonly gone?: () => Promise<(key: string) => boolean>;
+  /** True when its works' whole titles are terms too (titleTerm), and one that is the search leads. */
+  readonly titles?: boolean;
 }
 
 /**
@@ -170,6 +172,12 @@ export interface ReadSet {
  * That a work is gone shows only once its row is read.
  */
 const MAX_REPLACED = 512;
+
+/**
+ * What a title that is the search adds to a work's share of the words. The
+ * share alone is at most 1, so the sum tells the two apart.
+ */
+const TITLE_SHARE = 2;
 
 /** The posting lists of a search's words in one set. */
 type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[];
@@ -206,7 +214,8 @@ async function lookUp({ manifest, read }: ReadSet, terms: readonly string[]): Pr
  * @param text - The search.
  * @param sets - The sets.
  * @param most - Most bytes read.
- * @returns Each set's lists, or undefined when no word of the search tells
+ * @returns Each set's lists, that of a title that is the search among them
+ *   (TITLE_SHARE); undefined when neither it nor a word of the search tells
  *   works apart.
  */
 async function wordLists(
@@ -215,7 +224,15 @@ async function wordLists(
   most: number,
 ): Promise<WordLists[] | undefined> {
   const terms = [...new Set(searchTerms(text))].slice(0, MAX_LOOKUPS);
-  const found = await Promise.all(sets.map((set) => lookUp(set, terms)));
+  const title = titleTerm(text);
+  const [found, titled] = await Promise.all([
+    Promise.all(sets.map((set) => lookUp(set, terms))),
+    Promise.all(
+      sets.map(async (set) =>
+        set.titles === true && title !== undefined ? (await lookUp(set, [title]))[0] : undefined,
+      ),
+    ),
+  ]);
   const works = sets.reduce((sum, { manifest }) => sum + manifest.works, 0);
   const counted = terms
     .map((_, i) => {
@@ -234,18 +251,19 @@ async function wordLists(
     // Rarest first, so one list too many ends it.
     .filter((term) => (bytes += term.length) <= most)
     .map((term) => ({ ...term, worth: wordWorth(works, Math.min(term.works, works)) }));
-  if (!kept.some(({ length }) => length > 0)) return undefined;
+  if (![...kept, ...titled].some((entry) => (entry?.length ?? 0) > 0)) return undefined;
   const total = kept.reduce((sum, { worth }) => sum + worth, 0);
   return Promise.all(
     sets.map(({ read }, set) =>
       Promise.all(
-        kept.flatMap(({ entries, worth }) => {
-          const { offset, length } = entries[set] as TermEntry;
-          if (length === 0) return [];
-          return [
-            read("postings", offset, length).then((list) => ({ list, share: worth / total })),
-          ];
-        }),
+        [
+          { entry: titled[set], share: TITLE_SHARE },
+          ...kept.map(({ entries, worth }) => ({ entry: entries[set], share: worth / total })),
+        ].flatMap(({ entry, share }) =>
+          entry === undefined || entry.length === 0
+            ? []
+            : [read("postings", entry.offset, entry.length).then((list) => ({ list, share }))],
+        ),
       ),
     ),
   );
@@ -451,7 +469,9 @@ export async function weighSets(
       const cosine = cosines?.[at] ?? 0;
       const near = meaning === undefined ? 0 : meaning.scale(cosine);
       const share = shareOf(rows.first + at);
-      const score = meaning === undefined ? share : (near + share) / 2;
+      // A title that is the search fits in full, whatever its text says.
+      const titled = share >= TITLE_SHARE;
+      const score = titled ? 1 : meaning === undefined ? share : (near + share) / 2;
       if (score > 0) candidates.push({ set, rows, at, score, cosine });
     }
   };
@@ -492,7 +512,8 @@ export async function weighSets(
       weigh(set, own, () => share);
     });
   }
-  // The scale ends at 1, so the very near ones are told apart by their closeness.
+  // The scale ends at 1, so the very near ones and those of one title are told
+  // apart by their closeness.
   candidates.sort((a, b) => b.score - a.score || b.cosine - a.cosine);
   return { candidates, meaning: meaning !== undefined };
 }
