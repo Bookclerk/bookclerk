@@ -352,9 +352,12 @@ describe("a search over episodes", () => {
       for (const text of ["The Business", "business", " the BUSINESS! "])
         assert.deepEqual(await first(text, near), { show: 1, title: "The Business", score: 1 });
     assert.notEqual((await first("a business hour", { 1: 1 }))?.show, 1);
-    // An episode's title earns nothing extra.
+    // Of the episodes only the best ones' titles are compared, and this one is none.
     await publish("seed-00", [found([...shows, ...FILLER])]);
     assert.notEqual((await find("business", { 1: 1 })).episodes[0]?.show, 1);
+    // Named with its article it is, since no other holds the word.
+    const [named] = (await find("The Business", { 1: 1 })).episodes;
+    assert.deepEqual([named?.show, named?.score], [1, 1]);
   });
 
   it("lets three shows of one title lead, the one spelled as the search first", async () => {
@@ -402,7 +405,7 @@ describe("a search over episodes", () => {
 
   it("compares a set another model made by words only", async () => {
     await publish("seed-00", [
-      found([...FILLER, row(1, 1, { title: "Whales", near: { 0: 1 } })], [], {
+      found([...FILLER, row(1, 1, { title: "Old whales", near: { 0: 1 } })], [], {
         ...MADE,
         revision: "f".repeat(32),
       }),

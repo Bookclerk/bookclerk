@@ -1624,7 +1624,7 @@ of new and changed shows and the numbers of those taken off. The hourly run
 embeds them into rows under `podcasts/found/shows/`, and the set is built from
 all of those rows.
 
-A show is mostly looked for by its name, so unlike a book or an episode a show
+A show is mostly looked for by its name, so unlike a book a show
 whose title is the search comes first, with a score of 1. Case, accents and
 punctuation make no difference, and a leading "the", "a" or "an" only decides
 between two such shows. Words are compared whole: "Politically" does not lead a
@@ -1632,7 +1632,10 @@ search for politics. At most three shows lead this way, since dozens share a
 title such as "Conversations"; the others are weighed as usual. The set holds
 each whole title as one more term, so this costs one page and one short list,
 and it finds titles such as "The Business", whose every word is too common to
-have a list.
+have a list. An episode titled as the search leads the same way, but its title is
+no term: 39 million of them would add much to the files and to the memory a
+build needs. Only the titles of the 256 best matches are compared, which come
+with their rows.
 
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running

@@ -163,8 +163,12 @@ export interface ReadSet {
   readonly centers: () => Promise<Centers | undefined>;
   /** Tells by its key whether a work is gone; without it none is. */
   readonly gone?: () => Promise<(key: string) => boolean>;
-  /** True when its works' whole titles are terms too (titleTerm), and ones that are the search lead. */
-  readonly titles?: boolean;
+  /**
+   * Set when works whose title is the search lead. `indexed`: the whole
+   * titles are terms of the set too (titleTerm), so every one is found.
+   * `read`: only the titles of the best works are compared (TITLES_READ).
+   */
+  readonly titles?: "indexed" | "read";
 }
 
 /**
@@ -181,6 +185,9 @@ const TITLE_SHARE = 2;
 
 /** Most works whose title is the search that lead; dozens can share one such as "True Crime". */
 const MAX_TITLED = 3;
+
+/** Best works whose titles are compared with the search where they are no terms. */
+const TITLES_READ = 256;
 
 /** The posting lists of a search's words in one set. */
 type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[];
@@ -232,7 +239,9 @@ async function wordLists(
     Promise.all(sets.map((set) => lookUp(set, terms))),
     Promise.all(
       sets.map(async (set) =>
-        set.titles === true && title !== undefined ? (await lookUp(set, [title]))[0] : undefined,
+        set.titles === "indexed" && title !== undefined
+          ? (await lookUp(set, [title]))[0]
+          : undefined,
       ),
     ),
   ]);
@@ -522,12 +531,22 @@ export async function weighSets(
   // The best of those titled as the search fit in full, whatever their texts
   // say; a leading article counts between them. The rest are works like any other.
   const asked = foldedWords(text).join(" ");
-  const whole = new Set(
-    titled.filter(({ rows, at }) => foldedWords(rows.work(at)?.title ?? "").join(" ") === asked),
-  );
+  const title = titleTerm(text);
+  const titleOf = ({ rows, at }: Candidate): string => rows.work(at)?.title ?? "";
+  candidates.sort(byFit);
+  const others = candidates.filter((own, i) => {
+    const same =
+      i < TITLES_READ &&
+      sets[own.set]?.titles === "read" &&
+      title !== undefined &&
+      titleTerm(titleOf(own)) === title;
+    if (same) titled.push(own);
+    return !same;
+  });
+  const whole = new Set(titled.filter((own) => foldedWords(titleOf(own)).join(" ") === asked));
   titled.sort((a, b) => Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b));
   const lead = titled.slice(0, MAX_TITLED).map((own) => ({ ...own, score: 1 }));
-  const rest = [...candidates, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
+  const rest = [...others, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
   return { candidates: [...lead, ...rest.sort(byFit)], meaning: meaning !== undefined };
 }
 
