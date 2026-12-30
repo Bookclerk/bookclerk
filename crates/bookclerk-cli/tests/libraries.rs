@@ -45,7 +45,7 @@ fn enrolled() -> tempfile::TempDir {
 /// Opens the files directory's `library.db` with its minted master key.
 async fn open_store(files: &Path) -> LibraryStore {
     bookclerk_library::configure_master_key(files).expect("load the minted master key");
-    let db = bookclerk_plugin_database_sqlite::open(&files.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files.join("library.db"))
         .await
         .expect("open library.db");
     LibraryStore::from_connection(db)

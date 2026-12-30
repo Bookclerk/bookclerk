@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bookclerk_config::task::boxed;
 use bookclerk_config::{DestinationId, FileTimestampMode, OutputCopy};
 use bookclerk_enrich::{
     asin_identifier, chapter_info_from_layout, MetadataProviders, ProvidedChapters,
@@ -369,7 +370,7 @@ pub async fn acquire_book(
     req: AcquireRequest,
     source: &dyn ContentSource,
 ) -> Result<AcquireResult> {
-    acquire_book_indexed(library, destinations, req, None, source).await
+    boxed(|| acquire_book_indexed(library, destinations, req, None, source)).await
 }
 
 /// Acquire with an optional pre-built [`StorageIndex`] (avoids re-listing storage
@@ -477,7 +478,7 @@ pub async fn acquire_book_indexed(
     };
     // Each outcome's copies are recorded before the title is marked
     // acquired ([`record_acquired`]).
-    acquire_book_recorded(library, &recorded, copies, req, index, source, &stored).await
+    boxed(|| acquire_book_recorded(library, &recorded, copies, req, index, source, &stored)).await
 }
 
 /// One copy of the book an acquire makes (`output.copies`) and the
@@ -903,15 +904,17 @@ async fn acquire_book_recorded(
         check_edition_paths(library, destinations, &req).await?;
         // Boxed: the plan's future is large, and inlining it here overflowed
         // a test thread's stack in Windows debug builds.
-        match Box::pin(plan_existing_destinations(
-            library,
-            destinations,
-            &copies,
-            &req,
-            index.as_deref(),
-            stored,
-            source.answers_store_records(),
-        ))
+        match boxed(|| {
+            plan_existing_destinations(
+                library,
+                destinations,
+                &copies,
+                &req,
+                index.as_deref(),
+                stored,
+                source.answers_store_records(),
+            )
+        })
         .await?
         {
             ExistingPlan::Skip {
@@ -1105,7 +1108,7 @@ async fn acquire_book_recorded(
 
     // Boxed for the same reason as the plan above: the pipeline's future is
     // the largest this function awaits.
-    let result = match Box::pin(run_pipeline(library, copies, &req, source))
+    let result = match boxed(|| run_pipeline(library, copies, &req, source))
         .await
         .and_then(|(result, owed)| {
             // A delivery with nothing of what is owed leaves the title at a
@@ -2622,7 +2625,7 @@ async fn run_pipeline(
 ) -> Result<(AcquireResult, OwedRecords)> {
     record_status(library, req, AcquireStatus::Downloading, None, None).await?;
 
-    run_source_pipeline(library, copies, req, source).await
+    boxed(|| run_source_pipeline(library, copies, req, source)).await
 }
 
 /// Fetches the title into the acquire cache once and stores each copy the
@@ -2719,18 +2722,23 @@ async fn run_source_pipeline(
         ..CopiesProgress::of(audio)
     };
     let pdf = fetch.companion_pdf.as_ref();
-    let stored = run_stage_enforcing_quota(library, req, &work_dir, pdf, async {
-        store_copies_from(
-            library,
-            copies,
-            req,
-            &package_dir,
-            &fetch,
-            library_pdf.as_deref(),
-            &mut progress,
-        )
-        .await
-    })
+    let stored = run_stage_enforcing_quota(
+        library,
+        req,
+        &work_dir,
+        pdf,
+        boxed(|| {
+            store_copies_from(
+                library,
+                copies,
+                req,
+                &package_dir,
+                &fetch,
+                library_pdf.as_deref(),
+                &mut progress,
+            )
+        }),
+    )
     .await;
     let stored = match stored {
         Err(AcquireError::Media(err)) if audio == AudioFrom::Copy => {
@@ -3068,9 +3076,13 @@ async fn store_rest_from_store(
         .stored_from()
         .set_cut(own.timeline_cut.map(copy_cut));
     let pdf = own.companion_pdf.as_ref();
-    run_stage_enforcing_quota(library, req, work_dir, pdf, async {
-        store_copies_from(library, copies, req, work_dir, &own, None, progress).await
-    })
+    run_stage_enforcing_quota(
+        library,
+        req,
+        work_dir,
+        pdf,
+        boxed(|| store_copies_from(library, copies, req, work_dir, &own, None, progress)),
+    )
     .await
 }
 
@@ -3461,17 +3473,19 @@ async fn store_copies_from(
                         .iter()
                         .map(|target| target.when.applies(several_streams)),
                 );
-                let stored = Box::pin(store_plain_fetch(
-                    library,
-                    &target.destinations,
-                    &copy_req,
-                    &copy_dir,
-                    fetch.clone(),
-                    library_pdf,
-                    delivered.as_ref(),
-                    fetched,
-                    progress.audio,
-                ))
+                let stored = boxed(|| {
+                    store_plain_fetch(
+                        library,
+                        &target.destinations,
+                        &copy_req,
+                        &copy_dir,
+                        fetch.clone(),
+                        library_pdf,
+                        delivered.as_ref(),
+                        fetched,
+                        progress.audio,
+                    )
+                })
                 .await;
                 CopyAttempt::of(target, &written, None, req, stored)
             }
@@ -3650,18 +3664,20 @@ async fn store_copy_per_language(
                 target.language.set(spoken);
                 // Boxed: the packaging future is large, and an acquire
                 // already runs deep in its caller's stack.
-                let stored = Box::pin(store_plain_fetch(
-                    library,
-                    &target.destinations,
-                    &one,
-                    &dir,
-                    language.fetch.clone(),
-                    library_pdf,
-                    delivered,
-                    // Languages may share the delivered file.
-                    FetchedFiles::Kept,
-                    audio,
-                ))
+                let stored = boxed(|| {
+                    store_plain_fetch(
+                        library,
+                        &target.destinations,
+                        &one,
+                        &dir,
+                        language.fetch.clone(),
+                        library_pdf,
+                        delivered,
+                        // Languages may share the delivered file.
+                        FetchedFiles::Kept,
+                        audio,
+                    )
+                })
                 .await;
                 target.language.set(None);
                 stored
@@ -8321,7 +8337,7 @@ pub(crate) mod tests {
             copies.clone(),
         )
         .await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(result.from_library);
@@ -8368,7 +8384,7 @@ pub(crate) mod tests {
             let before = fetches.load(Ordering::SeqCst);
             let copies = OneCopy::of(copy);
             let req = copy_req(&store, &cache, job.clone(), &product, &uuid, copies.clone()).await;
-            let result = acquire_book(&store, &destinations, req, &source)
+            let result = Box::pin(acquire_book(&store, &destinations, req, &source))
                 .await
                 .unwrap();
             assert!(!result.from_library);
@@ -8427,7 +8443,7 @@ pub(crate) mod tests {
             OneCopy::of(copy),
         )
         .await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(!result.from_library);
@@ -8440,7 +8456,7 @@ pub(crate) mod tests {
         let none = Arc::new(OneCopy::default());
         let before = fetches.load(Ordering::SeqCst);
         let req = copy_req(&store, &cache, job, "B00NONE", &uuid, none.clone()).await;
-        let result = acquire_book(&store, &destinations, req, &source)
+        let result = Box::pin(acquire_book(&store, &destinations, req, &source))
             .await
             .unwrap();
         assert!(!result.from_library);

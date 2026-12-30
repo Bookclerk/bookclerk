@@ -5,7 +5,7 @@ use crate::config_documents::default_work_scope;
 use crate::models::UserRole;
 use crate::store::library_index::{WorkFilter, WorkSort};
 use crate::store::NewBook;
-use crate::test_support::{sqlite::memory, Profile};
+use crate::test_support::{sqlite::memory, uncapped, Profile};
 use crate::NewPlaybackSession;
 use crate::PlayerKind;
 use crate::WorkFormat;
@@ -331,15 +331,13 @@ async fn player_facets_match_late_keys_literally_and_totals_follow_scope() {
             ))
             .await
             .unwrap();
-        store
-            .db()
-            .execute_unprepared(&format!(
+        uncapped(store.db().execute_unprepared(&format!(
             "WITH RECURSIVE names(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM names WHERE n<5250) \
          INSERT INTO library_work_facets (work_id,facet,key,value) \
          SELECT '{visible}','author',printf('early%05d',n),printf('Early%05d',n) FROM names"
-        ))
-            .await
-            .unwrap();
+        )))
+        .await
+        .unwrap();
         let filters = WorkPageQuery {
             scope: Some(WorkScope {
                 exclude: vec![(WorkFacet::Author, "zz hidden%".into())],
@@ -396,7 +394,7 @@ async fn player_runtime_includes_works_past_the_former_stats_cap() {
          edition_count,holding_count,added_at,sort_series,length_minutes,purchased_at,refreshed_at) \
          SELECT id,kind,title,title,'','audiobook','audiobook:acquired:0','acquired',1,1,'','',2,'','' FROM works",
     ] {
-        store.db().execute_unprepared(seed).await.unwrap();
+        uncapped(store.db().execute_unprepared(seed)).await.unwrap();
     }
         let totals = store
             .player_catalog_totals(&WorkPageQuery::default())

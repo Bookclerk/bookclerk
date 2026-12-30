@@ -1139,15 +1139,13 @@ mod tests {
     #[tokio::test]
     async fn every_table_is_copied_or_left_behind_on_purpose() {
         let store = memory_store().await;
-        let rows = store
-            .db()
-            .query_all_raw(canonical_statement(
-                "SELECT name FROM sqlite_master WHERE type = 'table' \
+        let rows = crate::test_support::uncapped(store.db().query_all_raw(canonical_statement(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
                  AND name NOT LIKE 'sqlite_%'",
-                [],
-            ))
-            .await
-            .unwrap();
+            [],
+        )))
+        .await
+        .unwrap();
         let schema: BTreeSet<String> = rows
             .iter()
             .map(|row| only_column::<String>(row).unwrap())

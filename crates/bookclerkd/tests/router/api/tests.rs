@@ -3161,7 +3161,7 @@ async fn diagnostics_reports_list_newest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
     let store = LibraryStore::from_connection(db);

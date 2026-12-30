@@ -232,7 +232,8 @@ in the schema crate.
 The database test kits follow the same line. `bookclerk-db-testkit` (the
 binding database, the adapter conformance suite, fixtures and the capability
 profiles) and `bookclerk-db-guest` depend on the schema crate, and the sqlite
-plugin's `host-helpers` feature (`open_memory`) only applies the host schema,
+plugin's `host-helpers` feature (`open_memory`) only applies the host schema
+and checks statements against it,
 so none of them rebuild when the store changes. Anything that needs a
 `LibraryStore` (the profile store `TestDatabase`, and the in-process sqlite
 store openers `sqlite::open_store` / `open_store_memory`) is in

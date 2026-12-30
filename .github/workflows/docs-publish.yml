@@ -7,7 +7,9 @@
 # docs commit built from the release's commit with the same tag name. See
 # docs/contributing/automation.md#docs-publishing.
 #
-# Two jobs, so the build never holds a credential:
+# The build never holds a credential:
+#   current  reads main's tip: a push that main has moved past ends here,
+#            successfully, because the newer push's run publishes.
 #   build    no secrets, read-only token: scripts/docs-markdown.py writes
 #            docs/ plus the TypeScript, Python, Rust and web API reference
 #            as Markdown, and last-updated.json (each page's date from the
@@ -32,17 +34,53 @@ permissions:
   contents: read
 
 concurrency:
-  # One publish per ref at a time, the newest winning, so a manual run on
-  # another branch never cancels main's; releases never cancel.
+  # One publish per ref at a time, in order, so a manual run on another
+  # branch never holds up main's. No run is cancelled: GitHub marks the
+  # commit of a cancelled run as failed. A run main has moved past ends
+  # early instead (the `current` job).
   group: docs-publish-${{ github.event_name == 'release' && format('release-{0}', github.event.release.tag_name) || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  queue: max
 
 env:
   DOCS_REPO: bookclerk-docs
 
 jobs:
+  current:
+    name: check this is still main's tip
+    cache-mode: none
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.tip.outputs.build }}
+    steps:
+      - name: Compare with main's tip
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SOURCE_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Only a push can be superseded. When the tip can't be read, build:
+          # the publish job checks again.
+          tip=$SHA
+          if [[ "$EVENT" == "push" ]]; then
+            tip=$(gh api "repos/$SOURCE_REPO/git/ref/heads/main" --jq .object.sha) || tip=$SHA
+          fi
+          if [[ "$tip" == "$SHA" ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "main is now at $tip, whose own run publishes the docs; nothing to do for $SHA." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   build:
     name: build Markdown docs
+    needs: current
+    if: needs.current.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,9 +180,8 @@ jobs:
           sparse-checkout-cone-mode: false
 
       # A main build that main has already moved past must not overwrite the
-      # newer docs: the newer push's run publishes those. (Concurrency only
-      # cancels runs still queued or in progress, not one that is about to
-      # publish.)
+      # newer docs: the newer push's run publishes those. (Main may have
+      # moved while the build ran.)
       - name: Check this is still main's tip
         id: current
         if: github.event_name != 'release'

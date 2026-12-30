@@ -569,7 +569,7 @@ mod tests {
             .expect("write on host a");
         drop(node_a);
         let node_b = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open(&path)
+            bookclerk_plugin_database_sqlite::open_library(&path)
                 .await
                 .expect("open b"),
         );

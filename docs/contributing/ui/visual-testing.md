@@ -446,9 +446,18 @@ of the combination. The `Visual recheck` workflow
 > fails, and the recheck that runs when the first one lands proposes the
 > fix on the second.
 
-A newer push to main cancels the recheck of an older one. The workflow's
-result is not a required check, so a recheck that finds differences never
-blocks a pull request by itself.
+Rechecks take turns. Once a newer commit lands on main, an older recheck
+starts no further pull request and ends successfully, and the newest
+commit's run does the work. No recheck is cancelled, because GitHub shows
+a cancelled run as a failed commit. The workflow's result is not a
+required check, so a recheck that finds differences never blocks a pull
+request by itself.
+
+> [!NOTE]
+> A run looks only at what its own push changed. When a push that changes
+> no screens overtakes one that does, neither rechecks, and the merge
+> group is what still catches a clash. Start `visual-recheck.yml` by hand
+> to recheck every queued pull request sooner.
 
 ### Who can approve
 

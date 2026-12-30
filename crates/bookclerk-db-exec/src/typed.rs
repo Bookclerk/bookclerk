@@ -3537,15 +3537,18 @@ where
     C: ConnectionTrait + StreamTrait,
 {
     let engine = PhysicalEngine::from_adapter_backend(ConnectionTrait::get_database_backend(conn));
-    execute_typed_on_open_envelope(
+    let batch = execute_typed_on_open_envelope(
         engine,
         conn,
         envelope,
         engine.timing_source(),
         caps,
         session,
-    )
-    .await
+    );
+    // The adapter's own statements, not the store's, for the begin gate.
+    #[cfg(feature = "test-support")]
+    let batch = crate::begin_gate::with_batch_in_progress(batch);
+    batch.await
 }
 
 /// # Errors

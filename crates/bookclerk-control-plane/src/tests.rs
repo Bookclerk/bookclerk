@@ -723,8 +723,12 @@ async fn begin_waits_for_a_peer_sqlite_writer() {
     use sea_orm::TransactionTrait;
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");
-    let holder = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
-    let waiter = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let holder = bookclerk_plugin_database_sqlite::open_library(&path)
+        .await
+        .unwrap();
+    let waiter = bookclerk_plugin_database_sqlite::open_library(&path)
+        .await
+        .unwrap();
     // Native engine connections contend on the file lock the host retries on.
     #[allow(clippy::disallowed_methods)]
     let txn = holder.begin().await.expect("holder begin");

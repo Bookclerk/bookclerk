@@ -702,10 +702,12 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(deps.bucket, now);
+  const [manifest, contributed, podcasts] = await Promise.all([
+    liveManifest(deps.bucket, now),
+    liveClaimManifest(deps.bucket, now),
+    livePodcastManifest(deps.bucket, now),
+  ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const contributed = await liveClaimManifest(deps.bucket, now);
-  const podcasts = await livePodcastManifest(deps.bucket, now);
   const results = await lookupIdentifiers(
     parsed.request.prefixes,
     manifest,
@@ -734,13 +736,16 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(deps.bucket, now);
+  // Beside the catalog's own, the other sources' rows of the records, when
+  // their imports have published any.
+  const [manifest, wikidata, librivox, contributed, podcasts] = await Promise.all([
+    liveManifest(deps.bucket, now),
+    liveFactManifest(deps.bucket, now),
+    liveLibrivoxManifest(deps.bucket, now),
+    liveClaimManifest(deps.bucket, now),
+    livePodcastManifest(deps.bucket, now),
+  ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  // The other sources' own rows of the records, when their imports have published any.
-  const wikidata = await liveFactManifest(deps.bucket, now);
-  const librivox = await liveLibrivoxManifest(deps.bucket, now);
-  const contributed = await liveClaimManifest(deps.bucket, now);
-  const podcasts = await livePodcastManifest(deps.bucket, now);
   const sources = {
     ...(wikidata === undefined ? {} : { wikidata: wikidata.generation }),
     ...(librivox === undefined ? {} : { librivox: librivox.generation }),
@@ -1140,9 +1145,11 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (body instanceof Response) return body;
   const parsed = parseNameRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(deps.bucket, now);
+  const [manifest, podcasts] = await Promise.all([
+    liveManifest(deps.bucket, now),
+    livePodcastManifest(deps.bucket, now),
+  ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  const podcasts = await livePodcastManifest(deps.bucket, now);
   const found = await lookupNames(
     parsed.request,
     namesManifest(parsed.request, manifest, podcasts),
@@ -1184,14 +1191,19 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
     case "error":
       return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
     case "call": {
-      const manifest = await liveManifest(deps.bucket, now);
-      const wikidata = await liveFactManifest(deps.bucket, now);
-      const librivox = await liveLibrivoxManifest(deps.bucket, now);
-      const contributed = await liveClaimManifest(deps.bucket, now);
-      const podcasts = await livePodcastManifest(deps.bucket, now);
+      const [manifest, wikidata, librivox, contributed, podcasts, fingerprints] = await Promise.all(
+        [
+          liveManifest(deps.bucket, now),
+          liveFactManifest(deps.bucket, now),
+          liveLibrivoxManifest(deps.bucket, now),
+          liveClaimManifest(deps.bucket, now),
+          livePodcastManifest(deps.bucket, now),
+          liveFingerprintManifest(deps.bucket, now),
+        ],
+      );
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
-        fingerprints: await liveFingerprintManifest(deps.bucket, now),
+        fingerprints,
         contributed: contributed?.index ?? [],
         podcasts,
         layers: recordLayers(wikidata, librivox, contributed, podcasts),
@@ -1681,34 +1693,32 @@ export async function readCapped(request: Request, cap: number): Promise<string 
   return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 }
 
-/** The deployed dependencies this isolate built, by bucket settings. */
-let deployed: { settings: string; deps: Deps } | undefined;
+/** The bucket this isolate reads, by its settings. */
+let deployed: { settings: string; bucket: CatalogBucket } | undefined;
 
 /**
- * The deployed Worker's dependencies: the B2 bucket and Cloudflare's cache.
- * They are built once per isolate, so its B2 session is reused across
- * requests, and again only when the bucket settings change.
+ * One request's dependencies: the B2 bucket and Cloudflare's cache. The
+ * bucket is built once per isolate, so its B2 session is reused across
+ * requests, and again only when its settings change. The readers are the
+ * request's own, since requests may not wait for each other's reads.
  *
  * @param env - Bindings.
+ * @param ctx - The request's context, which lets a block be written to the
+ *   cache after the answer.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
-function deployedDeps(env: Env): Deps {
+function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Deps {
   const config = bucketConfig(env);
   const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
-  if (deployed?.settings !== settings) {
-    const bucket = b2Bucket(config);
-    deployed = {
-      settings,
-      deps: {
-        bucket,
-        readBlock: bucketBlocks(bucket, caches.default),
-        readRange: bucketRanges(bucket, caches.default),
-        now: () => Math.floor(Date.now() / 1000),
-      },
-    };
-  }
-  return deployed.deps;
+  if (deployed?.settings !== settings) deployed = { settings, bucket: b2Bucket(config) };
+  const { bucket } = deployed;
+  return {
+    bucket,
+    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work)),
+    readRange: bucketRanges(bucket, caches.default),
+    now: () => Math.floor(Date.now() / 1000),
+  };
 }
 
 /**
@@ -1754,16 +1764,20 @@ async function hubNotice(request: Request, url: URL, env: Env): Promise<Response
  *
  * @param request - The request.
  * @param env - Bindings.
- * @param deps - Bucket, block reader and clock; the deployed Worker's when
- *   left out, built only for routes that read the catalog.
+ * @param deps - Gives the bucket, block reader and clock, or is them; asked
+ *   only for routes that read the catalog.
  * @returns The response.
  */
-export async function handle(request: Request, env: Env, deps?: Deps): Promise<Response> {
+export async function handle(
+  request: Request,
+  env: Env,
+  deps: Deps | (() => Deps),
+): Promise<Response> {
   const url = new URL(request.url);
   const post = POST_ROUTES.get(url.pathname);
   if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return post(request, env, deps ?? deployedDeps(env));
+    return post(request, env, typeof deps === "function" ? deps() : deps);
   }
   if (url.pathname.startsWith(NOTICE_PATH)) return hubNotice(request, url, env);
   if (request.method !== "GET" && request.method !== "HEAD")
@@ -1809,23 +1823,23 @@ export async function scheduleOpenLibrary(
 }
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
-    return handle(request, env);
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handle(request, env, () => deployedDeps(env, ctx));
   },
   // The import's cron fires every four months and starts a run only when
   // SCHEDULED_IMPORTS names the source; the object ignores a start while a
   // run is going, apart from giving a run whose ticks stopped a new one.
-  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Edition claims two libraries agree on are published by a cron of
     // their own.
     if (controller.cron === CLAIM_CRON) {
-      await runClaimFold(env, deployedDeps(env), crypto.randomUUID());
+      await runClaimFold(env, deployedDeps(env, ctx), crypto.randomUUID());
       return;
     }
     // The hourly cron folds vested fingerprints into the published set,
     // and it and the ten-minute cron merge that set's layers.
     if (controller.cron === FOLD_CRON || controller.cron === MERGE_CRON) {
-      const deps = deployedDeps(env);
+      const deps = deployedDeps(env, ctx);
       if (controller.cron === FOLD_CRON) await runFold(env, deps, crypto.randomUUID());
       await runMerge(env, deps, crypto.randomUUID());
       return;
@@ -1939,7 +1953,9 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * @returns The suggestions, title and authors each.
    */
   suggest(text: string, limit: number = DEFAULT_SUGGESTIONS): Promise<BookReply<BookLine[]>> {
-    return withBookFiles(deployedDeps(this.env), (files) => suggestBooks(text, limit, files));
+    return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
+      suggestBooks(text, limit, files),
+    );
   }
 
   /**
@@ -1949,7 +1965,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * @returns The books, usually one.
    */
   find(text: string): Promise<BookReply<Book[]>> {
-    return withBookFiles(deployedDeps(this.env), (files) => findBooks(text, files));
+    return withBookFiles(deployedDeps(this.env, this.ctx), (files) => findBooks(text, files));
   }
 
   /**
@@ -1960,7 +1976,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * @returns The books, best first, title and authors each.
    */
   search(text: string, limit: number = DEFAULT_FOUND): Promise<BookReply<Found>> {
-    return searchForWorker(text, limit, this.env, deployedDeps(this.env));
+    return searchForWorker(text, limit, this.env, deployedDeps(this.env, this.ctx));
   }
 
   /**
@@ -1970,7 +1986,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * @returns The books found, in the order asked for.
    */
   books(ids: readonly string[]): Promise<BookReply<Book[]>> {
-    return withBookFiles(deployedDeps(this.env), (files) => getBooks(ids, files));
+    return withBookFiles(deployedDeps(this.env, this.ctx), (files) => getBooks(ids, files));
   }
 }
 
