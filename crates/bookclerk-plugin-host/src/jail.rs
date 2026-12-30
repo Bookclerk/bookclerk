@@ -178,7 +178,7 @@ pub(crate) const PLUGIN_STATE_BUDGET_BYTES: u64 =
 ///
 /// The host empties it rather than refuse to start a guest whose `data` is
 /// over its disk budget.
-const DISPOSABLE_CACHE_DIR: &str = ".cache";
+pub(crate) const DISPOSABLE_CACHE_DIR: &str = ".cache";
 
 /// How much of a plugin's state folder the host measures before a spawn. A
 /// tree past it counts as over any budget.

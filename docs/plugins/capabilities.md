@@ -505,8 +505,9 @@ reason = "Transcribes a book many times faster than the processor."
   driver's device files to the jail. Today that is NVIDIA's driver on
   Linux; other nodes give no card.
 - With a card the guest's environment carries `XDG_CACHE_HOME` and
-  `CUDA_CACHE_PATH` (folders under its own data folder, for compiled
-  shaders and kernels), `VK_LOADER_LAYERS_DISABLE=~implicit~` and, when
+  `CUDA_CACHE_PATH` (`.cache` in its own data folder, for compiled
+  shaders and kernels, which the host empties when the plugin is over its
+  disk grant), `VK_LOADER_LAYERS_DISABLE=~implicit~` and, when
   the driver's Vulkan file is installed, `VK_DRIVER_FILES` naming it; the
   jail may read that one file wherever the driver put it. A
   plugin that uses Vulkan must still accept only a hardware adapter.

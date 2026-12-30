@@ -400,8 +400,9 @@ fn decide(
 
 /// Environment variables for a guest whose jail holds a graphics card.
 ///
-/// The caches go under the guest's own data folder, which it can already
-/// write. The Vulkan loader is pointed at the card's own driver file, so a
+/// The caches go under `.cache` in the guest's own data folder, which it
+/// can already write and which the host empties when the guest is over
+/// its disk grant. The Vulkan loader is pointed at the card's own driver file, so a
 /// software renderer installed on the node is never offered, and implicit
 /// layers are turned off, so nothing else on the node is loaded into the
 /// guest.
@@ -456,7 +457,9 @@ fn first_file(files: &[&Path]) -> Option<PathBuf> {
 /// * `data` - the guest's private state folder, its `HOME`.
 /// * `driver_file` - NVIDIA's Vulkan driver file, when the node has one.
 fn guest_env_with(data: &Path, driver_file: Option<&Path>) -> Vec<(&'static str, OsString)> {
-    let cache = data.join("cache");
+    // The folder the host empties when a guest outgrows its disk grant:
+    // everything kept here can be made again.
+    let cache = data.join(crate::jail::DISPOSABLE_CACHE_DIR);
     let mut env = vec![
         ("CUDA_CACHE_PATH", cache.join("cuda").into_os_string()),
         ("XDG_CACHE_HOME", cache.into_os_string()),
@@ -804,11 +807,11 @@ mod tests {
         };
         assert_eq!(
             get("XDG_CACHE_HOME"),
-            Some(OsString::from("/state/data/cache"))
+            Some(OsString::from("/state/data/.cache"))
         );
         assert_eq!(
             get("CUDA_CACHE_PATH"),
-            Some(OsString::from("/state/data/cache/cuda"))
+            Some(OsString::from("/state/data/.cache/cuda"))
         );
         assert_eq!(
             get("VK_LOADER_LAYERS_DISABLE"),
