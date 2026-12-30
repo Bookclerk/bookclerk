@@ -71,13 +71,17 @@ export function writeIndexFile(
  * Reads an index file's footer. Callers cache the result per file.
  *
  * @param file - The file, read by ranges.
+ * @param fetch - Bytes read from its end at first.
  * @returns Its metadata.
  */
-export async function readIndexFooter(file: AsyncBuffer): Promise<FileMetaData> {
+export async function readIndexFooter(
+  file: AsyncBuffer,
+  fetch: number = FOOTER_FETCH,
+): Promise<FileMetaData> {
   // Keep byte-array statistics as bytes: keys are binary, and decoding them
   // as UTF-8 would replace bytes and break the range comparisons.
   return parquetMetadataAsync(file, {
-    initialFetchSize: FOOTER_FETCH,
+    initialFetchSize: fetch,
     parsers: { stringFromBytes: (bytes: Uint8Array) => bytes },
   });
 }

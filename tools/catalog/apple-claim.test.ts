@@ -21,6 +21,7 @@ import { base64Url, sessionKeyId } from "./session.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, { APPLE_PATH, handle, PODCAST_CRON, type Deps, type Env } from "./worker.ts";
+import { CONTEXT } from "./test-support/context.ts";
 
 /** Fixed clock. */
 const NOW = 1_796_800_000;
@@ -196,7 +197,7 @@ describe("the Apple numbers route", () => {
     const PODCAST_IMPORT = { getByName: () => ({ check: async () => void checks++ }) };
     const run = { cron: PODCAST_CRON, scheduledTime: NOW * 1000 } as ScheduledController;
     const on = { INTAKE: db, PODCAST_IMPORT, SCHEDULED_IMPORTS: "podcast-index" };
-    await worker.scheduled(run, on as unknown as Env);
+    await worker.scheduled(run, on as unknown as Env, CONTEXT);
     const ask = async (key: string, from?: D1Database, method = "GET"): Promise<Response> =>
       servePodcastFile(
         new Request(`${CATALOG_ORIGIN}/${key}`, { method }),
@@ -209,7 +210,7 @@ describe("the Apple numbers route", () => {
     assert.equal((await ask("podcasts/apple.txt/x", db)).status, 404);
     // A database that fails costs the numbers, not the import.
     const broken = { prepare: () => assert.fail("no database") };
-    await worker.scheduled(run, { ...on, INTAKE: broken } as unknown as Env);
+    await worker.scheduled(run, { ...on, INTAKE: broken } as unknown as Env, CONTEXT);
     assert.equal(checks, 2);
   });
 });

@@ -183,16 +183,25 @@ jobs:
       - name: Check the catalog answers
         if: steps.settings.outputs.ready == 'true'
         env:
-          URL: https://${{ steps.settings.outputs.host }}/catalog/health
+          HOST: ${{ steps.settings.outputs.host }}
         run: |
           set -euo pipefail
-          # A new custom domain can take a few minutes to answer; allow
-          # about six.
+          url="https://$HOST/catalog/health"
+          # Resolvers, the runner's among them, remember for up to half an
+          # hour that a new name does not exist yet, so the zone's own name
+          # server is asked. The request still goes to the real address with
+          # its certificate checked. A new custom domain can take a few
+          # minutes to answer; allow about six.
           for attempt in 1 2 3 4 5 6 7 8; do
-            if curl -fsS --max-time 10 "$URL"; then
+            server="$(dig +short +time=5 NS "${HOST#*.}" | head -n 1 || true)"
+            address=""
+            if [ -n "$server" ]; then
+              address="$(dig +short +time=5 A "$HOST" "@$server" | grep -m 1 -E '^[0-9.]+$' || true)"
+            fi
+            if curl -fsS --max-time 10 ${address:+--resolve "$HOST:443:$address"} "$url"; then
               exit 0
             fi
             [ "$attempt" -lt 8 ] && sleep $((attempt * 10))
           done
-          echo "::error::$URL did not answer after deploy"
+          echo "::error::$url did not answer after deploy"
           exit 1

@@ -27,7 +27,13 @@ import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
 import type { RangeReader } from "./search.ts";
 import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
-import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
+import {
+  FOOTER_FETCH,
+  lookupPrefix,
+  prefixShard,
+  readIndexFooter,
+  type IndexRow,
+} from "./parquet-index.ts";
 
 /** Bytes per cached block. */
 export const BLOCK = 65_536;
@@ -206,8 +212,13 @@ export function indexPath(generation: string, shard: number): string {
 /** Reads one block of a file: bytes [index * BLOCK, min(size, (index + 1) * BLOCK)). */
 export type BlockReader = (path: string, index: number, size: number) => Promise<Uint8Array>;
 
+/** The files blockFile made, by the reader they are read with, then by key and size. */
+const blockFiles = new WeakMap<BlockReader, Map<string, AsyncBuffer>>();
+
 /**
- * A file read by blocks, as hyparquet wants it.
+ * A file read by blocks, as hyparquet wants it. One reader has one such
+ * object a file, by which FooterCache knows that two reads belong to the
+ * same request.
  *
  * @param path - Object key.
  * @param size - File size in bytes.
@@ -215,45 +226,90 @@ export type BlockReader = (path: string, index: number, size: number) => Promise
  * @returns The file.
  */
 export function blockFile(path: string, size: number, readBlock: BlockReader): AsyncBuffer {
-  return {
+  const files = blockFiles.get(readBlock) ?? new Map<string, AsyncBuffer>();
+  blockFiles.set(readBlock, files);
+  const name = `${size} ${path}`;
+  const known = files.get(name);
+  if (known !== undefined) return known;
+  const file: AsyncBuffer = {
     byteLength: size,
     async slice(start: number, end: number = size): Promise<ArrayBuffer> {
       const from = Math.max(0, start);
       const to = Math.min(size, end);
       const out = new Uint8Array(Math.max(0, to - from));
-      for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++) {
+      const copy = async (block: number): Promise<void> => {
         const bytes = await readBlock(path, block, size);
         const blockStart = block * BLOCK;
         const copyFrom = Math.max(from, blockStart);
         const copyTo = Math.min(to, blockStart + bytes.length);
         out.set(bytes.subarray(copyFrom - blockStart, copyTo - blockStart), copyFrom - from);
-      }
+      };
+      const blocks: Promise<void>[] = [];
+      for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++)
+        blocks.push(copy(block));
+      await Promise.all(blocks);
       return out.buffer;
     },
   };
+  files.set(name, file);
+  return file;
 }
+
+/** Keeps work going after the answer is sent, as `ExecutionContext.waitUntil` does. */
+export type Defer = (work: Promise<unknown>) => void;
 
 /**
  * A block reader backed by the catalog bucket and Cloudflare's cache.
  * Files under a generation never change, so blocks are cached for a year.
+ * Reads of one block share one bucket read until the cache holds it, which
+ * is why a reader serves one request only: a Worker may not wait for
+ * another request's read.
  *
  * @param bucket - The catalog bucket.
  * @param cache - The cache to keep blocks in (`caches.default`).
+ * @param defer - Finishes writing to the cache after the answer; left out,
+ *   a read waits for the write.
  * @returns The reader.
  */
-export function bucketBlocks(bucket: CatalogBucket, cache: Cache): BlockReader {
-  return async (path, index, size) => {
+export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer): BlockReader {
+  const running = new Map<string, Promise<Uint8Array>>();
+  const read = async (
+    url: string,
+    path: string,
+    index: number,
+    size: number,
+  ): Promise<Uint8Array> => {
+    let keeping = false;
+    try {
+      const hit = await cache.match(url);
+      if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+      const offset = index * BLOCK;
+      const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+      if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
+      const kept = cache.put(
+        url,
+        new Response(bytes, {
+          headers: { "cache-control": "public, max-age=31536000, immutable" },
+        }),
+      );
+      if (defer === undefined) await kept;
+      else {
+        keeping = true;
+        // An answer does not fail because its block could not be kept.
+        defer(kept.catch(() => undefined).finally(() => running.delete(url)));
+      }
+      return bytes;
+    } finally {
+      if (!keeping) running.delete(url);
+    }
+  };
+  return (path, index, size) => {
     const url = `https://catalog-blocks.invalid/${path}?block=${index}`;
-    const hit = await cache.match(url);
-    if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
-    const offset = index * BLOCK;
-    const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
-    if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
-    await cache.put(
-      url,
-      new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
-    );
-    return bytes;
+    const shared = running.get(url);
+    if (shared !== undefined) return shared;
+    const started = read(url, path, index, size);
+    running.set(url, started);
+    return started;
   };
 }
 
@@ -281,20 +337,38 @@ export function bucketRanges(bucket: CatalogBucket, cache: Cache): RangeReader {
   };
 }
 
-/** Footers parsed in this isolate, by object key, oldest first. */
-export class FooterCache {
-  /** Parsed footers, in insertion order. */
-  readonly #entries = new Map<string, FileMetaData>();
+/**
+ * Column chunks the kept footers may describe together. One takes about
+ * 1 KB parsed, so this is about 32 MB of an isolate's 128: 34 full record
+ * files, whose footers list 240 row groups of 4 columns, or several
+ * hundred index files.
+ */
+export const MAX_FOOTER_CHUNKS = 32_768;
 
-  /** Most footers kept; the oldest goes first. */
+/**
+ * Footers parsed in this isolate, by object key. The one used longest ago
+ * goes first once they describe more than the capacity.
+ */
+export class FooterCache {
+  /** Parsed footers and their column chunks, the one used longest ago first. */
+  readonly #entries = new Map<string, { metadata: FileMetaData; chunks: number }>();
+  /** Column chunks the kept footers describe. */
+  #chunks = 0;
+  /**
+   * Footers being parsed, by the file they are read from. A file belongs to
+   * one request (blockFile), and no request may wait for another's read.
+   */
+  readonly #parsing = new WeakMap<AsyncBuffer, Promise<FileMetaData>>();
+
+  /** Most column chunks the kept footers describe. */
   readonly capacity: number;
 
   /**
    * Creates a cache.
    *
-   * @param capacity - Most footers kept.
+   * @param capacity - Most column chunks the kept footers describe.
    */
-  constructor(capacity: number = 1024) {
+  constructor(capacity: number = MAX_FOOTER_CHUNKS) {
     this.capacity = capacity;
   }
 
@@ -303,19 +377,74 @@ export class FooterCache {
    *
    * @param path - Object key.
    * @param file - The file.
+   * @param fetch - Bytes read from the file's end at first; a longer footer
+   *   takes a second read.
    * @returns The footer.
    */
-  async get(path: string, file: AsyncBuffer): Promise<FileMetaData> {
+  async get(path: string, file: AsyncBuffer, fetch: number = FOOTER_FETCH): Promise<FileMetaData> {
     const cached = this.#entries.get(path);
-    if (cached !== undefined) return cached;
-    const metadata = await readIndexFooter(file);
-    if (this.#entries.size >= this.capacity) {
-      const oldest = this.#entries.keys().next().value;
-      if (oldest !== undefined) this.#entries.delete(oldest);
+    if (cached !== undefined) {
+      this.#entries.delete(path);
+      this.#entries.set(path, cached);
+      return cached.metadata;
     }
-    this.#entries.set(path, metadata);
+    const shared = this.#parsing.get(file);
+    if (shared !== undefined) return shared;
+    const parsed = this.#parse(path, file, fetch).finally(() => this.#parsing.delete(file));
+    this.#parsing.set(file, parsed);
+    return parsed;
+  }
+
+  /**
+   * Parses a footer and keeps it.
+   *
+   * @param path - Object key.
+   * @param file - The file.
+   * @param fetch - Bytes read from the file's end at first.
+   * @returns The footer.
+   */
+  async #parse(path: string, file: AsyncBuffer, fetch: number): Promise<FileMetaData> {
+    const metadata = await readIndexFooter(file, fetch);
+    // Another request's read of the same footer may have ended meanwhile.
+    if (this.#entries.has(path)) return metadata;
+    const chunks = metadata.row_groups.reduce((sum, group) => sum + group.columns.length, 0);
+    this.#entries.set(path, { metadata, chunks });
+    this.#chunks += chunks;
+    for (const [oldest, entry] of this.#entries) {
+      if (this.#chunks <= this.capacity) break;
+      this.#entries.delete(oldest);
+      this.#chunks -= entry.chunks;
+    }
     return metadata;
   }
+}
+
+/**
+ * Prefixes one request reads side by side. An invocation waits for six
+ * connections at most, so more would only hold more memory.
+ */
+const PREFIXES_AT_ONCE = 8;
+
+/**
+ * Reads something for each prefix, PREFIXES_AT_ONCE at a time.
+ *
+ * @param prefixes - The prefixes.
+ * @param read - Reads one prefix's answer.
+ * @returns The answers by prefix, in the prefixes' order.
+ */
+export async function eachPrefix<T>(
+  prefixes: readonly number[],
+  read: (prefix: number) => Promise<T>,
+): Promise<Map<number, T>> {
+  const found = new Map<number, T>();
+  const waiting = [...new Set(prefixes)];
+  const order = [...waiting];
+  const work = async (): Promise<void> => {
+    for (let prefix = waiting.shift(); prefix !== undefined; prefix = waiting.shift())
+      found.set(prefix, await read(prefix));
+  };
+  await Promise.all(Array.from({ length: PREFIXES_AT_ONCE }, work));
+  return new Map(order.map((prefix) => [prefix, found.get(prefix) as T]));
 }
 
 /**
@@ -337,9 +466,12 @@ export async function lookupPrefixes(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
-  const base = await generationRows(prefixes, manifest, readBlock, footers);
-  if (manifest.changes === undefined) return base;
-  const changes = await generationRows(prefixes, manifest.changes, readBlock, footers);
+  const [base, changes] = await Promise.all([
+    generationRows(prefixes, manifest, readBlock, footers),
+    manifest.changes === undefined
+      ? new Map<number, IndexRow[]>()
+      : generationRows(prefixes, manifest.changes, readBlock, footers),
+  ]);
   for (const [prefix, rows] of changes) {
     if (rows.length === 0) continue;
     const merged = new Map<string, IndexRow>();
@@ -370,19 +502,14 @@ async function generationRows(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
-  const results = new Map<number, IndexRow[]>();
-  for (const prefix of prefixes) {
+  return eachPrefix(prefixes, async (prefix) => {
     const shard = prefixShard(prefix);
     const size = manifest.indexSizes[shard] ?? 0;
-    if (size === 0) {
-      results.set(prefix, []);
-      continue;
-    }
+    if (size === 0) return [];
     const path = indexPath(manifest.generation, shard);
     const file = blockFile(path, size, readBlock);
-    results.set(prefix, await lookupPrefix(file, await footers.get(path, file), prefix));
-  }
-  return results;
+    return lookupPrefix(file, await footers.get(path, file), prefix);
+  });
 }
 
 /** The name files of a manifest, and of its changes when it has any. */
@@ -484,6 +611,12 @@ export interface PrefixRecords {
   readonly truncated: boolean;
 }
 
+/**
+ * Bytes fetched from the end of a record file for its footer: a full file
+ * has 240 row groups at about 400 bytes of footer each.
+ */
+export const RECORD_FOOTER_FETCH = 112 * 1024;
+
 /** Row groups the records route may read for each prefix it is sent. */
 export const RECORD_GROUPS_PER_PREFIX = 2;
 
@@ -515,14 +648,11 @@ export async function lookupRecords(
   footers: FooterCache,
   layers: readonly (readonly NameFile[])[] = [],
 ): Promise<Map<number, PrefixRecords>> {
-  const results = new Map<number, PrefixRecords>();
-  for (const prefix of prefixes) {
-    const entries: NameEntry[] = [];
-    let truncated = false;
-    let cut = false;
-    const changed: NameEntry[] = [];
-    for (const files of [manifest.records, ...layers, manifest.changes?.records ?? []]) {
-      const found = await readPrefixEntries(
+  return eachPrefix(prefixes, async (prefix) => {
+    const over = manifest.changes?.records;
+    // Side by side: each source's files have a budget of their own.
+    const read = (files: readonly NameFile[]): ReturnType<typeof readPrefixEntries> =>
+      readPrefixEntries(
         files,
         formatPrefix(prefix),
         RECORD_GROUPS_PER_PREFIX,
@@ -530,22 +660,22 @@ export async function lookupRecords(
         readBlock,
         footers,
       );
-      const over = files === manifest.changes?.records;
-      for (const entry of found.entries) (over ? changed : entries).push(entry);
-      truncated ||= found.truncated;
-      cut ||= over && found.truncated;
-    }
+    const [changes, ...others] = await Promise.all(
+      [over ?? [], manifest.records, ...layers].map(read),
+    );
+    const changed = changes?.entries ?? [];
+    const entries = others.flatMap((found) => found.entries);
+    const cut = changes?.truncated === true;
     // What the changes say of a record they were not read as far as is
     // unknown, so the base's may be out of date: it is left out as unread.
     const settled = cut ? settledKeys(changed) : undefined;
     const known = (list: NameEntry[]): NameEntry[] =>
       settled === undefined ? list : list.filter((e) => settled(e.key));
-    results.set(prefix, {
+    return {
       records: recordAnswers(overlayRecords(known(entries), known(changed))),
-      truncated,
-    });
-  }
-  return results;
+      truncated: cut || others.some((found) => found.truncated),
+    };
+  });
 }
 
 /** Row groups one record's own read may decode in each source's files. */
@@ -618,8 +748,16 @@ async function readPrefixEntries(
     const listed = files[i];
     if (listed === undefined) continue;
     const file = blockFile(listed.path, listed.size, readBlock);
-    const metadata = await footers.get(listed.path, file);
-    for (const e of await readNamePrefix(file, metadata, key, maxRows - entries.length, budget))
+    const metadata = await footers.get(listed.path, file, RECORD_FOOTER_FETCH);
+    for (const e of await readNamePrefix(
+      file,
+      metadata,
+      key,
+      maxRows - entries.length,
+      budget,
+      undefined,
+      true,
+    ))
       entries.push(e);
   }
   return { entries, truncated: budget.stopped === true };
@@ -656,8 +794,7 @@ export async function lookupFacts(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, PrefixFacts>> {
-  const results = new Map<number, PrefixFacts>();
-  for (const prefix of prefixes) {
+  return eachPrefix(prefixes, async (prefix) => {
     const found = await readPrefixEntries(
       manifest.files,
       formatPrefix(prefix),
@@ -666,9 +803,8 @@ export async function lookupFacts(
       readBlock,
       footers,
     );
-    results.set(prefix, { facts: factAnswers(found.entries), truncated: found.truncated });
-  }
-  return results;
+    return { facts: factAnswers(found.entries), truncated: found.truncated };
+  });
 }
 
 /** Row groups the vectors route may read for each prefix it is sent. */
@@ -699,8 +835,7 @@ export async function lookupVectors(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, PrefixVectors>> {
-  const results = new Map<number, PrefixVectors>();
-  for (const prefix of prefixes) {
+  return eachPrefix(prefixes, async (prefix) => {
     const budget: ReadBudget = { groups: VECTOR_GROUPS_PER_PREFIX };
     const key = formatPrefix(prefix);
     const vectors: VectorRow[] = [];
@@ -716,7 +851,6 @@ export async function lookupVectors(
       for (const row of await readVectorPrefix(file, metadata, key, model.dims, budget))
         vectors.push(row);
     }
-    results.set(prefix, { vectors, truncated: budget.stopped === true });
-  }
-  return results;
+    return { vectors, truncated: budget.stopped === true };
+  });
 }

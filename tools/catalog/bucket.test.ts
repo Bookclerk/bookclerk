@@ -394,4 +394,59 @@ describe("bucketBlocks", () => {
     assert.deepEqual(reads, [`index/g/000.parquet@${BLOCK}`]);
     await assert.rejects(read("index/g/001.parquet", 0, 5), /missing catalog file/);
   });
+
+  it("shares one bucket read among reads of a block at once, and keeps it after the answer", async () => {
+    const file = new Uint8Array(BLOCK).fill(7);
+    const inner = memoryBucket(new Map([["index/g/000.parquet", file]]));
+    let reads = 0;
+    let fail = false;
+    const bucket: CatalogBucket = {
+      ...inner,
+      get: (key, range) => {
+        reads++;
+        return fail ? Promise.reject(new Error("bucket down")) : inner.get(key, range);
+      },
+    };
+    let stored: () => void = () => undefined;
+    const cache = {
+      match: async () => undefined,
+      put: () =>
+        new Promise<void>((resolve) => {
+          stored = resolve;
+        }),
+    } as unknown as Cache;
+    const deferred: Promise<unknown>[] = [];
+    const read = bucketBlocks(bucket, cache, (work) => deferred.push(work));
+    const all = await Promise.all([1, 2, 3].map(() => read("index/g/000.parquet", 0, BLOCK)));
+    for (const bytes of all) assert.deepEqual(bytes, file);
+    assert.equal(reads, 1);
+    // The answers above did not wait for the cache.
+    assert.equal(deferred.length, 1);
+    // A later read needs no second bucket read while the cache is written.
+    assert.deepEqual(await read("index/g/000.parquet", 0, BLOCK), file);
+    assert.equal(reads, 1);
+    stored();
+    await deferred[0];
+    // Nothing is held once a read is over, a failed one included.
+    fail = true;
+    await assert.rejects(read("index/g/000.parquet", 0, BLOCK), /bucket down/);
+    fail = false;
+    assert.deepEqual(await read("index/g/000.parquet", 0, BLOCK), file);
+  });
+
+  it("answers although the cache refuses the block", async () => {
+    const file = Uint8Array.of(1, 2, 3);
+    const cache = {
+      match: async () => undefined,
+      put: () => Promise.reject(new Error("full")),
+    } as unknown as Cache;
+    const deferred: Promise<unknown>[] = [];
+    const read = bucketBlocks(
+      memoryBucket(new Map([["index/g/000.parquet", file]])),
+      cache,
+      (work) => deferred.push(work),
+    );
+    assert.deepEqual(await read("index/g/000.parquet", 0, 3), file);
+    await Promise.all(deferred);
+  });
 });

@@ -16,6 +16,7 @@ import {
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, { ContainerProxy, PODCAST_CRON, type Env } from "./worker.ts";
+import { CONTEXT } from "./test-support/context.ts";
 
 /**
  * A fake import object.
@@ -130,11 +131,19 @@ describe("Podcast Index daily check", () => {
       },
     };
     for (const setting of [undefined, "", "wikidata,podcast-feeds"])
-      await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env);
+      await worker.scheduled(
+        run,
+        { ...env, SCHEDULED_IMPORTS: setting } as unknown as Env,
+        CONTEXT,
+      );
     assert.equal(checks, 0);
-    await worker.scheduled(run, { ...env, SCHEDULED_IMPORTS: "podcast-index" } as unknown as Env);
+    await worker.scheduled(
+      run,
+      { ...env, SCHEDULED_IMPORTS: "podcast-index" } as unknown as Env,
+      CONTEXT,
+    );
     assert.equal(checks, 1);
     // Without the binding (local runs) the cron does nothing.
-    await worker.scheduled(run, { SCHEDULED_IMPORTS: "podcast-index" } as unknown as Env);
+    await worker.scheduled(run, { SCHEDULED_IMPORTS: "podcast-index" } as unknown as Env, CONTEXT);
   });
 });
