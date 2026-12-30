@@ -19,7 +19,7 @@ import {
   type EmbedSender,
   type TranscriptSender,
 } from "./embed-queue.ts";
-import type { TextVectorsService } from "./episode-embed.ts";
+import type { TextEmbedder } from "./text-embedder.ts";
 import type { TranscriptMessage } from "./transcript-embed.ts";
 import type { RoundTools } from "./feed-check.ts";
 import {
@@ -35,6 +35,7 @@ import {
 } from "./feed-parts.ts";
 import { FEED_PARTS } from "./feed-state.ts";
 import { importSecret } from "./access.ts";
+import { importEnabled } from "./import-switch.ts";
 import type { ImportEnv } from "./import-workflow.ts";
 import { noticePath } from "./podcast-hubs.ts";
 import type { HubNotices, PodcastNotices } from "./podcast-notices.ts";
@@ -82,7 +83,7 @@ export function parseFeedRun(payload: unknown): FeedRun | undefined {
 /** The Workflow's bindings. */
 export interface FeedEnv extends ImportEnv {
   /** Embeds the texts of new episodes; without it their changes wait. */
-  readonly TEXT_VECTORS?: TextVectorsService;
+  readonly TEXT_EMBEDDER?: DurableObjectNamespace<TextEmbedder>;
   /** Has the files of changes embedded side by side (embed-queue.ts). */
   readonly EMBED_QUEUE?: Queue<EmbedMessage>;
   /** Has the episodes' transcripts read (embed-queue.ts). */
@@ -93,6 +94,8 @@ export interface FeedEnv extends ImportEnv {
   readonly PODCAST_NOTICES?: DurableObjectNamespace<PodcastNotices>;
   /** The host the Worker is served at, which hubs call; without it no hub is asked. */
   readonly CATALOG_HOST?: string;
+  /** The sources whose scheduled import is on (import-switch.ts). */
+  readonly SCHEDULED_IMPORTS?: string;
   /** The key that signs the addresses hubs call. */
   readonly TOKEN_SECRET: string;
 }
@@ -111,7 +114,7 @@ export interface RunTools extends RoundTools {
   readonly lease: (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
   /** Takes the files to embed, where the queue and the model are bound. */
   readonly embedding?: EmbedSender | undefined;
-  /** Takes the transcripts to read, bound as `embedding` is. */
+  /** Takes the transcripts to read, bound as `embedding` is, unless they are turned off. */
   readonly transcripts?: TranscriptSender | undefined;
   /** The hubs' calls after the one with a number, where hubs can call. */
   readonly notices?: ((after: number) => Promise<HubNotices>) | undefined;
@@ -248,8 +251,12 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
       fetcher: (input, init) => fetch(input, init),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       clock: () => Date.now(),
-      embedding: this.env.TEXT_VECTORS === undefined ? undefined : this.env.EMBED_QUEUE,
-      transcripts: this.env.TEXT_VECTORS === undefined ? undefined : this.env.TRANSCRIPT_QUEUE,
+      embedding: this.env.TEXT_EMBEDDER === undefined ? undefined : this.env.EMBED_QUEUE,
+      transcripts:
+        this.env.TEXT_EMBEDDER !== undefined &&
+        importEnabled(this.env.SCHEDULED_IMPORTS, "podcast-transcripts")
+          ? this.env.TRANSCRIPT_QUEUE
+          : undefined,
       lease: (...lease) => claims.lease(...lease),
       start: async (instances) => {
         await this.env.PODCAST_FEEDS.createBatch([...instances]);

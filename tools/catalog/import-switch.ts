@@ -1,12 +1,16 @@
 // Which sources the Worker's schedule may import by itself
 // (docs/adr/global-catalog.md#turning-scheduled-imports-on).
 
-/** The sources that have a scheduled import. */
+/**
+ * The sources that have a scheduled import. `podcast-transcripts` is a part of
+ * `podcast-feeds` that can be left out: what is said in their episodes.
+ */
 export const IMPORT_SOURCES = [
   "openlibrary",
   "wikidata",
   "podcast-index",
   "podcast-feeds",
+  "podcast-transcripts",
 ] as const;
 
 /** A source with a scheduled import. */

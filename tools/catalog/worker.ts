@@ -120,7 +120,7 @@ import {
   type EmbedMessage,
 } from "./embed-queue.ts";
 import type { TranscriptMessage } from "./transcript-embed.ts";
-import type { TextVectorsService } from "./episode-embed.ts";
+import { textEmbedder, type TextEmbedder } from "./text-embedder.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
@@ -312,8 +312,8 @@ export interface Env extends BucketEnv {
    * taken. Without it the contribution routes answer 503.
    */
   readonly INTAKE?: D1Database;
-  /** Embeds texts as the catalog's are (tools/search-words), bound where it is deployed. */
-  readonly TEXT_VECTORS?: TextVectorsService;
+  /** Embeds texts in a Container (text-embedder.ts), bound where it is deployed. */
+  readonly TEXT_EMBEDDER?: DurableObjectNamespace<TextEmbedder>;
   /** Files of new shows and episodes to embed (embed-queue.ts), bound where the checks are deployed. */
   readonly EMBED_QUEUE?: Queue<EmbedMessage>;
   /** Files of episodes whose transcripts are to be read, bound likewise. */
@@ -1892,23 +1892,34 @@ export default {
     );
   },
   // The feed checks' switch turns embedding off too: messages that are left
-  // are dropped, and the files they name wait in the bucket.
+  // are dropped, and the files they name wait in the bucket. The transcripts
+  // have a switch of their own.
   async queue(batch: MessageBatch<EmbedMessage | TranscriptMessage>, env: Env): Promise<void> {
-    const { EMBED_QUEUE: queue, TEXT_VECTORS: vectors } = env;
-    const on = importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds");
+    const { EMBED_QUEUE: queue, SCHEDULED_IMPORTS: setting } = env;
+    const vectors = textEmbedder(env.TEXT_EMBEDDER);
+    const on = importEnabled(setting, "podcast-feeds");
+    const transcripts = importEnabled(setting, "podcast-transcripts");
     const tools =
       !on || queue === undefined || vectors === undefined
         ? undefined
-        : { bucket: b2Bucket(bucketConfig(env)), queue, vectors, clock: () => Date.now() };
+        : {
+            bucket: b2Bucket(bucketConfig(env)),
+            queue,
+            vectors,
+            transcripts,
+            clock: () => Date.now(),
+          };
     if (batch.queue !== TRANSCRIPT_QUEUE)
       return consumeChanges(batch.messages as readonly Message<EmbedMessage>[], tools);
     await consumeTranscripts(
       batch.messages as readonly Message<TranscriptMessage>[],
-      tools && {
-        ...tools,
-        fetcher: (input, init) => fetch(input, init),
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      },
+      tools && transcripts
+        ? {
+            ...tools,
+            fetcher: (input, init) => fetch(input, init),
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          }
+        : undefined,
     );
   },
 } satisfies ExportedHandler<Env, EmbedMessage | TranscriptMessage>;
@@ -2019,6 +2030,7 @@ export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
 export { PodcastImport } from "./podcast-import.ts";
 export { PodcastNotices } from "./podcast-notices.ts";
+export { TextEmbedder } from "./text-embedder.ts";
 export { WikidataImport } from "./wikidata-import.ts";
 // Answers what the import's Container asks of catalog-outbound.ts's host.
 export { ContainerProxy } from "@cloudflare/containers";

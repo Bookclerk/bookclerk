@@ -2,8 +2,7 @@
 // (docs/adr/global-catalog.md#episode-vectors).
 //
 // The hourly run reads the changes its checks wrote, has the texts embedded
-// by the model compiled to Wasm in a Worker of its own (tools/search-words,
-// `TextVectors`), and keeps each episode's words and vector for the next
+// by the model in a Container (text-embedder.ts), and keeps each episode's words and vector for the next
 // build of the month's search set. A changes file is deleted once all of it
 // is kept, so one that failed, or was written while no model was bound,
 // waits for the next hour. Doing a piece again writes the same file again.
@@ -18,7 +17,7 @@ import { gzip } from "./show-episodes.ts";
 import { FILE_TRANSCRIPTS, leaveTranscripts } from "./transcript-embed.ts";
 import { MAX_DIMS, MIN_DIMS, MODEL_PATTERN, quantize, REVISION_PATTERN } from "./vector-files.ts";
 
-/** The Worker that embeds texts (tools/search-words, `TextVectors`). */
+/** What embeds texts (text-embedder.ts). */
 export interface TextVectorsService {
   /** One vector a text, in their order, and the model that made them, or why there are none. */
   embed(
@@ -30,9 +29,8 @@ export interface TextVectorsService {
 }
 
 /**
- * Characters of an episode's notes that are embedded. The model takes about
- * 0.23 ms a character, and an episode says what it is about first; links and
- * sponsors follow.
+ * Characters of an episode's notes that are embedded. An
+ * episode says what it is about first; links and sponsors follow.
  */
 export const EMBED_NOTES = 500;
 
@@ -275,7 +273,7 @@ export function monthOf(hour: number): string {
 /**
  * Has some texts embedded.
  *
- * @param service - The model's Worker.
+ * @param service - The model.
  * @param texts - The texts.
  * @returns Their vectors as int8 in base64, and what made them.
  * @throws Error when the model answers none, or something else than one
@@ -339,7 +337,9 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * @param key - The file.
  * @param piece - The piece, from 0.
  * @param now - The hour of the run that embeds it, hours since the Unix epoch.
- * @param service - The model's Worker.
+ * @param service - The model.
+ * @param transcripts - Whether episodes' transcripts are read at all; without
+ *   it none are left for later.
  * @returns How many episodes were embedded, and whether more pieces follow.
  *   A file that is no longer there has none.
  * @throws Error when the model gives no vectors; the file then stays.
@@ -350,6 +350,7 @@ export async function embedPiece(
   piece: number,
   now: number,
   service: TextVectorsService,
+  transcripts: boolean,
 ): Promise<{ embedded: number; more: boolean }> {
   const [, hour = "", name = ""] = CHANGES_FILE.exec(key) ?? [];
   if (name === "") throw new Error(`${key} is no changes file`);
@@ -369,7 +370,7 @@ export async function embedPiece(
       `${foundPrefix(monthOf(now))}${hour}-${name}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify(head), ...lines, ""].join("\n")),
     );
-  if (made !== undefined)
+  if (transcripts && made !== undefined)
     await leaveTranscripts(
       bucket,
       {
@@ -470,7 +471,7 @@ export async function waitingShows(bucket: CatalogBucket): Promise<string[]> {
  * @param number - The file's number among this run's, from 0 to 9.
  * @param piece - The piece, from 0.
  * @param now - The hour of the run, hours since the Unix epoch.
- * @param service - The model's Worker.
+ * @param service - The model.
  * @returns How many shows were embedded, and whether more pieces follow.
  * @throws Error when the model gives no vectors; the file then stays.
  */

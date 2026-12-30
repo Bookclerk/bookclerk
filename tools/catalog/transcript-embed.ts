@@ -31,11 +31,14 @@ import {
 } from "./transcript.ts";
 import { quantize } from "./vector-files.ts";
 
-/** Transcripts in one file, which one consumer reads: at 11 s each at most, about six minutes. */
-export const FILE_TRANSCRIPTS = 32;
+/**
+ * Transcripts in one file, which one consumer reads and embeds: at 11 s to
+ * read and 15 s to embed at most, about seven minutes of the 15 it has.
+ */
+export const FILE_TRANSCRIPTS = 16;
 
 /** Files one hour names; the rest wait for the next. */
-export const TRANSCRIPT_FILES = 300;
+export const TRANSCRIPT_FILES = 600;
 
 /** Hours after which a site that did not answer is asked again. */
 const AGAIN_AFTER: readonly number[] = [1, 6];
@@ -185,7 +188,7 @@ export async function dueTranscripts(bucket: CatalogBucket, hour: number): Promi
 export interface TranscriptTools {
   /** The catalog bucket. */
   readonly bucket: CatalogBucket;
-  /** The model's Worker. */
+  /** The model. */
   readonly vectors: TextVectorsService;
   /** Sends one request without following redirects. */
   readonly fetcher: typeof fetch;

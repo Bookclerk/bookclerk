@@ -89,6 +89,9 @@ plugin. The design is in the
 | `apple-claim.ts` | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on |
 | `embed-queue.ts`   | The queue that has files of new episodes and changed shows embedded side by side                 |
 | `transcript.ts` | Sans-IO reader of episodes' transcripts: their text, the passages to embed, and what is no transcript |
+| `text-embedder.ts` | The Durable Object whose Container turns texts into vectors for those queues |
+| `embed-answer.ts` | Sans-IO reader of that Container's answers |
+| `embed.Dockerfile` | That Container's image: the server `crates/bookclerk-text-vectors` and the model |
 | `transcript-embed.ts` | Reads the transcripts that are due and writes their episodes' rows again |
 | `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
@@ -177,8 +180,9 @@ is on the Container's own disk and would be lost.
 
 Every scheduled import is off until the Actions variable
 `CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata`,
-`podcast-index` (the weekly list of shows) or `podcast-feeds` (their episodes,
-hourly, and the daily build of their search). Separate
+`podcast-index` (the weekly list of shows), `podcast-feeds` (their episodes,
+hourly, and the daily build of their search) or, besides that one,
+`podcast-transcripts` (what is said in the episodes). Separate
 several with commas, and run the workflow after changing it. Contributions
 stay off as well: their routes answer 503 while the intake database is not
 bound in `wrangler.toml`.

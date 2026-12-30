@@ -72,7 +72,7 @@ async function embedded(pages: readonly (string | undefined)[]): Promise<Map<str
   }));
   const line = { show: 7, title: "Show", language: "en", episodes, removed: [] };
   const objects = new Map([[CHANGES, new TextEncoder().encode(`${JSON.stringify(line)}\n`)]]);
-  await embedPiece(memoryBucket(objects), CHANGES, 0, HOUR, model());
+  await embedPiece(memoryBucket(objects), CHANGES, 0, HOUR, model(), true);
   return objects;
 }
 
@@ -230,7 +230,11 @@ describe("transcripts of new episodes", () => {
       typeof worker.queue
     >[0];
     await worker.queue(batch, { SCHEDULED_IMPORTS: "wikidata" } as unknown as Env);
-    assert.deepEqual(answers, ["retry", "ack", "retry", "ack"]);
+    // The transcripts alone can be turned off as well.
+    const bound = { EMBED_QUEUE: {}, TEXT_EMBEDDER: {}, SCHEDULED_IMPORTS: "podcast-feeds" };
+    const bucketKeys = { B2_BUCKET: "bucket", B2_KEY_ID: "id", B2_APPLICATION_KEY: "key" };
+    await worker.queue(batch, { ...bound, ...bucketKeys } as unknown as Env);
+    assert.deepEqual(answers, ["retry", "ack", "retry", "ack", "ack"]);
     assert.ok(objects.has(WAITING));
   });
 });

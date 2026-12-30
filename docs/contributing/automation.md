@@ -1263,10 +1263,12 @@ Worker the workflows deploy:
   Cloudflare refused a token limited to named Workers with
   `workflows.api.error.authentication.not_entitled` (code 10105), although
   its API reference lists that role as enough.
-- **Account → Containers → Edit**, since every deploy pushes the import
-  job's image and updates the container application.
-- **Account → Queues → Edit**. Its first deploy creates the queue
-  `bookclerk-catalog-embed`, and every deploy updates the queue's consumer.
+- **Account → Containers → Edit**, since every deploy pushes the images of
+  the import jobs and of the text model and updates their container
+  applications.
+- **Account → Queues → Edit**. Its first deploy creates the queues
+  `bookclerk-catalog-embed` and `bookclerk-catalog-transcripts`, and every
+  deploy updates their consumers.
 
 ### First deploy of a new Worker
 

@@ -3912,7 +3912,14 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `transcript.fuzz.test.ts`, `corpus/transcript/`.
   - Oracle: known speech, written in each format apart from the reader, comes
     back word for word. For any file, what is read has no control characters
-    and keeps its limits, and the passages follow each other in it.
+    and keeps its limits, and the passages follow each other and leave
+    nothing out.
+- **The embedding Container's answers** (`embedAnswer` in `embed-answer.ts`).
+  They are the vectors of texts from feeds anyone can write.
+  - Test and corpus: `embed-answer.fuzz.test.ts`, `corpus/embed_answer/`.
+  - Oracle: numbers put together from their bits, apart from the reader, are
+    the same, and an answer is taken exactly when all of them are there and
+    finite.
 - **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
   `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
   `episode-job.ts`, and `foundKey` in

@@ -2861,6 +2861,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-text-vectors"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bookclerk-model-pack",
+ "bookclerk-search-words",
+ "bookclerk-sentencepiece",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "bookclerk-theme"
 version = "0.1.0"
 dependencies = [

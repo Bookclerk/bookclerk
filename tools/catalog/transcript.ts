@@ -4,8 +4,7 @@
 // A feed names a transcript's address and its type, and both the file and the
 // type are whatever its maker wrote. So the text is recognized by its content,
 // freed of times and markup, and refused when it is no transcript. What is
-// left is cut into passages, of which a few from all over the episode are
-// embedded. No text is kept. Sans-IO.
+// left is cut into passages, which are all embedded. No text is kept. Sans-IO.
 
 import type { FeedTranscript } from "./podcast-tags.ts";
 import { textLines } from "./podcast-feed.ts";
@@ -27,9 +26,6 @@ const PASSAGE = 1000;
 
 /** The character of a passage after which it may end at a space. */
 const PASSAGE_LEAST = 700;
-
-/** Most passages of an episode that are embedded. */
-export const MAX_PASSAGES = 16;
 
 /** The media types read, the ones with the least around their text first. */
 const TYPES: readonly string[] = [
@@ -248,13 +244,13 @@ export function readTranscript(
 }
 
 /**
- * The passages of a transcript that are embedded.
+ * Cuts a transcript into the passages that are embedded, all of it.
  *
  * @param text - What is said (readTranscript).
- * @returns At most MAX_PASSAGES of at most PASSAGE characters, evenly spread.
+ * @returns Passages of at most PASSAGE characters, one after another.
  */
 export function passagesOf(text: string): string[] {
-  const all: string[] = [];
+  const passages: string[] = [];
   for (let at = 0; at < text.length;) {
     let end = Math.min(at + PASSAGE, text.length);
     if (end < text.length) {
@@ -264,14 +260,10 @@ export function passagesOf(text: string): string[] {
       else if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end--;
     }
     const passage = text.slice(at, end).trim();
-    if (passage !== "") all.push(passage);
+    if (passage !== "") passages.push(passage);
     at = end;
   }
-  if (all.length <= MAX_PASSAGES) return all;
-  return Array.from(
-    { length: MAX_PASSAGES },
-    (_, i) => all[Math.floor(((i + 0.5) * all.length) / MAX_PASSAGES)] as string,
-  );
+  return passages;
 }
 
 /** Least cosine to its episode of a transcript in another language than the show's. */

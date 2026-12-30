@@ -112,6 +112,7 @@ describe("the queue of files to embed", () => {
       bucket: memoryBucket(objects),
       queue,
       vectors: MODEL,
+      transcripts: true,
       clock: () => HOUR * 3_600_000 + 1,
     };
     assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["ack"]);
@@ -132,6 +133,7 @@ describe("the queue of files to embed", () => {
       bucket: memoryBucket(objects),
       queue,
       vectors: MODEL,
+      transcripts: true,
       clock: () => (HOUR + 5) * 3_600_000,
     };
     const message = { file: SHOWS, piece: 0, shows: { hour: HOUR, number: 3 } };
@@ -146,7 +148,13 @@ describe("the queue of files to embed", () => {
     const vectors: TextVectorsService = {
       embed: async () => ({ ok: false, reason: "not_loaded" }),
     };
-    const tools = { bucket: memoryBucket(objects), queue, vectors, clock: () => 0 };
+    const tools = {
+      bucket: memoryBucket(objects),
+      queue,
+      vectors,
+      transcripts: true,
+      clock: () => 0,
+    };
     assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["retry"]);
     assert.deepEqual([sent, [...objects.keys()]], [[], [file]]);
   });
@@ -155,7 +163,11 @@ describe("the queue of files to embed", () => {
     const { queue, sent } = memoryQueue();
     const message = { file: changesKeys(HOUR, 1, 0).changes, piece: 0 };
     const embed = (): never => assert.fail("nothing may be embedded");
-    const off = { EMBED_QUEUE: queue, TEXT_VECTORS: { embed }, SCHEDULED_IMPORTS: "wikidata" };
+    const off = {
+      EMBED_QUEUE: queue,
+      TEXT_EMBEDDER: { getByName: () => ({ embed }) },
+      SCHEDULED_IMPORTS: "wikidata",
+    };
     const unbound = { EMBED_QUEUE: queue, SCHEDULED_IMPORTS: "podcast-feeds" };
     for (const env of [off, unbound]) {
       const answers: string[] = [];
@@ -178,7 +190,7 @@ describe("the queue of files to embed", () => {
     const messages = [{ body, ack: () => answers.push("ack"), retry: () => answers.push("retry") }];
     const env = {
       EMBED_QUEUE: queue,
-      TEXT_VECTORS: MODEL,
+      TEXT_EMBEDDER: { getByName: () => MODEL },
       SCHEDULED_IMPORTS: "podcast-feeds",
       B2_BUCKET: "bucket",
       B2_KEY_ID: "id",

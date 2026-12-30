@@ -9,13 +9,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
-import {
-  chooseTranscript,
-  heardVector,
-  MAX_PASSAGES,
-  passagesOf,
-  readTranscript,
-} from "./transcript.ts";
+import { chooseTranscript, heardVector, passagesOf, readTranscript } from "./transcript.ts";
 
 /** Fragments the mutator splices in. */
 const FRAGMENTS = [
@@ -83,7 +77,6 @@ function check(text: string): void {
   assert.ok(said.length >= 400 && said.length <= 500_000);
   assert.doesNotMatch(said, /[\p{Cc}\p{Cs}]|\s\s|^\s|\s$/u);
   const passages = passagesOf(said);
-  assert.ok(passages.length >= 1 && passages.length <= MAX_PASSAGES);
   let at = 0;
   for (const passage of passages) {
     assert.ok(passage.length <= 1000);
@@ -92,6 +85,8 @@ function check(text: string): void {
     assert.ok(found >= at, passage);
     at = found + passage.length;
   }
+  // And none of it is left out.
+  assert.equal(passages.join("").replaceAll(" ", ""), said.replaceAll(" ", ""));
 }
 
 /** Writes lines of speech in one format. */
@@ -209,12 +204,11 @@ describe("what is used of a transcript", () => {
     assert.equal(chooseTranscript([pdf], "en"), undefined);
   });
 
-  it("is a few passages from all over it", () => {
+  it("is all of it, cut between words", () => {
     const text = Array.from({ length: 20_000 }, (_, i) => `w${i}`).join(" ");
     const passages = passagesOf(text);
-    assert.equal(passages.length, MAX_PASSAGES);
-    const starts = passages.map((passage) => text.indexOf(passage) / text.length);
-    starts.forEach((at, i) => assert.ok(Math.abs(at - (i + 0.5) / 16) < 0.04, `${at}`));
+    assert.equal(passages.join(" "), text);
+    assert.ok(passages.slice(0, -1).every(({ length }) => length > 700 && length <= 1000));
     // Text without spaces is cut between characters.
     const smiles = passagesOf("a" + "😀".repeat(1500));
     assert.ok(smiles.every((passage) => !/\p{Cs}/u.test(passage)));

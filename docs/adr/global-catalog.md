@@ -797,6 +797,8 @@ error in the Worker's log rather than an import left off unnoticed. The
 deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
 turning a source on or off is a changed variable and a run of
 `catalog-deploy.yml`, not a commit. It does not stop a run already going.
+`podcast-transcripts` is a part of `podcast-feeds` and does nothing without
+it.
 
 ### Open Library import
 
@@ -1579,13 +1581,12 @@ December 2026).
 The hourly run ends by naming each file of changes its checks left in a
 message on a queue (`embed-queue.ts`), and the queue's consumers embed the
 files side by side (`episode-embed.ts`). The texts go to the same model that
-embeds a search, compiled to Wasm in a Worker of its own, and never through
-the parts themselves.
+embeds a search, in [a Container of its own](#the-embedding-container), and
+never through the parts themselves.
 
 - An episode is embedded from its title, its show's title and the first 500
-  characters of its notes. The model takes about a quarter of a millisecond a
-  character, an episode says first what it is about, and links and sponsors
-  follow. Up to 4,000 characters of the notes can still be found by their
+  characters of its notes. An episode says first what it is about, and links
+  and sponsors follow. Up to 4,000 characters of the notes can still be found by their
   words.
 - The people, the places, the season and the highlights its
   [tags](#podcasting-20-tags) name come before the notes among those words, so
@@ -1600,8 +1601,8 @@ the parts themselves.
   what failed, or came while no model was bound, waits for the next hour.
 - A message is one piece of a file, at most 512 episodes. Its consumer sends
   the next piece as a message of its own, so different files do not wait for
-  each other. At most 20 run at once (`max_concurrency` in `wrangler.toml`),
-  which also limits what a mistake can cost.
+  each other. At most eight run at once (`max_concurrency` in
+  `wrangler.toml`).
 - The files in the bucket say what is left, not the queue. A piece that fails
   four times is given up, and the next hour names its file again, so there is
   no dead-letter queue. A message that comes twice does the same work again.
@@ -1609,15 +1610,49 @@ the parts themselves.
   their messages, and the files wait.
 - An hour names at most 256 files of changes; more wait.
 
-Embedding side by side costs no more than one after another: Workers are
-billed by CPU time, and a piece is three queue operations
-([Workers](https://developers.cloudflare.com/workers/platform/pricing/) and
-[Queues](https://developers.cloudflare.com/queues/platform/pricing/) prices,
-December 2026).
-
 The 54,372 shows of a trial published 289,000 episodes in 30 days, so all of
-them may publish about 1.2 million a month (estimated), which is about $3 of
-computing at a quarter of a millisecond a character.
+them may publish about 1.2 million a month (estimated).
+
+#### The embedding Container
+
+`TextEmbedder` (`text-embedder.ts`) is a Durable Object whose Container runs
+the model as native code. The server in it is `bookclerk-text-vectors`, which
+wraps the crate the search Worker runs as Wasm. `embed.Dockerfile` puts the
+model that the `embedder` plugin offers by default into the image, each file
+checked against its SHA-256.
+
+Workers and Containers cost the same for a second of a core
+([Workers](https://developers.cloudflare.com/workers/platform/pricing/) and
+[Containers](https://developers.cloudflare.com/containers/pricing/) prices,
+December 2026), but native code needs far fewer. On one core of a Xeon at
+2.1 GHz, with AVX-512:
+
+| Characters | As Wasm, in Node | Native |
+| --- | --- | --- |
+| 40 | 16 ms | 3 ms |
+| 560 | 118 ms | 15 to 22 ms |
+| 1,000 | 220 to 250 ms | 25 to 28 ms |
+
+A search is still embedded as Wasm in a Worker: it is a few words that
+someone waits for, and a Container would have to start first.
+
+- **The vectors are comparable.** For 64 texts, those of the image and of the
+  Wasm module had a cosine similarity of 0.9997 on average and 0.9976 at
+  least.
+- **One call** takes at most 64 texts, together at most 400,000 UTF-16 units.
+  The model reads the first 512 tokens of each.
+- **One instance** with one core serves all callers, a call at a time, so
+  callers take turns after each batch. It is ready about a second after its
+  start and used 144 MB of memory. Cloudflare gives a core at least 3 GiB.
+- **It stops** after a minute without a call. One core all month would cost
+  about $70, which is therefore the most a mistake can cost.
+- **It has no network** and no credentials, and what it answers is checked
+  like any other input (`embed-answer.ts`).
+- When it cannot start, the queue tries the piece again.
+
+New episodes and [their transcripts](#transcripts) need about 63 hours of a
+core a month by these times. With the memory, that is about $6 (estimated, not
+yet measured on Cloudflare). As Wasm it would be about $40.
 
 #### Transcripts
 
@@ -1627,12 +1662,12 @@ notes within the hour, and what is said in it is added to its vector later
 (`transcript-embed.ts`).
 
 1. Embedding a piece leaves its episodes that have a transcript in files that
-   wait, `podcasts/transcripts/<hour due>/`, at most 32 in each.
-2. The next hour names the files that are due, at most 300, in messages on a
+   wait, `podcasts/transcripts/<hour due>/`, at most 16 in each.
+2. The next hour names the files that are due, at most 600, in messages on a
    second queue. At most four of its consumers run at once, because five
    hosts serve 78% of the transcripts we counted. A consumer waits a second
    between two requests.
-3. The transcript is read, up to 16 passages of it are embedded, and the
+3. The transcript is read, all of it is embedded in passages, and the
    episode's row is written again with the new vector. The row is filed right
    after the first one, so an episode that changed or went since stays so.
 4. A site that does not answer is asked again an hour and then six hours
@@ -1640,11 +1675,10 @@ notes within the hour, and what is said in it is added to its vector later
    with it.
 
 **The vector** is half the episode's own and half the middle of its passages'.
-The passages are 700 to 1,000 characters long and spread evenly over the
-transcript. In a trial, things said in an episode were found among the first
-ten for 47% of searches instead of 27%. Whole transcripts found no more and
-cost about twice as much, and a vector for each passage needed far more
-space.
+The passages are 700 to 1,000 characters long. In a trial of 64 searches,
+things said in an episode were found among the first ten for 48% of searches
+instead of 27%, and for 47% with only 16 passages of each transcript. A vector
+for each passage needed far more space.
 
 **The text is not kept**, and its words cannot be searched for. Counting them
 found what was said more often still (88%), but it pushed episodes without a
@@ -1667,11 +1701,18 @@ a sample of 1,293:
 A transcript read after the last build of its episode's month is not added.
 That concerns the last hours of a month.
 
-All shows may publish about 211,000 transcripts a month (estimated). Sixteen
-passages of each are about $16 of computing by the same measure as above,
-which is still to be checked on a deployed Worker. The transcripts of the
+All shows may publish about 211,000 transcripts a month with 7.8 million
+passages (estimated), which is most of what
+[the Container](#the-embedding-container) has to do. The transcripts of the
 episodes there are already, about four million, are embedded on a
 workstation, not here.
+
+Transcripts are read only while `SCHEDULED_IMPORTS` also names
+`podcast-transcripts`. Should they cost more than they are worth, they can be
+turned off alone. Libraries could then contribute the vectors of the
+transcripts they read for their patrons; embedding a transcript only once
+someone asks for the episode would come too late for the search that should
+have found it.
 
 #### Podcast search
 

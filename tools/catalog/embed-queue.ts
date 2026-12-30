@@ -134,8 +134,10 @@ export interface EmbedTools {
   readonly bucket: CatalogBucket;
   /** Takes the message of a file's next piece. */
   readonly queue: EmbedSender;
-  /** The model's Worker. */
+  /** The model. */
   readonly vectors: TextVectorsService;
+  /** Whether episodes' transcripts are read (embedPiece). */
+  readonly transcripts: boolean;
   /** The time, milliseconds since the Unix epoch. */
   readonly clock: () => number;
 }
@@ -159,12 +161,19 @@ export async function consumeChanges(
       message.ack();
       continue;
     }
-    const { bucket, queue, vectors, clock } = tools;
+    const { bucket, queue, vectors, transcripts, clock } = tools;
     const { file, piece, shows } = message.body;
     try {
       const { more } =
         shows === undefined
-          ? await embedPiece(bucket, file, piece, Math.floor(clock() / HOUR_MS), vectors)
+          ? await embedPiece(
+              bucket,
+              file,
+              piece,
+              Math.floor(clock() / HOUR_MS),
+              vectors,
+              transcripts,
+            )
           : await embedShows(bucket, file, shows.number, piece, shows.hour, vectors);
       if (more) await queue.send({ ...message.body, piece: piece + 1 });
       message.ack();

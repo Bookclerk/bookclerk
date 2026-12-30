@@ -798,7 +798,7 @@ paths):
 | `tools/site/**`, `assets/brand/**` | The website tests and audit (`site_test`, `site_audit`) |
 | `tools/diagnostics-collector/**` | The collector's tests (`collector_test`) |
 | `tools/demo/**` and the files the demo copies | The hosted demo Worker's tests (`demo_test`) |
-| `tools/catalog/**` | The global catalog Worker's tests (`catalog_test`) |
+| `tools/catalog/**`, and the crates in the image that embeds texts | The global catalog Worker's tests (`catalog_test`) |
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
 | `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) |
 | `tools/search-words/**`, the crates its Wasm module is built from, and the embedder's test model and model list | The search-words Worker's tests (`search_words_test`) |

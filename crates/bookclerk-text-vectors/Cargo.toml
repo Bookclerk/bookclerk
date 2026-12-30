@@ -1,0 +1,27 @@
+[package]
+name = "bookclerk-text-vectors"
+description = "Turns batches of texts into a model's vectors over HTTP, in a Container of the global catalog (tools/catalog)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+bookclerk-search-words.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+bookclerk-model-pack.workspace = true
+bookclerk-sentencepiece.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
