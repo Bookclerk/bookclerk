@@ -197,6 +197,10 @@ def install_in_image() -> None:
     install(gha, filestore, github_api)
 
 
+#: The program the sanitizer runs to name the functions in a stack trace.
+SYMBOLIZER = "llvm-symbolizer"
+
+
 def fuzzers(folder: Path) -> list[Path]:
     """Lists the built targets.
 
@@ -205,9 +209,12 @@ def fuzzers(folder: Path) -> list[Path]:
 
     Returns:
         Its executables, by name. A target's seeds, dictionary and options
-        have an extension, and a target's name has none.
+        have an extension, and a target's name has none. The base image
+        copies ``SYMBOLIZER`` there too, which is no target.
     """
-    return sorted(p for p in folder.iterdir() if p.is_file() and not p.suffix and os.access(p, os.X_OK))
+    return sorted(
+        p for p in folder.iterdir() if p.name != SYMBOLIZER and p.is_file() and not p.suffix and os.access(p, os.X_OK)
+    )
 
 
 def start_error(target: Path, sanitizer: str) -> str | None:
