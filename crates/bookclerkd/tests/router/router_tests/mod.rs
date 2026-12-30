@@ -45,6 +45,7 @@ mod samples;
 mod shows;
 mod sign_in_throttle;
 mod store_connect;
+mod theme;
 pub(crate) mod totp;
 pub(crate) mod unsubscribe;
 mod uploads;

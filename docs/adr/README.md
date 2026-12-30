@@ -215,6 +215,8 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Global themes](global-themes.md): a library's look is data without
+  code, checked by the host, and frozen in the database when it is chosen.
 - [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
   commands to the library a person linked, over a WebSocket the library
   opened, and keeps only who linked what.

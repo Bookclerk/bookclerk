@@ -149,6 +149,8 @@ const maxNotificationFields :UInt32 = 25;
 const maxNotificationFieldBytes :UInt32 = 1024;
 # Longest destination address document (`addressJson`), in UTF-8 bytes.
 const maxNotifierAddressBytes :UInt32 = 4096;
+# Largest `MessageThemeLogo.png`, in bytes.
+const maxMessageThemeLogoBytes :UInt32 = 32768;
 # Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
 # recipient keys `NotifySendParams.recipients` names.
 const maxNotifyRecipients :UInt32 = 50;
@@ -5732,6 +5734,63 @@ struct NotifyDestination {
   addressJson @2 :Text;
 }
 
+# Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+# name at the top of a message.
+struct MessageThemeLogo {
+  # The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+  # logo. The host checked that it is one still image of `width` by `height`
+  # pixels. Send it inside the message; there is no URL to link to.
+  png @0 :Data;
+  # Width in pixels, at most 1024.
+  width @1 :UInt16;
+  # Height in pixels, 30 to 1024.
+  height @2 :UInt16;
+  # What the logo says, for readers that do not show it.
+  alt @3 :Text;
+}
+
+# How the library's administrator wants messages to look: values the host
+# read from the library's theme and checked, for a notifier that lays its
+# messages out. It is the same for every recipient and says nothing about
+# them.
+#
+# Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+# lists that end in a generic family; no font is fetched for them.
+struct MessageTheme {
+  # SHA-256 of the frozen theme, in lower-case hex. Empty when the host gives
+  # no theme: every other value is then unset, and the notifier uses its own
+  # look.
+  revision @0 :Text;
+  # The theme's name.
+  name @1 :Text;
+  # Behind everything.
+  page @2 :Text;
+  # Behind the message.
+  card @3 :Text;
+  # Behind an introduction or aside.
+  panel @4 :Text;
+  # Body text and headings.
+  text @5 :Text;
+  # Secondary text and the footer.
+  mutedText @6 :Text;
+  # The rule across the card's top.
+  accent @7 :Text;
+  # Hairlines between fields.
+  line @8 :Text;
+  # The button's fill.
+  buttonBackground @9 :Text;
+  # The button's label.
+  buttonText @10 :Text;
+  # Font stack of headings.
+  headingFont @11 :Text;
+  # Font stack of everything else.
+  bodyFont @12 :Text;
+  # Corner radius of cards and buttons, in pixels.
+  cornerRadiusPx @13 :UInt16;
+  # Logo, when the theme has one.
+  logo @14 :MessageThemeLogo;
+}
+
 # Params of `Notifier.send`.
 struct NotifySendParams {
   # What to send.
@@ -5742,6 +5801,8 @@ struct NotifySendParams {
   # said were deferred or left unanswered. Empty sends to every recipient.
   # A plugin that never answers recipients never gets any.
   recipients @2 :List(Text);
+  # How the library's messages look.
+  theme @3 :MessageTheme;
 }
 
 # How far a message, or one recipient's copy, got when `send` returned.
@@ -5902,6 +5963,8 @@ struct NotifyDeliverabilityParams {
   # The host's `test` notification, rendered as a real one is, so the
   # checkers score the plugin's real output.
   message @0 :NotificationMessage;
+  # How the library's messages look, as `Notifier.send` gets it.
+  theme @1 :MessageTheme;
 }
 
 # How one deliverability check or piece of advice came out.

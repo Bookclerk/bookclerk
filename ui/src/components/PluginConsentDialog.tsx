@@ -469,7 +469,7 @@ function BucketTargetFields({
         <label className="block text-xs text-ink/70">
           Storage destination
           <select
-            className="mt-1 block w-full rounded border border-ink/20 bg-transparent px-2 py-1 text-xs"
+            className="mt-1 block w-full rounded-sm border border-ink/20 bg-transparent px-2 py-1 text-xs"
             value={value.destination}
             disabled={disabled}
             onChange={(e) => onChange({ ...value, destination: e.target.value })}

@@ -443,6 +443,8 @@ async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> N
     NotifySendParams {
         message,
         destination,
+        theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
+            .await,
         recipients: match &work.remaining {
             Remaining::Only(keys) => keys.clone(),
             Remaining::Everyone | Remaining::Nobody => Vec::new(),

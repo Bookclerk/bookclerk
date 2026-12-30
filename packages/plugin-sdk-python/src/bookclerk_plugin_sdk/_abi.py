@@ -183,6 +183,9 @@ bytes.
 MAX_NOTIFIER_ADDRESS_BYTES: int = 4096
 """Longest destination address document (`addressJson`), in UTF-8 bytes."""
 
+MAX_MESSAGE_THEME_LOGO_BYTES: int = 32768
+"""Largest `MessageThemeLogo.png`, in bytes."""
+
 MAX_NOTIFY_RECIPIENTS: int = 50
 """Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
 recipient keys `NotifySendParams.recipients` names.
@@ -1232,6 +1235,7 @@ __all__ = [
     "MAX_NOTIFICATION_FIELDS",
     "MAX_NOTIFICATION_FIELD_BYTES",
     "MAX_NOTIFIER_ADDRESS_BYTES",
+    "MAX_MESSAGE_THEME_LOGO_BYTES",
     "MAX_NOTIFY_RECIPIENTS",
     "MAX_NOTIFY_RECIPIENT_KEY_BYTES",
     "MAX_NOTIFY_CODE_BYTES",

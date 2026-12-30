@@ -419,6 +419,7 @@ pub use store::{
         LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
         PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
+    themes::{StoredTheme, THEME_RETENTION_DAYS},
     transcript_words::MAX_WORD_SEGMENTS,
     transcripts::{FileTranscript, NewCopyTranscript, NewFileTranscript, MAX_TRANSCRIPT_FILES},
     usage::{next_usage_day, usage_day},
