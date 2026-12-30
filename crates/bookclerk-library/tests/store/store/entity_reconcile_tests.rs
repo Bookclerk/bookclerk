@@ -156,7 +156,7 @@ async fn one_series_at_one_store_has_one_author_and_one_cast() {
             )
             .await;
         }
-        // A namesake with nothing in common, and a full cast elsewhere.
+        // Another book with nothing but the names in common.
         sold(
             &store,
             Sold {
@@ -171,7 +171,7 @@ async fn one_series_at_one_store_has_one_author_and_one_cast() {
         .await;
         assert_eq!(people(&store, "Brandon Sanderson").await, 3, "{name}");
         let joined = store.reconcile_entities().await.unwrap();
-        assert_eq!(people(&store, "Brandon Sanderson").await, 2, "{name}");
+        assert_eq!(people(&store, "Brandon Sanderson").await, 1, "{name}");
         assert_eq!(people(&store, "Danny Gavigan").await, 1, "{name}");
         assert_eq!(people(&store, "A Full Cast").await, 1, "{name}");
         assert_eq!(joined.series, 1, "{name}: one series of one author");
@@ -281,6 +281,104 @@ async fn a_shared_co_author_joins_what_the_store_does_not_tell_apart() {
             people(&store, "Kim Voice").await,
             1,
             "{name}: one author was read by them all"
+        );
+    }
+}
+
+/// Stores without ids give an author a row for every book. One name is one
+/// person, as author and as narrator, with the store's id when one has it,
+/// until a store lists two of that name.
+#[tokio::test]
+async fn one_name_is_one_person() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let mut written = store.entities_written();
+        let mut books = Vec::new();
+        for (shop, product, title, authors, narrators) in [
+            (
+                "chirp",
+                "C1",
+                "James",
+                &[("Percival Everett", "")],
+                &["Dominic Hoffman"],
+            ),
+            (
+                "libro",
+                "L1",
+                "Erasure",
+                &[("Percival Everett", "")],
+                &["Sean Crisden"],
+            ),
+            (
+                "audible",
+                "A1",
+                "The Trees",
+                &[("Percival Everett", "PE1")],
+                &["Dominic Hoffman"],
+            ),
+            (
+                "chirp",
+                "C2",
+                "Bleak Lodge",
+                &[("Anthony Gilbert", "")],
+                &["Percival Everett"],
+            ),
+            // Two of this name to the store, and one whose is not known.
+            (
+                "audible",
+                "A2",
+                "Salt",
+                &[("John Smith", "JS1")],
+                &["Ann Voice"],
+            ),
+            (
+                "audible",
+                "A3",
+                "Harbour",
+                &[("John Smith", "JS2")],
+                &["Bob Voice"],
+            ),
+            ("chirp", "C3", "Bread", &[("John Smith", "")], &["Cy Voice"]),
+        ]
+            as [(_, _, _, &'static [_], &'static [_]); 7]
+        {
+            books.push(
+                sold(
+                    &store,
+                    Sold {
+                        store: shop,
+                        product,
+                        title,
+                        authors,
+                        narrators,
+                        ..Sold::default()
+                    },
+                )
+                .await,
+            );
+        }
+        assert_eq!(people(&store, "Percival Everett").await, 4, "{name}");
+        assert!(written.has_changed().unwrap(), "{name}: new names are told");
+        written.mark_unchanged();
+        store.reconcile_entities().await.unwrap();
+        assert_eq!(people(&store, "Percival Everett").await, 1, "{name}");
+        assert_eq!(people(&store, "Dominic Hoffman").await, 1, "{name}");
+        assert_eq!(people(&store, "John Smith").await, 3, "{name}");
+        let authors = store
+            .people_of_works(&books[..3], crate::PersonRole::Author)
+            .await
+            .unwrap();
+        assert_eq!(authors.len(), 1, "{name}: one author of all three");
+        assert_eq!(authors[0].work_ids.len(), 3, "{name}");
+        assert_eq!(
+            store.reconcile_entities().await.unwrap(),
+            EntitiesJoined::default(),
+            "{name}: nothing is left to join"
+        );
+        assert!(
+            !written.has_changed().unwrap(),
+            "{name}: a join is not news"
         );
     }
 }
@@ -443,16 +541,26 @@ async fn outside_word_neither_joins_nor_keeps_apart() {
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
-        for (product, title, series) in [
-            ("S1", "A History of Salt", "Minerals"),
-            ("S2", "The Last Lighthouse", "Harbour Crimes"),
+        for (product, title, authors, series) in [
+            (
+                "S1",
+                "A History of Salt",
+                &[("John Smith", "JS1")],
+                "Minerals",
+            ),
+            (
+                "S2",
+                "The Last Lighthouse",
+                &[("John Smith", "JS2")],
+                "Harbour Crimes",
+            ),
         ] {
             sold(
                 &store,
                 Sold {
                     product,
                     title,
-                    authors: &[("John Smith", "")],
+                    authors,
                     series: Some((series, "1")),
                     ..Sold::default()
                 },
@@ -538,6 +646,11 @@ async fn outside_word_neither_joins_nor_keeps_apart() {
         let before = people(&store, "John Smith").await;
         let joined = store.reconcile_entities().await.unwrap();
         assert_eq!(people(&store, "John Smith").await, before, "{name}");
+        assert_eq!(
+            people(&store, "Adrian Tchaikovsky").await,
+            1 + outside.len(),
+            "{name}: a name only outside word gives joins nothing"
+        );
         assert_eq!(joined.works, 1, "{name}");
         assert_eq!(
             store.current_work_id(&chirp).await.unwrap(),
