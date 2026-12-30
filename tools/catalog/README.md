@@ -403,9 +403,16 @@ each) and a SHA-256 page digest. A zero length uses the original lookup.
 Stored pages use an internal version marker. Responses name the current
 catalog generation. Unchanged objects keep their range cache keys.
 
-### Isolated title benchmark
+### Title benchmark
 
-Choose `title_probe` in the manual `catalog-deploy` workflow. It skips the
+Choose `title_probe` together with `title_build=plan` for a read-only
+comparison against the full current snapshot. A missing page or map
+fails the comparison. With `title_build=build`, the same check runs
+after publication.
+
+#### Isolated rehearsal
+
+Choose `title_probe` alone in the manual `catalog-deploy` workflow. It skips the
 deployment job. Only the measurement step uses `CATALOG_B2_KEY_ID` and
 `CATALOG_B2_APPLICATION_KEY`. The script obtains two complete public
 title prefixes through ordinary API calls, builds their pages, uploads

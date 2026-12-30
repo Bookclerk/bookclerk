@@ -56,7 +56,7 @@ on:
           - build
         default: "off"
       title_probe:
-        description: "Benchmark two isolated B2 title pages without deploying"
+        description: "Benchmark two B2 searches (use plan to test the published snapshot)"
         type: boolean
         default: false
 
@@ -103,7 +103,7 @@ jobs:
         env:
           B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
-        run: node scripts/title-probe.ts
+        run: node scripts/title-probe.ts ${{ inputs.title_build != 'off' && '--published' || '' }}
 
   deploy:
     if: github.ref == 'refs/heads/main' && !inputs.title_probe && (github.event_name == 'push' || inputs.title_build == 'off')
