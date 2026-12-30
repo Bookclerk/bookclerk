@@ -418,6 +418,7 @@ fn shown_by_link(new: &NewNotification, works: &[String]) -> Vec<TypedDbStatemen
         landing,
         works,
         now,
+        None,
     )
 }
 

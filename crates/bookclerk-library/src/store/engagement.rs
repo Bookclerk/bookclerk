@@ -99,6 +99,9 @@ fn stored_attribution(row: &engagement_exposures::Model) -> Result<Attribution> 
 /// * `works` - The works the page is shown for; the first
 ///   [`MAX_EXPOSED_WORKS`] are kept.
 /// * `now` - The time the visit window starts.
+/// * `most` - How many exposures the patron may have in the run; `None` for
+///   any number. A caller that sets it locks the patron's consent row first
+///   ([`lock_consent`]), so requests at once are counted one after another.
 pub(super) fn exposure_statements(
     user_id: i64,
     surface: Surface,
@@ -106,24 +109,36 @@ pub(super) fn exposure_statements(
     landing: &str,
     works: &[String],
     now: DateTime<Utc>,
+    most: Option<i64>,
 ) -> Vec<TypedDbStatement> {
+    let mut row = vec![
+        batch::text(&uuid::Uuid::new_v4().to_string()),
+        batch::int(user_id),
+        batch::text(surface.as_str()),
+        batch::text(at.campaign()),
+        batch::text(at.run()),
+        batch::text(at.placement()),
+        batch::text(landing),
+        batch::text(&now.to_rfc3339()),
+        batch::int(user_id),
+    ];
+    let room = most.map_or("", |most| {
+        row.extend([
+            batch::int(user_id),
+            batch::text(at.campaign()),
+            batch::text(at.run()),
+            batch::int(most),
+        ]);
+        " AND (SELECT COUNT(*) FROM engagement_exposures \
+         WHERE user_id = ? AND campaign = ? AND run = ?) < ?"
+    });
     let mut statements = vec![batch::exec(
         &format!(
             "INSERT OR IGNORE INTO engagement_exposures \
              (id, user_id, surface, campaign, run, placement, landing, created_at) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {RECORDS_VISITS}"
+             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {RECORDS_VISITS}{room}"
         ),
-        vec![
-            batch::text(&uuid::Uuid::new_v4().to_string()),
-            batch::int(user_id),
-            batch::text(surface.as_str()),
-            batch::text(at.campaign()),
-            batch::text(at.run()),
-            batch::text(at.placement()),
-            batch::text(landing),
-            batch::text(&now.to_rfc3339()),
-            batch::int(user_id),
-        ],
+        row,
     )];
     let distinct: BTreeSet<&String> = works.iter().take(MAX_EXPOSED_WORKS).collect();
     statements.extend(distinct.into_iter().map(|work| {
@@ -139,6 +154,16 @@ pub(super) fn exposure_statements(
         )
     }));
     statements
+}
+
+/// Locks the patron's consent row for the rest of the batch, so two batches
+/// that count the same patron's exposures run one after the other also where
+/// a statement sees only what was committed before it.
+fn lock_consent(user_id: i64) -> TypedDbStatement {
+    batch::exec(
+        "UPDATE engagement_consents SET visits = visits WHERE user_id = ?",
+        vec![batch::int(user_id)],
+    )
 }
 
 /// The row [`count`] adds to, made when the run has none yet.
@@ -584,8 +609,8 @@ impl LibraryStore {
         else {
             return Ok(VisitOutcome::Ignored);
         };
-        // The batch checks both again; this keeps it from starting a total
-        // for a run nothing is counted in.
+        // The batch checks these and the week's bound again; asking here
+        // keeps it from starting a total for a run nothing is counted in.
         if !self.engagement_settings().await?.visits
             || !self.engagement_consent(user_id).await?.visits
         {
@@ -605,14 +630,16 @@ impl LibraryStore {
         }
         let batch_id = uuid::Uuid::new_v4().to_string();
         let works = vec![work_id.to_owned()];
-        let mut statements = exposure_statements(
+        let mut statements = vec![lock_consent(user_id)];
+        statements.extend(exposure_statements(
             user_id,
             Surface::Discover,
             &at,
             &format!("/books/{work_id}"),
             &works,
             now,
-        );
+            Some(MAX_DISCOVER_VISITS),
+        ));
         let visit_at = statements.len();
         statements.extend(visit_statements(
             user_id,

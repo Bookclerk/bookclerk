@@ -299,6 +299,24 @@ your Discover rows that match your taste best, whichever row they are in.
 Open one to see where to buy it or to wish for it. The row is missing while
 Discover knows no such book.
 
+### Books you open from suggestions
+
+Opening a book Discover or a book email suggested does not touch your taste
+unless you say so. In **Settings → Your account**, under **What suggestions
+led to**:
+
+1. Turn on **Remember books I open from suggestions**. Bookclerk then notes
+   which suggested books you open, and whether you later wish for, get or
+   listen to them.
+2. Turn on **Let them count a little toward my taste** as well, if you want.
+   A book you opened then counts for much less than a wish, and not at all
+   if you left it out or rated it one or two stars.
+
+Turn off the second to keep your taste to your books and wishes. Turning off
+the first also deletes what was noted about you. Neither changes which
+messages you get. **Count opened emails**, below them, is only for the
+library's totals and never shapes your taste.
+
 ## Search every store
 
 The search box at the top of Discover searches every store's catalog at

@@ -277,7 +277,7 @@ Settings is a list of pages in four groups. You see the ones you can use:
 | Group | Pages | For |
 | --- | --- | --- |
 | You | **Your account**, **Devices and apps**, **Other libraries** | Everyone |
-| Patrons | **All patrons**, **What patrons can do**, **Signing in** | Administrators, Owners and the operator |
+| Patrons | **All patrons**, **What patrons can do**, **Signing in**, **Book messages** | Administrators, Owners and the operator |
 | Library | **Getting books**, **Files and names**, **Branches** | The operator; **Branches** also for Owners and people who own a branch |
 | Server | **Plugins**, **Address and safety**, **Problem reports** | The operator |
 
@@ -291,6 +291,10 @@ Settings is a list of pages in four groups. You see the ones you can use:
   not allowed yet.
 - A switch or a choice is saved as soon as you make it. A text has its own
   **Save**.
+- **Book messages** shows, in totals and never by name, what the books
+  the library suggested led to, and has the switches for counting it. Each
+  patron decides about their own under **Your account**; see
+  [Books you open from suggestions](discover.md#books-you-open-from-suggestions).
 - An Owner turns on the operator's pages with **Operator access** in **Your
   account**. It ends by itself after 15 minutes, or when you choose **End
   now**.

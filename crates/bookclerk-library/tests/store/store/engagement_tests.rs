@@ -531,6 +531,38 @@ async fn shelf_visits_are_capped_each_week() {
     }
 }
 
+#[tokio::test]
+async fn shelf_visits_made_at_once_share_the_weekly_bound() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let ada = patron(&store, "Ada", ALL).await;
+        for n in 1..MAX_DISCOVER_VISITS {
+            store
+                .record_discover_visit(ada, "similar", &format!("wk_{n}"), now)
+                .await
+                .unwrap();
+        }
+        // One is left, and four tabs ask for it.
+        let visit = |tab: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .record_discover_visit(ada, "similar", tab, now)
+                    .await
+                    .unwrap()
+            }
+        };
+        let (a, b, c, d) = tokio::join!(visit("a"), visit("b"), visit("c"), visit("d"));
+        let recorded = [a, b, c, d]
+            .iter()
+            .filter(|outcome| **outcome != VisitOutcome::Ignored)
+            .count();
+        assert_eq!(recorded, 1, "{name}");
+    }
+}
+
 /// Stored open images, and patrons stored as sent one.
 async fn kept_open_records(store: &LibraryStore) -> (u64, u64) {
     use sea_orm::{EntityTrait as _, PaginatorTrait as _};
