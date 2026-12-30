@@ -485,7 +485,6 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // origin under /api/portal/sign-in/{token}, so they reach the visitor
   // through this Worker like any other page. Starting one counts as a
   // sign-in attempt; the pages themselves are admitted by their token.
-  ["POST", "/api/portal/audible/start", "signin"],
   ["POST", "/api/portal/libro/login", "signin"],
   ["POST", "/api/portal/sources/{id}/login", "signin"],
   ["POST", "/api/portal/sources/{id}/oauth/start", "signin"],

@@ -1,27 +1,28 @@
 //! Public bibliographic metadata for title detail dialogs.
 //!
 //! Prefer a metadata-provider record (the Audnexus plugin) when an ASIN is
-//! known; otherwise try a confident Audible catalog match from
-//! title/author/ISBN. When those miss or stay sparse (common for storefront
-//! search hits), fill gaps from the stores' own catalog details: first the
-//! stores that listed the title and declared `detailByProductId`, by the
-//! product ids they gave it, then the stores that declared `detailByIsbn`, by
-//! the title's ISBN. Used by Discover, Wishlist, and Library detail views
-//! (commerce links stay on a separate purchase-hints path).
+//! known; otherwise try a confident match from title/author/ISBN through the
+//! plugins that know ASINs. A store that declared `detailByAsin` then adds
+//! what it says of that ASIN, its readers' rating among it. When those miss
+//! or stay sparse (common for storefront search hits), fill gaps from the
+//! stores' own catalog details: first the stores that listed the title and
+//! declared `detailByProductId`, by the product ids they gave it, then the
+//! stores that declared `detailByIsbn`, by the title's ISBN. Used by
+//! Discover, Wishlist, and Library detail views (commerce links stay on a
+//! separate purchase-hints path).
 //!
-//! Community ratings come from a separate Audible catalog `rating` request so
-//! bulk Discover expand stays lean. Written reviews are loaded on demand via
-//! [`resolve_title_reviews`] (paginated) so title-meta / shelf expand stay light.
+//! Written reviews are loaded on demand via [`resolve_title_reviews`]
+//! (paginated) so title-meta / shelf expand stay light.
 
 use bookclerk_config::task::JoinSetExt as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bookclerk_enrich::{
-    enrichment_for_asin_checked, fetch_audible_catalog_rating, fetch_audible_catalog_reviews_page,
-    lookup_by_metadata_checked, public_http_client, CatalogReview, CatalogReviewsSort, Enrichment,
-    MatchQuery, MetadataProviders, ProviderCoverage, DEFAULT_ENRICH_MIN_CONFIDENCE,
+    asin_stores, enrichment_for_asin_checked, lookup_by_metadata, Enrichment, MatchQuery,
+    MetadataProviders, ProviderCoverage, DEFAULT_ENRICH_MIN_CONFIDENCE,
 };
+use bookclerk_plugin_sdk::{CustomerReview, CustomerReviewSort, ListReviewsParams};
 use bookclerk_source::{CatalogHit, ContentSource, SourceRegistry};
 
 use crate::error::Result;
@@ -61,9 +62,9 @@ pub enum Settlement {
     /// first store in order had a record), so a miss or a sparse record is
     /// the real answer; cached for six hours.
     Settled,
-    /// A provider or store call failed, the store fill ran out of time, or
-    /// the rating fetch failed; the answer may be missing a record, so it
-    /// is remembered only for [`TITLE_META_RETRY_TTL`].
+    /// A provider or store call failed or ran out of time; the answer may be
+    /// missing a record, so it is remembered only for
+    /// [`TITLE_META_RETRY_TTL`].
     Unsettled,
 }
 
@@ -104,13 +105,13 @@ pub struct TitleMetaAnswer {
     pub settlement: Settlement,
 }
 
-/// Process-wide TTL cache of paginated Audible review pages (30 minutes, 256 entries).
+/// Process-wide TTL cache of paginated customer review pages (30 minutes, 256 entries).
 fn title_reviews_cache() -> &'static TtlCache<TitleReviewsPage> {
     static CACHE: OnceLock<TtlCache<TitleReviewsPage>> = OnceLock::new();
     CACHE.get_or_init(|| TtlCache::new(Duration::from_secs(30 * 60), 256))
 }
 
-/// Query for public title metadata (Audnexus / Audible catalog).
+/// Query for public title metadata.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct TitleMetaQuery {
     /// Display title as shown on the storefront or library card.
@@ -267,7 +268,7 @@ pub struct TitleMeta {
     pub reviews: Vec<TitleReview>,
 }
 
-/// Query for a page of Audible customer reviews.
+/// Query for a page of customer reviews.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct TitleReviewsQuery {
     /// Audible / Amazon ASIN when this edition is sold on Audible.
@@ -301,7 +302,7 @@ fn default_reviews_page_size() -> u32 {
     5
 }
 
-/// Default Audible reviews sort (`MostHelpful`) when the client omits `sort_by`.
+/// Default reviews sort (`MostHelpful`) when the client omits `sort_by`.
 fn default_reviews_sort() -> String {
     String::from("MostHelpful")
 }
@@ -328,7 +329,7 @@ pub struct TitleReviewsPage {
     pub reviews: Vec<TitleReview>,
 }
 
-/// One Audible customer review for the title detail panel.
+/// One customer review for the title detail panel.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct TitleReview {
     /// Stable identifier for this item.
@@ -357,16 +358,16 @@ pub struct TitleReview {
     pub submitted_at: Option<String>,
 }
 
-impl From<CatalogReview> for TitleReview {
-    fn from(r: CatalogReview) -> Self {
+impl From<CustomerReview> for TitleReview {
+    fn from(r: CustomerReview) -> Self {
         Self {
-            id: r.id,
+            id: r.review_id,
             title: r.title,
             body: r.body,
             author_name: r.author_name,
-            overall_rating: r.overall_rating,
-            performance_rating: r.performance_rating,
-            story_rating: r.story_rating,
+            overall_rating: r.rating_overall.map(i64::from),
+            performance_rating: r.rating_performance.map(i64::from),
+            story_rating: r.rating_story.map(i64::from),
             submitted_at: r.submitted_at,
         }
     }
@@ -434,14 +435,17 @@ impl TitleMeta {
         }
     }
 
-    /// Overlays Audible community rating counts onto an already-built title-meta payload.
-    fn with_ratings(mut self, rating: bookclerk_enrich::CatalogRating) -> Self {
-        self.rating_overall = rating.overall;
-        self.rating_performance = rating.performance;
-        self.rating_story = rating.story;
-        self.rating_count = rating.num_ratings;
-        self.review_count = rating.num_reviews;
-        self
+    /// Puts what a store says of the title's own ASIN in: its readers' rating
+    /// as a whole when it gives one, and otherwise only what is missing.
+    fn with_asin_detail(mut self, detail: Self) -> Self {
+        if detail.rating_overall.is_some() {
+            self.rating_overall = detail.rating_overall;
+            self.rating_performance = detail.rating_performance;
+            self.rating_story = detail.rating_story;
+            self.rating_count = detail.rating_count;
+            self.review_count = detail.review_count;
+        }
+        merge_title_meta(Some(self), detail)
     }
 
     /// Copies a storefront [`CatalogHit`] (Libro HTML/JSON-LD) into a detail-panel payload.
@@ -468,10 +472,10 @@ impl TitleMeta {
             language: hit.language,
             is_abridged: hit.is_abridged,
             rating_overall: hit.rating_overall,
-            rating_performance: None,
-            rating_story: None,
+            rating_performance: hit.rating_performance,
+            rating_story: hit.rating_story,
             rating_count: hit.rating_count,
-            review_count: None,
+            review_count: hit.review_count,
             genre_concepts: Vec::new(),
             cover_source_ids: None,
             reviews: Vec::new(),
@@ -484,7 +488,7 @@ fn non_empty(s: Option<&String>) -> bool {
     s.map(|v| !v.trim().is_empty()).unwrap_or(false)
 }
 
-/// True when Audible/Audnexus left gaps a storefront detail fetch can fill.
+/// True when the providers left gaps a storefront detail fetch can fill.
 fn title_meta_needs_store_fill(meta: Option<&TitleMeta>) -> bool {
     match meta {
         None => true,
@@ -569,11 +573,14 @@ fn merge_title_meta(base: Option<TitleMeta>, fill: TitleMeta) -> TitleMeta {
     if b.is_abridged.is_none() {
         b.is_abridged = fill.is_abridged;
     }
+    // A rating and its counts are one store's: never one's score beside
+    // another's count.
     if b.rating_overall.is_none() {
         b.rating_overall = fill.rating_overall;
-    }
-    if b.rating_count.is_none() {
+        b.rating_performance = fill.rating_performance;
+        b.rating_story = fill.rating_story;
         b.rating_count = fill.rating_count;
+        b.review_count = fill.review_count;
     }
     b
 }
@@ -600,24 +607,47 @@ pub enum FillLookup {
     Product(String),
     /// The title's ISBN (`detailByIsbn`).
     Isbn(String),
+    /// The title's ASIN (`detailByAsin`); only `store_ratings_plan` makes
+    /// it, since title-meta asks by ASIN before it fills.
+    Asin(String),
 }
 
 impl FillLookup {
-    /// What kind of lookup this is (`product` or `isbn`), for logs that
-    /// must not name the title.
+    /// What kind of lookup this is (`product`, `isbn` or `asin`), for logs
+    /// that must not name the title.
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Product(_) => "product",
             Self::Isbn(_) => "isbn",
+            Self::Asin(_) => "asin",
         }
     }
 
-    /// The id this lookup asks the store for (a product id or an ISBN).
+    /// The id this lookup asks the store for (a product id, an ISBN or an
+    /// ASIN).
     #[must_use]
     pub fn key(&self) -> &str {
         match self {
-            Self::Product(id) | Self::Isbn(id) => id,
+            Self::Product(id) | Self::Isbn(id) | Self::Asin(id) => id,
+        }
+    }
+
+    /// Makes this lookup at `store`, in the marketplace `region` when it is
+    /// by ASIN.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error.
+    pub(crate) async fn ask(
+        &self,
+        store: &dyn ContentSource,
+        region: &str,
+    ) -> bookclerk_source::Result<Option<CatalogHit>> {
+        match self {
+            Self::Product(id) => store.catalog_detail(id).await,
+            Self::Isbn(isbn) => store.catalog_detail_by_isbn(isbn).await,
+            Self::Asin(asin) => store.catalog_detail_by_asin(asin, region).await,
         }
     }
 }
@@ -881,23 +911,55 @@ fn store_fill_plan(
     )
 }
 
-/// Plans one lookup for every listing of `query` and for every store that
-/// answers by its ISBN, in the order [`plan_title_meta_fill`] gives but
-/// without its caps: each store has a rating of its own, so none stands in
+/// Plans one lookup for every store that answers by the title's ASIN, for
+/// every listing of `query` and for every store that answers by its ISBN,
+/// the last two in the order [`plan_title_meta_fill`] gives but without its
+/// caps: each store has a rating of its own, so none stands in
 /// for another. The query's edition limit
 /// ([`TITLE_META_MAX_STORE_EDITIONS`]) and the stores deployed bound it.
 pub(crate) fn store_ratings_plan(
     query: &TitleMetaQuery,
     sources: &SourceRegistry,
 ) -> Vec<(Arc<dyn ContentSource>, FillLookup)> {
-    plan_store_lookups(
+    let mut plan = Vec::new();
+    if let Some(asin) = query_asin(query) {
+        plan.extend(
+            asin_stores(sources)
+                .into_iter()
+                .map(|store| (store, FillLookup::Asin(asin.clone()))),
+        );
+    }
+    let by_asin = plan.len();
+    let listed = plan_store_lookups(
         query,
         |id| sources.get(id),
         sources.routed(),
         declared_lookups,
         usize::MAX,
         usize::MAX,
-    )
+    );
+    for (store, lookup) in listed {
+        // A store whose product ids are ASINs is asked this one already.
+        let asked = plan[..by_asin].iter().any(|(other, asin)| {
+            other.plugin_key() == store.plugin_key()
+                && asin.key().eq_ignore_ascii_case(lookup.key())
+        });
+        if !asked {
+            plan.push((store, lookup));
+        }
+    }
+    plan
+}
+
+/// The query's ASIN, trimmed and upper-case, unless it is an ISBN (library
+/// rows sometimes store an ISBN-10 in the ASIN column).
+pub(crate) fn query_asin(query: &TitleMetaQuery) -> Option<String> {
+    query
+        .asin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !isbn_like(s))
+        .map(str::to_ascii_uppercase)
 }
 
 /// The catalog-detail lookups `store` declared.
@@ -934,7 +996,8 @@ async fn fill_from_source_catalog(
     // Which lookup of the plan was running when time ran out, so a timeout
     // names the slow store; the title itself is redacted from uploads.
     let step = std::sync::atomic::AtomicUsize::new(0);
-    match tokio::time::timeout(STORE_FILL_TIMEOUT, fill_in_order(plan, &step)).await {
+    let filled = fill_in_order(plan, title_meta_region(query), &step);
+    match tokio::time::timeout(STORE_FILL_TIMEOUT, filled).await {
         Ok(found) => found,
         Err(_) => {
             let at = step.load(std::sync::atomic::Ordering::Relaxed);
@@ -954,25 +1017,20 @@ async fn fill_from_source_catalog(
 /// failed.
 async fn fill_in_order(
     plan: Vec<(Arc<dyn ContentSource>, FillLookup)>,
+    region: &str,
     step: &std::sync::atomic::AtomicUsize,
 ) -> (Option<TitleMeta>, Settlement) {
     let mut settlement = Settlement::Settled;
     for (index, (store, lookup)) in plan.into_iter().enumerate() {
         step.store(index, std::sync::atomic::Ordering::Relaxed);
-        let (result, key) = match &lookup {
-            FillLookup::Product(product_id) => {
-                (store.catalog_detail(product_id).await, product_id.as_str())
-            }
-            FillLookup::Isbn(isbn) => (store.catalog_detail_by_isbn(isbn).await, isbn.as_str()),
-        };
-        match result {
+        match lookup.ask(store.as_ref(), region).await {
             Ok(Some(hit)) => return (Some(TitleMeta::from_catalog_hit(hit)), settlement),
             Ok(None) => {}
             Err(err) => {
                 settlement = Settlement::Unsettled;
                 tracing::debug!(
                     source = %store.id(),
-                    key,
+                    key = lookup.key(),
                     error = %err,
                     "title-meta catalog_detail failed"
                 );
@@ -988,6 +1046,10 @@ fn title_sample_cache() -> &'static TtlCache<Option<String>> {
     static CACHE: OnceLock<TtlCache<Option<String>>> = OnceLock::new();
     CACHE.get_or_init(|| TtlCache::new(Duration::from_secs(6 * 60 * 60), 512))
 }
+
+/// Longest one store may take to list a page of reviews; a person opened
+/// them and waits.
+const REVIEWS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest a title-sample lookup spends on storefront calls. Longer than
 /// [`STORE_FILL_TIMEOUT`]: a person pressed play and waits for this one
@@ -1047,7 +1109,8 @@ pub async fn resolve_title_sample(
         Some(Some(_)) | None => {}
     }
     let plan = store_fill_plan(query, sources);
-    let outcome = tokio::time::timeout(SAMPLE_LOOKUP_TIMEOUT, sample_in_order(plan, usable))
+    let sample = sample_in_order(plan, title_meta_region(query), usable);
+    let outcome = tokio::time::timeout(SAMPLE_LOOKUP_TIMEOUT, sample)
         .await
         .unwrap_or_else(|_| {
             tracing::debug!(title = %query.title, "title-sample lookup timed out");
@@ -1092,15 +1155,12 @@ enum SampleOutcome {
 /// record carries.
 async fn sample_in_order(
     plan: Vec<(Arc<dyn ContentSource>, FillLookup)>,
+    region: &str,
     usable: fn(&str) -> bool,
 ) -> SampleOutcome {
     let mut settled = true;
     for (store, lookup) in plan {
-        let result = match &lookup {
-            FillLookup::Product(product_id) => store.catalog_detail(product_id).await,
-            FillLookup::Isbn(isbn) => store.catalog_detail_by_isbn(isbn).await,
-        };
-        match result {
+        match lookup.ask(store.as_ref(), region).await {
             Ok(Some(hit)) => match hit.sample_url {
                 Some(url) if usable(url.trim()) => {
                     return if settled {
@@ -1133,7 +1193,7 @@ async fn sample_in_order(
 
 /// Resolve public metadata for a title detail dialog.
 ///
-/// When `sources` is provided, sparse Audible/Audnexus results are gap-filled
+/// When `sources` is provided, sparse provider results are gap-filled
 /// from storefront [`bookclerk_source::ContentSource::catalog_detail`]: the
 /// listing stores that declared `detailByProductId`, then the stores that
 /// declared `detailByIsbn`.
@@ -1166,8 +1226,7 @@ pub async fn resolve_title_meta(
 ///
 /// A settled answer (every provider and planned store answered) is cached
 /// for six hours, a miss included. An unsettled one (a provider or store
-/// failed, the store fill timed out, the rating fetch failed, or the
-/// resolve errored) is still returned but cached only for
+/// failed or the store fill timed out) is still returned but cached only for
 /// [`TITLE_META_RETRY_TTL`], so a transient failure is retried soon
 /// instead of hiding the title's details for hours.
 ///
@@ -1175,20 +1234,20 @@ pub async fn resolve_title_meta(
 ///
 /// * `query` - The title to describe.
 /// * `providers` - Deployed metadata providers asked for records.
-/// * `sources` - The deployed storefronts, for gap-filling from their
-///   catalogs.
+/// * `sources` - The deployed storefronts, asked by ASIN and for
+///   gap-filling from their catalogs.
 ///
 /// # Returns
 ///
-/// The metadata (or `None`) and its [`Settlement`]; a failed resolve is an
-/// unsettled `None`.
+/// The metadata (or `None`) and its [`Settlement`].
 pub async fn resolve_title_meta_answer(
     query: &TitleMetaQuery,
     providers: Arc<dyn MetadataProviders>,
     sources: Option<&SourceRegistry>,
 ) -> TitleMetaAnswer {
     let region = title_meta_region(query);
-    let key = title_meta_key(query, providers.as_ref());
+    let stores = sources.map(asin_stores).unwrap_or_default();
+    let key = title_meta_key(query, providers.as_ref(), &stores);
     if let Some(meta) = title_meta_cache().get(&key) {
         return TitleMetaAnswer {
             meta,
@@ -1202,20 +1261,8 @@ pub async fn resolve_title_meta_answer(
         };
     }
 
-    let answer = match resolve_title_meta_uncached(query, providers.as_ref(), region, sources).await
-    {
-        Ok(answer) => answer,
-        Err(err) => {
-            // An upstream provider / catalog error is an unsettled miss, so
-            // batch callers still get partial results instead of a hard
-            // failure, and the title is asked about again soon.
-            tracing::debug!(error = %err, title = %query.title, "title-meta resolve failed");
-            TitleMetaAnswer {
-                meta: None,
-                settlement: Settlement::Unsettled,
-            }
-        }
-    };
+    let answer =
+        resolve_title_meta_uncached(query, providers.as_ref(), region, sources, &stores).await;
     match answer.settlement {
         Settlement::Settled => title_meta_cache().insert(key, answer.meta.clone()),
         Settlement::Unsettled => title_meta_retry_cache().insert(key, answer.meta.clone()),
@@ -1233,11 +1280,17 @@ pub(crate) fn title_meta_region(query: &TitleMetaQuery) -> &str {
     }
 }
 
-/// The title-meta caches' key for `query` asked of `providers`.
+/// The title-meta caches' key for `query` asked of `providers` and the
+/// `stores` that answer by ASIN.
 ///
-/// The deployed providers are part of the key: deploying or removing one
-/// asks again instead of serving what the old set answered.
-fn title_meta_key(query: &TitleMetaQuery, providers: &dyn MetadataProviders) -> String {
+/// Both are part of the key: deploying or removing one asks again instead
+/// of serving what the old set answered.
+fn title_meta_key(
+    query: &TitleMetaQuery,
+    providers: &dyn MetadataProviders,
+    stores: &[Arc<dyn ContentSource>],
+) -> String {
+    let stores: Vec<&str> = stores.iter().map(|s| s.plugin_key()).collect();
     let provider_set = providers.provider_keys().join(",");
     let provider_set = provider_set.as_str();
     let editions: Vec<String> = query
@@ -1247,8 +1300,9 @@ fn title_meta_key(query: &TitleMetaQuery, providers: &dyn MetadataProviders) -> 
         .collect();
     let editions = editions.join(",");
     cache_key(&[
-        "title-meta-v10",
+        "title-meta-v11",
         provider_set,
+        &stores.join(","),
         title_meta_region(query),
         query.asin.as_deref().unwrap_or(""),
         query.isbn.as_deref().unwrap_or(""),
@@ -1258,31 +1312,74 @@ fn title_meta_key(query: &TitleMetaQuery, providers: &dyn MetadataProviders) -> 
     ])
 }
 
+/// Adds what the stores that answer by ASIN say of `asin` to `meta`; the
+/// first with a record wins, and together they have [`STORE_FILL_TIMEOUT`].
+///
+/// # Returns
+///
+/// The metadata with the record in it, and [`Settlement::Unsettled`] when a
+/// store failed before it or time ran out.
+async fn add_asin_detail(
+    meta: Option<TitleMeta>,
+    asin: &str,
+    region: &str,
+    stores: &[Arc<dyn ContentSource>],
+) -> (Option<TitleMeta>, Settlement) {
+    let plan = stores
+        .iter()
+        .map(|store| (Arc::clone(store), FillLookup::Asin(asin.to_owned())))
+        .collect();
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let asked = fill_in_order(plan, region, &step);
+    let (detail, settlement) = tokio::time::timeout(STORE_FILL_TIMEOUT, asked)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::debug!(asin = %asin, "title-meta lookup by ASIN timed out");
+            (None, Settlement::Unsettled)
+        });
+    let meta = match (meta, detail) {
+        (Some(meta), Some(detail)) => Some(meta.with_asin_detail(detail)),
+        (meta, detail) => meta.or(detail),
+    };
+    (meta, settlement)
+}
+
+/// The ASIN of `meta` that is still to be asked about: not an ISBN, and not
+/// `asked`.
+fn unasked_asin(meta: Option<&TitleMeta>, asked: Option<&str>) -> Option<String> {
+    meta?
+        .asin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !isbn_like(s))
+        .map(str::to_ascii_uppercase)
+        .filter(|asin| asked != Some(asin.as_str()))
+}
+
 /// Resolves title metadata without the TTL cache (provider record by ASIN,
 /// then storefront fill), noting every failed step in the settlement.
+/// `stores` are the ones of `sources` that answer by ASIN.
 async fn resolve_title_meta_uncached(
     query: &TitleMetaQuery,
     providers: &dyn MetadataProviders,
     region: &str,
     sources: Option<&SourceRegistry>,
-) -> Result<TitleMetaAnswer> {
+    stores: &[Arc<dyn ContentSource>],
+) -> TitleMetaAnswer {
     let mut settlement = Settlement::Settled;
-    // Prefer a single provider lookup by ASIN. Title/author catalog matching is
-    // multiple public HTTP round-trips and is easy to stack under the API budget
+    // Prefer a single provider lookup by ASIN. Matching by title and author
+    // takes several round-trips and is easy to stack under the API budget
     // when many detail modals open — only fall back when no ASIN is known.
-    let mut meta = if let Some(asin) = query
-        .asin
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter(|s| !isbn_like(s))
-    {
+    let mut asked = query_asin(query);
+    let mut meta = None;
+    if let Some(asin) = asked.as_deref() {
         let (found, coverage) = enrichment_for_asin_checked(providers, asin, region).await;
         settlement = settlement.and(coverage.into());
-        found.map(TitleMeta::from_enrichment)
-    } else {
-        None
-    };
+        let found = found.map(TitleMeta::from_enrichment);
+        let (found, settled) = add_asin_detail(found, asin, region, stores).await;
+        settlement = settlement.and(settled);
+        meta = found;
+    }
 
     if meta.is_none() {
         let title = query.title.trim();
@@ -1291,19 +1388,7 @@ async fn resolve_title_meta_uncached(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let isbn = query
-            .isbn
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                // Wishlist/library rows sometimes store ISBN-10 in the asin column.
-                query
-                    .asin
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| isbn_like(s))
-            });
+        let isbn = fill_isbn(query);
         if !title.is_empty() || isbn.is_some() {
             let mq = MatchQuery {
                 title: if title.is_empty() {
@@ -1322,11 +1407,17 @@ async fn resolve_title_meta_uncached(
                 duration_minutes: query.length_minutes.map(|n| n as f64),
             };
             let min = f64::from(DEFAULT_ENRICH_MIN_CONFIDENCE) / 100.0;
-            let (scored, coverage) =
-                lookup_by_metadata_checked(providers, &mq, region, min).await?;
+            let (scored, coverage) = lookup_by_metadata(stores, providers, &mq, region, min).await;
             settlement = settlement.and(coverage.into());
             meta = scored.map(|scored| TitleMeta::from_enrichment(scored.enrichment));
         }
+    }
+
+    if let Some(asin) = unasked_asin(meta.as_ref(), asked.as_deref()) {
+        let (found, settled) = add_asin_detail(meta, &asin, region, stores).await;
+        settlement = settlement.and(settled);
+        meta = found;
+        asked = Some(asin);
     }
 
     if title_meta_needs_store_fill(meta.as_ref()) {
@@ -1337,125 +1428,125 @@ async fn resolve_title_meta_uncached(
         }
     }
 
-    let Some(mut meta) = meta else {
-        return Ok(TitleMetaAnswer {
-            meta: None,
-            settlement,
-        });
-    };
-
-    if let Some(asin) = meta
-        .asin
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter(|s| !isbn_like(s))
-        .map(str::to_string)
-    {
-        match public_http_client() {
-            Ok(http) => match fetch_audible_catalog_rating(&http, &asin, region).await {
-                Ok(Some(rating)) => meta = meta.with_ratings(rating),
-                Ok(None) => {}
-                Err(err) => {
-                    settlement = Settlement::Unsettled;
-                    tracing::debug!(
-                        asin = %asin,
-                        error = %err,
-                        "title-meta rating fetch failed"
-                    );
-                }
-            },
-            Err(err) => {
-                settlement = Settlement::Unsettled;
-                tracing::debug!(error = %err, "title-meta rating client failed");
-            }
-        }
+    // A listing the fill found may be the first to name the ASIN.
+    if let Some(asin) = unasked_asin(meta.as_ref(), asked.as_deref()) {
+        let (found, settled) = add_asin_detail(meta, &asin, region, stores).await;
+        settlement = settlement.and(settled);
+        meta = found;
     }
 
-    meta.normalize();
-    Ok(TitleMetaAnswer {
-        meta: Some(meta),
-        settlement,
-    })
+    if let Some(meta) = &mut meta {
+        meta.normalize();
+    }
+    TitleMetaAnswer { meta, settlement }
 }
 
-/// Resolve one page of Audible customer reviews for infinite scroll.
+/// The wire name of a review order.
+fn review_sort_name(sort: CustomerReviewSort) -> &'static str {
+    match sort {
+        CustomerReviewSort::MostHelpful => "MostHelpful",
+        CustomerReviewSort::MostRecent => "MostRecent",
+    }
+}
+
+/// The review order a request names: `MostRecent` (or `recent`), any other
+/// text the most helpful first.
+fn review_sort(raw: &str) -> CustomerReviewSort {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("MostRecent") || raw.eq_ignore_ascii_case("recent") {
+        CustomerReviewSort::MostRecent
+    } else {
+        CustomerReviewSort::MostHelpful
+    }
+}
+
+/// Resolve one page of customer reviews for infinite scroll.
+///
+/// Asks the stores that answer by ASIN and list what their customers wrote
+/// (`customerReviews`), in plugin order; the first with reviews wins.
 ///
 /// # Arguments
 ///
-/// * `query` - Query vector or free-text search string.
+/// * `query` - The title's ASIN, the page and the order.
+/// * `sources` - The deployed storefronts.
 ///
 /// # Returns
 ///
-/// On success, the inner `TitleReviewsPage` value.
-///
-/// # Errors
-///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
-pub async fn resolve_title_reviews(query: &TitleReviewsQuery) -> Result<TitleReviewsPage> {
+/// The page, empty when no store has reviews or a store failed; only an
+/// answer every asked store gave is cached.
+pub async fn resolve_title_reviews(
+    query: &TitleReviewsQuery,
+    sources: &SourceRegistry,
+) -> TitleReviewsPage {
     let asin = query.asin.trim().to_ascii_uppercase();
     let region = query.region.trim();
     let region = if region.is_empty() { "us" } else { region };
-    let page = query.page.max(1);
-    let page_size = query.page_size.clamp(1, 20) as usize;
-    let sort = CatalogReviewsSort::parse(&query.sort_by);
-    let sort_by = sort.as_str().to_string();
-    let empty = TitleReviewsPage {
-        asin: asin.clone(),
-        page,
-        page_size: page_size as u32,
+    let sort = review_sort(&query.sort_by);
+    let mut out = TitleReviewsPage {
+        asin,
+        page: query.page.max(1),
+        page_size: query.page_size.clamp(1, 20),
         has_more: false,
-        sort_by: sort_by.clone(),
+        sort_by: review_sort_name(sort).to_string(),
         reviews: Vec::new(),
     };
-    if asin.is_empty() {
-        return Ok(empty);
+    let mut stores = asin_stores(sources);
+    stores.retain(|store| store.answers_customer_reviews());
+    if out.asin.is_empty() || stores.is_empty() {
+        return out;
     }
 
+    let keys: Vec<&str> = stores.iter().map(|s| s.plugin_key()).collect();
     let key = cache_key(&[
-        "title-reviews-v3",
+        "title-reviews-v4",
+        &keys.join(","),
         region,
-        &asin,
-        &sort_by,
-        &page.to_string(),
-        &page_size.to_string(),
+        &out.asin,
+        &out.sort_by,
+        &out.page.to_string(),
+        &out.page_size.to_string(),
     ]);
     if let Some(cached) = title_reviews_cache().get(&key) {
-        return Ok(cached);
+        return cached;
     }
 
-    let http = match public_http_client() {
-        Ok(http) => http,
-        Err(err) => {
-            tracing::debug!(error = %err, "title-reviews client failed");
-            return Ok(empty);
-        }
+    let params = ListReviewsParams {
+        product_id: out.asin.clone(),
+        asin: Some(out.asin.clone()),
+        region: region.to_string(),
+        page: out.page,
+        limit: out.page_size,
+        sort,
     };
-
-    let page_res =
-        match fetch_audible_catalog_reviews_page(&http, &asin, region, page, page_size, sort).await
-        {
-            Ok(page) => page,
-            Err(err) => {
-                tracing::debug!(asin = %asin, error = %err, "title-reviews fetch failed");
-                return Ok(empty);
+    let mut settled = true;
+    for store in &stores {
+        let asked = tokio::time::timeout(REVIEWS_TIMEOUT, store.customer_reviews(&params)).await;
+        match asked {
+            Ok(Ok(found)) if !found.reviews.is_empty() => {
+                out.has_more = found.next_page.is_some();
+                out.reviews = found.reviews.into_iter().map(TitleReview::from).collect();
+                break;
             }
-        };
-
-    let out = TitleReviewsPage {
-        asin,
-        page: page_res.page,
-        page_size: page_res.page_size as u32,
-        has_more: page_res.has_more,
-        sort_by,
-        reviews: page_res
-            .reviews
-            .into_iter()
-            .map(TitleReview::from)
-            .collect(),
-    };
-    title_reviews_cache().insert(key, out.clone());
-    Ok(out)
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                settled = false;
+                tracing::debug!(
+                    source = %store.id(),
+                    asin = %out.asin,
+                    error = %err,
+                    "title-reviews lookup failed"
+                );
+            }
+            Err(_) => {
+                settled = false;
+                tracing::debug!(source = %store.id(), asin = %out.asin, "title-reviews lookup timed out");
+            }
+        }
+    }
+    if settled {
+        title_reviews_cache().insert(key, out.clone());
+    }
+    out
 }
 
 /// Longest a title-meta batch waits before answering with what resolved.
@@ -1596,6 +1687,7 @@ mod tests {
             id,
             by_isbn,
             by_product_id,
+            by_asin: false,
             answer: Some(CatalogHit {
                 product_id: format!("{id}-1"),
                 title: "Mistborn".into(),
@@ -1815,6 +1907,7 @@ mod tests {
             id: "libro",
             by_isbn: true,
             by_product_id: false,
+            by_asin: false,
             answer: Some(CatalogHit {
                 product_id: "libro-1".into(),
                 title: "Mistborn".into(),
@@ -1864,6 +1957,7 @@ mod tests {
                 id,
                 by_isbn: true,
                 by_product_id: false,
+                by_asin: false,
                 answer: Some(CatalogHit {
                     product_id: format!("{id}-1"),
                     title: "Elantris".into(),
@@ -1902,6 +1996,7 @@ mod tests {
                 id,
                 by_isbn: true,
                 by_product_id: false,
+                by_asin: false,
                 answer: Some(CatalogHit {
                     product_id: format!("{id}-1"),
                     title: "Mistborn".into(),
@@ -1943,6 +2038,7 @@ mod tests {
             id: "libro",
             by_isbn: true,
             by_product_id: false,
+            by_asin: false,
             answer: Some(CatalogHit {
                 product_id: "libro-2".into(),
                 title: "Warbreaker".into(),
@@ -1979,6 +2075,7 @@ mod tests {
             id: "libro",
             by_isbn: true,
             by_product_id: false,
+            by_asin: false,
             answer: None,
             fails: true,
             hangs: false,
@@ -2007,6 +2104,7 @@ mod tests {
             id,
             by_isbn,
             by_product_id,
+            by_asin: false,
             answer: None,
             fails: true,
             hangs: false,
@@ -2089,7 +2187,7 @@ mod tests {
         assert!(answer.meta.is_none());
         assert_eq!(answer.settlement, Settlement::Unsettled);
         assert_eq!(down_calls.lock().unwrap().len(), 1);
-        let key = title_meta_key(&asked, providers.as_ref());
+        let key = title_meta_key(&asked, providers.as_ref(), &[]);
         assert!(
             title_meta_cache().get(&key).is_none(),
             "not cached for hours"
@@ -2109,6 +2207,7 @@ mod tests {
                 id: "libro",
                 by_isbn: true,
                 by_product_id: false,
+                by_asin: false,
                 answer: None,
                 fails: false,
                 hangs: false,
@@ -2125,7 +2224,7 @@ mod tests {
         assert!(answer.meta.is_none());
         assert_eq!(answer.settlement, Settlement::Settled);
         assert!(title_meta_cache()
-            .get(&title_meta_key(&settled, providers.as_ref()))
+            .get(&title_meta_key(&settled, providers.as_ref(), &[]))
             .is_some());
         let again = resolve_title_meta_answer(&settled, providers, Some(&answering)).await;
         assert_eq!(again.settlement, Settlement::Settled);
@@ -2199,6 +2298,7 @@ mod tests {
                 FillLookup::Product(pid) if store.id() == "graphicaudio" => pid.clone(),
                 FillLookup::Product(pid) => format!("{}:{pid}", store.id()),
                 FillLookup::Isbn(isbn) => format!("{}:isbn:{isbn}", store.id()),
+                FillLookup::Asin(asin) => format!("{}:asin:{asin}", store.id()),
             })
             .collect()
     }
@@ -2231,5 +2331,94 @@ mod tests {
             plan_ids(&store_fill_plan(&same, &registry)),
             vec!["libro:9780000000001"]
         );
+    }
+
+    /// A store that knows books by ASIN and lists reviews, with its canned
+    /// record and its call log.
+    fn asin_store(
+        id: &'static str,
+        fails: bool,
+        description: Option<&str>,
+    ) -> (Arc<dyn ContentSource>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let store = DetailStore {
+            id,
+            by_isbn: false,
+            by_product_id: false,
+            by_asin: true,
+            answer: Some(CatalogHit {
+                product_id: format!("{id}-1"),
+                title: "Mistborn".into(),
+                description: description.map(Into::into),
+                rating_overall: Some(4.5),
+                rating_count: Some(20),
+                ..CatalogHit::default()
+            }),
+            fails,
+            hangs: false,
+            calls: calls.clone(),
+            listed: Vec::new(),
+        };
+        (Arc::new(store), calls)
+    }
+
+    /// Details by ASIN come from a store that knows ASINs when no metadata
+    /// provider is deployed, and a store that fails leaves the answer open.
+    #[tokio::test]
+    async fn details_by_asin_come_from_the_stores_that_know_it() {
+        for (fails, settled) in [(false, true), (true, false)] {
+            let (first, _) = asin_store("first", fails, None);
+            let (second, calls) = asin_store("second", false, Some("A blurb."));
+            let mut registry = SourceRegistry::new();
+            registry.register(first);
+            registry.register(second);
+            let stores = asin_stores(&registry);
+            let (meta, settlement) = add_asin_detail(None, "B00DETAIL1", "uk", &stores).await;
+            let meta = meta.expect("found");
+            assert_eq!(meta.rating_count, Some(20));
+            assert_eq!(matches!(settlement, Settlement::Settled), settled);
+            assert_eq!(calls.lock().unwrap().is_empty(), !fails);
+        }
+    }
+
+    /// The reviews of the first store that has some, asked for once however
+    /// often they are shown; a failed store is asked again.
+    #[tokio::test]
+    async fn reviews_come_from_the_first_store_with_some() {
+        let ask = |asin: &str| TitleReviewsQuery {
+            asin: asin.into(),
+            region: String::new(),
+            page: 0,
+            page_size: 5,
+            sort_by: "recent".into(),
+        };
+        let (none, none_calls) = asin_store("none", false, None);
+        let (some, some_calls) = asin_store("some", false, Some("Well read."));
+        let mut registry = SourceRegistry::new();
+        registry.register(none);
+        registry.register(some);
+        for _ in 0..2 {
+            let page = resolve_title_reviews(&ask(" b00review1 "), &registry).await;
+            assert_eq!(page.asin, "B00REVIEW1");
+            assert_eq!((page.page, page.has_more), (1, true));
+            assert_eq!(page.sort_by, "MostRecent");
+            assert_eq!(page.reviews.len(), 1);
+            assert_eq!(page.reviews[0].body, "Well read.");
+        }
+        assert_eq!(*none_calls.lock().unwrap(), ["reviews:B00REVIEW1:1"]);
+        assert_eq!(*some_calls.lock().unwrap(), ["reviews:B00REVIEW1:1"]);
+
+        let (down, down_calls) = asin_store("down", true, None);
+        let mut registry = SourceRegistry::new();
+        registry.register(down);
+        for _ in 0..2 {
+            let page = resolve_title_reviews(&ask("B00REVIEW2"), &registry).await;
+            assert!(page.reviews.is_empty());
+        }
+        assert_eq!(down_calls.lock().unwrap().len(), 2);
+
+        // Nobody to ask.
+        let page = resolve_title_reviews(&ask("B00REVIEW3"), &SourceRegistry::new()).await;
+        assert!(page.reviews.is_empty() && !page.has_more);
     }
 }

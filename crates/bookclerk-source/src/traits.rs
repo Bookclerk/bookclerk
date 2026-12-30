@@ -248,24 +248,6 @@ pub trait ContentSource: Send + Sync {
         &[]
     }
 
-    /// Optional diagnostic / license inspect for one title (opaque JSON).
-    ///
-    /// Default: unsupported. Hosts must not special-case store APIs — sources
-    /// that expose license dumps (e.g. Audible) override this.
-    async fn inspect_title(
-        &self,
-        scope: &SourceScope,
-        account_id: &str,
-        title_id: &str,
-        opts: &FetchOptions,
-    ) -> Result<serde_json::Value> {
-        let _ = (scope, account_id, title_id, opts);
-        Err(SourceError::api(format!(
-            "title inspect is not supported for source `{}`",
-            self.id()
-        )))
-    }
-
     /// Public catalog typeahead / search (no account required).
     ///
     /// Default: empty. Discover aggregates hits across registered sources.
@@ -324,6 +306,64 @@ pub trait ContentSource: Send + Sync {
     /// soft-fail on it themselves.
     async fn catalog_detail_by_isbn(&self, isbn: &str) -> Result<Option<CatalogHit>> {
         self.catalog_detail(isbn).await
+    }
+
+    /// Whether this store knows its books by Amazon ASIN (the guest's
+    /// declared `CatalogCapabilities.detailByAsin`):
+    /// [`Self::catalog_detail_by_asin`] resolves any of them, and the hits
+    /// of [`Self::search_catalog`] name theirs.
+    ///
+    /// The host then asks this store, beside the metadata providers, for
+    /// the ASIN of a book another store sold, and for its readers' rating of
+    /// a book known by ASIN. Default: `false`.
+    fn answers_catalog_detail_by_asin(&self) -> bool {
+        false
+    }
+
+    /// Full catalog record for an ASIN in one marketplace, from a source
+    /// that declares [`Self::answers_catalog_detail_by_asin`].
+    ///
+    /// # Arguments
+    ///
+    /// * `asin` - The Amazon ASIN.
+    /// * `region` - Marketplace code (`us`, `uk`, …).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the call fails. The default answers
+    /// `Ok(None)`.
+    async fn catalog_detail_by_asin(&self, asin: &str, region: &str) -> Result<Option<CatalogHit>> {
+        let _ = (asin, region);
+        Ok(None)
+    }
+
+    /// Whether [`Self::customer_reviews`] answers what the store's customers
+    /// wrote about a book (the guest's declared
+    /// `CatalogCapabilities.customerReviews`).
+    ///
+    /// Default: `false`, so the store is never asked.
+    fn answers_customer_reviews(&self) -> bool {
+        false
+    }
+
+    /// One page of what the store's customers wrote about a book.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - The book, marketplace, page and order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the call or its reply fails. The default
+    /// answers an empty page.
+    async fn customer_reviews(
+        &self,
+        query: &bookclerk_plugin_abi::ListReviewsParams,
+    ) -> Result<bookclerk_plugin_abi::CustomerReviews> {
+        let _ = query;
+        Ok(bookclerk_plugin_abi::CustomerReviews::default())
     }
 
     /// Expand related / series / author candidates from a taste seed.

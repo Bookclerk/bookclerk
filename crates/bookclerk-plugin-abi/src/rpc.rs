@@ -22,16 +22,16 @@ use crate::generated::{
     read_authenticate_user_params, read_brand, read_catalog_detail_params,
     read_catalog_detail_reply, read_catalog_hits_reply, read_cli_invoke_params,
     read_cli_invoke_reply, read_cli_schema, read_cli_schema_reply, read_config_option,
-    read_database_adapter_config, read_diagnose_reply, read_download_results_reply,
-    read_entity_listing_reply, read_event_poll_reply, read_expand_candidates_params,
-    read_external_user_reply, read_fetch_title_params, read_invocation,
-    read_list_contributor_params, read_list_deals_params, read_list_series_params,
-    read_list_wanted_titles_params, read_login_complete_params, read_login_params,
-    read_login_reply, read_login_start_reply, read_media_download_params,
-    read_metadata_chapters_params, read_metadata_chapters_reply, read_metadata_editions_params,
-    read_metadata_lookup_params, read_metadata_passages_params, read_metadata_person_params,
-    read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
-    read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
+    read_customer_reviews_reply, read_database_adapter_config, read_diagnose_reply,
+    read_download_results_reply, read_entity_listing_reply, read_event_poll_reply,
+    read_expand_candidates_params, read_external_user_reply, read_fetch_title_params,
+    read_invocation, read_list_contributor_params, read_list_deals_params,
+    read_list_reviews_params, read_list_series_params, read_list_wanted_titles_params,
+    read_login_complete_params, read_login_params, read_login_reply, read_login_start_reply,
+    read_media_download_params, read_metadata_chapters_params, read_metadata_chapters_reply,
+    read_metadata_editions_params, read_metadata_lookup_params, read_metadata_passages_params,
+    read_metadata_person_params, read_metadata_records_reply, read_metadata_search_params,
+    read_plugin_event, read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
     read_quality_offers_reply, read_read_feed_params, read_read_personal_state_params,
     read_refresh_credentials_params, read_refresh_credentials_reply, read_revoke_account_params,
@@ -40,13 +40,13 @@ use crate::generated::{
     read_sync_listening_reply, read_write_personal_state_params, write_authenticate_user_params,
     write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
     write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
-    write_config_option, write_database_adapter_config, write_diagnose_reply,
-    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
-    write_expand_candidates_params, write_external_user_reply, write_feed_list_reply,
-    write_feed_page_reply, write_fetch_title_params, write_invocation,
-    write_list_contributor_params, write_list_deals_params, write_list_series_params,
-    write_list_wanted_titles_params, write_login_complete_params, write_login_params,
-    write_login_reply, write_login_start_reply, write_media_download_params,
+    write_config_option, write_customer_reviews_reply, write_database_adapter_config,
+    write_diagnose_reply, write_download_results_reply, write_entity_listing_reply,
+    write_event_poll_reply, write_expand_candidates_params, write_external_user_reply,
+    write_feed_list_reply, write_feed_page_reply, write_fetch_title_params, write_invocation,
+    write_list_contributor_params, write_list_deals_params, write_list_reviews_params,
+    write_list_series_params, write_list_wanted_titles_params, write_login_complete_params,
+    write_login_params, write_login_reply, write_login_start_reply, write_media_download_params,
     write_metadata_chapters_params, write_metadata_chapters_reply, write_metadata_editions_params,
     write_metadata_editions_reply, write_metadata_lookup_params, write_metadata_passages_params,
     write_metadata_passages_reply, write_metadata_person_params, write_metadata_person_reply,
@@ -110,16 +110,17 @@ use crate::rpc_types::{
 };
 use crate::{
     capnp_u32_len, require_plugin_migration_registration, AuthenticateUserParams,
-    CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, EntityListing,
-    EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, ListContributorParams, ListDealsParams, ListSeriesParams,
-    ListWantedTitlesParams, ListeningProgress, LoginCompleteParams, LoginParams, LoginResult,
-    LoginStartResult, PlainFetch, PluginError, PluginMigration, PluginMigrationOp, PurchaseHint,
-    PurchaseHintParams, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
-    ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount, WantedTitles,
-    WritePersonalStateParams, WritePersonalStateResult, MAX_PLUGIN_MIGRATION_ID_BYTES,
+    CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, CustomerReviews,
+    EntityListing, EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FeedList,
+    FeedPage, FetchTitleParams, ListContributorParams, ListDealsParams, ListReviewsParams,
+    ListSeriesParams, ListWantedTitlesParams, ListeningProgress, LoginCompleteParams, LoginParams,
+    LoginResult, LoginStartResult, PlainFetch, PluginError, PluginMigration, PluginMigrationOp,
+    PurchaseHint, PurchaseHintParams, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, Result, RevokeAccountParams,
+    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
+    SourceAccount, WantedTitles, WritePersonalStateParams, WritePersonalStateResult,
+    MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3206,6 +3207,16 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_entity_listing_reply(results.get().init_result(), &outcome)
     }
 
+    async fn list_reviews(
+        self: Rc<Self>,
+        params: content_source_capnp::ListReviewsParams,
+        mut results: content_source_capnp::ListReviewsResults,
+    ) -> capnp::Result<()> {
+        let params = read_list_reviews_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.list_reviews(params).await;
+        write_customer_reviews_reply(results.get().init_result(), &outcome)
+    }
+
     async fn list_contributor(
         self: Rc<Self>,
         params: content_source_capnp::ListContributorParams,
@@ -5820,6 +5831,16 @@ impl ContentSource for ContentSourceClient {
             .map_err(|err| unimplemented_as("listSeries", err))?;
         read_entity_listing_reply(reply_result!(reply)).map_err(from_capnp)?
     }
+    async fn list_reviews(&self, params: ListReviewsParams) -> Result<CustomerReviews> {
+        let mut req = self.client.list_reviews_request();
+        write_list_reviews_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("listReviews", err))?;
+        read_customer_reviews_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
     async fn list_contributor(&self, params: ListContributorParams) -> Result<EntityListing> {
         let mut req = self.client.list_contributor_request();
         write_list_contributor_params(req.get().init_params(), &params).map_err(from_capnp)?;
@@ -8115,6 +8136,8 @@ mod tests {
                 quality_offers: true,
                 series_listing: true,
                 contributor_listing: false,
+                detail_by_asin: true,
+                customer_reviews: true,
                 related_listing: true,
                 feeds: true,
                 personal_reads: crate::PersonalFields {
@@ -8164,6 +8187,8 @@ mod tests {
         assert!(back.catalog.quality_offers);
         assert!(back.catalog.series_listing);
         assert!(!back.catalog.contributor_listing);
+        assert!(back.catalog.detail_by_asin);
+        assert!(back.catalog.customer_reviews);
         assert!(back.catalog.feeds);
         assert!(back.catalog.related_listing);
         assert_eq!(back, declared);

@@ -219,11 +219,6 @@ pub struct OutputSettingsV1 {
     /// Download Audible clips/bookmarks sidecars.
     #[schema(example = false)]
     pub download_clips_bookmarks: bool,
-    /// The retired `RetainAaxFile` setting. Read, so a document written
-    /// before it was removed still loads, and never written or used.
-    #[serde(default, rename = "retain_aax_file", skip_serializing)]
-    #[schema(ignore)]
-    pub retired_retain_aax_file: Option<bool>,
     /// Fetch speed cap in KB/s (`0` = unlimited).
     #[schema(example = 0)]
     pub download_speed_limit_kbps: u32,
@@ -505,7 +500,6 @@ impl OutputSettingsV1 {
             merge_opening_and_end_credits: config.merge_opening_and_end_credits,
             strip_unabridged: config.strip_unabridged,
             download_clips_bookmarks: config.download_clips_bookmarks,
-            retired_retain_aax_file: None,
             download_speed_limit_kbps: config.download_speed_limit_kbps,
             lame: config.lame.clone(),
             max_sample_rate: config.max_sample_rate,
@@ -1153,17 +1147,6 @@ mod tests {
         let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
         value["in_progress"] = serde_json::json!("/scratch");
         assert!(serde_json::from_value::<OutputSettingsV1>(value).is_err());
-    }
-
-    #[test]
-    fn a_document_with_a_retired_setting_still_loads() {
-        const KEY: &str = "retain_aax_file";
-        let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
-        assert!(value.get(KEY).is_none(), "never written");
-        value[KEY] = serde_json::json!(true);
-        let back = serde_json::from_value::<OutputSettingsV1>(value).unwrap();
-        let written = serde_json::to_value(&back).unwrap();
-        assert!(written.get(KEY).is_none(), "dropped on the next write");
     }
 
     #[test]

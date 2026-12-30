@@ -187,10 +187,12 @@ pub struct LibraryConfig {
     pub download_episodes: bool,
     /// Save podcast episodes into the parent show's folder (`SavePodcastsToParentFolder`).
     pub save_podcasts_to_parent_folder: bool,
-    /// After scan, match non-Audible rows (e.g. Libro.fm) to Audible ASINs via the public
-    /// Audible catalog and the deployed metadata providers (the Audnexus plugin).
-    pub enrich_from_audible: bool,
-    /// Minimum match confidence (0–100) to accept an Audible ASIN enrichment.
+    /// Look for the ASIN of editions that carry none (uploads, books from
+    /// stores that name only an ISBN), after a scan and once a day, with
+    /// every installed plugin that knows ASINs: storefronts and metadata
+    /// providers. Chapters and details looked up by ASIN depend on it.
+    pub match_editions: bool,
+    /// Minimum match confidence (0–100) to accept an ASIN.
     /// Uses AudioBookshelf-style duration/title/author scoring (default 90).
     pub enrich_min_confidence: u8,
     /// When matching storage to the library, relocate matched audio (and
@@ -272,7 +274,7 @@ impl Default for LibraryConfig {
             import_plus_titles: true,
             download_episodes: true,
             save_podcasts_to_parent_folder: false,
-            enrich_from_audible: true,
+            match_editions: true,
             enrich_min_confidence: 90,
             fix_storage_layout: false,
             upgrade_quality: false,
@@ -1003,9 +1005,8 @@ impl Config {
         if let Ok(v) = std::env::var("BOOKCLERK_AUTO_ACQUIRE") {
             self.library.auto_acquire = parse_bool(&v).unwrap_or(self.library.auto_acquire);
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_ENRICH_FROM_AUDIBLE") {
-            self.library.enrich_from_audible =
-                parse_bool(&v).unwrap_or(self.library.enrich_from_audible);
+        if let Ok(v) = std::env::var("BOOKCLERK_MATCH_EDITIONS") {
+            self.library.match_editions = parse_bool(&v).unwrap_or(self.library.match_editions);
         }
         if let Ok(v) = std::env::var("BOOKCLERK_ENRICH_MIN_CONFIDENCE") {
             if let Ok(n) = v.parse::<u8>() {

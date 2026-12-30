@@ -3448,6 +3448,24 @@
             "kind": "bool"
           },
           "offset": 11
+        },
+        {
+          "name": "detailByAsin",
+          "codeOrder": 16,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 12
+        },
+        {
+          "name": "customerReviews",
+          "codeOrder": 17,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 13
         }
       ]
     },
@@ -3484,7 +3502,7 @@
       "name": "CatalogDetailParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -3505,6 +3523,24 @@
             "kind": "text"
           },
           "offset": 1
+        },
+        {
+          "name": "asin",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "region",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
         }
       ]
     },
@@ -3541,7 +3577,7 @@
     "CatalogHit": {
       "name": "CatalogHit",
       "file": "plugin.capnp",
-      "dataWords": 9,
+      "dataWords": 12,
       "pointerCount": 21,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -3882,6 +3918,33 @@
             "kind": "text"
           },
           "offset": 20
+        },
+        {
+          "name": "ratingPerformance",
+          "codeOrder": 35,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 9
+        },
+        {
+          "name": "ratingStory",
+          "codeOrder": 36,
+          "discriminantValue": null,
+          "type": {
+            "kind": "float64"
+          },
+          "offset": 10
+        },
+        {
+          "name": "reviewCount",
+          "codeOrder": 37,
+          "discriminantValue": null,
+          "type": {
+            "kind": "int64"
+          },
+          "offset": 11
         }
       ]
     },
@@ -4869,6 +4932,46 @@
         }
       ]
     },
+    "ContentSource.listReviews$Params": {
+      "name": "ContentSource.listReviews$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListReviewsParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listReviews$Results": {
+      "name": "ContentSource.listReviews$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "CustomerReviewsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ContentSource.listSeries$Params": {
       "name": "ContentSource.listSeries$Params",
       "file": "plugin.capnp",
@@ -5730,6 +5833,150 @@
             "kind": "text"
           },
           "offset": 1
+        }
+      ]
+    },
+    "CustomerReview": {
+      "name": "CustomerReview",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 5,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "reviewId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "body",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "authorName",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "ratingOverall",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "ratingPerformance",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "ratingStory",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        },
+        {
+          "name": "submittedAt",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "CustomerReviews": {
+      "name": "CustomerReviews",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "reviews",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "CustomerReview"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "nextPage",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "CustomerReviewsReply": {
+      "name": "CustomerReviewsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "CustomerReviews"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
         }
       ]
     },
@@ -10438,17 +10685,8 @@
           "offset": 2
         },
         {
-          "name": "retainAaxFile",
-          "codeOrder": 5,
-          "discriminantValue": null,
-          "type": {
-            "kind": "bool"
-          },
-          "offset": 3
-        },
-        {
           "name": "downloadSpeedLimitKbps",
-          "codeOrder": 6,
+          "codeOrder": 5,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -10457,21 +10695,21 @@
         },
         {
           "name": "saveMetadataJson",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 3
+        },
+        {
+          "name": "recordsOnly",
           "codeOrder": 7,
           "discriminantValue": null,
           "type": {
             "kind": "bool"
           },
           "offset": 4
-        },
-        {
-          "name": "recordsOnly",
-          "codeOrder": 8,
-          "discriminantValue": null,
-          "type": {
-            "kind": "bool"
-          },
-          "offset": 5
         }
       ]
     },
@@ -14014,6 +14252,71 @@
             "name": "PluginError"
           },
           "offset": 0
+        }
+      ]
+    },
+    "ListReviewsParams": {
+      "name": "ListReviewsParams",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "productId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "asin",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "region",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "page",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "limit",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sort",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "CustomerReviewSort"
+          },
+          "offset": 4
         }
       ]
     },
@@ -29603,6 +29906,14 @@
         "refused"
       ]
     },
+    "CustomerReviewSort": {
+      "name": "CustomerReviewSort",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "mostHelpful",
+        "mostRecent"
+      ]
+    },
     "DbResultSelection": {
       "name": "DbResultSelection",
       "file": "plugin.capnp",
@@ -30531,6 +30842,12 @@
           "ordinal": 24,
           "params": "ContentSource.listWantedTitles$Params",
           "results": "ContentSource.listWantedTitles$Results"
+        },
+        {
+          "name": "listReviews",
+          "ordinal": 25,
+          "params": "ContentSource.listReviews$Params",
+          "results": "ContentSource.listReviews$Results"
         }
       ]
     },
@@ -31677,6 +31994,21 @@
       "name": "maxCronBytes",
       "file": "plugin.capnp",
       "value": 128
+    },
+    "maxCustomerReviewFieldBytes": {
+      "name": "maxCustomerReviewFieldBytes",
+      "file": "plugin.capnp",
+      "value": 512
+    },
+    "maxCustomerReviewTextBytes": {
+      "name": "maxCustomerReviewTextBytes",
+      "file": "plugin.capnp",
+      "value": 32768
+    },
+    "maxCustomerReviews": {
+      "name": "maxCustomerReviews",
+      "file": "plugin.capnp",
+      "value": 50
     },
     "maxDataPointBlobBytes": {
       "name": "maxDataPointBlobBytes",

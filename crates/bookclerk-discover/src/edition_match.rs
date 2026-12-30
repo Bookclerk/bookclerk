@@ -1,24 +1,24 @@
-//! Matches held editions with the deployed metadata providers, a turn at a
-//! time: finds the Audible ASIN of the ones without one, then fills the
-//! details they lack. A store scan and the `edition_match` job run it (see
+//! Matches held editions through the installed plugins, a turn at a time:
+//! finds the ASIN of the ones without one, at the storefronts and metadata
+//! providers that know ASINs, then fills the details they lack from the
+//! providers. A store scan and the `edition_match` job run it (see
 //! `docs/internals/jobs.md`).
 //!
 //! No store account is involved. An uploaded book is matched like one a
-//! store sold, and the providers (the Bookclerk catalog among them) are
-//! asked whether or not the library has an account.
+//! store sold, and the plugins are asked whether or not the library has an
+//! account.
 //!
 //! A turn asks about a limited number of editions and says where the next
 //! one goes on, so a large library is matched politely and never holds a
 //! job worker for long. An edition whose ask left it unmatched is left
 //! alone until its retry is due.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_enrich::{
-    match_edition_to_audible, public_http_client, wants_audible_match, AudibleMatch,
-    MetadataProviders,
-};
+use bookclerk_enrich::{match_edition, wants_edition_match, EditionMatch, MetadataProviders};
 use bookclerk_library::{EnrichAttemptOutcome, EnrichCandidate, LibraryStore};
+use bookclerk_source::ContentSource;
 use tokio::time::sleep;
 
 use crate::enrich_attempts::EnrichAttempts;
@@ -27,11 +27,11 @@ use crate::metadata_enrich::{
     fill_edition, gap_attempts, wants_fill, GapFill, DEFAULT_MIN_INTERVAL, DEFAULT_RETRY_AFTER,
 };
 
-/// How long an edition no Audible title matched waits before the catalog is
-/// searched for it again (7 days), since Audible may list it later.
-pub const AUDIBLE_RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long an edition nobody knew an ASIN for waits before it is asked
+/// about again (7 days), since a store may list it later.
+pub const MATCH_RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// How long it waits when some provider failed, which might have known the
+/// How long it waits when some plugin failed, which might have known the
 /// book (1 day).
 const UNSETTLED_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -52,9 +52,9 @@ const MATCH_PAGE: u64 = 2;
 /// What one turn does and how fast.
 #[derive(Debug, Clone)]
 pub struct EditionMatchOptions {
-    /// Lowest confidence, 0–100, an Audible match is accepted at; `None`
-    /// leaves the Audible match out.
-    pub audible_min_confidence: Option<u8>,
+    /// Lowest confidence, 0–100, a match by ASIN is accepted at; `None`
+    /// looks for no ASINs.
+    pub match_min_confidence: Option<u8>,
     /// Whether missing details are filled from the providers.
     pub fill_gaps: bool,
     /// Most editions asked about in the turn; `None` for no limit.
@@ -64,12 +64,12 @@ pub struct EditionMatchOptions {
 }
 
 impl EditionMatchOptions {
-    /// Both steps, at the providers' usual pace, for `max_editions`
+    /// Both steps, at the plugins' usual pace, for `max_editions`
     /// editions.
     #[must_use]
-    pub fn paced(audible_min_confidence: Option<u8>, max_editions: usize) -> Self {
+    pub fn paced(match_min_confidence: Option<u8>, max_editions: usize) -> Self {
         Self {
-            audible_min_confidence,
+            match_min_confidence,
             fill_gaps: true,
             max_editions: Some(max_editions),
             min_interval: DEFAULT_MIN_INTERVAL,
@@ -99,18 +99,18 @@ pub struct MatchedEdition {
 #[must_use]
 #[derive(Debug, Default)]
 pub struct EditionMatchTurn {
-    /// Editions the providers were asked about.
+    /// Editions the plugins were asked about.
     pub asked: usize,
-    /// Asked editions no provider answered about.
+    /// Asked editions no plugin answered about.
     pub unanswered: usize,
-    /// Editions that got their Audible ASIN.
+    /// Editions that got their ASIN.
     pub matched: Vec<MatchedEdition>,
     /// Editions that got a detail they lacked.
     pub filled: usize,
     /// The last edition dealt with, when more are left: the next turn's
     /// `after`. `None` once the scope is done.
     pub next: Option<String>,
-    /// Set when the turn ended because a provider asked to be called less
+    /// Set when the turn ended because a plugin asked to be called less
     /// often: how long to wait before the next one, which goes on with the
     /// edition it was asked about.
     pub pause: Option<Duration>,
@@ -141,16 +141,18 @@ impl StepSilence {
 }
 
 /// Matches the editions of `scope` that come after `after`, until the scope
-/// is done, the turn's limit is reached, a provider asks to be left alone
+/// is done, the turn's limit is reached, a plugin asks to be left alone
 /// for a while, nobody asked answers any more or `stop` says so.
 ///
-/// With no provider deployed nothing is read or asked. A provider or catalog
-/// failure is counted; a library failure ends the turn and is its
+/// With no plugin to ask nothing is read. A plugin's failure is counted; a
+/// library failure ends the turn and is its
 /// [`EditionMatchTurn::failure`].
 ///
 /// # Arguments
 ///
 /// * `library` - Library store read and written.
+/// * `stores` - Storefronts that know ASINs
+///   ([`bookclerk_enrich::asin_stores`]).
 /// * `providers` - Deployed metadata providers.
 /// * `opts` - What to do and how fast.
 /// * `scope` - Which editions.
@@ -159,6 +161,7 @@ impl StepSilence {
 /// * `stop` - Asked before each edition; true ends the turn there.
 pub async fn match_editions(
     library: &LibraryStore,
+    stores: &[Arc<dyn ContentSource>],
     providers: &dyn MetadataProviders,
     opts: &EditionMatchOptions,
     scope: EditionMatchScope<'_>,
@@ -166,10 +169,20 @@ pub async fn match_editions(
     stop: &(dyn Fn() -> bool + Sync),
 ) -> EditionMatchTurn {
     let mut turn = EditionMatchTurn::default();
-    if providers.provider_keys().is_empty() {
+    let provided = !providers.provider_keys().is_empty();
+    let opts = EditionMatchOptions {
+        // Stores name ASINs but fill no gaps.
+        fill_gaps: opts.fill_gaps && provided,
+        match_min_confidence: opts
+            .match_min_confidence
+            .filter(|_| provided || !stores.is_empty()),
+        ..opts.clone()
+    };
+    if !opts.fill_gaps && opts.match_min_confidence.is_none() {
         return turn;
     }
-    let result = run_turn(library, providers, opts, scope, after, stop, &mut turn).await;
+    let asker = Asker::new(library, stores, providers, &opts);
+    let result = run_turn(&asker, &opts, scope, after, stop, &mut turn).await;
     turn.failure = result.err();
     turn
 }
@@ -178,44 +191,29 @@ pub async fn match_editions(
 ///
 /// # Errors
 ///
-/// Returns an error when the HTTP client cannot be built or a library read
-/// or write fails.
+/// Returns an error when a library read or write fails.
 async fn run_turn(
-    library: &LibraryStore,
-    providers: &dyn MetadataProviders,
+    asker: &Asker<'_>,
     opts: &EditionMatchOptions,
     scope: EditionMatchScope<'_>,
     after: Option<&str>,
     stop: &(dyn Fn() -> bool + Sync),
     turn: &mut EditionMatchTurn,
 ) -> Result<()> {
-    let asker = Asker {
-        library,
-        providers,
-        http: public_http_client().map_err(bookclerk_enrich::EnrichError::from)?,
-        audible: EnrichAttempts::new(
-            // A lower bar may take a candidate a higher one left, so it is
-            // part of the name.
-            &format!("audible@{}", opts.audible_min_confidence.unwrap_or(100)),
-            providers,
-            AUDIBLE_RETRY_AFTER,
-            UNSETTLED_RETRY_AFTER,
-        ),
-        metadata: gap_attempts(providers, DEFAULT_RETRY_AFTER),
-    };
-    let mut audible = StepSilence::default();
+    let library = asker.library;
+    let mut matching = StepSilence::default();
     let mut metadata = StepSilence::default();
     let mut after = after.map(str::to_owned);
     loop {
         let (page, next) = read_page(library, scope, after.as_deref()).await?;
         let ids: Vec<String> = page.iter().map(|book| book.edition_id.clone()).collect();
-        let unmatched = asker.audible.waiting(library, &ids).await?;
+        let unmatched = asker.matching.waiting(library, &ids).await?;
         let unfilled = asker.metadata.waiting(library, &ids).await?;
         for book in page {
             let id = book.edition_id.clone();
             let min_confidence = opts
-                .audible_min_confidence
-                .filter(|_| wants_audible_match(&book) && !unmatched.contains(&id));
+                .match_min_confidence
+                .filter(|_| wants_edition_match(&book) && !unmatched.contains(&id));
             let fill = opts.fill_gaps && !unfilled.contains(&id);
             if min_confidence.is_none() && !(fill && wants_fill(&book)) {
                 after = Some(id);
@@ -224,13 +222,13 @@ async fn run_turn(
             // An empty cursor sorts before every edition: a turn that ends
             // at once is still not the end of the scope.
             let here = Some(after.clone().unwrap_or_default());
-            let audible_off = opts.audible_min_confidence.is_none() || audible.given_up();
-            if audible_off && (!opts.fill_gaps || metadata.given_up()) {
+            let match_off = opts.match_min_confidence.is_none() || matching.given_up();
+            if match_off && (!opts.fill_gaps || metadata.given_up()) {
                 turn.next = here;
                 turn.silent = true;
                 return Ok(());
             }
-            let min_confidence = min_confidence.filter(|_| !audible.given_up());
+            let min_confidence = min_confidence.filter(|_| !matching.given_up());
             let fill = fill && !metadata.given_up();
             if min_confidence.is_none() && !(fill && wants_fill(&book)) {
                 // Its step is given up: a later match asks again.
@@ -264,13 +262,13 @@ async fn run_turn(
                 turn.pause = Some(pause);
                 return Ok(());
             }
-            if let Some(answered) = asked.audible {
-                audible.note(answered);
+            if let Some(answered) = asked.matching {
+                matching.note(answered);
             }
             if let Some(answered) = asked.metadata {
                 metadata.note(answered);
             }
-            if asked.audible != Some(true) && asked.metadata != Some(true) {
+            if asked.matching != Some(true) && asked.metadata != Some(true) {
                 turn.unanswered += 1;
             }
             after = Some(id);
@@ -284,7 +282,7 @@ async fn run_turn(
 
 /// Which steps one edition gets.
 struct Steps {
-    /// Lowest confidence of an Audible match; `None` leaves the match out.
+    /// Lowest confidence of a match by ASIN; `None` leaves the match out.
     min_confidence: Option<u8>,
     /// Whether missing details are filled.
     fill: bool,
@@ -294,11 +292,11 @@ struct Steps {
 /// answer.
 #[derive(Default)]
 struct Asked {
-    /// The Audible match.
-    audible: Option<bool>,
+    /// The match by ASIN.
+    matching: Option<bool>,
     /// The missing details.
     metadata: Option<bool>,
-    /// How long a provider asked to be left alone, which ended the ask.
+    /// How long a plugin asked to be left alone, which ended the ask.
     pause: Option<Duration>,
 }
 
@@ -308,15 +306,46 @@ struct Asker<'a> {
     library: &'a LibraryStore,
     /// Deployed metadata providers.
     providers: &'a dyn MetadataProviders,
-    /// Client for Audible's public catalog search.
-    http: bookclerk_plugin_sdk::http::Client,
-    /// Asks that found no Audible title.
-    audible: EnrichAttempts,
+    /// Storefronts that know ASINs.
+    stores: &'a [Arc<dyn ContentSource>],
+    /// Asks that found no ASIN.
+    matching: EnrichAttempts,
     /// Asks that left details open.
     metadata: EnrichAttempts,
 }
 
-impl Asker<'_> {
+impl<'a> Asker<'a> {
+    /// Asks `stores` and `providers` as `opts` says.
+    fn new(
+        library: &'a LibraryStore,
+        stores: &'a [Arc<dyn ContentSource>],
+        providers: &'a dyn MetadataProviders,
+        opts: &EditionMatchOptions,
+    ) -> Self {
+        // A lower bar may take a candidate a higher one left, and another
+        // store may know a book the others did not, so both are part of the
+        // name.
+        let mut keys: Vec<&str> = stores.iter().map(|s| s.plugin_key()).collect();
+        keys.sort_unstable();
+        let name = format!(
+            "asin@{}[{}]",
+            opts.match_min_confidence.unwrap_or(100),
+            keys.join(",")
+        );
+        Self {
+            library,
+            stores,
+            providers,
+            matching: EnrichAttempts::new(
+                &name,
+                providers,
+                MATCH_RETRY_AFTER,
+                UNSETTLED_RETRY_AFTER,
+            ),
+            metadata: gap_attempts(providers, DEFAULT_RETRY_AFTER),
+        }
+    }
+
     /// Takes `book` through `steps`, noting the results in `turn` and who
     /// answered in `asked`.
     ///
@@ -337,9 +366,9 @@ impl Asker<'_> {
                 edition_id: id.clone(),
                 imported,
             };
-            let found = match_edition_to_audible(
+            let found = match_edition(
                 self.library,
-                &self.http,
+                self.stores,
                 self.providers,
                 &book,
                 min_confidence,
@@ -358,15 +387,15 @@ impl Asker<'_> {
                     return Err(err.into());
                 }
             };
-            if let AudibleMatch::Paused(pause) = found {
+            if let EditionMatch::Paused(pause) = found {
                 asked.pause = Some(pause);
                 return Ok(());
             }
-            asked.audible = Some(found != AudibleMatch::Unanswered);
+            asked.matching = Some(found != EditionMatch::Unanswered);
             // How the ask is recorded: whether everybody answered, and what
             // came of it.
             let record = match found {
-                AudibleMatch::Matched { pause } => {
+                EditionMatch::Matched { pause } => {
                     turn.matched.push(matched());
                     asked.pause = pause;
                     // The match filled some of the gaps.
@@ -379,9 +408,9 @@ impl Asker<'_> {
                     let taken = book.asin.is_none();
                     taken.then_some((true, EnrichAttemptOutcome::Partial))
                 }
-                AudibleMatch::Unmatched => Some((true, EnrichAttemptOutcome::Unmatched)),
-                AudibleMatch::Unsettled => Some((false, EnrichAttemptOutcome::Unmatched)),
-                AudibleMatch::Superseded => {
+                EditionMatch::Unmatched => Some((true, EnrichAttemptOutcome::Unmatched)),
+                EditionMatch::Unsettled => Some((false, EnrichAttemptOutcome::Unmatched)),
+                EditionMatch::Superseded => {
                     // What the library says now leads the next step, and the
                     // next match.
                     let ids = std::slice::from_ref(&id);
@@ -396,10 +425,10 @@ impl Asker<'_> {
                     }
                     None
                 }
-                AudibleMatch::Unanswered | AudibleMatch::Paused(_) => None,
+                EditionMatch::Unanswered | EditionMatch::Paused(_) => None,
             };
             if let Some((settled, outcome)) = record {
-                self.audible
+                self.matching
                     .record(self.library, &id, settled, outcome)
                     .await?;
             }

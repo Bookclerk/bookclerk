@@ -170,6 +170,8 @@ a later change supersedes one, its **Status** says so.
 - [Plugin account permissions](plugin-account-permissions.md): a storefront
   asks an account's owner before it uses a service the store doesn't run,
   and one store's settings stay out of the core.
+- [ASIN lookups by plugins](asin-lookups-by-plugins.md): installed plugins
+  find ASINs, ratings and reviews, and the core calls no store.
 - [Copy sources](copy-sources.md): every copy into storage goes through
   the receiver's acquire, and an offer carries the whole edition in
   playing order.

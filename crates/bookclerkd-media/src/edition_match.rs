@@ -1,16 +1,18 @@
-//! The `edition_match` job: matches held editions with the metadata
-//! providers ([`bookclerk_discover::match_editions`]), so an uploaded book
-//! gets its Audible ASIN and missing details without a store scan, and a
-//! library without a store account uses its providers at all.
+//! The `edition_match` job: matches held editions with the plugins that know
+//! ASINs, metadata providers and storefronts alike
+//! ([`bookclerk_discover::match_editions`]), so an uploaded book gets its
+//! ASIN and missing details without a store scan, and a library without a
+//! store account uses its plugins at all.
 //!
 //! A finished ingest batch queues a match of the editions it stored. A
 //! store scan queues one of the whole library, and so does a sweep: once
-//! after the daemon starts, when the node's providers change, and once a
+//! after the daemon starts, when the node's plugins change, and once a
 //! day for the retries that came due.
 //!
 //! A job runs a turn at a time and gives its place to other jobs between
-//! turns, which also keeps the providers' request rate low.
+//! turns, which also keeps the plugins' request rate low.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bookclerk_control_plane::{
@@ -18,7 +20,9 @@ use bookclerk_control_plane::{
 };
 use bookclerk_discover::{match_editions, EditionMatchOptions, EditionMatchScope, MatchedEdition};
 use bookclerk_enrich::MetadataProviders as _;
+use bookclerk_integrations::IntegrationRegistry;
 use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
+use bookclerk_source::ContentSource;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -48,7 +52,7 @@ const TURN_PAUSE: chrono::Duration = chrono::Duration::seconds(60);
 /// that does can take it.
 const MAX_HANDOVERS: usize = 10;
 
-/// Most pauses in a row a job waits out for a provider that answers nothing
+/// Most pauses in a row a job waits out for a plugin that answers nothing
 /// in between.
 const MAX_PAUSES: usize = 5;
 
@@ -58,25 +62,25 @@ const MATCH_PLACE_VERSION: u32 = 1;
 /// How far a match got: its checkpoint between turns.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct MatchPlace {
-    /// The providers asked so far. Others may know the editions these did
+    /// The plugins asked so far. Others may know the editions these did
     /// not, so the match starts over when they change.
-    providers: Vec<String>,
+    plugins: Vec<String>,
     /// The last edition dealt with; `None` before the first.
     after: Option<String>,
     /// Editions asked about so far.
     asked: usize,
-    /// Editions that got their Audible ASIN.
+    /// Editions that got their ASIN.
     matched: usize,
     /// Editions that got a missing detail.
     filled: usize,
     /// Times in a row a node without providers passed the job on.
     handovers: usize,
-    /// Times in a row a provider asked for a pause before it answered about
+    /// Times in a row a plugin asked for a pause before it answered about
     /// any edition.
     pauses: usize,
     /// Turns of this pass over the scope that ended before its end.
     turns: usize,
-    /// Editions of this pass some provider answered about.
+    /// Editions of this pass some plugin answered about.
     answered: usize,
 }
 
@@ -104,10 +108,41 @@ impl MatchPlace {
     /// The one-line summary for the job row.
     fn summary(&self) -> String {
         format!(
-            "asked about {} edition(s): {} matched to Audible, {} given missing details",
+            "asked about {} edition(s): {} matched to an ASIN, {} given missing details",
             self.asked, self.matched, self.filled
         )
     }
+}
+
+/// The storefronts on this node a match asks for ASINs: none with
+/// `library.match_editions` off, since a storefront fills no gaps.
+async fn asin_stores_here(state: &AppState) -> Vec<Arc<dyn ContentSource>> {
+    if !state.config.read().await.library.match_editions {
+        return Vec::new();
+    }
+    bookclerk_enrich::asin_stores(&*state.sources.read().await)
+}
+
+/// What a match on this node asks, in a fixed order: the metadata providers'
+/// keys and, marked `store:`, the storefronts'. A plugin that is both counts
+/// twice, because it answers other questions as each.
+fn asked_keys(providers: &IntegrationRegistry, stores: &[Arc<dyn ContentSource>]) -> Vec<String> {
+    let mut keys = providers.provider_keys();
+    keys.extend(
+        stores
+            .iter()
+            .map(|store| format!("store:{}", store.plugin_key())),
+    );
+    keys.sort();
+    keys
+}
+
+/// Whether a match has a plugin to ask: one on this node, or a metadata
+/// provider deployed on another node that can take the job.
+/// One that is only installed answers nobody. A storefront on another node
+/// is not looked for; that node's own daily match asks it.
+async fn has_plugin_to_ask(state: &AppState, library: &LibraryStore) -> bool {
+    !asin_stores_here(state).await.is_empty() || has_provider(state, library).await
 }
 
 /// Whether a metadata provider runs here or is deployed on another node that
@@ -182,7 +217,7 @@ async fn batch_editions(
 }
 
 /// Queues a match of the editions a finished ingest batch stored, when it
-/// stored any and a metadata provider is deployed. Best effort: the books
+/// stored any and there is a plugin to ask. Best effort: the books
 /// are stored either way, and the daily match covers them too.
 ///
 /// # Arguments
@@ -195,7 +230,7 @@ pub(crate) async fn queue_batch_match(
     library: &LibraryStore,
     batch: &IngestBatchId,
 ) {
-    if !has_provider(state, library).await {
+    if !has_plugin_to_ask(state, library).await {
         return;
     }
     let queued = match batch_editions(library, batch).await {
@@ -206,12 +241,12 @@ pub(crate) async fn queue_batch_match(
     log_unqueued(queued);
 }
 
-/// Queues a match of the whole library after a store scan, when a metadata
-/// provider is deployed. Best effort: the daily match covers what this one
-/// would have.
+/// Queues a match of the whole library after a store scan, when there is a
+/// plugin to ask. Best effort: the daily match covers what this one would
+/// have.
 #[doc(hidden)]
 pub async fn queue_library_match(state: &AppState) {
-    if has_provider(state, &state.library_snapshot().await).await {
+    if has_plugin_to_ask(state, &state.library_snapshot().await).await {
         log_unqueued(enqueue_edition_match(state, None, None).await);
     }
 }
@@ -226,18 +261,18 @@ fn log_unqueued(queued: anyhow::Result<AdmitJob>) {
 }
 
 /// When this node last admitted a match of the library, and for which
-/// providers.
+/// plugins.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct MatchSweep {
-    /// The providers deployed here and the time of the last admission.
+    /// The plugins asked here ([`asked_keys`]) and the time of the last
+    /// admission.
     last: Option<(Vec<String>, Instant)>,
 }
 
 impl MatchSweep {
     /// Admits a match of the library when none was admitted yet, the
-    /// providers deployed on this node changed, or the last one is a day
-    /// old.
+    /// plugins it asks on this node changed, or the last one is a day old.
     ///
     /// # Arguments
     ///
@@ -253,21 +288,21 @@ impl MatchSweep {
     /// Returns the admission error; the next pass tries again.
     #[doc(hidden)]
     pub async fn pass(&mut self, state: &AppState, now: Instant) -> anyhow::Result<bool> {
-        let mut providers = state.integrations.read().await.provider_keys();
-        providers.sort();
-        if providers.is_empty() {
+        let stores = asin_stores_here(state).await;
+        let keys = asked_keys(&*state.integrations.read().await, &stores);
+        if keys.is_empty() {
             self.last = None;
             return Ok(false);
         }
         let current = self.last.as_ref().is_some_and(|(asked, at)| {
-            *asked == providers && now.saturating_duration_since(*at) < MATCH_INTERVAL
+            *asked == keys && now.saturating_duration_since(*at) < MATCH_INTERVAL
         });
         if current {
             return Ok(false);
         }
         match enqueue_edition_match(state, None, None).await? {
             AdmitJob::Created(_) => {
-                self.last = Some((providers, now));
+                self.last = Some((keys, now));
                 Ok(true)
             }
             // The one there may be in its last turn, so the next pass looks
@@ -294,7 +329,7 @@ impl MatchSweep {
 /// # Returns
 ///
 /// A one-line summary for the job row. A job whose turn found every
-/// provider down ends there; the daily match asks again. On a node that
+/// plugin down ends there; the daily match asks again. On a node that
 /// runs no provider while the library has one installed, the job steps aside
 /// a few times for another node to take it.
 ///
@@ -325,7 +360,7 @@ pub async fn run_edition_match(
         let settings = &state.config.read().await.library;
         EditionMatchOptions::paced(
             settings
-                .enrich_from_audible
+                .match_editions
                 .then_some(settings.enrich_min_confidence),
             TURN_EDITIONS,
         )
@@ -337,26 +372,30 @@ pub async fn run_edition_match(
         }
         // Cloned so the lock is not held across provider calls.
         let providers = state.integrations.read().await.clone();
-        let mut keys = providers.provider_keys();
-        keys.sort();
-        if keys.is_empty() {
-            place.handovers += 1;
+        let stores = asin_stores_here(state).await;
+        let keys = asked_keys(&providers, &stores);
+        if providers.provider_keys().is_empty() {
+            // A node with a provider does more for these books than the
+            // storefronts here, so it gets the first chance. Later turns
+            // here do not wait for it again.
+            place.handovers = place.handovers.saturating_add(1);
             let elsewhere = place.handovers <= MAX_HANDOVERS && has_provider(state, &library).await;
-            return match ctx.filter(|_| elsewhere) {
-                Some(ctx) => step_aside(&library, ctx, &place, TURN_PAUSE).await,
-                None => Ok(format!(
-                    "{}; no metadata provider runs here",
-                    place.summary()
-                )),
-            };
+            if let Some(ctx) = ctx.filter(|_| elsewhere) {
+                return step_aside(&library, ctx, &place, TURN_PAUSE).await;
+            }
+            if stores.is_empty() {
+                return Ok(format!("{}; no plugin to ask runs here", place.summary()));
+            }
+        } else {
+            place.handovers = 0;
         }
-        place.handovers = 0;
-        if place.providers != keys {
-            place.providers = keys;
+        if place.plugins != keys {
+            place.plugins = keys;
             place.after = None;
         }
         let turn = match_editions(
             &library,
+            &stores,
             &providers,
             &opts,
             scope,
@@ -367,7 +406,7 @@ pub async fn run_edition_match(
         place.asked += turn.asked;
         place.matched += turn.matched.len();
         place.filled += turn.filled;
-        // An edition a pause ended is not in `asked`, even when one provider
+        // An edition a pause ended is not in `asked`, even when one plugin
         // answered about it.
         place.answered += turn
             .asked
@@ -395,7 +434,7 @@ pub async fn run_edition_match(
             continue;
         };
         if turn.silent {
-            return Ok(format!("{}; no provider answers now", place.summary()));
+            return Ok(format!("{}; no plugin answers now", place.summary()));
         }
         place.after = Some(next);
         place.turns += 1;
@@ -405,10 +444,7 @@ pub async fn run_edition_match(
                 let moved = turn.asked > 0 || turn.filled > 0 || !turn.matched.is_empty();
                 place.pauses = if moved { 1 } else { place.pauses + 1 };
                 if place.pauses > MAX_PAUSES || ctx.is_none() {
-                    return Ok(format!(
-                        "{}; a metadata provider asked for a pause",
-                        place.summary()
-                    ));
+                    return Ok(format!("{}; a plugin asked for a pause", place.summary()));
                 }
                 wait = wait.max(chrono::Duration::from_std(pause).unwrap_or(wait));
                 // One job waits for the library, rather than one per batch,
@@ -420,7 +456,7 @@ pub async fn run_edition_match(
                     match enqueue_edition_match(state, None, Some(Utc::now() + wait)).await {
                         Ok(queued) if !starts_too_soon(&library, &queued).await? => {
                             return Ok(format!(
-                                "{}; a metadata provider asked for a pause, so the match of \
+                                "{}; a plugin asked for a pause, so the match of \
                                  the whole library goes on",
                                 place.summary()
                             ));

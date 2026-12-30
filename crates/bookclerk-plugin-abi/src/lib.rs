@@ -84,6 +84,7 @@ mod db_rpc;
 pub mod db_stream;
 pub mod db_stream_pipe;
 pub use bookclerk_plugin_abi_sql::db_value;
+pub mod customer_reviews;
 pub mod entity_listing;
 pub use bookclerk_plugin_abi_wire::account_permission;
 pub use bookclerk_plugin_abi_wire::error;
@@ -269,6 +270,11 @@ pub use host_roles::HostAdapterDatabaseSession;
 #[cfg(feature = "host")]
 pub use host_rpc::HostAdapterDatabaseSessionClient;
 
+pub use customer_reviews::{
+    decode_customer_reviews_bytes, encode_customer_reviews_bytes, validate_customer_reviews,
+    CustomerReviewsError, MAX_CUSTOMER_REVIEWS, MAX_CUSTOMER_REVIEW_FIELD_BYTES,
+    MAX_CUSTOMER_REVIEW_TEXT_BYTES,
+};
 pub use db_rpc::{
     canonical_execute_request_hash, decode_db_capabilities_reply_bytes, decode_db_value_bytes,
     decode_execute_request_bytes, decode_execute_result_reply_bytes,

@@ -50,6 +50,17 @@ MAX_REVIEW_TITLE_BYTES: int = 256
 MAX_REVIEW_TEXT_BYTES: int = 8192
 """Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`)."""
 
+MAX_CUSTOMER_REVIEWS: int = 50
+"""Most customer reviews one `listReviews` page may carry."""
+
+MAX_CUSTOMER_REVIEW_TEXT_BYTES: int = 32768
+"""Longest text of one customer review, in UTF-8 bytes."""
+
+MAX_CUSTOMER_REVIEW_FIELD_BYTES: int = 512
+"""Longest id, headline, writer's name or date of one customer review, in
+UTF-8 bytes.
+"""
+
 MAX_PERSONAL_TITLE_IDENTIFIERS: int = 16
 """Maximum identifiers on one `PersonalTitleRef`."""
 
@@ -945,6 +956,12 @@ can hide explicit editions; `unknown` and `clean` editions stay visible.
 Ordinal-ordered ``Explicitness`` wire names (index = Cap'n Proto ordinal).
 """
 
+CUSTOMER_REVIEW_SORTS: tuple[str, ...] = ("mostHelpful", "mostRecent")
+"""Order of `ContentSource.listReviews`.
+
+Ordinal-ordered ``CustomerReviewSort`` wire names (index = Cap'n Proto ordinal).
+"""
+
 FEED_KINDS: tuple[str, ...] = ("unspecified", "bestseller", "deals", "editorial", "award")
 """What kind of list a feed is, so the host can word and place its shelf.
 
@@ -1187,6 +1204,9 @@ __all__ = [
     "MAX_PERSONAL_STATE_BATCH",
     "MAX_REVIEW_TITLE_BYTES",
     "MAX_REVIEW_TEXT_BYTES",
+    "MAX_CUSTOMER_REVIEWS",
+    "MAX_CUSTOMER_REVIEW_TEXT_BYTES",
+    "MAX_CUSTOMER_REVIEW_FIELD_BYTES",
     "MAX_PERSONAL_TITLE_IDENTIFIERS",
     "MAX_PERSONAL_STORE_REF_BYTES",
     "MAX_WANTED_TITLES",
@@ -1398,6 +1418,7 @@ __all__ = [
     "ABRIDGEMENTS",
     "CREDIT_SALES",
     "EXPLICITNESSS",
+    "CUSTOMER_REVIEW_SORTS",
     "FEED_KINDS",
     "OFFERED_CODECS",
     "OFFERED_AAC_PROFILES",

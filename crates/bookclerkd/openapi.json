@@ -39919,7 +39919,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Resolves Audnexus-style title metadata for one query.",
+        "summary": "Resolves title metadata for one query from the metadata plugins and the\nstorefronts.",
         "operationId": "discover_title_meta",
         "requestBody": {
           "content": {
@@ -40324,7 +40324,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Fetches Audnexus reviews for an ASIN; rejects an empty ASIN with 400.",
+        "summary": "Fetches customer reviews for an ASIN from the storefronts that have them;\nrejects an empty ASIN with 400.",
         "operationId": "discover_title_reviews",
         "requestBody": {
           "content": {
@@ -74870,131 +74870,6 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
-    "/api/portal/audible/start": {
-      "post": {
-        "tags": [
-          "Accounts"
-        ],
-        "summary": "Legacy `POST /audible/start` alias that forwards to Audible OAuth start.",
-        "operationId": "portal_audible_start",
-        "responses": {
-          "200": {
-            "description": "The browser login URL.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OAuthStartUrl"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The Audible source is not deployed here, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PortalErrorBody"
-                },
-                "examples": {
-                  "library_failed": {
-                    "summary": "The library database refused the step.",
-                    "value": {
-                      "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
-                    }
-                  },
-                  "login_stopped": {
-                    "summary": "The store login failed before it produced a URL.",
-                    "value": {
-                      "error": "OAuth login URL channel closed"
-                    }
-                  },
-                  "not_deployed": {
-                    "summary": "The Audible source is not deployed on this host.",
-                    "value": {
-                      "error": "unknown source"
-                    }
-                  },
-                  "url_timeout": {
-                    "summary": "The store produced no login URL within five seconds.",
-                    "value": {
-                      "error": "timed out waiting for OAuth login URL"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The caller is not signed in, or the portal session expired.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PortalErrorBody"
-                },
-                "examples": {
-                  "not_signed_in": {
-                    "summary": "No portal session cookie.",
-                    "value": {
-                      "error": "not signed in"
-                    }
-                  },
-                  "session_expired": {
-                    "summary": "The cookie names a session that is gone.",
-                    "value": {
-                      "error": "session expired"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The library's administrator has not allowed the caller to connect store accounts here. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PortalErrorBody"
-                },
-                "example": {
-                  "error": "this library's administrator hasn't allowed you to connect store accounts here"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The desktop app's window asked, and the app serves no address on this computer for the browser to open.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PortalErrorBody"
-                },
-                "example": {
-                  "error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "The request ran past the API's time budget.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "request timed out"
-              }
-            }
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "portalSession": []
-          }
-        ],
-        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
-      }
-    },
     "/api/portal/connections": {
       "get": {
         "tags": [
@@ -106655,7 +106530,7 @@
       },
       "TitleMetaQuery": {
         "type": "object",
-        "description": "Query for public title metadata (Audnexus / Audible catalog).",
+        "description": "Query for public title metadata.",
         "properties": {
           "title": {
             "type": "string",
@@ -107234,7 +107109,7 @@
       },
       "TitleReview": {
         "type": "object",
-        "description": "One Audible customer review for the title detail panel.",
+        "description": "One customer review for the title detail panel.",
         "required": [
           "body"
         ],
@@ -107357,7 +107232,7 @@
       },
       "TitleReviewsQuery": {
         "type": "object",
-        "description": "Query for a page of Audible customer reviews.",
+        "description": "Query for a page of customer reviews.",
         "required": [
           "asin"
         ],

@@ -11,7 +11,7 @@ publish = false
 
 # The Audible storefront guest links this crate, so keep it free of the host
 # stack: no `bookclerk-library` / `bookclerk-config`, no ORM or SQL driver.
-# `bookclerk-enrich` re-exports it for host code.
+# No host crate links it: the host asks the guest.
 [dependencies]
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-sdk = { workspace = true, features = ["http"] }

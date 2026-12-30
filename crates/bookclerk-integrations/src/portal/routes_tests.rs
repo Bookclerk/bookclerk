@@ -738,12 +738,6 @@ async fn oauth_start_returns_the_login_url() {
     let says = format!("continues at <strong>{}</strong>", host.host_str().unwrap());
     assert!(page.contains(&says), "{page}");
 
-    // The legacy alias answers the same body.
-    let (status, _, body) = call(&app, "POST", "/audible/start", Some(&cookie), None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let address = body["url"].as_str().unwrap();
-    assert_eq!(introduced(&app, address, &cookie).await, LOGIN_URL);
-
     let (status, _, body) = call(
         &app,
         "POST",
@@ -813,7 +807,6 @@ async fn a_member_the_operator_stopped_cannot_connect() {
     for (path, body) in [
         ("/sources/libro/login", Some(credentials())),
         ("/sources/audible/oauth/start", None),
-        ("/audible/start", None),
     ] {
         let (status, _, answer) = call(&app, "POST", path, Some(&cookie), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");

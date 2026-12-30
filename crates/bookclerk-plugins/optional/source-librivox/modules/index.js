@@ -128,6 +128,8 @@ export default class LibriVoxPlugin extends BookclerkEntrypoint {
                 wantedTitles: false,
                 openTitles: true,
                 storeRecords: false,
+                detailByAsin: false,
+                customerReviews: false,
                 ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },
         });

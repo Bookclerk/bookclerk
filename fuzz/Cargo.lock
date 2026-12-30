@@ -1169,10 +1169,11 @@ name = "bookclerk-enrich"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "bookclerk-audible-catalog",
  "bookclerk-library",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",
+ "bookclerk-source",
+ "bookclerk-storefront",
  "chrono",
  "serde",
  "serde_json",

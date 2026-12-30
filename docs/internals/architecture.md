@@ -28,9 +28,10 @@ flowchart TB
 
 1. **Scan** — each enabled source upserts owned titles into `library.db`.
 2. **Enrich** (optional) — held editions without an ASIN may gain one via
-   public catalog search (`library.enrich_from_audible`), after a scan or
-   an upload. An `edition_match` job then fills the details they lack from
-   the metadata providers.
+   the installed plugins that know ASINs, storefronts and metadata
+   providers alike (`library.match_editions`), after a scan or an upload. An
+   `edition_match` job also fills the details they lack from the metadata
+   providers.
 3. **Acquire** — fetch Plain → package/encode → name → write every enabled
    destination. Decode, encode, and packaging do not run in the host: they are
    dispatched to a bounded pool of `bookclerk-media-worker` processes, each
@@ -109,8 +110,8 @@ or PostgreSQL 16+
 | TLS provider and HTTP client | `bookclerk-tls` (one rustls provider, aws-lc-rs; see [tls.md](tls.md)) |
 | OS keychain | `bookclerk-keystore` (the item that holds the library key on a keychain install; see [Master key store](../adr/master-key-store.md)) |
 | Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, the key derived from it for each purpose, the local identity proof, `sealed-v2` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
-| Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest and `bookclerk-enrich`) |
-| Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
+| Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest alone, since the core calls no store) |
+| Catalog enrichment | `bookclerk-enrich` (matches editions to an ASIN through the plugins that know ASINs, and merges metadata providers' records) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
 | External plugin host | `bookclerk-plugin-host` |
 | Plugin ABI | `bookclerk-plugin-abi` (hand-written DTOs and the Cap'n Proto RPC glue; re-exports the two crates below at their old paths, so dependents name only this one), `bookclerk-plugin-abi-sql` (BookclerkSQL types, grammar and guest admission), `bookclerk-plugin-abi-wire` (the `capnpc` output and `generated.rs`; it compiles the schemas in `bookclerk-plugin-abi/schema/` and changes only with them) |

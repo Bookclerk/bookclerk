@@ -32,7 +32,7 @@ async fn titles_carry_each_top_level_genre_once() {
         // `sample_url` comes only with the `sample` group, not `media`.
         .and(query_param(
             "response_groups",
-            "product_attrs,product_desc,contributors,series,product_extended_attrs,media,category_ladders,sample",
+            "product_attrs,product_desc,contributors,series,product_extended_attrs,media,category_ladders,sample,rating",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_string(answer()))
         .expect(1)

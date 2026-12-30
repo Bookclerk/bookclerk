@@ -1,10 +1,10 @@
 //! What each store and book site rates a title, for the book page's
 //! combined view of ratings.
 //!
-//! Ratings come from three places, asked together: Audible's public catalog
-//! for a title with an ASIN, the storefronts that list the title (their
-//! catalog details), and the deployed metadata providers (a reading tracker
-//! or library catalog), by the title's ASIN and ISBN. A source's rating is
+//! Ratings come from two places, asked together: the storefronts that list
+//! the title or look it up by its ASIN or ISBN (their catalog details), and
+//! the deployed metadata providers (a reading tracker or library catalog),
+//! by the title's ASIN and ISBN. A source's rating is
 //! kept only when it says how many people rated, since a rating with no
 //! count cannot be weighed against the others; a provider that repeats
 //! another site's score without a count is left out by the same rule.
@@ -14,8 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bookclerk_enrich::{
-    asin_identifier, fetch_audible_catalog_rating, isbn_identifier, public_http_client,
-    record_identifier, MetadataProviders, ProvidedRecord,
+    asin_identifier, isbn_identifier, record_identifier, MetadataProviders, ProvidedRecord,
 };
 use bookclerk_plugin_sdk::{IdentifierScheme, MetadataLookupParams};
 use bookclerk_source::SourceRegistry;
@@ -23,13 +22,10 @@ use futures::StreamExt as _;
 
 use crate::edition_lookups::isbn13;
 use crate::title_meta::{
-    fill_isbn, isbn_like, store_ratings_plan, title_meta_region, FillLookup, Settlement,
-    TitleMetaQuery, TITLE_META_RETRY_TTL,
+    fill_isbn, query_asin, store_ratings_plan, title_meta_region, Settlement, TitleMetaQuery,
+    TITLE_META_RETRY_TTL,
 };
 use crate::ttl_cache::{cache_key, TtlCache};
-
-/// The storefront whose public catalog answers a rating by ASIN.
-const AUDIBLE: &str = "audible";
 
 /// Longest the sources together may take; the ones that answered by then
 /// are shown.
@@ -140,55 +136,8 @@ pub fn plan_title_ratings(found: Vec<SourceRating>) -> TitleRatings {
     TitleRatings { sources }
 }
 
-/// The query's ASIN, trimmed and upper-case, unless it is an ISBN.
-fn query_asin(query: &TitleMetaQuery) -> Option<String> {
-    query
-        .asin
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !isbn_like(s))
-        .map(str::to_ascii_uppercase)
-}
-
-/// Audible's own rating of `asin`.
-async fn audible_rating(asin: Option<&str>, region: &str) -> (Vec<SourceRating>, Settlement) {
-    let Some(asin) = asin else {
-        return (Vec::new(), Settlement::Settled);
-    };
-    let http = match public_http_client() {
-        Ok(http) => http,
-        Err(err) => {
-            tracing::debug!(error = %err, "title-ratings client failed");
-            return (Vec::new(), Settlement::Unsettled);
-        }
-    };
-    match fetch_audible_catalog_rating(&http, asin, region).await {
-        Ok(rating) => (
-            rating
-                .and_then(|r| {
-                    Some(SourceRating {
-                        source: AUDIBLE.into(),
-                        name: None,
-                        overall: r.overall?,
-                        performance: r.performance,
-                        story: r.story,
-                        rating_count: r.num_ratings?,
-                        review_count: r.num_reviews,
-                    })
-                })
-                .into_iter()
-                .collect(),
-            Settlement::Settled,
-        ),
-        Err(err) => {
-            tracing::debug!(error = %err, "title-ratings Audible lookup failed");
-            (Vec::new(), Settlement::Unsettled)
-        }
-    }
-}
-
-/// The ratings of the storefronts that list the title, from their catalog
-/// details. Each lookup has [`RATINGS_TIMEOUT`] to itself, so a slow store
+/// The ratings of the storefronts that list the title or know its ASIN or
+/// ISBN, from their catalog details. Each lookup has [`RATINGS_TIMEOUT`] to itself, so a slow store
 /// loses only its own rating.
 async fn store_ratings(
     query: &TitleMetaQuery,
@@ -197,17 +146,13 @@ async fn store_ratings(
     let Some(sources) = sources else {
         return (Vec::new(), Settlement::Settled);
     };
+    let region = title_meta_region(query);
     let mut settlement = Settlement::Settled;
     let mut found = Vec::new();
     let mut lookups: futures::stream::FuturesOrdered<_> = store_ratings_plan(query, sources)
         .into_iter()
         .map(|(store, lookup)| async move {
-            let asked = async {
-                match &lookup {
-                    FillLookup::Product(product_id) => store.catalog_detail(product_id).await,
-                    FillLookup::Isbn(isbn) => store.catalog_detail_by_isbn(isbn).await,
-                }
-            };
+            let asked = lookup.ask(store.as_ref(), region);
             let answer = tokio::time::timeout(RATINGS_TIMEOUT, asked).await;
             (store.id().to_string(), answer)
         })
@@ -221,10 +166,10 @@ async fn store_ratings(
                         source,
                         name: None,
                         overall,
-                        performance: None,
-                        story: None,
+                        performance: hit.rating_performance,
+                        story: hit.rating_story,
                         rating_count,
-                        review_count: None,
+                        review_count: hit.review_count,
                     });
                 }
             }
@@ -352,7 +297,7 @@ pub async fn resolve_title_ratings(
         .collect();
     stores.sort_unstable();
     let key = cache_key(&[
-        "title-ratings-v1",
+        "title-ratings-v2",
         &providers.provider_keys().join(","),
         &stores.join(","),
         region,
@@ -368,17 +313,12 @@ pub async fn resolve_title_ratings(
     }
     // Each source gets the whole time by itself, so a slow one loses only
     // its own rating.
-    let late = |_| (Vec::new(), Settlement::Unsettled);
-    let (audible, stores, books) = tokio::join!(
-        tokio::time::timeout(RATINGS_TIMEOUT, audible_rating(asin.as_deref(), region)),
+    let ((mut found, stores), (books, providers)) = tokio::join!(
         store_ratings(query, sources),
         provider_ratings(providers.as_ref(), asin.as_deref(), isbn, region),
     );
-    let (mut found, mut settlement) = (Vec::new(), Settlement::Settled);
-    for (ratings, settled) in [audible.unwrap_or_else(late), stores, books] {
-        found.extend(ratings);
-        settlement = settlement.and(settled);
-    }
+    found.extend(books);
+    let settlement = stores.and(providers);
     let ratings = plan_title_ratings(found);
     match settlement {
         Settlement::Settled => ratings_cache().insert(key, ratings.clone()),
@@ -667,5 +607,49 @@ mod tests {
         });
         let found = resolve_title_ratings(&isbn_query("9780441007318"), providers, None).await;
         assert_eq!(found.sources, [rating("openlibrary", 4.5, 3)]);
+    }
+
+    /// A store that knows books by ASIN rates one it does not list, with the
+    /// narration and story scores and the count of written reviews.
+    #[tokio::test]
+    async fn a_store_that_knows_asins_rates_by_asin() {
+        use crate::catalog_search::tests::DetailStore;
+        use bookclerk_source::CatalogHit;
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut sources = SourceRegistry::new();
+        sources.register(Arc::new(DetailStore {
+            id: "bigstore",
+            by_isbn: false,
+            by_product_id: false,
+            by_asin: true,
+            answer: Some(CatalogHit {
+                product_id: "B00RATED01".into(),
+                rating_overall: Some(4.5),
+                rating_performance: Some(4.7),
+                rating_story: Some(4.1),
+                rating_count: Some(20),
+                review_count: Some(7),
+                ..CatalogHit::default()
+            }),
+            fails: false,
+            hangs: false,
+            calls: calls.clone(),
+            listed: Vec::new(),
+        }));
+        let mut query = isbn_query("");
+        query.isbn = None;
+        query.asin = Some("b00rated01".into());
+        let (found, settlement) = store_ratings(&query, Some(&sources)).await;
+        assert_eq!(
+            found,
+            [SourceRating {
+                performance: Some(4.7),
+                story: Some(4.1),
+                review_count: Some(7),
+                ..rating("bigstore", 4.5, 20)
+            }]
+        );
+        assert!(matches!(settlement, Settlement::Settled));
+        assert_eq!(*calls.lock().unwrap(), ["asin:us:B00RATED01"]);
     }
 }

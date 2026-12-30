@@ -39,7 +39,6 @@ const SIDECAR_SUFFIXES: &[&str] = &[
     "clips.json",
     "pdf",
     "epub",
-    "aaxc",
     "bookclerk-meta.json",
 ];
 

@@ -1311,7 +1311,7 @@ fn lookup(config: &Config, key: &str) -> Option<String> {
         "library.save_podcasts_to_parent_folder" => {
             config.library.save_podcasts_to_parent_folder.to_string()
         }
-        "library.enrich_from_audible" => config.library.enrich_from_audible.to_string(),
+        "library.match_editions" => config.library.match_editions.to_string(),
         "library.enrich_min_confidence" => config.library.enrich_min_confidence.to_string(),
         "library.fix_storage_layout" => config.library.fix_storage_layout.to_string(),
         "auth.password" => {

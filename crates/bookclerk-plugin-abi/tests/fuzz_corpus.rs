@@ -445,13 +445,13 @@ const SCAN_PAGE_SELECTOR: u16 = 42;
 /// See [`SCAN_PAGE_SELECTOR`].
 const CATALOG_HITS_SELECTOR: u16 = 58;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u16 = 125;
+const METADATA_RECORDS_SELECTOR: u16 = 129;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u16 = 128;
+const METADATA_CHAPTERS_SELECTOR: u16 = 132;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u16 = 144;
+const COVER_FETCH_PARAMS_SELECTOR: u16 = 148;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u16 = 147;
+const COVER_IMAGES_SELECTOR: u16 = 151;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -909,11 +909,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 275;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 279;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 276;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 280;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 277;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 281;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -1561,6 +1561,102 @@ fn scan_page_seeds_are_current() {
         seed.push(u8::try_from(account.len()).expect("short account"));
         seed.extend_from_slice(account.as_bytes());
         seed.extend(encode_scan_page_bytes(&page).expect("encode"));
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/customer_reviews.rs"]
+mod customer_reviews_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/customer_reviews.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_customer_reviews_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("customer_reviews") {
+        customer_reviews_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no customer_reviews seed");
+}
+
+/// Seeds for `customer_reviews`: an accepted first and last page, and one
+/// reply breaking each rule. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn customer_reviews_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_customer_reviews_bytes, CustomerReview, CustomerReviews,
+        MAX_CUSTOMER_REVIEW_FIELD_BYTES,
+    };
+
+    let review = CustomerReview {
+        review_id: Some("R1".into()),
+        title: Some("Worth it".into()),
+        body: "Well read.".into(),
+        author_name: Some("Reader".into()),
+        rating_overall: Some(5),
+        rating_performance: Some(4),
+        rating_story: None,
+        submitted_at: Some("2026-02-11T00:00:00Z".into()),
+    };
+    let first = CustomerReviews {
+        reviews: vec![review.clone(), review.clone()],
+        next_page: Some(2),
+    };
+    let last = |review: CustomerReview| CustomerReviews {
+        reviews: vec![review],
+        next_page: None,
+    };
+    let seeds: Vec<(&str, u8, u8, CustomerReviews)> = vec![
+        ("first_page.bin", 1, 2, first.clone()),
+        ("last_page.bin", 2, 2, last(review.clone())),
+        ("no_reviews.bin", 1, 10, CustomerReviews::default()),
+        ("too_many_reviews.bin", 1, 1, first.clone()),
+        ("next_page_behind.bin", 2, 10, first),
+        (
+            "blank_review.bin",
+            1,
+            10,
+            last(CustomerReview {
+                body: " \n".into(),
+                ..review.clone()
+            }),
+        ),
+        (
+            "long_title.bin",
+            1,
+            10,
+            last(CustomerReview {
+                title: Some("t".repeat(MAX_CUSTOMER_REVIEW_FIELD_BYTES + 1)),
+                ..review.clone()
+            }),
+        ),
+        (
+            "six_stars.bin",
+            1,
+            10,
+            last(CustomerReview {
+                rating_story: Some(6),
+                ..review
+            }),
+        ),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/customer_reviews");
+    for (name, page, limit, reply) in seeds {
+        let mut seed = vec![page, limit];
+        seed.extend(encode_customer_reviews_bytes(&reply).expect("encode"));
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

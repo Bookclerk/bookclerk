@@ -8012,7 +8012,8 @@ fn validate_purchase_hints_query(
     Ok(())
 }
 
-/// Resolves Audnexus-style title metadata for one query.
+/// Resolves title metadata for one query from the metadata plugins and the
+/// storefronts.
 #[utoipa::path(
     post,
     path = "/api/discover/title-meta",
@@ -8104,7 +8105,8 @@ pub async fn settle_title_meta_cover(
     }
 }
 
-/// Fetches Audnexus reviews for an ASIN; rejects an empty ASIN with 400.
+/// Fetches customer reviews for an ASIN from the storefronts that have them;
+/// rejects an empty ASIN with 400.
 #[utoipa::path(
     post,
     path = "/api/discover/title-reviews",
@@ -8115,15 +8117,16 @@ pub async fn settle_title_meta_cover(
     ),
 )]
 async fn discover_title_reviews(
+    State(state): State<Arc<AppState>>,
     Json(body): Json<bookclerk_discover::TitleReviewsQuery>,
 ) -> Result<Json<bookclerk_discover::TitleReviewsPage>, (StatusCode, String)> {
     if body.asin.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "asin is required".into()));
     }
-    let page = bookclerk_discover::resolve_title_reviews(&body)
-        .await
-        .map_err(internal_err)?;
-    Ok(Json(page))
+    let sources = state.sources.read().await.clone();
+    Ok(Json(
+        bookclerk_discover::resolve_title_reviews(&body, &sources).await,
+    ))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]

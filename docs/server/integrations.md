@@ -327,10 +327,9 @@ about a book; they never change your library on their own.
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
-- matches held editions without an ASIN to an Audible ASIN
-  (`library.enrich_from_audible`), looking each Audible catalog
-  candidate up by ASIN (see
-  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog));
+- looks for the ASIN of held editions that have none
+  (`library.match_editions`), together with the stores that know ASINs (see
+  [Matching books to an ASIN](stores.md#matching-books-to-an-asin));
 - fills in title details in Discover;
 - overlays an Audible chapter layout, cover and tags onto plain audio
   during acquire;
@@ -347,10 +346,9 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
 None of this needs a store account. A library made only of uploads and drop
 folders uses its providers just the same.
 
-With no provider deployed, ASIN matching, the acquire overlay and gap
-filling find nothing and leave your library as it is; Bookclerk has no
-built-in lookups to fall back to, and skips the Audible catalog searches
-ASIN matching would otherwise make. Discover title details still fill what
+With no provider deployed, the acquire overlay and gap filling find nothing
+and leave your library as it is, and ASIN matching asks only the stores that
+know ASINs. Bookclerk has no built-in lookups to fall back to. Discover title details still fill what
 they can from the Libro.fm catalog when a deployed `libro` source finds the
 book's ISBN. A provider that fails, or gives no answer within 30 seconds, is
 logged and skipped, and the next one is asked. A provider that asks to be

@@ -1637,6 +1637,24 @@ export interface ContentSourceListWantedTitlesResults {
 }
 
 /**
+ * Params envelope of `ContentSource.listReviews`.
+ *
+ * @internal
+ */
+export interface ContentSourceListReviewsParams {
+  params: T.ListReviewsParams;
+}
+
+/**
+ * Results envelope of `ContentSource.listReviews`.
+ *
+ * @internal
+ */
+export interface ContentSourceListReviewsResults {
+  result: T.CustomerReviewsReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -6337,6 +6355,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(9, v.wantedTitles ?? false);
     s.setBool(10, v.openTitles ?? false);
     s.setBool(11, v.storeRecords ?? false);
+    s.setBool(12, v.detailByAsin ?? false);
+    s.setBool(13, v.customerReviews ?? false);
   },
   read(s, caps) {
     return {
@@ -6356,6 +6376,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       wantedTitles: s.getBool(9),
       openTitles: s.getBool(10),
       storeRecords: s.getBool(11),
+      detailByAsin: s.getBool(12),
+      customerReviews: s.getBool(13),
     };
   },
 };
@@ -7847,10 +7869,9 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
     s.setText(0, v.coverSize ?? "");
     s.setText(1, v.chapterLayout ?? "");
     s.setBool(2, v.downloadClipsBookmarks ?? false);
-    s.setBool(3, v.retainAaxFile ?? false);
     s.setUint32(1, v.downloadSpeedLimitKbps ?? 0);
-    s.setBool(4, v.saveMetadataJson ?? false);
-    s.setBool(5, v.recordsOnly ?? false);
+    s.setBool(3, v.saveMetadataJson ?? false);
+    s.setBool(4, v.recordsOnly ?? false);
   },
   read(s, caps) {
     void caps;
@@ -7860,10 +7881,9 @@ export const FetchOptionsCodec: StructCodec<T.FetchOptions> = {
       coverSize: s.getText(0),
       chapterLayout: s.getText(1),
       downloadClipsBookmarks: s.getBool(2),
-      retainAaxFile: s.getBool(3),
       downloadSpeedLimitKbps: s.getUint32(1),
-      saveMetadataJson: s.getBool(4),
-      recordsOnly: s.getBool(5),
+      saveMetadataJson: s.getBool(3),
+      recordsOnly: s.getBool(4),
     };
   },
 };
@@ -8257,18 +8277,24 @@ export const ListDealsParamsCodec: StructCodec<T.ListDealsParams> = {
 };
 
 /**
- * Wire codec for `CatalogDetailParams` (0 data words, 2 pointers).
+ * Wire codec for `CatalogDetailParams` (0 data words, 4 pointers).
  *
  * @internal
  */
 export const CatalogDetailParamsCodec: StructCodec<T.CatalogDetailParams> = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 4,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.productId ?? "");
     if (v.isbn !== undefined) {
       s.setText(1, v.isbn ?? "");
+    }
+    if (v.asin !== undefined) {
+      s.setText(2, v.asin ?? "");
+    }
+    if (v.region !== undefined) {
+      s.setText(3, v.region ?? "");
     }
   },
   read(s, caps) {
@@ -8279,6 +8305,14 @@ export const CatalogDetailParamsCodec: StructCodec<T.CatalogDetailParams> = {
     const isbnValue = s.getText(1);
     if (!(isbnValue === "")) {
       out.isbn = isbnValue;
+    }
+    const asinValue = s.getText(2);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    const regionValue = s.getText(3);
+    if (!(regionValue === "")) {
+      out.region = regionValue;
     }
     return out;
   },
@@ -8313,12 +8347,12 @@ export const RevokeAccountParamsCodec: StructCodec<T.RevokeAccountParams> = {
 };
 
 /**
- * Wire codec for `CatalogHit` (9 data words, 21 pointers).
+ * Wire codec for `CatalogHit` (12 data words, 21 pointers).
  *
  * @internal
  */
 export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
-  dataWords: 9,
+  dataWords: 12,
   pointerCount: 21,
   write(s, v, caps) {
     s.setText(0, v.productId ?? "");
@@ -8425,6 +8459,15 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
     }
     if (v.memberPriceLabel !== undefined) {
       s.setText(20, v.memberPriceLabel ?? "");
+    }
+    if (v.ratingPerformance !== undefined) {
+      s.setFloat64(9, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== undefined) {
+      s.setFloat64(10, v.ratingStory ?? 0);
+    }
+    if (v.reviewCount !== undefined) {
+      s.setInt64(11, v.reviewCount ?? 0);
     }
   },
   read(s, caps) {
@@ -8534,6 +8577,18 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
     if (!(memberPriceLabelValue === "")) {
       out.memberPriceLabel = memberPriceLabelValue;
     }
+    const ratingPerformanceValue = s.getFloat64(9);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getFloat64(10);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const reviewCountValue = s.getInt64(11);
+    if (!(reviewCountValue === 0n)) {
+      out.reviewCount = reviewCountValue;
+    }
     return out;
   },
 };
@@ -8549,7 +8604,7 @@ export const CatalogHitsCodec: StructCodec<T.CatalogHits> = {
   write(s, v, caps) {
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(0, list.length, 9, 21);
+      const items = s.initStructList(0, list.length, 12, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i]!, list[i]!, caps);
       }
@@ -8557,7 +8612,7 @@ export const CatalogHitsCodec: StructCodec<T.CatalogHits> = {
   },
   read(s, caps) {
     return {
-      hits: s.getStructList(0, 9, 21).map((item) => CatalogHitCodec.read(item, caps)),
+      hits: s.getStructList(0, 12, 21).map((item) => CatalogHitCodec.read(item, caps)),
     };
   },
 };
@@ -8612,13 +8667,13 @@ export const CatalogDetailCodec: StructCodec<T.CatalogDetail> = {
   write(s, v, caps) {
     s.setBool(0, v.found ?? false);
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     return {
       found: s.getBool(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
+      hit: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps),
     };
   },
 };
@@ -8658,6 +8713,183 @@ export const CatalogDetailReplyCodec: StructCodec<T.CatalogDetailReply> = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("CatalogDetailReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ListReviewsParams` (2 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ListReviewsParamsCodec: StructCodec<T.ListReviewsParams> = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    if (v.asin !== undefined) {
+      s.setText(1, v.asin ?? "");
+    }
+    s.setText(2, v.region ?? "");
+    s.setUint32(0, v.page ?? 0);
+    s.setUint32(1, v.limit ?? 0);
+    s.setUint16(4, ord(A.CUSTOMER_REVIEW_SORTS, v.sort ?? A.CUSTOMER_REVIEW_SORTS[0]!, "CustomerReviewSort"));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListReviewsParams = {
+      productId: s.getText(0),
+      region: s.getText(2),
+      page: s.getUint32(0),
+      limit: s.getUint32(1),
+      sort: fromOrd(A.CUSTOMER_REVIEW_SORTS, s.getUint16(4), "CustomerReviewSort"),
+    };
+    const asinValue = s.getText(1);
+    if (!(asinValue === "")) {
+      out.asin = asinValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `CustomerReview` (2 data words, 5 pointers).
+ *
+ * @internal
+ */
+export const CustomerReviewCodec: StructCodec<T.CustomerReview> = {
+  dataWords: 2,
+  pointerCount: 5,
+  write(s, v, caps) {
+    void caps;
+    if (v.reviewId !== undefined) {
+      s.setText(0, v.reviewId ?? "");
+    }
+    if (v.title !== undefined) {
+      s.setText(1, v.title ?? "");
+    }
+    s.setText(2, v.body ?? "");
+    if (v.authorName !== undefined) {
+      s.setText(3, v.authorName ?? "");
+    }
+    if (v.ratingOverall !== undefined) {
+      s.setUint32(0, v.ratingOverall ?? 0);
+    }
+    if (v.ratingPerformance !== undefined) {
+      s.setUint32(1, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== undefined) {
+      s.setUint32(2, v.ratingStory ?? 0);
+    }
+    if (v.submittedAt !== undefined) {
+      s.setText(4, v.submittedAt ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.CustomerReview = {
+      body: s.getText(2),
+    };
+    const reviewIdValue = s.getText(0);
+    if (!(reviewIdValue === "")) {
+      out.reviewId = reviewIdValue;
+    }
+    const titleValue = s.getText(1);
+    if (!(titleValue === "")) {
+      out.title = titleValue;
+    }
+    const authorNameValue = s.getText(3);
+    if (!(authorNameValue === "")) {
+      out.authorName = authorNameValue;
+    }
+    const ratingOverallValue = s.getUint32(0);
+    if (!(ratingOverallValue === 0)) {
+      out.ratingOverall = ratingOverallValue;
+    }
+    const ratingPerformanceValue = s.getUint32(1);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getUint32(2);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const submittedAtValue = s.getText(4);
+    if (!(submittedAtValue === "")) {
+      out.submittedAt = submittedAtValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `CustomerReviews` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const CustomerReviewsCodec: StructCodec<T.CustomerReviews> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.reviews ?? [];
+      const items = s.initStructList(0, list.length, 2, 5);
+      for (let i = 0; i < items.length; i++) {
+        CustomerReviewCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.nextPage !== undefined) {
+      s.setUint32(0, v.nextPage ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out: T.CustomerReviews = {
+      reviews: s.getStructList(0, 2, 5).map((item) => CustomerReviewCodec.read(item, caps)),
+    };
+    const nextPageValue = s.getUint32(0);
+    if (!(nextPageValue === 0)) {
+      out.nextPage = nextPageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `CustomerReviewsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const CustomerReviewsReplyCodec: StructCodec<T.CustomerReviewsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          CustomerReviewsCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("CustomerReviewsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: CustomerReviewsCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("CustomerReviewsReply", disc);
     }
   },
 };
@@ -8794,7 +9026,7 @@ export const EntityListingCodec: StructCodec<T.EntityListing> = {
     }
     {
       const list = v.hits ?? [];
-      const items = s.initStructList(1, list.length, 9, 21);
+      const items = s.initStructList(1, list.length, 12, 21);
       for (let i = 0; i < items.length; i++) {
         CatalogHitCodec.write(items[i]!, list[i]!, caps);
       }
@@ -8810,7 +9042,7 @@ export const EntityListingCodec: StructCodec<T.EntityListing> = {
     const out: T.EntityListing = {
       found: s.getBool(0),
       profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
-      hits: s.getStructList(1, 9, 21).map((item) => CatalogHitCodec.read(item, caps)),
+      hits: s.getStructList(1, 12, 21).map((item) => CatalogHitCodec.read(item, caps)),
     };
     const nextPageValue = s.getUint32(1);
     if (!(nextPageValue === 0)) {
@@ -9044,13 +9276,13 @@ export const FeedEntryCodec: StructCodec<T.FeedEntry> = {
       s.setUint32(2, v.weeksOnList ?? 0);
     }
     if (v.hit != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.hit, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.hit, caps);
     }
   },
   read(s, caps) {
     const out: T.FeedEntry = {
       rank: s.getUint32(0),
-      hit: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
+      hit: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps),
     };
     const previousRankValue = s.getUint32(1);
     if (!(previousRankValue === 0)) {
@@ -9303,7 +9535,7 @@ export const PricedRecordCodec: StructCodec<T.PricedRecord> = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.record != null) {
-      CatalogHitCodec.write(s.initStruct(0, 9, 21), v.record, caps);
+      CatalogHitCodec.write(s.initStruct(0, 12, 21), v.record, caps);
     }
     if (v.hint != null) {
       PurchaseHintCodec.write(s.initStruct(1, 6, 9), v.hint, caps);
@@ -9311,7 +9543,7 @@ export const PricedRecordCodec: StructCodec<T.PricedRecord> = {
   },
   read(s, caps) {
     return {
-      record: CatalogHitCodec.read(s.getStruct(0, 9, 21), caps),
+      record: CatalogHitCodec.read(s.getStruct(0, 12, 21), caps),
       hint: PurchaseHintCodec.read(s.getStruct(1, 6, 9), caps),
     };
   },
@@ -24091,12 +24323,12 @@ export const ContentSourceCatalogDetailParamsCodec: StructCodec<ContentSourceCat
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      CatalogDetailParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      CatalogDetailParamsCodec.write(s.initStruct(0, 0, 4), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: CatalogDetailParamsCodec.read(s.getStruct(0, 0, 2), caps),
+      params: CatalogDetailParamsCodec.read(s.getStruct(0, 0, 4), caps),
     };
   },
 };
@@ -24597,6 +24829,46 @@ export const ContentSourceListWantedTitlesResultsCodec: StructCodec<ContentSourc
   read(s, caps) {
     return {
       result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listReviews` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListReviewsParamsCodec: StructCodec<ContentSourceListReviewsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListReviewsParamsCodec.write(s.initStruct(0, 2, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListReviewsParamsCodec.read(s.getStruct(0, 2, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listReviews` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListReviewsResultsCodec: StructCodec<ContentSourceListReviewsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      CustomerReviewsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: CustomerReviewsReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

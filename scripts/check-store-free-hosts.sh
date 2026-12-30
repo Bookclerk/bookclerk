@@ -11,7 +11,9 @@
 # The core's sources are checked too: Widevine, its device files and the
 # choices that go with them are the Audible plugin's settings and account
 # permission, so nothing in the core may name them
-# (docs/adr/plugin-account-permissions.md).
+# (docs/adr/plugin-account-permissions.md). Nor may the core call Audible: it
+# asks the installed plugins that know ASINs instead
+# (docs/adr/asin-lookups-by-plugins.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -124,9 +126,9 @@ status=0
 for host in bookclerk-cli bookclerkd; do
   tree="$(cargo tree -p "$host" --edges normal --prefix none --format '{lib}')"
 
-  stores="$(grep -E '^bookclerk_plugin_(source|integration|destination|database)_' <<<"$tree" | sort -u || true)"
+  stores="$(grep -E '^bookclerk_(plugin_(source|integration|destination|database)_|audible_catalog)' <<<"$tree" | sort -u || true)"
   if [[ -n "$stores" ]]; then
-    echo "FAIL: $host (default) still links store/destination plugin crates:" >&2
+    echo "FAIL: $host (default) still links store/destination plugin crates or the Audible catalog client:" >&2
     sed 's/^/  /' <<<"$stores" >&2
     status=1
   fi
@@ -182,6 +184,29 @@ elif [[ $found -eq 1 ]]; then
   echo "ok: the core names no Widevine setting or device file"
 else
   echo "FAIL: could not search the core for Widevine names (git grep exited $found)." >&2
+  exit 2
+fi
+
+# Audible's API addresses, which only the Audible plugin and the catalog client
+# it links may hold. The exceptions use the address as sample data in tests:
+# - the manifest crate's network grants and the SDK's HTTP client;
+# - the staged-plugin suite, which reads an old host's error text.
+api_calls="$(git grep --untracked -nIiE 'api\.audible\.' -- \
+  crates packages ui/src config \
+  ':!crates/bookclerk-plugins/optional' \
+  ':!crates/bookclerk-audible-catalog' \
+  ':!crates/bookclerk-plugin-manifest/src/types.rs' \
+  ':!crates/bookclerk-plugin-sdk/src/http.rs' \
+  ':!crates/bookclerk-plugin-e2e/tests/staged_plugins.rs')" && found=0 || found=$?
+if [[ $found -eq 0 ]]; then
+  echo "FAIL: the core names an Audible API address:" >&2
+  cut -c1-200 <<<"$api_calls" | sed 's/^/  /' >&2
+  echo "  Ask the installed plugins that know ASINs instead." >&2
+  status=1
+elif [[ $found -eq 1 ]]; then
+  echo "ok: the core names no Audible API address"
+else
+  echo "FAIL: could not search the core for Audible addresses (git grep exited $found)." >&2
   exit 2
 fi
 

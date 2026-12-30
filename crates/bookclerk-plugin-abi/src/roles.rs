@@ -8,31 +8,31 @@ use tokio::io::AsyncRead;
 use crate::generated::{
     ActivityChanged, ActivityEdit, ActivityPage, ActivityQuery, AiModelList, AiRunOk, AiRunParams,
     AuthenticateUserParams, BookLookup, BookPage, BookSearch, CatalogDetailParams, CatalogHit,
-    CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
-    DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult, EntityListing,
-    EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
-    FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook, ListContributorParams,
-    ListDealsParams, ListSeriesParams, ListWantedTitlesParams, ListeningProgress,
-    ListeningSessionsParams, ListeningSessionsResult, ListingPage, ListingQuery,
-    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
-    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataPerson,
-    MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage, NameQuery,
-    NotifyRaiseParams, NotifyRaised, NotifyReportParams, NotifyReported, NotifySendParams,
-    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
-    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
-    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams,
-    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
-    WritePersonalStateResult,
+    CliInvokeParams, CliInvokeResult, CliSchema, CustomerReviews, DatabaseAdapterConfig,
+    DeprovisionRequest, DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, DownloadResult,
+    EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser, FeedList,
+    FeedPage, FetchTitleParams, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, IngressHealth, Invocation, LibraryBook,
+    ListContributorParams, ListDealsParams, ListReviewsParams, ListSeriesParams,
+    ListWantedTitlesParams, ListeningProgress, ListeningSessionsParams, ListeningSessionsResult,
+    ListingPage, ListingQuery, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
+    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataPerson, MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage,
+    NameQuery, NotifyRaiseParams, NotifyRaised, NotifyReportParams, NotifyReported,
+    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
+    ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery,
+    ObservabilityRows, OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage,
+    PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
+    ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest,
+    SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo,
+    SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage, StoreSearch, WantedTitles,
+    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest, WebhookRequest,
+    WebhookResponse, WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -1033,6 +1033,17 @@ pub trait ContentSource {
     /// The default answers `unsupported`.
     async fn list_series(&self, _params: ListSeriesParams) -> Result<EntityListing> {
         Err(PluginError::unsupported("listSeries"))
+    }
+
+    /// One page of what the store's customers wrote about a book. The host
+    /// asks only when the guest declares
+    /// `CatalogCapabilities.customer_reviews`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_reviews(&self, _params: ListReviewsParams) -> Result<CustomerReviews> {
+        Err(PluginError::unsupported("listReviews"))
     }
 
     /// One page of the books of a contributor, by the store's own id for

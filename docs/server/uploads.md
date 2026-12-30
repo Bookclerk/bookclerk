@@ -84,16 +84,17 @@ another path (by case or Unicode form) is refused.
    the stored audio (see
    [Aligning chapters to a copy](playback.md#aligning-chapters-to-a-copy)).
 
-When the batch is done, an `edition_match` job asks the deployed
-[metadata providers](integrations.md#open-library-audnexus-and-hardcover)
-about its books:
+When the batch is done, an `edition_match` job asks the installed
+plugins about its books:
 
-- A book without an ASIN is looked up in Audible's catalog (see
-  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog)).
+- A book without an ASIN is looked for in every installed plugin that knows
+  ASINs (see [Matching books to an ASIN](stores.md#matching-books-to-an-asin)).
   The running time is most of that match's score. A book that gets its ASIN
   this way gets its chapters lined up too, as in step 9.
 - A description, subjects, cover or language the book still lacks is filled
-  in when a provider has it. A book with an ISBN is looked up by it. One
+  in when a
+  [metadata provider](integrations.md#open-library-audnexus-and-hardcover)
+  has it. A book with an ISBN is looked up by it. One
   without is searched by title and author, and only a record with the same
   title and one of its authors is used. A book whose files name neither is
   not filled this way.

@@ -25,6 +25,7 @@ pub mod content_kind;
 mod error;
 mod language;
 pub mod listing;
+mod marketplace;
 mod media;
 pub mod money;
 pub mod records;
@@ -35,6 +36,7 @@ pub use brand::SourceBrand;
 pub use content_kind::{is_episode, is_podcast_parent};
 pub use error::{is_throttle_reason, Result, SourceError};
 pub use language::{default_preferred_language, language_rank, normalize_language};
+pub use marketplace::{is_valid_asin, normalize_region, region_tld};
 pub use media::{
     audio_extension, extension_from_bytes, extension_from_content_type, extension_from_url,
 };

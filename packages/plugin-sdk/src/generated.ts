@@ -42,6 +42,7 @@ import type {
   Abridgement,
   CreditSale,
   Explicitness,
+  CustomerReviewSort,
   FeedKind,
   OfferedCodec,
   OfferedAacProfile,
@@ -108,6 +109,7 @@ export type {
   Abridgement,
   CreditSale,
   Explicitness,
+  CustomerReviewSort,
   FeedKind,
   OfferedCodec,
   OfferedAacProfile,
@@ -2306,6 +2308,16 @@ export interface ContentSource {
    * @returns {@link WantedTitlesReply}
    */
   listWantedTitles(params: ListWantedTitlesParams): Promise<WantedTitlesReply>;
+  /**
+   * What the store's customers wrote about one book, a page at a time; no
+   * account is involved. Asked only of a store that declares
+   * `CatalogCapabilities.customerReviews`; the SDK default answers
+   * `unsupported`.
+   *
+   * @param params - Book, marketplace, page and order.
+   * @returns {@link CustomerReviewsReply}
+   */
+  listReviews(params: ListReviewsParams): Promise<CustomerReviewsReply>;
 }
 
 /**
@@ -3026,6 +3038,20 @@ export interface CatalogCapabilities {
    * sent `recordsOnly`.
    */
   storeRecords: boolean;
+  /**
+   * True when the store knows its books by Amazon ASIN: `catalogDetail`
+   * resolves a bare ASIN (sent in both `productId` and `asin`) in the
+   * marketplace of `region`, and `searchCatalog` hits name the ASIN of the
+   * edition they list. The host then asks this store, beside the metadata
+   * providers, for the ASIN of a book another store sold, and for what its
+   * readers rate a book it knows by ASIN.
+   */
+  detailByAsin: boolean;
+  /**
+   * True when `listReviews` answers what the store's customers wrote about a
+   * book. The host asks only stores that declare it.
+   */
+  customerReviews: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -3857,11 +3883,6 @@ export interface FetchOptions {
    * an `annotations` file when the store keeps them.
    */
   downloadClipsBookmarks: boolean;
-  /**
-   * Retired: hosts always send false and guests ignore it. A kept encrypted
-   * download plays only with its keys, which the host does not store.
-   */
-  retainAaxFile: boolean;
   /** Fetch speed cap in KB/s (`0` = unlimited). */
   downloadSpeedLimitKbps: number;
   /**
@@ -4098,6 +4119,18 @@ export interface CatalogDetailParams {
    * Omitted when absent (wire zero value).
    */
   isbn?: string;
+  /**
+   * Set, to the same value as `productId`, when the host asks a
+   * `detailByAsin` store for an Amazon ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /**
+   * Marketplace code to answer for (`us`, `uk`, ...); absent for the
+   * store's default.
+   * Omitted when absent (wire zero value).
+   */
+  region?: string;
 }
 
 /**
@@ -4275,6 +4308,23 @@ export interface CatalogHit {
    * Omitted when absent (wire zero value).
    */
   memberPriceLabel?: string;
+  /**
+   * Average rating of the narration alone, on the scale of `ratingOverall`,
+   * when the store rates it apart.
+   * Omitted when absent (wire zero value).
+   */
+  ratingPerformance?: number;
+  /**
+   * Average rating of the story alone, on the scale of `ratingOverall`, when
+   * the store rates it apart.
+   * Omitted when absent (wire zero value).
+   */
+  ratingStory?: number;
+  /**
+   * Number of written customer reviews when known.
+   * Omitted when absent (wire zero value).
+   */
+  reviewCount?: bigint;
 }
 
 /** Success payload of the catalog list methods. */
@@ -4299,6 +4349,96 @@ export interface CatalogDetail {
 /** Result union of `ContentSource.catalogDetail`. */
 export type CatalogDetailReply =
   | { kind: "ok"; value: CatalogDetail } // Success: detail record or not-found marker.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `ContentSource.listReviews`. */
+export interface ListReviewsParams {
+  /**
+   * The store's own id for the book; never empty. An Amazon ASIN when `asin`
+   * is set.
+   */
+  productId: string;
+  /**
+   * Set, to the same value as `productId`, when the host asks a
+   * `detailByAsin` store for an Amazon ASIN.
+   * Omitted when absent (wire zero value).
+   */
+  asin?: string;
+  /** Storefront region / marketplace code; empty means the guest default. */
+  region: string;
+  /** 1-based page; 0 means the first. */
+  page: number;
+  /**
+   * Maximum reviews per page (at most `maxCustomerReviews`); 0 means the
+   * storefront default.
+   */
+  limit: number;
+  /** Order wanted. */
+  sort: CustomerReviewSort;
+}
+
+/** One review a customer of the store wrote about a book. */
+export interface CustomerReview {
+  /**
+   * The store's id for the review. This and the other short texts are at
+   * most `maxCustomerReviewFieldBytes` each.
+   * Omitted when absent (wire zero value).
+   */
+  reviewId?: string;
+  /**
+   * Headline, plain text.
+   * Omitted when absent (wire zero value).
+   */
+  title?: string;
+  /**
+   * The review, plain text; never empty, at most
+   * `maxCustomerReviewTextBytes`.
+   */
+  body: string;
+  /**
+   * The name the store shows for the writer.
+   * Omitted when absent (wire zero value).
+   */
+  authorName?: string;
+  /**
+   * Whole stars overall, 1 to 5; 0 when the writer gave none.
+   * Omitted when absent (wire zero value).
+   */
+  ratingOverall?: number;
+  /**
+   * Whole stars for the narration, 1 to 5; 0 when the writer gave none.
+   * Omitted when absent (wire zero value).
+   */
+  ratingPerformance?: number;
+  /**
+   * Whole stars for the story, 1 to 5; 0 when the writer gave none.
+   * Omitted when absent (wire zero value).
+   */
+  ratingStory?: number;
+  /**
+   * When it was written, as the store prints the date.
+   * Omitted when absent (wire zero value).
+   */
+  submittedAt?: string;
+}
+
+/** Success payload of `ContentSource.listReviews`. */
+export interface CustomerReviews {
+  /**
+   * One page of reviews, in the order asked for; empty when the store has
+   * none or does not know the book.
+   */
+  reviews: CustomerReview[];
+  /**
+   * The next page to ask for; 0 when this is the last.
+   * Omitted when absent (wire zero value).
+   */
+  nextPage?: number;
+}
+
+/** Result union of `ContentSource.listReviews`. */
+export type CustomerReviewsReply =
+  | { kind: "ok"; value: CustomerReviews } // Success: one page of reviews.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `ContentSource.listSeries`. */

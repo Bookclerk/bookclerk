@@ -240,6 +240,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "customer_reviews"
+path = "fuzz_targets/customer_reviews.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "entity_listing"
 path = "fuzz_targets/entity_listing.rs"
 test = false

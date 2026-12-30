@@ -290,6 +290,7 @@ export const NAV: NavSpec[] = [
       "adr/sealed-values",
       "adr/plugin-host-values",
       "adr/plugin-account-permissions",
+      "adr/asin-lookups-by-plugins",
       "adr/plugin-consent-scopes",
       "adr/plugin-activity-bindings",
       "adr/plugin-link-codes",

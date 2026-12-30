@@ -6,15 +6,16 @@ use async_trait::async_trait;
 use bookclerk_plugin_sdk::{manifest_capabilities, manifest_media};
 use bookclerk_plugin_sdk::{
     serve, Bindings, Brand, CatalogCapabilities, CatalogDetailParams, CatalogHit,
-    ContentSource as ContentSourceRole, EntityListing, Entrypoints, ExpandCandidatesParams,
-    FetchTitleParams, HealthOk, Invocation, ListContributorParams, ListDealsParams,
-    ListSeriesParams, ListWantedTitlesParams, LoginCompleteParams, LoginParams, LoginResult,
-    LoginStartResult, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, ReadPersonalStateParams, ReadPersonalStateResult,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScalarLimits,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, WantedTitles,
-    WritePersonalStateParams, WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
+    ContentSource as ContentSourceRole, CustomerReviews, EntityListing, Entrypoints,
+    ExpandCandidatesParams, FetchTitleParams, HealthOk, Invocation, ListContributorParams,
+    ListDealsParams, ListReviewsParams, ListSeriesParams, ListWantedTitlesParams,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch, PluginDescribe,
+    PluginError, PluginWorker, PortalAuthMode, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
+    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScalarLimits, ScanPage, ScanParams,
+    SearchCatalogParams, SignInRequest, SignInResponse, WantedTitles, WritePersonalStateParams,
+    WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
 use bookclerk_plugin_source_audible::{DeviceService, DownloadOptions, OwnDevice, ServiceAddress};
@@ -55,6 +56,10 @@ impl PluginWorker for AudibleRoot {
             // licenses nothing.
             catalog: CatalogCapabilities {
                 detail_by_isbn: false,
+                // Audible sells by ASIN, so it can name the ASIN of a book
+                // another store sold, and rate one the library knows by it.
+                detail_by_asin: true,
+                customer_reviews: true,
                 price_by_isbn: false,
                 price_by_asin: true,
                 detail_by_product_id: true,
@@ -276,18 +281,31 @@ impl ContentSourceRole for AudibleContentSource {
         catalog::search_catalog(&CatalogSearchOpts::from(params))
             .await
             .map(hits)
-            .map_err(internal)
+            .map_err(PluginError::from)
     }
 
-    /// The public catalog record for an ASIN, with its audio sample.
+    /// The public catalog record for an ASIN, with its ratings and audio
+    /// sample: in the marketplace asked for, or in the first that lists a
+    /// product id nobody named one for.
     async fn catalog_detail(
         &self,
         params: CatalogDetailParams,
     ) -> Result<Option<CatalogHit>, PluginError> {
-        catalog::catalog_detail(&params.product_id)
+        let asin = params.asin.as_deref().unwrap_or(&params.product_id);
+        catalog::catalog_detail(asin, params.region.as_deref())
             .await
             .map(|hit| hit.map(Into::into))
-            .map_err(internal)
+            .map_err(PluginError::from)
+    }
+
+    /// What Audible's customers wrote about a book.
+    async fn list_reviews(
+        &self,
+        params: ListReviewsParams,
+    ) -> Result<CustomerReviews, PluginError> {
+        catalog::list_reviews(&params)
+            .await
+            .map_err(PluginError::from)
     }
 
     async fn expand_candidates(

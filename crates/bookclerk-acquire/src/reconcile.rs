@@ -921,7 +921,7 @@ fn pick_best_media_key(candidates: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// Lower is better: packaged `m4b`/`m4a`/`mp3` beat DRM leftovers (`aaxc`).
+/// Lower is better: packaged `m4b`/`m4a`/`mp3` beat every other format.
 pub(crate) fn media_rank(key: &str) -> u8 {
     let ext = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -931,7 +931,6 @@ pub(crate) fn media_rank(key: &str) -> u8 {
         "flac" => 3,
         "aac" => 4,
         "ogg" | "oga" | "opus" | "mka" | "mkv" | "webm" => 5,
-        "aaxc" | "aax" => 9,
         _ => 6,
     }
 }
@@ -953,9 +952,9 @@ mod tests {
     }
 
     #[test]
-    fn prefers_m4b_over_aaxc() {
+    fn prefers_m4b_over_flac() {
         let mut index = StorageIndex::default();
-        index.insert_key("x/B00EXAMPLE1.aaxc".into());
+        index.insert_key("x/B00EXAMPLE1.flac".into());
         index.insert_key("x/B00EXAMPLE1.m4b".into());
         assert_eq!(
             index.best_key_for_asin("B00EXAMPLE1"),

@@ -222,7 +222,9 @@ import type {
   PurchaseHintsParams,
   QualityOffersParams,
   ListSeriesParams,
+  CustomerReviews,
   ListContributorParams,
+  ListReviewsParams,
   EntityListing,
   FeedList,
   FeedPage,
@@ -3069,6 +3071,7 @@ const STOREFRONT_METHODS = Object.freeze([
   "refreshCredentials",
   "listSeries",
   "listContributor",
+  "listReviews",
   "listFeeds",
   "readFeed",
   "readPersonalState",
@@ -3389,6 +3392,19 @@ export class StorefrontEntrypoint<
    */
   listContributor(_params: ListContributorParams): Promise<EntityListing> {
     return Promise.reject(unsupported("listContributor"));
+  }
+  /**
+   * One page of what the store's customers wrote about a book, by the
+   * store's own product id (or by ASIN, when `asin` is set). No account is
+   * involved. The host asks only a store that declares
+   * `catalog.customerReviews` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Product id, region, page, page size and order.
+   * @returns The page's reviews and the next page.
+   */
+  listReviews(_params: ListReviewsParams): Promise<CustomerReviews> {
+    return Promise.reject(unsupported("listReviews"));
   }
   /**
    * The feeds this install offers, given its settings: ranked lists of books
