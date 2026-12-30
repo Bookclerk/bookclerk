@@ -457,6 +457,12 @@ pub struct SubjectTaste {
     /// open wish naming it. How new a seed's signal is weighs it
     /// (`profile_seeds`).
     pub wished_at: HashMap<String, DateTime<Utc>>,
+    /// The works the subject visited from a message or a shelf and did
+    /// nothing else with, each once, when they let visits count
+    /// (`LibraryStore::engagement_taste_visits`). They count at most
+    /// `VISIT_SEED_WEIGHT` each and `VISIT_SEED_MASS` together, and make no
+    /// taste by themselves: a subject with only visits still has the household's.
+    pub visited_work_ids: Vec<String>,
     /// Lowercase storefront ids the subject has an account with.
     pub linked_sources: HashSet<String>,
     /// Identifiers of every title the library holds, read with the taste so
@@ -506,6 +512,7 @@ impl SubjectTaste {
             wish_title_works: Vec::new(),
             wish_work_ids: Vec::new(),
             wished_at: HashMap::new(),
+            visited_work_ids: Vec::new(),
             linked_sources: HashSet::new(),
             owned,
             chosen_languages: None,
@@ -531,6 +538,7 @@ impl SubjectTaste {
             wish_title_works: Vec::new(),
             wish_work_ids,
             wished_at,
+            visited_work_ids: Vec::new(),
             linked_sources,
             owned,
             chosen_languages: None,
@@ -1013,20 +1021,27 @@ async fn gather_subject_taste(
     // What they rated low themselves: no wish of theirs for it shapes
     // the taste. Another person's low rating does not undo their wish.
     let mut barred = disliked_works(&own);
-    // A wished work nobody holds is no book above, so what they said of
-    // it is read here: a low rating of their own counts over the wish
-    // there too.
+    let mut visited_work_ids = match subject {
+        DiscoverSubject::User(user_id) => library.engagement_taste_visits(*user_id).await?,
+        DiscoverSubject::Operator | DiscoverSubject::Portal(_) => Vec::new(),
+    };
+    // A wished or visited work nobody holds is no book above, so what they
+    // said of it is read here: a low rating of their own counts over the
+    // wish or the visit there too.
     let known: HashSet<&str> = work_ids.iter().map(String::as_str).collect();
-    let wished_only: Vec<String> = open_wishes
+    let unheld: std::collections::BTreeSet<String> = open_wishes
         .iter()
         .filter(|wish| own_wish(wish) && !wish.work_id.is_empty())
-        .filter(|wish| !known.contains(wish.work_id.as_str()))
-        .map(|wish| wish.work_id.clone())
+        .map(|wish| &wish.work_id)
+        .chain(&visited_work_ids)
+        .filter(|work| !known.contains(work.as_str()))
+        .cloned()
         .collect();
-    if !users.is_empty() && !wished_only.is_empty() {
+    let unheld: Vec<String> = unheld.into_iter().collect();
+    if !users.is_empty() && !unheld.is_empty() {
         barred.extend(
             library
-                .user_title_states_for_works(&wished_only)
+                .user_title_states_for_works(&unheld)
                 .await?
                 .into_iter()
                 .filter(|state| users.contains(&state.user_id))
@@ -1042,6 +1057,14 @@ async fn gather_subject_taste(
     // Every wish of theirs that may shape the taste; only the newest few
     // are also asked of the stores.
     let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)), &barred);
+    visited_work_ids.retain(|work| !barred.contains(work) && !choices.excluded.contains(work));
+    // The library showed them a visited book, so one nobody holds is judged
+    // by its store listings, as Discover judges it: they did not write its
+    // name themselves, as they did a wish's.
+    if let Some(scope) = &scope {
+        let visible = library.works_visible_in(&visited_work_ids, scope).await?;
+        visited_work_ids.retain(|work| visible.contains(work));
+    }
     // Their wishes are dated by their own wishing alone.
     let wished_at = wish_times(open_wishes.iter().filter(|r| own_wish(r)));
     let wishes: Vec<_> = open_wishes
@@ -1126,6 +1149,7 @@ async fn gather_subject_taste(
         wish_title_works,
         wish_work_ids,
         wished_at,
+        visited_work_ids,
         linked_sources,
         owned,
         chosen_languages: None,
@@ -4404,6 +4428,20 @@ pub(crate) fn profile_seeds(
             Evidence::Wished
         });
     }
+    // A visit counts only for a work nothing else is known about, and all
+    // of them together for less than one wish, so what Discover happened
+    // to show cannot steer what it shows next.
+    let visited: Vec<&String> = taste
+        .visited_work_ids
+        .iter()
+        .filter(|work| !seeds.contains_key(*work))
+        .collect();
+    let each = crate::taste_axes::visit_seed_weight(visited.len());
+    for work in visited {
+        let seed = seeds.entry(work.clone()).or_default();
+        seed.weight = each;
+        seed.note(Evidence::Visited);
+    }
     // How new each seed's signal is: its newest purchase, listen or wish,
     // and when it first showed up: the oldest of them.
     let mut newest: HashMap<String, DateTime<Utc>> = HashMap::new();
@@ -4473,7 +4511,7 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 /// in, how a dramatisation counts and how a shelf's row is shared between
 /// interests. Part of a taste's input digest, so a
 /// release that weighs evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 6;
+pub const RANKING_POLICY_VERSION: u32 = 7;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -6522,6 +6560,130 @@ mod tests {
         // The operator's taste is as it was.
         let (_, operator) = Reach::of(&library, &DiscoverSubject::Operator).await;
         assert!(operator.has(&bobs, "Bob Book"));
+    }
+
+    /// A visit does not bring back a book the person left out of their
+    /// taste.
+    #[tokio::test]
+    async fn a_visited_work_left_out_shapes_no_taste() {
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        let bobs = library
+            .taste_titles()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|book| book.title == "Bob Book")
+            .unwrap()
+            .work_id;
+        let consent = bookclerk_library::engagement::EngagementConsent {
+            visits: true,
+            taste: true,
+            opens: false,
+        };
+        library.set_engagement_consent(ana, consent).await.unwrap();
+        library
+            .record_discover_visit(ana, "similar", &bobs, Utc::now())
+            .await
+            .unwrap();
+        let visited = || async {
+            load_subject_taste(&library, &subject, &RecommendOptions::default())
+                .await
+                .unwrap()
+                .visited_work_ids
+        };
+        assert_eq!(visited().await, std::slice::from_ref(&bobs));
+        let work = bookclerk_library::TasteWorkId::parse(&bobs).unwrap();
+        for (left_out, seeds) in [(true, Vec::new()), (false, vec![bobs.clone()])] {
+            library
+                .set_taste_exclusion(&subject, &work, left_out)
+                .await
+                .unwrap();
+            assert_eq!(visited().await, seeds, "left out: {left_out}");
+        }
+    }
+
+    /// A visited book nobody holds is a seed while the patron's scope admits
+    /// its store listing and they have not rated it low.
+    #[tokio::test]
+    async fn a_visited_unheld_work_is_judged_by_its_listing_and_rating() {
+        use bookclerk_control_plane::{
+            set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        let (library, alice) = two_member_library().await;
+        let ana = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(ana);
+        let listing = bookclerk_resolve::Listing::from_draft(&bookclerk_resolve::ListingDraft {
+            plugin_key: "libro".into(),
+            marketplace: Some("us".into()),
+            product_id: "far-1".into(),
+            work_kind: Some(bookclerk_resolve::WorkKind::Book),
+            expression_kind: Some(bookclerk_resolve::ExpressionKind::Narration),
+            media_kind: Some(bookclerk_resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            title: "Far Book".into(),
+            categories: Some("Fantasy".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        // A scope is read against the library's page index.
+        let held: Vec<String> = library
+            .taste_titles()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|book| book.work_id)
+            .collect();
+        library.refresh_library_works(&held).await.unwrap();
+        library.record_catalog_listing(&listing).await.unwrap();
+        let far = library
+            .list_works_page(None, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|work| work.title == "Far Book")
+            .unwrap()
+            .id;
+        let consent = bookclerk_library::engagement::EngagementConsent {
+            visits: true,
+            taste: true,
+            opens: false,
+        };
+        library.set_engagement_consent(ana, consent).await.unwrap();
+        library
+            .record_discover_visit(ana, "similar", &far, Utc::now())
+            .await
+            .unwrap();
+        let visited = || async {
+            load_subject_taste(&library, &subject, &RecommendOptions::default())
+                .await
+                .unwrap()
+                .visited_work_ids
+        };
+        for (hides, seeds) in [("Fantasy", Vec::new()), ("Horror", vec![far.clone()])] {
+            let scope = PatronScope {
+                rules: vec![ScopeRule {
+                    field: ScopeField::Genre,
+                    value: hides.into(),
+                    effect: RuleEffect::Exclude,
+                }],
+                explicit: Default::default(),
+            };
+            set_patron_scope(&library, ana, Some(scope)).await.unwrap();
+            assert_eq!(visited().await, seeds, "hides {hides}");
+        }
+        for (rating, seeds) in [(1.0, Vec::new()), (4.0, vec![far.clone()])] {
+            let fields = bookclerk_library::UserBookFields {
+                rating_overall: Some(rating),
+                ..Default::default()
+            };
+            library
+                .set_user_title_state(ana, &far, &fields)
+                .await
+                .unwrap();
+            assert_eq!(visited().await, seeds, "rated {rating}");
+        }
     }
 
     /// A wish for a book of a kind the person may not see shapes nothing

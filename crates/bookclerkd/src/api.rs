@@ -2253,6 +2253,10 @@ pub const TRACED_WEBHOOK_PATH: &str = "/hooks/{token}/{name}";
 /// link, in place of the token in it.
 pub const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 
+/// The path an `http.request` span records for any open image, in place of
+/// the token in it.
+pub const TRACED_OPEN_IMAGE_PATH: &str = "/m/{token}";
+
 /// The request path as the `http.request` span records it.
 ///
 /// A browser sign-in page's path carries the token that admits it, and the
@@ -2260,7 +2264,8 @@ pub const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 /// [`TRACED_SIGN_IN_PATH`] instead. A one-click unsubscribe path's segment
 /// is a bearer credential, so its span records [`TRACED_UNSUBSCRIBE_PATH`]
 /// and logs never hold a usable link; an inbound webhook URL records
-/// [`TRACED_WEBHOOK_PATH`] for the same reason. Every other path is
+/// [`TRACED_WEBHOOK_PATH`] for the same reason, and an open image
+/// [`TRACED_OPEN_IMAGE_PATH`], so no log says which message was opened. Every other path is
 /// recorded as sent.
 ///
 /// # Arguments
@@ -2271,6 +2276,8 @@ pub fn traced_path(path: &str) -> &str {
         TRACED_SIGN_IN_PATH
     } else if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
         TRACED_UNSUBSCRIBE_PATH
+    } else if path.starts_with(bookclerk_library::engagement::OPEN_IMAGE_PATH) {
+        TRACED_OPEN_IMAGE_PATH
     } else if path.starts_with(WEBHOOK_PATH_PREFIX) {
         TRACED_WEBHOOK_PATH
     } else {
@@ -6970,7 +6977,16 @@ async fn inspect_queue(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(QueueDetail {
         queue,
-        messages: messages.into_iter().map(domain_event_info).collect(),
+        // What patrons did with their suggestions is not the operator's to
+        // watch; the totals say it without naming anyone.
+        messages: messages
+            .into_iter()
+            .filter(|m| {
+                !m.event_type
+                    .starts_with(bookclerk_library::HOST_ONLY_PREFIX)
+            })
+            .map(domain_event_info)
+            .collect(),
         deliveries: deliveries.into_iter().map(event_delivery_info).collect(),
     }))
 }

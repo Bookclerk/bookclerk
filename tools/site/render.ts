@@ -277,6 +277,7 @@ export const NAV: NavSpec[] = [
       "adr/hosted-dashboard",
       "adr/direct-connections",
       "adr/notifications",
+      "adr/link-attribution",
       "adr/one-click-unsubscribe",
       "adr/drop-folders",
       "adr/player-api",

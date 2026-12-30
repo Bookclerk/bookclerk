@@ -13,6 +13,7 @@ mod collections;
 mod connected_services;
 mod discover_jobs;
 pub(crate) mod download_requests;
+mod engagement;
 mod entity_pages;
 mod follows;
 mod free_titles;

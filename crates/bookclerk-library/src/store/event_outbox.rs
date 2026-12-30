@@ -1706,7 +1706,10 @@ impl LibraryStore {
     pub async fn list_domain_events(&self, limit: u64) -> Result<Vec<DomainEventRecord>> {
         crate::store::keyset::read_keyset_limit(
             self,
-            domain_events::Entity::find(),
+            domain_events::Entity::find().filter(domain_events::Column::EventType.is_not_in([
+                crate::RECOMMENDATION_VISITED,
+                crate::RECOMMENDATION_CONVERTED,
+            ])),
             &[domain_events::Column::CreatedAt, domain_events::Column::Id],
             crate::store::keyset::KeyOrder::Descending,
             limit,

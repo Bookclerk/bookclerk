@@ -33,6 +33,7 @@ pub mod oidc;
 pub mod oidc_rp;
 pub mod oidc_signing;
 pub mod oidc_verify;
+pub mod open_image;
 pub mod passkeys;
 pub mod password_reset;
 #[cfg(target_os = "linux")]

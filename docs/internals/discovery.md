@@ -610,8 +610,10 @@ events:
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
 | `progress_finished`, `rating_saved`, `rating_removed` | A patron finishes, rates or clears their rating of a book. | A fetch for that patron, when they have shelves. |
 | `follow_added`, `follow_updated`, `follow_removed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
+| `recommendation_visited` | A patron opens a book from a message or a shelf, and allows visits to count toward their taste. | A fetch for that patron, when they have shelves. |
 
-Every event but the follow events also queues one ranking of the shared
+Every event but the follow events and `recommendation_visited` also queues
+one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one
@@ -1151,7 +1153,10 @@ books (nothing is assumed visible), and a scope that cannot be read
 builds no taste. The operator has no scope. A work nobody holds has no
 row for a scope to judge, so a patron's own wish for one still counts.
 A wish for a held work their scope hides does not, nor does a wish
-that names such a book by ASIN or ISBN.
+that names such a book by ASIN or ISBN. A visited book nobody holds is
+one the library showed them, so its store listings are judged by the
+scope, as on Discover (`works_visible_in`): it counts when the scope
+admits every one of them, and not when it has none.
 
 **Grouping.** Every seed work with a vector is grouped, up to the 10,000
 heaviest, with nothing left to chance, so the same taste gives the same
@@ -1861,8 +1866,9 @@ for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees)
    the library's, takes everyone's.
 2. **Shown only while that holds.** The radar, My Taste and a search
    ordered by taste show a patron's profile only when every work in
-   it, on an axis or unplaced, is one their scope shows now, or a wish
-   of their own for a book nobody holds (`shows_only_visible` in
+   it, on an axis or unplaced, is one their scope shows now (a visited
+   book nobody holds by its store listings), or a wish of their own for
+   a book nobody holds (`shows_only_visible` in
    `crates/bookclerkd-works/src/taste_radar.rs`). Otherwise they show no
    taste at all, with `state` `rebuilding` (a search is ordered without
    it), and queue the patron's taste to be built again. The check reads

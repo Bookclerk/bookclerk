@@ -2802,6 +2802,38 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       NOW_MS,
       BOOKS.map((b) => workSummary(b)),
     ),
+    "GET /api/me/engagement": () => ({
+      json: { visits: true, taste: false, opens: false, visits_offered: true, opens_offered: true },
+    }),
+    "POST /api/me/engagement/shelf-visits": () => ({ status: 204 }),
+    "GET /api/engagement/settings": () => ({ json: { visits: true, opens: true } }),
+    "GET /api/engagement/report": () => ({
+      json: {
+        min_patrons: 3,
+        runs: [
+          {
+            campaign: "follow_new_title",
+            run: "2026-w46",
+            surface: "email",
+            first_at: ago(2 * DAY),
+            patrons: 2,
+            shown: null,
+            visits: null,
+            opens: null,
+          },
+          {
+            campaign: "follow_new_title",
+            run: "2026-w45",
+            surface: "email",
+            first_at: ago(9 * DAY),
+            patrons: 6,
+            shown: 21,
+            visits: { visits: 9, wishes: 4, acquisitions: 3, starts: 3, finishes: 1 },
+            opens: { messages: 12, estimated: 7 },
+          },
+        ],
+      },
+    }),
     "GET /api/notifications/account-mail": () => ({
       json: {
         plugin_instance_id: "email-1",

@@ -17658,7 +17658,7 @@
       "name": "NotificationMessage",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 12,
+      "pointerCount": 13,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -17802,6 +17802,15 @@
             "kind": "text"
           },
           "offset": 11
+        },
+        {
+          "name": "openImageUrl",
+          "codeOrder": 15,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 12
         }
       ]
     },

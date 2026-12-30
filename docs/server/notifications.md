@@ -258,6 +258,55 @@ never the token itself, and log redaction removes the token from any
 quoted unsubscribe link, including one a notifier plugin echoes. The design is recorded in the
 [one-click unsubscribe ADR](../adr/one-click-unsubscribe.md).
 
+### What suggestions led to
+
+A library can learn whether the books it suggests get opened, without any
+outside service. It is off for each patron until they turn it on under
+**Settings > Your account > What suggestions led to**:
+
+| Choice | What it does |
+| --- | --- |
+| Remember books I open from suggestions | Links in book emails say which email they are from, and a visit is recorded when the patron, signed in, uses the page. Books opened from Discover's shelves count too. So does whether they then wished for, got, started or finished the book. |
+| Let them count a little toward my taste | A visited book counts for at most a sixth of a wish in their suggestions (see [Visits](../internals/taste-evaluation.md#visits)). |
+| Count opened emails | Book emails carry an invisible picture, counted for everyone together. |
+
+None of these changes which messages a patron gets. Turning the first off
+deletes what was recorded about them.
+
+Such a link is the page's ordinary address with readable parameters, such as
+`https://library.example/series/se_1?utm_source=bookclerk&utm_medium=email&utm_campaign=follow_new_title&utm_id=2026-w52&utm_content=series-se_1`.
+They name the kind of message, its week and the place in it, never the
+patron. Bookclerk takes them out of the address bar when the page opens. A
+forwarded, altered or repeated link counts for nobody, and neither does a
+mail scanner that opens it. Only links in email to the patron's own address
+carry them, in messages about a follow's new titles (`follow_new_title`) and
+about one new book in the library (`new_books`); a message that counts many
+books links to the library and carries none. Links that sign someone in, invite, verify, recover or
+unsubscribe never do.
+
+Administrators have a switch for each part of it, and the totals, under
+**Settings > Book messages**:
+
+- **Record books opened from suggestions** is on, for the patrons who
+  agree.
+- **Estimate opened emails** is off. It needs a public origin that starts
+  with `https://`; without one, mail goes out without the picture. The
+  number is an estimate: many mail apps block pictures, and some load them
+  before anyone reads the message.
+- The totals are per kind of message and week. What patrons were
+  sent and opened shows once at least three patrons who agreed are in the
+  row, so it is never about one person. The estimate of opened emails
+  needs three patrons who agreed to that.
+
+> [!NOTE]
+> A clerk (an app that signs in to the library) can report visits too: when
+> it opens such a link for a signed-in patron who then uses the page, it
+> sends `POST /api/me/engagement/visits` with the parameters and the path.
+> The answer is always empty, whether or not the visit counted.
+
+The design is recorded in the
+[link attribution ADR](../adr/link-attribution.md).
+
 ## The bell, browser and desktop notifications
 
 Every signed-in library user has a bell in the web app's top bar. It shows
@@ -879,3 +928,6 @@ and a plugin can only report on messages its own instance sent.
   about them. A delivery to several addresses keeps only their masked
   names. So are records of sent
   account mail, and expired verification and password-reset links.
+- What suggestions led to is kept for 90 days for each patron who allows it,
+  and the totals, which name nobody, for two years. The picture in an email
+  stops counting after 30 days.

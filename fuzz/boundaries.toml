@@ -413,6 +413,13 @@ input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.attribution]
+crate = "bookclerk-library"
+boundary = "What a campaign's link and open image hand back: the token in GET /m/{token}, the campaign, run and placement a visit names, its landing path, and the links they are written into"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.unsubscribe_token]
 crate = "bookclerk-library"
 boundary = "The token in the unsigned /unsubscribe/{token} routes: which patron, address and notification type one click turns off"

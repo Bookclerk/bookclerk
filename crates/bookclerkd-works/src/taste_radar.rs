@@ -1035,9 +1035,48 @@ pub(crate) async fn hidden_works(
         .map_err(|err| read_failed(ROUTE, &err).into_response())
 }
 
+/// Takes off `hidden` the works of `members` the caller only visited and
+/// may see now.
+///
+/// [`hidden_works`] counts every work nobody holds as hidden. A visited one
+/// is a book the library showed the caller, so its store listings say
+/// whether the scope admits it, as they do on Discover and when the taste
+/// is built.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `scope` - What the caller may see.
+/// * `members` - The works of the caller's profile.
+/// * `hidden` - What [`hidden_works`] answered for some of them.
+///
+/// # Errors
+///
+/// A 500 when the works cannot be read.
+pub(crate) async fn admit_visited(
+    library: &LibraryStore,
+    scope: &WorkScope,
+    members: &[&ProfileMember],
+    hidden: &mut HashSet<String>,
+) -> Result<(), Response> {
+    let visited: Vec<String> = members
+        .iter()
+        .filter(|member| member.evidence.contains(&Evidence::Visited))
+        .filter(|member| hidden.contains(&member.work_id))
+        .map(|member| member.work_id.clone())
+        .collect();
+    let visible = library
+        .works_visible_in(&visited, scope)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    hidden.retain(|work| !visible.contains(work));
+    Ok(())
+}
+
 /// The works of `members` hidden from a caller whose reads are made in
 /// `scope`: those the scope hides, without the caller's own wishes for
-/// works nobody holds.
+/// works nobody holds and the visited books their scope admits
+/// ([`admit_visited`]).
 ///
 /// A wish for a book the library does not have has no row a scope could
 /// show or hide, and the caller wrote it, so it is theirs to see. A
@@ -1064,6 +1103,7 @@ pub(crate) async fn hidden_members<'a>(
         return Ok(HashSet::new());
     }
     let mut hidden = hidden_works(library, scope, ids).await?;
+    admit_visited(library, scope, &members, &mut hidden).await?;
     let mut wished: Vec<String> = members
         .iter()
         .filter(|member| is_own_wish(member) && hidden.contains(&member.work_id))
@@ -1087,8 +1127,8 @@ pub(crate) async fn hidden_members<'a>(
 
 /// Whether `profile` may be shown to a caller whose reads are made in
 /// `scope`: every work in it, on an axis or unplaced, is one the scope
-/// lets them see, or a wish of their own for a work nobody holds
-/// ([`hidden_members`]).
+/// lets them see (a visited one nobody holds by its store listings), or a
+/// wish of their own for a work nobody holds ([`hidden_members`]).
 ///
 /// A profile is a summary of its works: its axes, names, strengths,
 /// support, confidence and every fit read against it come from all of
@@ -2230,7 +2270,15 @@ pub(crate) async fn taste_radar(
                 .collect();
             ids.sort();
             ids.dedup();
-            hidden_works(&library, scope, ids).await?
+            let mut hidden = hidden_works(&library, scope, ids).await?;
+            let members: Vec<&ProfileMember> = kept
+                .profile
+                .axes
+                .iter()
+                .flat_map(|axis| axis.members.iter())
+                .collect();
+            admit_visited(&library, scope, &members, &mut hidden).await?;
+            hidden
         }
     };
     let choices = library.taste_choices(&subject).await.map_err(|err| {

@@ -37,6 +37,7 @@ import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
 import {
   createWishlistItem,
+  reportShelfVisit,
   fetchDiscoverFeed,
   fetchWishlist,
   removeWishlistItem,
@@ -376,6 +377,13 @@ export function DiscoverPage({
     openBookPage(book, { title, commerce: true });
   }
 
+  /** {@link openTitle}, from one of the shelves: the library may count it. */
+  function openFromShelf(shelfId: string, title: CatalogTitle) {
+    const workId = title.catalog_work_id?.trim();
+    if (workId) void reportShelfVisit(shelfId, workId).catch(() => undefined);
+    openTitle(title);
+  }
+
   async function onWishlistTitle(title: CatalogTitle) {
     if (title.wishlist_uuid) return;
     setBusy(true);
@@ -560,7 +568,12 @@ export function DiscoverPage({
       <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
         <main className={cn("flex flex-col gap-5", pageWidthClass)}>
           {spotlight && !search && !seeAll ? (
-            <DiscoverSpotlight pick={spotlight} wishlist={wishlist} {...handlers} />
+            <DiscoverSpotlight
+              pick={spotlight}
+              wishlist={wishlist}
+              {...handlers}
+              onOpen={(title) => openFromShelf(spotlight.shelf.id, title)}
+            />
           ) : null}
           {search || !seeAll ? (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-3 sm:gap-x-4 lg:gap-x-6">
@@ -703,7 +716,7 @@ export function DiscoverPage({
                     writeAddress(searchWithSeeAll(window.location.search, seeAll, next), "replace");
                   }}
                   onBack={() => openSeeAll(null)}
-                  handlers={handlers}
+                  handlers={{ ...handlers, onOpen: (title) => openFromShelf(seeAll, title) }}
                 />
               ) : waiting ? (
                 <ShelvesPlaceholder layout={discoverLayout.layout ?? "spotlight"}>
@@ -722,7 +735,7 @@ export function DiscoverPage({
                       key={shelf.id}
                       shelf={shelf}
                       wishlist={wishlist}
-                      handlers={handlers}
+                      handlers={{ ...handlers, onOpen: (title) => openFromShelf(shelf.id, title) }}
                       onSeeAll={() => openSeeAll(shelf.id)}
                     />
                   ))}

@@ -192,8 +192,9 @@ fn dispatcher_wait(since_reconcile: Duration, failed: bool) -> Duration {
 }
 
 /// The host's own consumers this node claims deliveries for, beside the
-/// loaded plugins: the node queue, Discover, this node's search index, the
-/// library's page index, the new-book notices and store sync.
+/// loaded plugins: the node queue, Discover, the count of what followed a
+/// visit, this node's search index, the library's page index, the new-book
+/// notices and store sync.
 ///
 /// # Arguments
 ///
@@ -204,6 +205,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
         .into_iter()
         .collect();
     ids.push(crate::discover_events::DISCOVER_CONSUMER_ID.to_string());
+    ids.push(crate::engagement_events::ENGAGEMENT_CONSUMER_ID.to_string());
     ids.push(crate::search_index::consumer_id(node_id));
     ids.push(crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string());
     ids.push(crate::new_books::NEW_BOOKS_CONSUMER_ID.to_string());
@@ -311,6 +313,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     let library = state.library_snapshot().await;
     crate::node_queue::upsert_catalog_row(&library, &cfg.paths().files_dir).await;
     crate::discover_events::upsert_catalog_row(&library, &node_id).await;
+    crate::engagement_events::upsert_catalog_row(&library, &node_id).await;
     crate::search_index::upsert_catalog_row(&library, &node_id).await;
     crate::library_index::upsert_catalog_row(&library, &node_id).await;
     crate::new_books::upsert_catalog_row(&library, &node_id).await;
@@ -1335,6 +1338,10 @@ async fn run_delivery(
     }
     if crate::discover_events::is_discover_consumer_id(&delivery.plugin_id) {
         crate::discover_events::run_discover_delivery(state, library, &event, &delivery).await;
+        return;
+    }
+    if crate::engagement_events::is_engagement_consumer_id(&delivery.plugin_id) {
+        crate::engagement_events::run_engagement_delivery(library, &event, &delivery).await;
         return;
     }
     if crate::store_sync::is_store_sync_consumer_id(&delivery.plugin_id) {
@@ -3420,6 +3427,7 @@ hint = "Type /link and the code."
         let ids = super::host_consumer_ids(files.path(), "n1");
         for wanted in [
             crate::discover_events::DISCOVER_CONSUMER_ID.to_string(),
+            crate::engagement_events::ENGAGEMENT_CONSUMER_ID.to_string(),
             crate::search_index::consumer_id("n1"),
             crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string(),
             crate::new_books::NEW_BOOKS_CONSUMER_ID.to_string(),

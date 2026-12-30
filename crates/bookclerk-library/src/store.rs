@@ -8025,6 +8025,7 @@ test_visible_mod! {
     mod edition_copies;
     mod edition_enrichment;
     mod edition_files;
+    mod engagement;
     mod file_fingerprints;
     mod transcript_words;
     mod transcripts;

@@ -288,6 +288,13 @@ for the person whose own wish or follow changed) queue them. See
 [Precomputed shelves](discovery.md#precomputed-shelves) and
 [Taste events](discovery.md#taste-events).
 
+One more host consumer, `host:engagement`, queues no job. It reads
+`wishlist_added`, `book_acquired`, `progress_started` and
+`progress_finished` and counts each for the suggestion the patron opened
+before it (see the [link attribution ADR](../adr/link-attribution.md)). The
+record retention pass deletes those records after 90 days and their totals
+after two years.
+
 `ingest_batch` stores one upload (or one drop-folder intake batch): it
 checks each file against the manifest, expands archives in the media
 worker, groups files into books, resolves each through a patron-held

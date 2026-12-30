@@ -4991,10 +4991,12 @@ export async function fetchSimilarWorks(id: string, limit = 12): Promise<Similar
 
 /**
  * Why a work is part of a taste: the viewer finished it, rated it three
- * stars or more, listened to some of it, holds it, or wished for it;
+ * stars or more, listened to some of it, holds it, or wished for it.
+ * `visited` marks a work they only opened from a message or a shelf, and
  * `household` marks a work that is the library's and not the viewer's own.
  */
-export type TasteEvidence = "finished" | "rated" | "listened" | "held" | "wished" | "household";
+export type TasteEvidence =
+  "finished" | "rated" | "listened" | "held" | "wished" | "visited" | "household";
 
 /** One of the works on a radar axis. */
 export interface TasteRadarExample {
@@ -8309,4 +8311,166 @@ export async function fetchWorkEntities(workId: string): Promise<WorkEntities> {
     credentials: "include",
   });
   return parseJson(res);
+}
+
+/** What a patron lets the library keep about what its recommendations led to. */
+export interface EngagementConsent {
+  /** Record visits from messages and shelves, and what followed. */
+  visits: boolean;
+  /** Let those visits count a little toward their suggestions. */
+  taste: boolean;
+  /** Carry the open image in email to them. */
+  opens: boolean;
+}
+
+/** {@link EngagementConsent} with what the library offers at all. */
+export interface MyEngagement extends EngagementConsent {
+  /** Whether the library records visits. */
+  visits_offered: boolean;
+  /** Whether the library estimates opens. */
+  opens_offered: boolean;
+}
+
+/** The library's switches for recording visits and estimating opens. */
+export interface EngagementSettings {
+  /** Record visits, for the patrons who allow it. */
+  visits: boolean;
+  /** Estimate opens, for the patrons who allow it. */
+  opens: boolean;
+}
+
+/** One campaign run of the engagement report. */
+export interface EngagementRun {
+  /** The campaign. */
+  campaign: string;
+  /** The run: an ISO week such as `2026-w52`. */
+  run: string;
+  /** Where it was shown. */
+  surface: "email" | "discover";
+  /** When it first counted anything (RFC 3339). */
+  first_at: string;
+  /** Patrons who allow visits and were shown something. */
+  patrons: number;
+  /** Places shown to them, or null for a run with too few patrons. */
+  shown: number | null;
+  /** What visits came to, or null for a run with too few patrons. */
+  visits: {
+    /** Confirmed visits. */
+    visits: number;
+    /** Books wished for after a visit. */
+    wishes: number;
+    /** Books that came in after a visit. */
+    acquisitions: number;
+    /** Books started after a visit. */
+    starts: number;
+    /** Books finished after a visit. */
+    finishes: number;
+  } | null;
+  /** The open estimate, or null when there is none to show. */
+  opens: {
+    /** Messages sent with the image. */
+    messages: number;
+    /** Of those, how many had it loaded. */
+    estimated: number;
+  } | null;
+}
+
+/**
+ * Sends `body` as JSON.
+ *
+ * @param method - The request's method.
+ * @param url - The route.
+ * @param body - What to send.
+ * @returns The library's answer.
+ */
+function sendJson(method: "POST" | "PUT", url: string, body: unknown): Promise<Response> {
+  return fetch(url, {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Reads what the signed-in patron allows.
+ *
+ * @returns Their choices.
+ */
+export async function getMyEngagement(): Promise<MyEngagement> {
+  return parseJson(await fetch("/api/me/engagement", { credentials: "include" }));
+}
+
+/**
+ * Saves what the signed-in patron allows.
+ *
+ * @param consent - The whole choice. Turning visits off deletes what was
+ *   recorded about them.
+ * @returns The choices as saved.
+ */
+export async function putMyEngagement(consent: EngagementConsent): Promise<MyEngagement> {
+  return parseJson(await sendJson("PUT", "/api/me/engagement", consent));
+}
+
+/**
+ * Reports that the signed-in patron is using a page they opened from a
+ * message. The library does not say whether it was recorded.
+ *
+ * @param visit - What the link said about itself, and the page's path.
+ */
+export async function reportVisit(visit: {
+  /** `utm_campaign`. */
+  campaign: string;
+  /** `utm_id`. */
+  run: string;
+  /** `utm_content`. */
+  placement: string;
+  /** The page's path. */
+  path: string;
+}): Promise<void> {
+  await sendJson("POST", "/api/me/engagement/visits", visit);
+}
+
+/**
+ * Reports that the signed-in patron opened a book from a Discover shelf.
+ *
+ * @param shelf - The shelf's id.
+ * @param workId - The book's work.
+ */
+export async function reportShelfVisit(shelf: string, workId: string): Promise<void> {
+  await sendJson("POST", "/api/me/engagement/shelf-visits", { shelf, work_id: workId });
+}
+
+/**
+ * Reads the library's switches.
+ *
+ * @returns The switches.
+ */
+export async function getEngagementSettings(): Promise<EngagementSettings> {
+  return parseJson(await fetch("/api/engagement/settings", { credentials: "include" }));
+}
+
+/**
+ * Saves the library's switches.
+ *
+ * @param settings - Both switches.
+ */
+export async function putEngagementSettings(settings: EngagementSettings): Promise<void> {
+  const res = await sendJson("PUT", "/api/engagement/settings", settings);
+  if (!res.ok) await parseJson(res);
+}
+
+/**
+ * Reads the totals of the newest campaign runs.
+ *
+ * @returns The runs, newest first, and how many patrons a run needs before
+ *   its visits are shown.
+ */
+export async function getEngagementReport(): Promise<{
+  /** Fewest patrons a run needs. */
+  min_patrons: number;
+  /** The runs. */
+  runs: EngagementRun[];
+}> {
+  return parseJson(await fetch("/api/engagement/report", { credentials: "include" }));
 }

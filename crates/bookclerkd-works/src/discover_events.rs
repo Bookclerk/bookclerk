@@ -3,7 +3,8 @@
 //! Stored shelves go stale when someone's taste changes: a wish is added,
 //! refined or dropped (`wishlist_*`), a patron follows a series or person
 //! (`follow_*`), finishes a book (`progress_finished`) or rates one
-//! (`rating_*`), a listening sync shows someone started or finished a book
+//! (`rating_*`), someone opens a recommended book and lets that count
+//! (`host:recommendation_visited`), a listening sync shows someone started or finished a book
 //! (`progress_synced`), or the household acquires a book
 //! (`book_acquired`). The daemon registers one library-wide consumer,
 //! [`DISCOVER_CONSUMER_ID`], on the durable outbox for those types, and each
@@ -19,7 +20,8 @@ use bookclerk_library::{
     DiscoverSubject, DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, JobKind,
     JobPayload, JobTrigger, LibraryStore, BOOK_ACQUIRED, FOLLOW_ADDED, FOLLOW_REMOVED,
     FOLLOW_UPDATED, HOLDING_ADDED, HOLDING_REMOVED, PROGRESS_FINISHED, PROGRESS_SYNCED,
-    RATING_REMOVED, RATING_SAVED, WISHLIST_ADDED, WISHLIST_REMOVED, WISHLIST_UPDATED,
+    RATING_REMOVED, RATING_SAVED, RECOMMENDATION_VISITED, WISHLIST_ADDED, WISHLIST_REMOVED,
+    WISHLIST_UPDATED,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -66,7 +68,7 @@ const MAX_RETRIES: u32 = 20;
 /// A follow changes only the follower's seeds and their "From what you
 /// follow" row, and a finished or rated book only the seeds of the patron
 /// who read it.
-pub const TASTE_EVENT_TYPES: [&str; 13] = [
+pub const TASTE_EVENT_TYPES: [&str; 14] = [
     WISHLIST_ADDED,
     WISHLIST_UPDATED,
     WISHLIST_REMOVED,
@@ -80,6 +82,7 @@ pub const TASTE_EVENT_TYPES: [&str; 13] = [
     BOOK_ACQUIRED,
     HOLDING_ADDED,
     HOLDING_REMOVED,
+    RECOMMENDATION_VISITED,
 ];
 
 /// True when `plugin_id` is Discover's consumer.
@@ -133,6 +136,10 @@ enum Taste {
     },
     /// One person's follows (`follow_*`): their seeds only.
     Follow(Follower),
+    /// A book one patron opened from a message or a shelf
+    /// (`host:recommendation_visited`), by user id: their seeds, when they
+    /// let visits count.
+    Visitor(i64),
     /// A book one patron finished or rated (`progress_finished`,
     /// `rating_*`), by user id: their seeds, and the household taste the
     /// request queue is ranked by.
@@ -233,6 +240,9 @@ fn parse_taste(event: &DomainEventRecord) -> Result<Taste, String> {
                 .map(|p| Taste::Reader(p.user_id))
                 .map_err(bad)
         }
+        RECOMMENDATION_VISITED => serde_json::from_str::<ReaderPayload>(&event.payload)
+            .map(|p| Taste::Visitor(p.user_id))
+            .map_err(bad),
         PROGRESS_SYNCED | BOOK_ACQUIRED | HOLDING_ADDED | HOLDING_REMOVED => Ok(Taste::Household),
         other => Err(format!("not a taste event: {other}")),
     }
@@ -283,7 +293,7 @@ fn plan_refresh(
             fetch: owner.into_iter().collect(),
             rank: Vec::new(),
         },
-        Taste::Reader(user_id) => RefreshPlan {
+        Taste::Reader(user_id) | Taste::Visitor(user_id) => RefreshPlan {
             fetch: with_feeds
                 .into_iter()
                 .filter(|subject| *subject == DiscoverSubject::User(user_id))
@@ -338,12 +348,20 @@ async fn queue_for(
     taste: Taste,
     since: DateTime<Utc>,
 ) -> anyhow::Result<Queued> {
+    if let Taste::Visitor(user_id) = taste {
+        if !library.engagement_consent(user_id).await?.taste {
+            return Ok(Queued::Done);
+        }
+    }
     let owner = match taste {
         Taste::Wishlist {
             identity_id: Some(id),
         } => identity_subject(library, id).await?,
         Taste::Follow(follower) => Some(follower.subject()),
-        Taste::Wishlist { identity_id: None } | Taste::Reader(_) | Taste::Household => None,
+        Taste::Wishlist { identity_id: None }
+        | Taste::Reader(_)
+        | Taste::Visitor(_)
+        | Taste::Household => None,
     };
     let with_feeds = library.list_discover_feed_subjects().await?;
     let plan = plan_refresh(taste, owner.clone(), with_feeds);
@@ -385,10 +403,10 @@ async fn queue_for(
             outcome = Queued::Later;
         }
     }
-    // Every taste event but a follow can move the shared request queue: a
-    // wish adds or drops an entry, an acquire or a new holding hides one,
-    // listening shifts taste.
-    let moves_queue = !matches!(taste, Taste::Follow(_));
+    // Every taste event but a follow and a visit can move the shared request
+    // queue: a wish adds or drops an entry, an acquire or a new holding hides
+    // one, listening shifts taste.
+    let moves_queue = !matches!(taste, Taste::Follow(_) | Taste::Visitor(_));
     if moves_queue {
         if request_queue_ranked_since(library, since).await? {
             waiting = None;
@@ -498,9 +516,10 @@ pub async fn run_discover_delivery(
                     identity_id: Some(_),
                 } => OWNER_RETRY,
                 Taste::Follow(_) => OWNER_RETRY,
-                Taste::Wishlist { identity_id: None } | Taste::Reader(_) | Taste::Household => {
-                    EVENT_DEBOUNCE
-                }
+                Taste::Wishlist { identity_id: None }
+                | Taste::Reader(_)
+                | Taste::Visitor(_)
+                | Taste::Household => EVENT_DEBOUNCE,
             };
             let run_after = chrono::Duration::from_std(wait)
                 .map(|d| Utc::now() + d)

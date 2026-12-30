@@ -81,6 +81,19 @@ impl FollowKind {
             _ => None,
         }
     }
+
+    /// The web app page of what is followed.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The `series` or `contributors` id.
+    #[must_use]
+    pub fn page_path(self, id: &str) -> String {
+        match self {
+            Self::Series => format!("/series/{id}"),
+            Self::Person => format!("/people/{id}"),
+        }
+    }
 }
 
 /// One follow, as the person sees it.

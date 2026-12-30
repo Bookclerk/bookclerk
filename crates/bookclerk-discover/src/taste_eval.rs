@@ -49,6 +49,9 @@
 //! known books described without their titles, and paraphrases in six
 //! other languages) ranked by cosine and, as a baseline, by shared words.
 //!
+//! A fifth test measures how much a visited work should count
+//! ([`visits`]).
+//!
 //! `cargo test -p bookclerk-discover taste_eval -- --nocapture` prints the
 //! report. See `docs/internals/taste-evaluation.md`.
 
@@ -64,6 +67,8 @@ use crate::taste_profile::{profile_of, varied_order, Evidence, Reference, Semant
 
 #[path = "taste_eval_grouping.rs"]
 mod grouping;
+#[path = "taste_eval_visits.rs"]
+mod visits;
 
 /// The exported vectors and tastes.
 const FIXTURE: &str = include_str!("taste_eval_run7.tsv");

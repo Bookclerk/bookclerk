@@ -3461,6 +3461,122 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_notify_inbox_notification ON notify_inbox(notification_id)",
     ),
+    // What the administrators allow the library to record about what its
+    // recommendations led to; no row is the default (links yes, opens no).
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_settings (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        visits INTEGER NOT NULL,
+        opens INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // One patron's own permission for it; no row is no to all three.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_consents (
+        user_id INTEGER PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        visits INTEGER NOT NULL DEFAULT 0,
+        taste INTEGER NOT NULL DEFAULT 0,
+        opens INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    )",
+    ),
+    // One place in one campaign run that showed a consenting patron a page.
+    // `shown_at` is when the message went out (or the shelf was used) and
+    // `visited_at` the first confirmed visit; `visit_batch` names the write
+    // that recorded it, which the rest of that write is conditioned on.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_exposures (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        surface TEXT NOT NULL CHECK (surface IN ('email', 'discover')),
+        campaign TEXT NOT NULL,
+        run TEXT NOT NULL,
+        placement TEXT NOT NULL,
+        landing TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        shown_at TEXT,
+        shown_batch TEXT,
+        visited_at TEXT,
+        visit_batch TEXT,
+        UNIQUE (user_id, campaign, run, placement)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_engagement_exposures_created ON engagement_exposures(created_at)",
+    ),
+    // The works a place showed: the book of a book page, the new titles of
+    // a series page.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_exposure_works (
+        exposure_id TEXT NOT NULL REFERENCES engagement_exposures(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        PRIMARY KEY (exposure_id, work_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_engagement_exposure_works_work ON engagement_exposure_works(work_id)",
+    ),
+    // What a patron did with a work after a visit, counted once each
+    // whichever visit came last.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_conversions (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('wishlist', 'acquisition', 'started', 'finished')),
+        exposure_id TEXT NOT NULL REFERENCES engagement_exposures(id) ON DELETE CASCADE,
+        batch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id, kind)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_engagement_conversions_exposure ON engagement_conversions(exposure_id)",
+    ),
+    // Totals of one campaign run. They name nobody and outlive the rows
+    // they were counted from.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_totals (
+        campaign TEXT NOT NULL,
+        run TEXT NOT NULL,
+        surface TEXT NOT NULL CHECK (surface IN ('email', 'discover')),
+        first_at TEXT NOT NULL,
+        patrons INTEGER NOT NULL DEFAULT 0,
+        exposures INTEGER NOT NULL DEFAULT 0,
+        visits INTEGER NOT NULL DEFAULT 0,
+        wishes INTEGER NOT NULL DEFAULT 0,
+        acquisitions INTEGER NOT NULL DEFAULT 0,
+        starts INTEGER NOT NULL DEFAULT 0,
+        finishes INTEGER NOT NULL DEFAULT 0,
+        open_patrons INTEGER NOT NULL DEFAULT 0,
+        open_images INTEGER NOT NULL DEFAULT 0,
+        opens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (campaign, run, surface)
+    )",
+    ),
+    // Which patrons a run sent an open image, so that it says how many it is
+    // about. Which image went to whom is not kept.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_open_patrons (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        campaign TEXT NOT NULL,
+        run TEXT NOT NULL,
+        batch_id TEXT NOT NULL,
+        sent_on TEXT NOT NULL,
+        PRIMARY KEY (user_id, campaign, run)
+    )",
+    ),
+    // Open images sent, so each counts once. The nonce is random and kept
+    // as its SHA-256; nothing here or elsewhere says whose message it was in.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS engagement_open_images (
+        nonce_hash TEXT PRIMARY KEY NOT NULL,
+        campaign TEXT NOT NULL,
+        run TEXT NOT NULL,
+        opened_batch TEXT,
+        expires_on TEXT NOT NULL
+    )",
+    ),
     // Account mail (`store::account_mail`, ADR decisions 5 and 6): the
     // notifier instance the administrators chose for it, and when a test
     // message through it was last delivered.

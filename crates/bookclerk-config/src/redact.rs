@@ -419,6 +419,8 @@ fn secret_patterns() -> &'static [Regex] {
             // quoted: the host's own logs or a notifier echoing the URL,
             // also percent-encoded.
             r"(?i:/|%2F)unsubscribe(?i:/|%2F)[A-Za-z0-9_\-]+",
+            // An open image's token (`/m/{token}.gif`), which counts once.
+            r"(?i:/|%2F)m(?i:/|%2F)[A-Za-z0-9_\-]{40,}",
             // An inbound webhook URL's token (`/hooks/{token}/{name}`), a
             // capability anyone holding it can post with.
             r"(?i:/|%2F)hooks(?i:/|%2F)[A-Za-z0-9_\-]+",
@@ -730,6 +732,15 @@ mod tests {
             assert!(!out.contains(token), "{out}");
             assert!(out.ends_with(" as spam"), "{out}");
         }
+    }
+
+    #[test]
+    fn redacts_open_image_tokens() {
+        let token = "AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVVVVYm9va19yZWFkeR-_xyz";
+        let out = redact_str(&format!("GET https://library.example/m/{token}.gif 200"));
+        assert!(!out.contains(token), "{out}");
+        assert!(out.contains(".gif 200"), "{out}");
+        assert_eq!(redact_str("GET /m/{token}"), "GET /m/{token}");
     }
 
     #[test]

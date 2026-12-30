@@ -37,6 +37,19 @@ pub fn route_groups() -> Vec<RouteGroup> {
 #[inline(never)]
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
+        // Visits from recommendations: a patron's own choices and reports.
+        .routes(routes!(
+            crate::engagement_api::get_my_engagement,
+            crate::engagement_api::put_my_engagement
+        ))
+        .routes(routes!(crate::engagement_api::post_shelf_visit))
+        // The handlers admit only the operator, an Owner or an
+        // Administrator.
+        .routes(routes!(
+            crate::engagement_api::get_engagement_settings,
+            crate::engagement_api::put_engagement_settings
+        ))
+        .routes(routes!(crate::engagement_api::get_engagement_report))
         // How listings resolve: the handlers admit only the operator, an
         // Owner or an Administrator.
         .routes(routes!(
@@ -78,6 +91,8 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
 #[inline(never)]
 fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
+        // A reading or listening app reports visits with its library card.
+        .routes(routes!(crate::engagement_api::post_visit))
         .routes(routes!(crate::library_works::list_works))
         .routes(routes!(crate::library_meaning::get_meaning_status))
         .routes(routes!(crate::library_meaning::list_similar_works))

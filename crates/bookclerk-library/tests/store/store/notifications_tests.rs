@@ -1973,7 +1973,7 @@ async fn a_follow_notification_moves_its_check_time_with_it_under_every_profile(
             .await
             .unwrap();
         store
-            .route_follow_notification(&new, &seen, LIMITS)
+            .route_follow_notification(&new, &[], &seen, LIMITS)
             .await
             .unwrap_err();
         assert_eq!(store.inbox_unread(riley).await.unwrap(), 0, "{name}");
@@ -1984,7 +1984,7 @@ async fn a_follow_notification_moves_its_check_time_with_it_under_every_profile(
             .unwrap();
         assert_eq!(row().await, seen.row, "{name}: nothing moved");
         store
-            .route_follow_notification(&new, &seen, LIMITS)
+            .route_follow_notification(&new, &[], &seen, LIMITS)
             .await
             .unwrap();
         assert_eq!(store.inbox_unread(riley).await.unwrap(), 1, "{name}");

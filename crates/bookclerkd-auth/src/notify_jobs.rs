@@ -25,13 +25,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
+use bookclerk_library::engagement::{
+    attribution_of, is_own_email, mint_open_token, open_image_link, Attribution, OpenImageKey,
+    OPEN_TOKEN_SECS,
+};
 use bookclerk_library::notifications::{
     link_for, DeliveryState, FailedAttempt, FailureEffect, Remaining, SendWork, SentEffect,
     StallOutcome, MAX_SEND_ATTEMPTS,
 };
-use bookclerk_library::JobPayload;
 #[cfg(test)]
 use bookclerk_library::NotifyQueueLimits;
+use bookclerk_library::{JobPayload, LibraryStore};
 use bookclerk_plugin_abi::notifications::{check_send_params, classify_send_reply, SendOutcome};
 use bookclerk_plugin_abi::{NotifyDestination, NotifySendParams};
 use tracing::{info, warn};
@@ -202,7 +206,11 @@ pub async fn run_notify_send(
         }
     };
     register_address_secrets(notifier.as_ref(), &address_json);
-    let params = send_params(state, &work, &address_json).await;
+    let Outgoing {
+        params,
+        decorated,
+        image,
+    } = send_params(state, &library, &work, &address_json).await;
     if let Err(err) = check_send_params(&params) {
         // A stored message or address the checks refuse cannot improve on
         // a retry. It is the host's fault, not the destination's, so it is
@@ -255,6 +263,7 @@ pub async fn run_notify_send(
             {
                 None => Ok(format!("delivery {delivery_id} finished elsewhere")),
                 Some(SentEffect::Ended(state)) => {
+                    record_engagement(&library, decorated, image).await;
                     Ok(format!("{} by {}", sent_summary(state), destination.label))
                 }
                 Some(SentEffect::Failed(effect)) => {
@@ -407,14 +416,173 @@ fn ended(work: &SendWork, effect: FailureEffect, reason: &str) -> anyhow::Result
     Err(JobFailedForGood(reason.to_string()).into())
 }
 
+/// One message ready to send, with what to record once it was handed over.
+struct Outgoing {
+    /// The params of the call.
+    params: NotifySendParams,
+    /// The patron and what their link says about itself, when it carries
+    /// campaign parameters.
+    decorated: Option<(i64, Attribution)>,
+    /// The open image the message carries.
+    image: Option<OpenImage>,
+}
+
+/// The open image of one message.
+struct OpenImage {
+    /// Whose message carries it (`users.id`).
+    patron: i64,
+    /// The campaign and run it counts for.
+    attribution: Attribution,
+    /// Its random number.
+    nonce: [u8; 16],
+    /// When it stops counting.
+    expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Records what a message that was handed over showed. The message is out
+/// already, so a failure is logged and changes nothing about the delivery.
+async fn record_engagement(
+    library: &LibraryStore,
+    decorated: Option<(i64, Attribution)>,
+    image: Option<OpenImage>,
+) {
+    let now = chrono::Utc::now();
+    if let Some((patron, attribution)) = decorated {
+        if let Err(err) = library
+            .record_engagement_shown(patron, &attribution, now)
+            .await
+        {
+            warn!(error = %err, "could not record that a recommendation was sent");
+        }
+    }
+    if let Some(image) = image {
+        if let Err(err) = library
+            .record_open_image(
+                image.patron,
+                &image.attribution,
+                &image.nonce,
+                image.expires_at,
+                now,
+            )
+            .await
+        {
+            warn!(error = %err, "could not record an open image");
+        }
+    }
+}
+
+/// What a message about books to a patron's own email address carries
+/// besides its text: campaign parameters on its link and an open image,
+/// each only when both the library and the patron allow it. A failed read
+/// leaves them out rather than holding up the message.
+///
+/// # Arguments
+///
+/// * `address_json` - The destination's opened address.
+/// * `origin` - The library's public origin, if set.
+///
+/// # Returns
+///
+/// The patron and attribution when the link is to be decorated, and the
+/// image with its address.
+async fn engagement_of(
+    library: &LibraryStore,
+    work: &SendWork,
+    address_json: &str,
+    origin: Option<&str>,
+) -> (Option<(i64, Attribution)>, Option<(OpenImage, String)>) {
+    let stored = &work.notification;
+    let created_at = chrono::DateTime::parse_from_rfc3339(&stored.created_at)
+        .map_or_else(|_| chrono::Utc::now(), |at| at.with_timezone(&chrono::Utc));
+    let Some((attribution, patron, destination)) = attribution_of(&stored.notification, created_at)
+        .zip(stored.notification.patron)
+        .zip(work.destination.as_ref())
+        .map(|((attribution, patron), destination)| (attribution, patron, destination))
+    else {
+        return (None, None);
+    };
+    if !is_own_email(destination, address_json, patron) {
+        return (None, None);
+    }
+    let exposed = library
+        .engagement_exposed(patron, &attribution)
+        .await
+        .unwrap_or_else(|err| {
+            warn!(error = %err, "could not read what was recorded for a recommendation");
+            false
+        });
+    let image = match open_image(library, patron, &attribution, origin).await {
+        Ok(image) => image,
+        Err(err) => {
+            warn!(error = %err, "could not read whether opens are estimated");
+            None
+        }
+    };
+    (exposed.then_some((patron, attribution)), image)
+}
+
+/// The open image for one message to `patron`, with its address; `None`
+/// when the library or the patron does not allow it, the library has no
+/// public `https` address or no key, or it cannot be made.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn open_image(
+    library: &LibraryStore,
+    patron: i64,
+    attribution: &Attribution,
+    origin: Option<&str>,
+) -> bookclerk_library::Result<Option<(OpenImage, String)>> {
+    if !library.engagement_settings().await?.opens
+        || !library.engagement_consent(patron).await?.opens
+    {
+        return Ok(None);
+    }
+    let Ok(dek) = bookclerk_library::require_master_key(None) else {
+        return Ok(None);
+    };
+    let nonce = *uuid::Uuid::new_v4().as_bytes();
+    let seconds = i64::try_from(OPEN_TOKEN_SECS).unwrap_or(0);
+    let expires_at = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+    Ok(mint_open_token(
+        &OpenImageKey::from_master(&dek),
+        attribution,
+        nonce,
+        u64::try_from(expires_at.timestamp()).unwrap_or(0),
+    )
+    .and_then(|token| open_image_link(origin, &token))
+    .map(|url| {
+        let image = OpenImage {
+            patron,
+            attribution: attribution.clone(),
+            nonce,
+            expires_at,
+        };
+        (image, url)
+    }))
+}
+
 /// The params of one send: the stored message with its link, home page and
 /// (for a patron's own address) one-click unsubscribe link built from the
 /// public origin, and the destination with its opened address (empty for a
-/// channel).
-async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> NotifySendParams {
+/// channel). A message about books to a patron's own email address also gets
+/// what [`engagement_of`] says.
+async fn send_params(
+    state: &AppState,
+    library: &LibraryStore,
+    work: &SendWork,
+    address_json: &str,
+) -> Outgoing {
     let origin = state.config.read().await.integrations.public_origin.clone();
     let stored = &work.notification;
-    let link = link_for(origin.as_deref(), stored.notification.link_path.as_deref());
+    let (decorated, image) = engagement_of(library, work, address_json, origin.as_deref()).await;
+    let link = link_for(origin.as_deref(), stored.notification.link_path.as_deref()).map(|link| {
+        match &decorated {
+            Some((_, attribution)) => attribution.decorate(&link),
+            None => link,
+        }
+    });
     let destination = work
         .destination
         .as_ref()
@@ -440,15 +608,21 @@ async fn send_params(state: &AppState, work: &SendWork, address_json: &str) -> N
             issued_at,
         )
     });
-    NotifySendParams {
-        message,
-        destination,
-        theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
-            .await,
-        recipients: match &work.remaining {
-            Remaining::Only(keys) => keys.clone(),
-            Remaining::Everyone | Remaining::Nobody => Vec::new(),
+    let (image, open_image_url) = image.unzip();
+    message.open_image_url = open_image_url;
+    Outgoing {
+        params: NotifySendParams {
+            message,
+            destination,
+            theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
+                .await,
+            recipients: match &work.remaining {
+                Remaining::Only(keys) => keys.clone(),
+                Remaining::Everyone | Remaining::Nobody => Vec::new(),
+            },
         },
+        decorated,
+        image,
     }
 }
 
@@ -988,6 +1162,179 @@ mod tests {
             .await
             .expect("no-op");
         assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    }
+
+    /// A patron with a destination holding `address`, who was shown a series
+    /// page under `attribution`, and the send job of their notification
+    /// about it.
+    async fn book_message(
+        library: &LibraryStore,
+        address: &str,
+        consent: bookclerk_library::engagement::EngagementConsent,
+    ) -> (i64, JobPayload) {
+        use bookclerk_library::engagement::weekly_run;
+        use bookclerk_library::notifications::PatronOffer;
+        use sea_orm::ConnectionTrait as _;
+
+        let patron = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Pat"), None)
+            .await
+            .expect("patron")
+            .id;
+        library
+            .set_engagement_consent(patron, consent)
+            .await
+            .expect("consent");
+        library
+            .create_notify_destination(&NewDestination {
+                plugin_instance_id: "fake-1".into(),
+                kind: DestinationKind::Personal,
+                user_id: Some(patron),
+                label: "Mine".into(),
+                address_json: address.into(),
+            })
+            .await
+            .expect("address");
+        library
+            .set_patron_offers(
+                "follow_new_title",
+                &[PatronOffer {
+                    plugin_instance_id: "fake-1".into(),
+                    default_on: true,
+                    min_role: bookclerk_library::UserRole::Member,
+                }],
+            )
+            .await
+            .expect("offers");
+        if consent.visits {
+            let now = chrono::Utc::now();
+            library
+                .db()
+                .execute_unprepared(&format!(
+                    "INSERT INTO engagement_exposures (id, user_id, surface, campaign, run, \
+                     placement, landing, created_at) VALUES ('x', {patron}, 'email', \
+                     'follow_new_title', '{}', 'series-se_1', '/series/se_1', '{}')",
+                    weekly_run(now),
+                    now.to_rfc3339(),
+                ))
+                .await
+                .expect("exposure");
+        }
+        let delivery = library
+            .route_notification(
+                &NewNotification {
+                    notification_type: "follow_new_title".into(),
+                    audience: NotificationAudience::Patron,
+                    severity: NotificationSeverity::Info,
+                    title: "New in a series".into(),
+                    text: "Out now.".into(),
+                    link_path: Some("/series/se_1".into()),
+                    fields: Vec::new(),
+                    group_key: None,
+                    alert_action: NotificationAlertAction::None,
+                    alert_key: None,
+                    source: String::new(),
+                    patron: Some(patron),
+                },
+                NotifyQueueLimits {
+                    max_pending: 1_000,
+                    max_attempts: 3,
+                },
+            )
+            .await
+            .expect("routed")
+            .deliveries
+            .remove(0);
+        let payload = JobPayload {
+            notify_delivery: Some(delivery.id),
+            ..JobPayload::default()
+        };
+        (patron, payload)
+    }
+
+    /// A book message says where it is from, and carries the open image,
+    /// only to the email address of a patron who allows it, and only while
+    /// the library does.
+    #[tokio::test]
+    async fn only_a_patron_who_agrees_gets_an_attributed_book_email() {
+        use bookclerk_library::engagement::{weekly_run, EngagementConsent, EngagementSettings};
+        const EMAIL: &str = r#"{"email":"pat@example.com"}"#;
+        let all = EngagementConsent {
+            visits: true,
+            taste: false,
+            opens: true,
+        };
+        let on = EngagementSettings {
+            visits: true,
+            opens: true,
+        };
+        let off = EngagementSettings {
+            visits: false,
+            opens: false,
+        };
+        for (address, consent, settings, attributed) in [
+            (EMAIL, all, on, true),
+            (EMAIL, EngagementConsent::default(), on, false),
+            (EMAIL, all, off, false),
+            (r#"{"chat_id":"7"}"#, all, on, false),
+        ] {
+            let (state, fake, _) = daemon(vec![Ok(NotifySent::default())]).await;
+            state.config.write().await.integrations.public_origin =
+                Some("https://library.example".into());
+            let library = state.library_snapshot().await;
+            library.set_engagement_settings(settings).await.unwrap();
+            let (_, payload) = book_message(&library, address, consent).await;
+            run_notify_send(&state, &payload, None).await.expect("sent");
+            let message = fake.sent.lock().unwrap()[0].message.clone();
+            let plain = "https://library.example/series/se_1";
+            let link = message.link.expect("link");
+            let totals = library.engagement_totals(10).await.unwrap();
+            if attributed {
+                let run = weekly_run(chrono::Utc::now());
+                assert_eq!(
+                    link,
+                    format!(
+                        "{plain}?utm_source=bookclerk&utm_medium=email\
+                         &utm_campaign=follow_new_title&utm_id={run}&utm_content=series-se_1"
+                    )
+                );
+                let image = message.open_image_url.expect("image");
+                assert!(image.starts_with("https://library.example/m/"), "{image}");
+                assert_eq!((totals[0].exposures, totals[0].open_images), (1, 1));
+            } else {
+                assert_eq!(link, plain, "{address} {consent:?} {settings:?}");
+                assert_eq!(message.open_image_url, None);
+                assert_eq!(totals, []);
+            }
+            // What signs nobody in or out is never attributed.
+            let unsubscribe = message.unsubscribe_url.expect("unsubscribe link");
+            assert!(!unsubscribe.contains("utm_"), "{unsubscribe}");
+        }
+    }
+
+    /// A message nobody took shows nothing, so nothing is counted.
+    #[tokio::test]
+    async fn a_refused_book_email_counts_nothing() {
+        use bookclerk_library::engagement::{EngagementConsent, EngagementSettings};
+        let (state, _, _) = daemon(vec![Err(PluginError::invalid_params("no"))]).await;
+        state.config.write().await.integrations.public_origin =
+            Some("https://library.example".into());
+        let library = state.library_snapshot().await;
+        library
+            .set_engagement_settings(EngagementSettings {
+                visits: true,
+                opens: true,
+            })
+            .await
+            .unwrap();
+        let consent = EngagementConsent {
+            visits: true,
+            taste: false,
+            opens: true,
+        };
+        let (_, payload) = book_message(&library, r#"{"email":"pat@example.com"}"#, consent).await;
+        assert!(run_notify_send(&state, &payload, None).await.is_err());
+        assert_eq!(library.engagement_totals(10).await.unwrap(), []);
     }
 
     #[tokio::test]

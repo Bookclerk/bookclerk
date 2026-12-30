@@ -8,7 +8,7 @@
 //!
 //! | Header | Value | Effect |
 //! | --- | --- | --- |
-//! | `Cross-Origin-Resource-Policy` | `same-origin` | No other site can load a response as an image, script, style or media. |
+//! | `Cross-Origin-Resource-Policy` | `same-origin` | No other site can load a response as an image, script, style or media (the open image in email, one pixel, excepted). |
 //! | `Cross-Origin-Opener-Policy` | `same-origin` | A page that opens the app, or that it opens, gets no window handle. |
 //! | `Cross-Origin-Embedder-Policy` | `require-corp` | The app's pages load only resources that opt in; they load only their own. |
 //! | `X-Frame-Options` | `DENY` | No framing, beside the CSP's `frame-ancestors 'none'`. |
@@ -69,6 +69,10 @@ const CORS_GRANTS: &[HeaderName] = &[
 /// page keeps the `sandbox` policy its handler set, which gives it an opaque
 /// origin with no access to the library.
 ///
+/// The open image (under
+/// [`bookclerk_library::engagement::OPEN_IMAGE_PATH`]) may be loaded by any
+/// site, since a webmail page shows it. It is the same pixel for everyone.
+///
 /// # Arguments
 ///
 /// * `req` - The incoming request.
@@ -83,6 +87,10 @@ pub async fn apply(req: Request, next: Next) -> Response {
         .uri()
         .path()
         .starts_with(bookclerk_integrations::SIGN_IN_MOUNT);
+    let open_image = req
+        .uri()
+        .path()
+        .starts_with(bookclerk_library::engagement::OPEN_IMAGE_PATH);
     let mut res = next.run(req).await;
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         return res;
@@ -106,8 +114,18 @@ pub async fn apply(req: Request, next: Next) -> Response {
     if sign_in_page {
         headers.remove(EMBEDDER_POLICY);
     }
+    if open_image {
+        headers.insert(
+            HeaderName::from_static(RESOURCE_POLICY),
+            HeaderValue::from_static("cross-origin"),
+        );
+    }
     res
 }
+
+/// The `Cross-Origin-Resource-Policy` header, which [`apply`] opens for the
+/// open image alone.
+const RESOURCE_POLICY: &str = "cross-origin-resource-policy";
 
 /// The `Cross-Origin-Embedder-Policy` header, which [`apply`] leaves off
 /// browser sign-in pages.
@@ -215,6 +233,26 @@ mod tests {
             "sandbox allow-forms",
             "the page keeps its sandbox"
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_open_image_may_be_shown_by_other_sites() {
+        let app = Router::new()
+            .fallback(|| async { "ok" })
+            .layer(axum::middleware::from_fn(apply));
+        for (path, policy) in [
+            ("/m/token.gif", "cross-origin"),
+            ("/m", "same-origin"),
+            ("/media", "same-origin"),
+            ("/api/covers/m/x.gif", "same-origin"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::get(path).body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.headers()[RESOURCE_POLICY], policy, "{path}");
+        }
     }
 
     #[test]

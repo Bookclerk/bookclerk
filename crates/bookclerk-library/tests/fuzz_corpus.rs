@@ -948,6 +948,45 @@ fn fuzz_corpus_notify_cursor_replays() {
     assert!(refused > 0, "every notify_cursor seed was accepted");
 }
 
+/// The `attribution` oracle, shared with the fuzz target: an open image's
+/// token opens only as the library issued it, and a campaign's parameters
+/// are read from and written into a link exactly as documented.
+#[path = "../../../fuzz/oracles/attribution.rs"]
+// The oracle's failed expectations are its findings.
+#[allow(clippy::expect_used)]
+mod attribution_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_attribution_replays() {
+    let mut accepted = std::collections::BTreeSet::new();
+    let mut refused = accepted.clone();
+    for path in corpus_files("attribution") {
+        let data = std::fs::read(&path).expect("read");
+        let expected = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("accepted_"));
+        assert_eq!(
+            attribution_oracle::check(&data),
+            expected,
+            "{}",
+            path.display()
+        );
+        let kind = data.first().map(|pick| pick % 3);
+        if expected {
+            accepted.insert(kind);
+        } else {
+            refused.insert(kind);
+        }
+    }
+    // The seeds reach both sides of each kind of input.
+    let kinds: std::collections::BTreeSet<_> = (0..3).map(Some).collect();
+    assert!(accepted.is_superset(&kinds), "accepted {accepted:?}");
+    assert!(refused.is_superset(&kinds), "refused {refused:?}");
+}
+
 /// The `unsubscribe_token` oracle, shared with the fuzz target: a token
 /// opens only when an independent HMAC-SHA256 re-signing of the scope it
 /// names reproduces it byte for byte.

@@ -12,6 +12,7 @@ export type SettingsPageId =
   | "rules"
   | "look"
   | "signin"
+  | "messages"
   | "getting"
   | "files"
   | "channels"
@@ -65,6 +66,7 @@ export const SETTINGS_GROUPS: readonly SettingsPageGroup[] = [
       { id: "patrons", label: "All patrons", summary: "Add, invite and look after patrons" },
       { id: "rules", label: "What patrons can do", summary: "Defaults for each role, collections" },
       { id: "signin", label: "Signing in", summary: "Second factor, sign-in buttons, mail" },
+      { id: "messages", label: "Book messages", summary: "What suggestions led to, in totals" },
     ],
   },
   {
@@ -212,6 +214,7 @@ export function canSeeSettingsPage(page: SettingsPageId, access: SettingsAccess)
     case "channels":
     // An Administrator reaches Signing in for the mail to patrons alone.
     case "signin":
+    case "messages":
       return access.managesPatrons;
     case "branches":
       return access.hasNodes || access.ownsLibrary || access.sharesBranch;
@@ -259,6 +262,12 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     label: "What other patrons see",
     page: "account",
     words: "share hide my place progress privacy",
+    needs: "ownAccount",
+  },
+  {
+    label: "What suggestions led to",
+    page: "account",
+    words: "tracking visits opens email privacy recommendations taste",
     needs: "ownAccount",
   },
   {
@@ -399,6 +408,11 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     label: "Mail to patrons",
     page: "signin",
     words: "email notifier invitations smtp",
+  },
+  {
+    label: "What suggestions led to",
+    page: "messages",
+    words: "campaign report totals visits opens utm email recommendations tracking",
   },
   { label: "Acquire new books", page: "getting", words: "auto acquire download automatic" },
   { label: "Replace a book with a better file", page: "getting", words: "upgrade quality limit" },

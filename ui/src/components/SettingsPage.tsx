@@ -18,6 +18,7 @@ import { FocusedRowContext, type FocusedRow } from "@/components/settings/focuse
 import { FilesPage } from "@/components/settings/FilesPage";
 import { GettingPage } from "@/components/settings/GettingPage";
 import { LibraryNotificationsPage } from "@/components/settings/LibraryNotificationsPage";
+import { MessagesPage } from "@/components/settings/MessagesPage";
 import { OtherLibrariesPage } from "@/components/settings/OtherLibrariesPage";
 import { PatronNotificationsPage } from "@/components/settings/PatronNotificationsPage";
 import { PatronPage } from "@/components/settings/PatronPage";
@@ -329,6 +330,8 @@ export function SettingsPage({
         return <LookPage />;
       case "signin":
         return <SignInPage access={access} />;
+      case "messages":
+        return <MessagesPage />;
       case "files":
         return <FilesPage server={server} />;
       case "channels":

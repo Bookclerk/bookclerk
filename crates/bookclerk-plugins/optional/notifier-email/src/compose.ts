@@ -394,6 +394,24 @@ export function simpleHtml(message: NotificationMessage, sender: string): string
 }
 
 /**
+ * An HTML document with the message's open image at the end of its body,
+ * when the host asked for one. It is 1 by 1 pixel, says nothing to a screen
+ * reader and is the last thing in the message, so a mail app that blocks it
+ * shows the message unchanged.
+ *
+ * @param html - The document.
+ * @param message - The rendered message.
+ * @returns The document, with the image when there is one to show.
+ */
+export function withOpenImage(html: string, message: NotificationMessage): string {
+  const url = message.openImageUrl;
+  const end = html.lastIndexOf("</body>");
+  if (url === undefined || url === "" || end === -1) return html;
+  const image = `<img src="${escapeHtml(url)}" alt="" width="1" height="1" style="display:block;border:0">`;
+  return html.slice(0, end) + image + html.slice(end);
+}
+
+/**
  * The HTML body and whether it shows the logo: the branded layout, or
  * {@link simpleHtml} when rendering fails.
  *
@@ -410,9 +428,10 @@ export async function htmlBody(
   theme?: EmailTheme,
 ): Promise<{ html: string; branded: boolean }> {
   try {
-    return { html: await render(brandedProps(message, sender, theme)), branded: true };
+    const html = await render(brandedProps(message, sender, theme));
+    return { html: withOpenImage(html, message), branded: true };
   } catch {
-    return { html: simpleHtml(message, sender), branded: false };
+    return { html: withOpenImage(simpleHtml(message, sender), message), branded: false };
   }
 }
 

@@ -169,6 +169,9 @@ pub enum Evidence {
     /// The subject has an open wish for it (for the household's taste,
     /// anyone has).
     Wished,
+    /// The subject visited it from a message or a shelf, and lets visits
+    /// count. It says little, so it is noted only where nothing else is.
+    Visited,
     /// It is the household's and not the subject's own: blended in while
     /// the subject has few books of their own.
     Household,

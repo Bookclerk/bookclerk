@@ -6679,6 +6679,15 @@ pub struct NotificationMessage {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsubscribe_url: Option<String>,
+    /// A 1 by 1 pixel image to load from the library, so it can estimate how
+    /// many of its book messages are opened. Set only on an email to a patron
+    /// who allows it, about books, while the administrators have the estimate
+    /// turned on; absent on everything else, account mail always. It names no
+    /// patron or message. Only an HTML email body shows it, as an image with an
+    /// empty `alt`; every other notifier leaves it out.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_image_url: Option<String>,
 }
 
 /// Where a `Notifier.send` goes.
@@ -16164,6 +16173,9 @@ pub fn write_notification_message(
     if let Some(value) = &v.unsubscribe_url {
         b.set_unsubscribe_url(value);
     }
+    if let Some(value) = &v.open_image_url {
+        b.set_open_image_url(value);
+    }
     Ok(())
 }
 
@@ -16195,6 +16207,7 @@ pub fn read_notification_message(
         sensitive: r.get_sensitive(),
         library_origin: opt_text(r.get_library_origin()?)?,
         unsubscribe_url: opt_text(r.get_unsubscribe_url()?)?,
+        open_image_url: opt_text(r.get_open_image_url()?)?,
     })
 }
 

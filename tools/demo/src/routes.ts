@@ -307,6 +307,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/discover/title-reviews", "allow"],
 
   // Events: readable; deliveries are never retried or resumed.
+  ["GET", "/api/engagement/report", "allow"],
+  ["GET", "/api/engagement/settings", "allow"],
+  ["PUT", "/api/engagement/settings", "allow"],
   ["GET", "/api/events", "allow"],
   ["GET", "/api/events/deliveries", "allow"],
   ["POST", "/api/events/deliveries/{id}/acknowledge", "deny"],
@@ -419,6 +422,13 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/notifications/deliveries", "allow"],
   // Patron links to a joined library: the demo joins none, so the list
   // (empty) shows and linking or unlinking is refused.
+  ["GET", "/api/me/engagement", "allow"],
+  ["PUT", "/api/me/engagement", "allow"],
+  ["POST", "/api/me/engagement/shelf-visits", "allow"],
+  ["POST", "/api/me/engagement/visits", "allow"],
+  // The demo sends no mail, so no message carries the picture.
+  ["GET", "/m/{token}", "deny"],
+  ["HEAD", "/m/{token}", "deny"],
   ["GET", "/api/me/linked-libraries", "allow"],
   ["POST", "/api/me/linked-libraries/start", "deny"],
   ["POST", "/api/me/linked-libraries/callback", "deny"],
@@ -623,6 +633,7 @@ const API_ROOTS = new Set([
   "api",
   "integrations",
   "jobs",
+  "m",
   "oidc",
   "player",
   "scan",

@@ -12,6 +12,7 @@
 pub use bookclerk_library::store::*;
 
 mod account_mail_tests;
+mod engagement_tests;
 mod entity_identity_tests;
 mod notifications_tests;
 mod notify_reports_tests;

@@ -214,6 +214,12 @@ so, so nobody can be led into connecting their store account to somebody else.
 They are never cached, and logs name them as
 `/api/portal/sign-in/{token}` without the token.
 
+The invisible picture that book emails may carry (`/m/<token>.gif`, see
+[What suggestions led to](notifications.md#what-suggestions-led-to)) is the
+one response other sites and mail apps may show
+(`Cross-Origin-Resource-Policy: cross-origin`). It is the same picture for
+every request, valid or not.
+
 These headers bind browsers only. The CLI, other hosts of your library and
 integrations that call the API from their own servers are unaffected.
 

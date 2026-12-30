@@ -3064,7 +3064,13 @@ it turns that type off at that address, and a `GET` shows a confirmation
 page. It is absent for channels, account mail and when no public origin
 is set. An email notifier puts it in `List-Unsubscribe` with
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and links it from the
-footer; other notifiers may show it as a link. The destination is `channel` (its target lives in
+footer; other notifiers may show it as a link. `openImageUrl` is an
+invisible image of the library's own that estimates how many book emails
+are opened. The host sets it only for a patron who allows it, on a message
+to their own email address, while administrators have it on. An email
+notifier puts it once in its HTML body, `width="1" height="1"` with an empty
+`alt`, and never fetches or logs it; other notifiers ignore it. `link` may
+carry `utm_*` parameters: pass it on as it is. The destination is `channel` (its target lives in
 the instance's settings, and `addressJson` is empty) or `personal` (its
 `addressJson` is a JSON object of the declared address fields, which may
 hold secrets and is never logged).

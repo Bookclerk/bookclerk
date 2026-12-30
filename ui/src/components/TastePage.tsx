@@ -36,6 +36,7 @@ const EVIDENCE_LABEL: Record<TasteEvidence, string> = {
   listened: "Listened",
   held: "In your library",
   wished: "Wished for",
+  visited: "Opened",
   household: "On the library's shelves",
 };
 

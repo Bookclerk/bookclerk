@@ -418,6 +418,8 @@ paths = [
     "fuzz/oracles/entity_browse_cursor.rs",
     "fuzz/corpus/notify_cursor/**",
     "fuzz/oracles/notify_cursor.rs",
+    "fuzz/corpus/attribution/**",
+    "fuzz/oracles/attribution.rs",
     "fuzz/corpus/unsubscribe_token/**",
     "fuzz/oracles/unsubscribe_token.rs",
     "fuzz/corpus/guest_sql_authz/**",

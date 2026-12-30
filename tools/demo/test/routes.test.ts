@@ -68,6 +68,8 @@ const VISITOR_WRITES = [
   "allow POST /api/library/editions/{id}/evidence/reviewed",
   "allow POST /api/library/scan",
   "allow POST /api/library/works/{id}/split",
+  "allow POST /api/me/engagement/shelf-visits",
+  "allow POST /api/me/engagement/visits",
   "allow POST /api/me/notifications/inbox/read",
   "allow POST /api/observability/query",
   "allow POST /api/playback/sessions",
@@ -84,11 +86,13 @@ const VISITOR_WRITES = [
   "allow POST /api/wishlist",
   "allow PUT /api/contributors/{id}/biography",
   "allow PUT /api/discover/taste/exclusions/{work_id}",
+  "allow PUT /api/engagement/settings",
   "allow PUT /api/follows/{kind}/{id}",
   "allow PUT /api/library/editions/{id}/chapters",
   "allow PUT /api/library/editions/{id}/chapters/pin",
   "allow PUT /api/library/listings/{id}/pin",
   "allow PUT /api/library/works/{id}/state",
+  "allow PUT /api/me/engagement",
   "allow PUT /api/me/notifications/choices/{type}",
   "allow PUT /api/notifications/offers/{type}",
   "allow PUT /api/notifications/routes/{type}",
@@ -163,6 +167,7 @@ const REFUSED_READS = [
   "deny GET /player/status",
   "deny GET /status",
   "deny GET /unsubscribe/{token}",
+  "deny GET /m/{token}",
 ];
 
 describe("route list", () => {

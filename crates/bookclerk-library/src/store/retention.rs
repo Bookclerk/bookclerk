@@ -93,6 +93,11 @@ pub enum RecordPruneStep {
     /// [`crate::notifications::ACCOUNT_MAIL_RETENTION_DAYS`] that are no
     /// longer pending, and expired email-verification links.
     AccountMail,
+    /// What recommendations led to, by person, older than
+    /// [`crate::engagement::ENGAGEMENT_RETENTION_DAYS`]; open images that
+    /// no longer count; and totals older than
+    /// [`crate::engagement::ENGAGEMENT_TOTALS_RETENTION_DAYS`].
+    Engagement,
     /// Prices last seen more than [`super::price_history::PRICE_HISTORY_DAYS`]
     /// ago. A listing's history also goes with the listing.
     PriceHistory,
@@ -105,7 +110,7 @@ pub enum RecordPruneStep {
 
 impl RecordPruneStep {
     /// Every step, in the order a maintenance pass runs them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::OidcAuthCodes,
         Self::OidcRefreshTokens,
         Self::PortalSessions,
@@ -120,6 +125,7 @@ impl RecordPruneStep {
         Self::ConfigurationChanges,
         Self::Notifications,
         Self::AccountMail,
+        Self::Engagement,
         Self::PriceHistory,
         Self::SignInCounts,
         Self::SignInClients,
@@ -322,6 +328,7 @@ impl LibraryStore {
             }
             RecordPruneStep::Notifications => return self.prune_notifications(now).await,
             RecordPruneStep::AccountMail => return self.prune_account_mail(now).await,
+            RecordPruneStep::Engagement => return self.prune_engagement(now).await,
             RecordPruneStep::SignInCounts => {
                 let quiet = (now - SIGN_IN_QUIET_PERIOD).timestamp_millis();
                 sign_in_counts::Entity::delete_many()
