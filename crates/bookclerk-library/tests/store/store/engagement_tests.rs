@@ -573,6 +573,85 @@ async fn shelf_visits_made_at_once_share_the_weekly_bound() {
     }
 }
 
+/// What is written about a patron after their message was made.
+#[derive(Debug, Clone, Copy)]
+enum Late {
+    /// The message was handed over.
+    Shown,
+    /// They visited from it.
+    Visit,
+    /// They wished for the book they had visited.
+    Wish,
+}
+
+/// On PostgreSQL, a patron turning visits off holds their consent row, and
+/// a record about them that comes meanwhile waits for it and then writes
+/// nothing: no patron or event stays counted for someone who said no.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_record_waits_for_the_patron_turning_visits_off() {
+    use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+    let (store, _) = crate::test_support::postgres::postgres_stores().await;
+    for late in [Late::Shown, Late::Visit, Late::Wish] {
+        let ada = patron(&store, "Ada", ALL).await;
+        let at = notice(&store, ada, &["wk_1"]).await;
+        if matches!(late, Late::Wish) {
+            visit(&store, ada, &at).await;
+        }
+        let before = store.engagement_totals(10).await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let choice = store.db().begin().await.unwrap();
+        choice
+            .execute_unprepared(&format!(
+                "UPDATE engagement_consents SET visits = 0, taste = 0 WHERE user_id = {ada}"
+            ))
+            .await
+            .unwrap();
+        let record = {
+            let (store, at) = (store.clone(), at.clone());
+            bookclerk_config::task::spawn(async move {
+                match late {
+                    Late::Shown => store
+                        .record_engagement_shown(ada, &at, Utc::now())
+                        .await
+                        .unwrap(),
+                    Late::Visit => {
+                        assert_eq!(visit(&store, ada, &at).await, VisitOutcome::Ignored);
+                    }
+                    Late::Wish => {
+                        let counted = store
+                            .record_engagement_conversion(
+                                "wk_1",
+                                Some(ada),
+                                ConversionKind::Wishlist,
+                                Utc::now(),
+                            )
+                            .await
+                            .unwrap();
+                        assert!(counted.is_empty(), "{counted:?}");
+                    }
+                }
+            })
+        };
+        crate::store::event_outbox::guard_tests::wait_for_a_lock_waiter(&choice).await;
+        choice
+            .execute_unprepared(&format!(
+                "DELETE FROM engagement_exposures WHERE user_id = {ada}"
+            ))
+            .await
+            .unwrap();
+        choice.commit().await.unwrap();
+        record.await.unwrap();
+        let after = store.engagement_totals(10).await.unwrap();
+        let sums = |all: &[RunTotals]| {
+            all.iter()
+                .map(|run| run.patrons + run.exposures + run.visits + run.wishes)
+                .sum::<i64>()
+        };
+        assert_eq!(sums(&after), sums(&before), "{late:?}");
+    }
+}
+
 /// Stored open images, and patrons stored as sent one.
 async fn kept_open_records(store: &LibraryStore) -> (u64, u64) {
     use sea_orm::{EntityTrait as _, PaginatorTrait as _};

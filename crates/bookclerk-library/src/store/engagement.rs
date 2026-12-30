@@ -219,7 +219,8 @@ fn count(
     )
 }
 
-/// The statements that mark an exposure as shown, once, and count it.
+/// The statements that mark an exposure as shown, once, and count it. The
+/// batch they join starts with [`lock_consent`].
 fn shown_statements(
     user_id: i64,
     surface: Surface,
@@ -269,7 +270,8 @@ fn shown_statements(
 }
 
 /// The statements that record the first visit to an exposure and count it.
-/// The first one's row count says whether this was it.
+/// The first one's row count says whether this was it. The batch they join
+/// starts with [`lock_consent`].
 fn visit_statements(
     user_id: i64,
     surface: Surface,
@@ -537,8 +539,14 @@ impl LibraryStore {
             return Ok(());
         }
         let batch_id = uuid::Uuid::new_v4().to_string();
-        let statements =
-            shown_statements(user_id, Surface::Email, at, &batch_id, &now.to_rfc3339());
+        let mut statements = vec![lock_consent(user_id)];
+        statements.extend(shown_statements(
+            user_id,
+            Surface::Email,
+            at,
+            &batch_id,
+            &now.to_rfc3339(),
+        ));
         self.execute_host_batch(batch::request(
             &format!("engagement-shown-{batch_id}"),
             statements,
@@ -581,13 +589,22 @@ impl LibraryStore {
             return Ok(VisitOutcome::Ignored);
         };
         let batch_id = uuid::Uuid::new_v4().to_string();
+        let mut statements = vec![lock_consent(user_id)];
+        let visit_at = statements.len();
+        statements.extend(visit_statements(
+            user_id,
+            Surface::Email,
+            at,
+            &batch_id,
+            now,
+        ));
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("engagement-visit-{batch_id}"),
-                visit_statements(user_id, Surface::Email, at, &batch_id, now),
+                statements,
             ))
             .await?;
-        if batch::rows_affected(&reply, 0) == 0 {
+        if batch::rows_affected(&reply, visit_at) == 0 {
             return Ok(VisitOutcome::Ignored);
         }
         let works = self.exposed_works(&row.id).await?;
@@ -869,6 +886,7 @@ impl LibraryStore {
             batch::text(&batch_id),
         ];
         let mut statements = vec![
+            lock_consent(row.user_id),
             // The exposure is read again here: a patron who turned
             // recording off meanwhile has none. An administrator
             // who did leaves it, so the switches are asked too.
@@ -914,7 +932,7 @@ impl LibraryStore {
                 statements,
             ))
             .await?;
-        Ok(batch::rows_affected(&reply, 0) == 1)
+        Ok(batch::rows_affected(&reply, 1) == 1)
     }
 
     /// The works whose visits may count toward the taste of `user_id`,
