@@ -26,12 +26,16 @@ import {
 
 /** A recording's vector as the library lists it. */
 export interface StoredVector {
+  /** The edition it is a recording of. */
+  readonly editionId: string;
   /** The store its copy was downloaded from; absent for an upload. */
   readonly store?: string;
   /** SHA-256 of its audio files' fingerprints in playing order, 64 hex digits each. */
   readonly files: readonly string[];
   /** The model that made the vector, `@<plugin id>/<model id>`. */
   readonly model: string;
+  /** Which build of the model made it. */
+  readonly revision: string;
   /** How the transcript was cut into the texts embedded. */
   readonly format: number;
   /** Whether only parts of the book were listened to. */
@@ -171,7 +175,13 @@ class HeardRun extends Run<Queued, ClaimAnswer> {
     for (const stored of vectors) {
       const heard = heardOf(stored);
       if (heard === undefined) continue;
-      const note = await settledKey(key, "vector", heard.files, heard.model, heard.format);
+      // Two listed vectors can be of one recording, as when its model was
+      // rebuilt or two editions hold the same files. The catalog keeps the
+      // last one sent; each has a note of its own, or every walk would find
+      // the other's and send both again.
+      const { editionId, revision } = stored;
+      const { files, model, format } = heard;
+      const note = await settledKey(key, "vector", editionId, files, model, revision, format);
       const said = await hashOf(heard);
       if ((await notes.get(note)) !== said) queue.push({ note, said, heard });
     }

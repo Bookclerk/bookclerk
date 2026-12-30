@@ -95,7 +95,13 @@ class HeardRun extends Run {
             const heard = heardOf(stored);
             if (heard === undefined)
                 continue;
-            const note = await settledKey(key, "vector", heard.files, heard.model, heard.format);
+            // Two listed vectors can be of one recording, as when its model was
+            // rebuilt or two editions hold the same files. The catalog keeps the
+            // last one sent; each has a note of its own, or every walk would find
+            // the other's and send both again.
+            const { editionId, revision } = stored;
+            const { files, model, format } = heard;
+            const note = await settledKey(key, "vector", editionId, files, model, revision, format);
             const said = await hashOf(heard);
             if ((await notes.get(note)) !== said)
                 queue.push({ note, said, heard });

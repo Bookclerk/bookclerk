@@ -28,6 +28,8 @@ export function floats(values: readonly number[]): Uint8Array {
  */
 export function recording(n: number, change: Partial<StoredVector> = {}): StoredVector {
   return {
+    editionId: `edition-${n}`,
+    revision: "r1",
     store: "libro",
     files: [sha256(`${n}/0`, "hex"), sha256(`${n}/1`, "hex")],
     model: "@embedder/bookclerk-a8m-1",

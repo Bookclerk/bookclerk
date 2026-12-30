@@ -191,6 +191,8 @@ const LISTING: StoredListing = {
  */
 function heardBook(values: readonly number[], change: Partial<StoredVector> = {}): StoredVector {
   return {
+    editionId: "e1",
+    revision: "r1",
     store: "libro",
     files: ["ab".repeat(32), "cd".repeat(32)],
     model: `@embedder/${CONTENT_SPACES[0]?.model ?? ""}`,

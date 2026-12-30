@@ -18,7 +18,7 @@ import { KEY, sha256, standin, type Standin } from "./support/intake.ts";
 import { DIMS, floats, recording } from "./support/recording.ts";
 
 /**
- * Runs once over a library that lists two recordings a page.
+ * Runs once over a library that lists MAX_HEARD recordings a page.
  *
  * @param service - The catalog.
  * @param notes - The plugin's notes.
@@ -102,6 +102,25 @@ test("a first run registers and sends every vector once, and the next only what 
   assert.equal(service.taken.at(-1)?.vectors?.[0]?.sampled, false);
   service.pass(SETTLED_SECONDS * 1000);
   assert.deepEqual(await run(service, notes, stored), { end: "walked", sent: MAX_HEARD + 1 });
+});
+
+test("two vectors of one recording are each sent once, not in turn every day", async () => {
+  const service = await standin();
+  const notes = createTestKv({ now: service.now });
+  // One made by an older build of the model, and one of the same files under
+  // another edition, on another page.
+  const other = floats(Array.from({ length: DIMS }, (_, i) => Math.cos(i)));
+  const stored = [
+    recording(1),
+    recording(1, { revision: "r2", vector: other }),
+    ...Array.from({ length: MAX_HEARD }, (_, n) => recording(n + 2)),
+    recording(1, { editionId: "twin", sampled: false }),
+  ];
+  assert.deepEqual(await run(service, notes, stored), { end: "walked", sent: stored.length });
+  for (const _ of [1, 2]) {
+    service.pass(WALK_MS);
+    assert.deepEqual(await run(service, notes, stored), { end: "walked", sent: 0 });
+  }
 });
 
 test("one there is no room for is sent again in a week, the rest in ninety days", async () => {

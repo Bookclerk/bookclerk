@@ -81,8 +81,9 @@ How they send it:
   `settled:<hash>` entry per copy or edition the catalog has answered for,
   which lasts 90 days. A copy's hash covers what was sent. An edition's
   covers its source and first identifier, and the entry holds hashes of what
-  was said. A vector's covers its files, model and format, and the entry holds a
-  hash of the vector. Either way a change is sent at the next walk.
+  was said. A vector's covers its edition, files, model, the model's revision and format,
+  and the entry holds a hash of the vector. So two vectors of one recording
+  settle apart: each is sent once, and the catalog keeps the last. Either way a change is sent at the next walk.
 - The catalog keeps the last thing a library says of an edition. Two listings
   of one edition that disagree would replace each other every day, so
   nothing said in the last week is said again.
