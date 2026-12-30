@@ -139,6 +139,22 @@ max_concurrency = 20
 max_retries = 3
 retry_delay = 60
 
+# Has the transcripts of new episodes read and added to their vectors
+# (transcript-embed.ts). A message is at most 32 transcripts, a second apart.
+# Five hosts serve most of them, so max_concurrency is also how many are asked
+# of one host at once.
+[[queues.producers]]
+binding = "TRANSCRIPT_QUEUE"
+queue = "bookclerk-catalog-transcripts"
+
+[[queues.consumers]]
+queue = "bookclerk-catalog-transcripts"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 4
+max_retries = 3
+retry_delay = 60
+
 # What the feeds' hubs say between two of those runs (podcast-notices.ts).
 [[durable_objects.bindings]]
 name = "PODCAST_NOTICES"

@@ -15,6 +15,7 @@ import { getText, listKeys } from "./feed-parts.ts";
 import { cut } from "./feed-values.ts";
 import { factsOf, type ShowFacts } from "./show-about.ts";
 import { gzip } from "./show-episodes.ts";
+import { FILE_TRANSCRIPTS, leaveTranscripts } from "./transcript-embed.ts";
 import { MAX_DIMS, MIN_DIMS, MODEL_PATTERN, quantize, REVISION_PATTERN } from "./vector-files.ts";
 
 /** The Worker that embeds texts (tools/search-words, `TextVectors`). */
@@ -280,7 +281,7 @@ export function monthOf(hour: number): string {
  * @throws Error when the model answers none, or something else than one
  *   vector a text, all by one revision.
  */
-async function embedAll(
+export async function embedAll(
   service: TextVectorsService,
   texts: readonly string[],
 ): Promise<{ made: { model: string; revision: string } | undefined; vectors: string[] }> {
@@ -330,7 +331,9 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * `podcasts/found/<month>/<hour>-<part>-<round>-<piece>.jsonl.gz`, under the
  * month of the run, so that a month is complete once it is over: first
  * what made the vectors, with the keys that are gone and what the feeds say
- * of their shows in the first piece, then an EmbeddedEpisode a line.
+ * of their shows in the first piece, then an EmbeddedEpisode a line. The
+ * episodes that have a transcript are left for a later hour
+ * (transcript-embed.ts).
  *
  * @param bucket - The catalog bucket.
  * @param key - The file.
@@ -365,6 +368,19 @@ export async function embedPiece(
     await bucket.put(
       `${foundPrefix(monthOf(now))}${hour}-${name}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify(head), ...lines, ""].join("\n")),
+    );
+  if (made !== undefined)
+    await leaveTranscripts(
+      bucket,
+      {
+        due: now,
+        set: monthOf(now),
+        from: `${hour}-${name}`,
+        piece,
+        files: PIECE_EPISODES / FILE_TRANSCRIPTS,
+      },
+      made,
+      own.map((episode, i) => ({ episode, line: lines[i] as string })),
     );
   const more = from + PIECE_EPISODES < episodes.length;
   if (!more) await bucket.delete([key]);

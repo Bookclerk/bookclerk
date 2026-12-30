@@ -1619,6 +1619,60 @@ The 54,372 shows of a trial published 289,000 episodes in 30 days, so all of
 them may publish about 1.2 million a month (estimated), which is about $3 of
 computing at a quarter of a millisecond a character.
 
+#### Transcripts
+
+About 18% of new episodes name a transcript (`podcast:transcript`), which says
+far more than their notes. An episode can be searched for by its title and
+notes within the hour, and what is said in it is added to its vector later
+(`transcript-embed.ts`).
+
+1. Embedding a piece leaves its episodes that have a transcript in files that
+   wait, `podcasts/transcripts/<hour due>/`, at most 32 in each.
+2. The next hour names the files that are due, at most 300, in messages on a
+   second queue. At most four of its consumers run at once, because five
+   hosts serve 78% of the transcripts we counted. A consumer waits a second
+   between two requests.
+3. The transcript is read, up to 16 passages of it are embedded, and the
+   episode's row is written again with the new vector. The row is filed right
+   after the first one, so an episode that changed or went since stays so.
+4. A site that does not answer is asked again an hour and then six hours
+   later. The other transcripts of a site that asks for fewer requests wait
+   with it.
+
+**The vector** is half the episode's own and half the middle of its passages'.
+The passages are 700 to 1,000 characters long and spread evenly over the
+transcript. In a trial, things said in an episode were found among the first
+ten for 47% of searches instead of 27%. Whole transcripts found no more and
+cost about twice as much, and a vector for each passage needed far more
+space.
+
+**The text is not kept**, and its words cannot be searched for. Counting them
+found what was said more often still (88%), but it pushed episodes without a
+transcript down.
+
+**What a transcript is** is told from its content, since the type a feed or a
+server states is often wrong (`transcript.ts`). WebVTT, SubRip, the podcast
+namespace's JSON, plain text and pieces of HTML are read, up to 4 MB, without
+times, speakers' markup and repeated captions. These are left out, about 2% in
+a sample of 1,293:
+
+- PDF and Word files and whole web pages;
+- texts that are damaged, under 400 characters, or mostly no letters;
+- words of no language, for shows in eleven languages of which we know the
+  commonest words;
+- the same few words again and again;
+- a transcript in another language than the show's that is not about the
+  episode either, such as speech recognized as the wrong language.
+
+A transcript read after the last build of its episode's month is not added.
+That concerns the last hours of a month.
+
+All shows may publish about 211,000 transcripts a month (estimated). Sixteen
+passages of each are about $16 of computing by the same measure as above,
+which is still to be checked on a deployed Worker. The transcripts of the
+episodes there are already, about four million, are embedded on a
+workstation, not here.
+
 #### Podcast search
 
 `POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers

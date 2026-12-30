@@ -3905,6 +3905,14 @@ The tests and corpora live in `tools/catalog/` (see the
     and spells the feeds of the others the same; the import's text is taken
     apart line by line and holds the same numbers. Every accepted pair
     survives that text.
+- **Episodes' transcripts** (`readTranscript`, `passagesOf` in
+  `transcript.ts`). A feed names their address and type, and anyone can write
+  both. They are WebVTT, SubRip, JSON, HTML or plain text, told apart by their
+  content.
+  - Test and corpus: `transcript.fuzz.test.ts`, `corpus/transcript/`.
+  - Oracle: known speech, written in each format apart from the reader, comes
+    back word for word. For any file, what is read has no control characters
+    and keeps its limits, and the passages follow each other in it.
 - **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
   `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
   `episode-job.ts`, and `foundKey` in

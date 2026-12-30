@@ -13,6 +13,12 @@
 
 import type { CatalogBucket } from "./bucket.ts";
 import {
+  dueTranscripts,
+  embedTranscripts,
+  type TranscriptMessage,
+  type TranscriptTools,
+} from "./transcript-embed.ts";
+import {
   embedPiece,
   embedShows,
   waitingChanges,
@@ -44,6 +50,12 @@ export interface EmbedMessage {
   };
 }
 
+/** The queue of transcripts, as wrangler.toml names it. Few of its consumers run at once. */
+export const TRANSCRIPT_QUEUE = "bookclerk-catalog-transcripts";
+
+/** The part of the transcripts' queue that sends. */
+export type TranscriptSender = Pick<Queue<TranscriptMessage>, "sendBatch">;
+
 /** The part of a queue's binding that sends. */
 export type EmbedSender = Pick<Queue<EmbedMessage>, "send" | "sendBatch">;
 
@@ -70,6 +82,50 @@ export async function queueChanges(
   for (let at = 0; at < messages.length; at += SEND_BATCH)
     await queue.sendBatch(messages.slice(at, at + SEND_BATCH).map((body) => ({ body })));
   return messages.length;
+}
+
+/**
+ * Names every file of transcripts that is due in a message.
+ *
+ * @param bucket - The catalog bucket.
+ * @param queue - The transcripts' queue.
+ * @param hour - The run's hour, hours since the Unix epoch.
+ * @returns How many files were named.
+ */
+export async function queueTranscripts(
+  bucket: CatalogBucket,
+  queue: TranscriptSender,
+  hour: number,
+): Promise<number> {
+  const files = await dueTranscripts(bucket, hour);
+  for (let at = 0; at < files.length; at += SEND_BATCH)
+    await queue.sendBatch(
+      files.slice(at, at + SEND_BATCH).map((transcripts) => ({ body: { transcripts } })),
+    );
+  return files.length;
+}
+
+/**
+ * Reads the transcripts a batch of messages names. As with changes, a file
+ * that fails waits for the next hour's run in the end.
+ *
+ * @param messages - The messages.
+ * @param tools - The bucket, the model and requests; undefined while embedding
+ *   is switched off, and then the messages are dropped and their files wait.
+ */
+export async function consumeTranscripts(
+  messages: readonly Pick<Message<TranscriptMessage>, "body" | "ack" | "retry">[],
+  tools: TranscriptTools | undefined,
+): Promise<void> {
+  for (const message of messages) {
+    try {
+      if (tools !== undefined) await embedTranscripts(message.body.transcripts, tools);
+      message.ack();
+    } catch (error) {
+      console.error(error);
+      message.retry();
+    }
+  }
 }
 
 /** What a consumer needs. */

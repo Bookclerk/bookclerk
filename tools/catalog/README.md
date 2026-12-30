@@ -88,6 +88,8 @@ plugin. The design is in the
 | `feed-runs.ts` | The Workflow that runs the feed checks every hour |
 | `apple-claim.ts` | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on |
 | `embed-queue.ts`   | The queue that has files of new episodes and changed shows embedded side by side                 |
+| `transcript.ts` | Sans-IO reader of episodes' transcripts: their text, the passages to embed, and what is no transcript |
+| `transcript-embed.ts` | Reads the transcripts that are due and writes their episodes' rows again |
 | `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
 | `episode-search.ts` | Searches the episodes' sets at once, and the shows', and says what counts in each |

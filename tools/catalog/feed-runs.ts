@@ -12,8 +12,15 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 
 import { b2Bucket, bucketConfig, type CatalogBucket } from "./bucket.ts";
 import { shardName } from "./claim-files.ts";
-import { queueChanges, type EmbedMessage, type EmbedSender } from "./embed-queue.ts";
+import {
+  queueChanges,
+  queueTranscripts,
+  type EmbedMessage,
+  type EmbedSender,
+  type TranscriptSender,
+} from "./embed-queue.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
+import type { TranscriptMessage } from "./transcript-embed.ts";
 import type { RoundTools } from "./feed-check.ts";
 import {
   checkPart,
@@ -78,6 +85,8 @@ export interface FeedEnv extends ImportEnv {
   readonly TEXT_VECTORS?: TextVectorsService;
   /** Has the files of changes embedded side by side (embed-queue.ts). */
   readonly EMBED_QUEUE?: Queue<EmbedMessage>;
+  /** Has the episodes' transcripts read (embed-queue.ts). */
+  readonly TRANSCRIPT_QUEUE?: Queue<TranscriptMessage>;
   /** Itself, to start the parts. */
   readonly PODCAST_FEEDS: Workflow<FeedRun>;
   /** What hubs said since the last run. */
@@ -102,6 +111,8 @@ export interface RunTools extends RoundTools {
   readonly lease: (key: string, holder: string, now: number, seconds: number) => Promise<boolean>;
   /** Takes the files to embed, where the queue and the model are bound. */
   readonly embedding?: EmbedSender | undefined;
+  /** Takes the transcripts to read, bound as `embedding` is. */
+  readonly transcripts?: TranscriptSender | undefined;
   /** The hubs' calls after the one with a number, where hubs can call. */
   readonly notices?: ((after: number) => Promise<HubNotices>) | undefined;
   /** Starts instances; one whose id was used before is left out. */
@@ -123,7 +134,13 @@ export async function runHour(
   started: number,
   step: WorkflowStep,
   tools: RunTools,
-): Promise<{ announced: number; problems: string[]; changed: number; queued: number }> {
+): Promise<{
+  announced: number;
+  problems: string[];
+  changed: number;
+  queued: number;
+  transcripts: number;
+}> {
   const { bucket, clock, fetcher } = tools;
   const signals = await step.do("announcements", STEP_CONFIG, async () => {
     let before: Signals | undefined;
@@ -150,12 +167,18 @@ export async function runHour(
   });
   await step.sleepUntil("while the parts run", new Date(started + PUBLISH_AFTER * 60_000));
   const changed = await step.do("changed shows", STEP_CONFIG, () => publishChanged(bucket, hour));
-  const { embedding } = tools;
+  const { embedding, transcripts } = tools;
   const queued =
     embedding === undefined
       ? 0
       : await step.do("changes to embed", STEP_CONFIG, () => queueChanges(bucket, embedding, hour));
-  return { ...signals, changed, queued };
+  const heard =
+    transcripts === undefined
+      ? 0
+      : await step.do("transcripts to read", STEP_CONFIG, () =>
+          queueTranscripts(bucket, transcripts, hour),
+        );
+  return { ...signals, changed, queued, transcripts: heard };
 }
 
 /**
@@ -226,6 +249,7 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       clock: () => Date.now(),
       embedding: this.env.TEXT_VECTORS === undefined ? undefined : this.env.EMBED_QUEUE,
+      transcripts: this.env.TEXT_VECTORS === undefined ? undefined : this.env.TRANSCRIPT_QUEUE,
       lease: (...lease) => claims.lease(...lease),
       start: async (instances) => {
         await this.env.PODCAST_FEEDS.createBatch([...instances]);
