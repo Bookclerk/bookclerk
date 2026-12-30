@@ -234,13 +234,27 @@ pub(crate) async fn cache_limits(
 /// A node that never wrote the document has the default, on. When the
 /// document cannot be read the last known answer stays.
 async fn apply_gpu_switch(library: &LibraryStore, node_id: &str) {
-    match load_node_runtime_cached(library, node_id).await {
-        Ok(doc) => bookclerk_plugin_host::gpu::set_node_allows(doc.body.gpu),
-        Err(LibraryError::NotFound(_)) => {
-            bookclerk_plugin_host::gpu::set_node_allows(NodeRuntimeSettingsV1::new().gpu);
-        }
+    let loaded = load_node_runtime_cached(library, node_id).await;
+    if let Some(allowed) = gpu_switch(loaded.map(|doc| doc.body)) {
+        bookclerk_plugin_host::gpu::set_node_allows(allowed);
+    }
+}
+
+/// Reads the graphics card switch out of a look at the node's runtime
+/// document.
+///
+/// # Returns
+///
+/// The switch, the default (on) for a node that never wrote the document,
+/// or `None` when the document could not be read and the last known answer
+/// should stay.
+fn gpu_switch(loaded: Result<NodeRuntimeSettingsV1, LibraryError>) -> Option<bool> {
+    match loaded {
+        Ok(node) => Some(node.gpu),
+        Err(LibraryError::NotFound(_)) => Some(NodeRuntimeSettingsV1::new().gpu),
         Err(err) => {
             warn!(error = %err, "node runtime settings unavailable; keeping the GPU switch as it was");
+            None
         }
     }
 }
@@ -290,6 +304,16 @@ mod tests {
         assert!(bookclerk_plugin_host::gpu::node_allows());
         apply_gpu_switch(&store, "a-node-with-no-document").await;
         assert!(bookclerk_plugin_host::gpu::node_allows());
+        let mut off = NodeRuntimeSettingsV1::new();
+        off.gpu = false;
+        assert_eq!(gpu_switch(Ok(off)), Some(false));
+        assert_eq!(
+            gpu_switch(Err(LibraryError::Other(anyhow::anyhow!(
+                "the database is away"
+            )))),
+            None,
+            "an unreadable document changes nothing"
+        );
         bookclerk_library::entities::nodes::Entity::delete_many()
             .filter(bookclerk_library::entities::nodes::Column::NodeId.eq(node_id.clone()))
             .exec(store.db())

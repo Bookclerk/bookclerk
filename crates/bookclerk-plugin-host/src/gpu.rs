@@ -411,17 +411,26 @@ fn decide(
 /// * `data` - the guest's private state folder, its `HOME`.
 #[must_use]
 pub(crate) fn guest_env(data: &Path) -> Vec<(&'static str, OsString)> {
+    let known: Vec<&Path> = VULKAN_DRIVER_FILES.iter().map(Path::new).collect();
+    guest_env_with(data, &known)
+}
+
+/// [`guest_env`] with the places a Vulkan driver file is looked for given
+/// by the caller.
+///
+/// # Arguments
+///
+/// * `data` - the guest's private state folder, its `HOME`.
+/// * `driver_files` - where NVIDIA's Vulkan driver file may be, first match
+///   wins.
+fn guest_env_with(data: &Path, driver_files: &[&Path]) -> Vec<(&'static str, OsString)> {
     let cache = data.join("cache");
     let mut env = vec![
         ("CUDA_CACHE_PATH", cache.join("cuda").into_os_string()),
         ("XDG_CACHE_HOME", cache.into_os_string()),
         ("VK_LOADER_LAYERS_DISABLE", OsString::from("~implicit~")),
     ];
-    if let Some(driver_file) = VULKAN_DRIVER_FILES
-        .iter()
-        .map(Path::new)
-        .find(|path| path.is_file())
-    {
+    if let Some(driver_file) = driver_files.iter().find(|path| path.is_file()) {
         env.push(("VK_DRIVER_FILES", driver_file.as_os_str().to_os_string()));
     }
     env
@@ -710,6 +719,25 @@ mod tests {
             files.path().join("plain"),
         );
         assert_eq!(access_for(&plugin, None), None, "it does not ask");
+    }
+
+    #[test]
+    fn only_a_driver_file_that_exists_is_named_to_the_guest() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let missing = folder.path().join("missing.json");
+        let present = folder.path().join("nvidia_icd.json");
+        std::fs::write(&present, "{}").expect("write");
+        let named = |files: &[&Path]| {
+            guest_env_with(Path::new("/state/data"), files)
+                .into_iter()
+                .find(|(name, _)| *name == "VK_DRIVER_FILES")
+                .map(|(_, value)| value)
+        };
+        assert_eq!(named(&[&missing]), None);
+        assert_eq!(
+            named(&[&missing, &present]),
+            Some(present.clone().into_os_string())
+        );
     }
 
     #[test]
