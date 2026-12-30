@@ -119,6 +119,28 @@ test("a new address a feed names for itself is believed when a feed is there", a
   assert.equal((await listEpisodes(asked())).movedTo, undefined);
 });
 
+test("a feed that only says where it went is read at its new address", async () => {
+  const to = "https://new.example.com/f";
+  serve((url) =>
+    url.hostname === "tides.example.com"
+      ? rss(
+          [],
+          `<itunes:complete>yes</itunes:complete><itunes:new-feed-url>${to}</itunes:new-feed-url>`,
+        )
+      : rss([item(3), item(2), item(1)]),
+  );
+  const first = await listEpisodes(asked({ limit: 2 }));
+  assert.deepEqual([first.movedTo, first.ended, first.episodes.length], [to, false, 2]);
+  const showId = first.show.productId;
+  // The host asks for the rest where it asked for the first page.
+  const rest = await listEpisodes(asked({ limit: 2, cursor: first.nextCursor, showId }));
+  assert.deepEqual([rest.episodes.length, rest.nextCursor], [1, ""]);
+  const next = await listEpisodes(asked({ address: to, token: rest.token, showId }));
+  assert.equal(next.unchanged, true);
+  const params = { ...wanted("ep-1"), showId, titleId: rest.episodes[0]?.record.productId ?? "" };
+  assert.equal((await fetchTitle(params)).files.length, 1);
+});
+
 test("a show's web page leads to its feed", async () => {
   serve((url) =>
     url.pathname === "/rss"

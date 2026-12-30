@@ -2,7 +2,7 @@
  * Downloads of one episode: its audio, and its picture.
  */
 import { PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { showAddress } from "./episodes.js";
+import { finalFeed, showAddress } from "./episodes.js";
 import { USER_AGENT, readFeed, recentFeed, retryAfterMs } from "./client.js";
 import { episodeId } from "./ids.js";
 /** Longest a site may take for a picture. */
@@ -107,13 +107,13 @@ export async function fetchTitle(params) {
         throw PluginError.fromWire("not_found", "only episodes of a followed show can be downloaded");
     }
     const address = showAddress(params.showAddress);
-    let read = await recentFeed(address);
+    let read = await finalFeed(await recentFeed(address));
     let episode = find(read, show, params.titleId);
     if (episode === undefined) {
         // The kept copy may be from just before the episode came out.
-        const now = await readFeed(address, {});
+        const now = await readFeed(read.address, {});
         if (now.feed !== undefined)
-            read = now;
+            read = { ...now, personal: now.personal || read.personal };
         episode = find(read, show, params.titleId);
     }
     if (read.personal) {

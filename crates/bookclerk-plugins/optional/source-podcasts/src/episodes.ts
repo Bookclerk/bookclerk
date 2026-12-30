@@ -108,18 +108,21 @@ export function showAddress(raw: string | undefined): URL {
  * The feed as it is read from now on.
  *
  * A feed can name a new address for itself; it is believed once there is a
- * feed there, since many name one that is long gone.
+ * feed there, since many name one that is long gone. The old one is then not
+ * read for episodes: it is often left with none.
  *
  * @param read - The feed as read.
- * @returns The feed at its new address, or `read` itself.
+ * @returns The feed at its new address, personal when either is; or `read`
+ *   itself.
  */
-async function finalFeed(read: ReadFeed): Promise<ReadFeed> {
+export async function finalFeed(read: ReadFeed): Promise<ReadFeed> {
   const said = read.feed.movedTo;
   if (said === undefined || said.href === read.address.href || !namesHost(said)) {
     return read;
   }
   try {
-    return await recentFeed(said);
+    const moved = await recentFeed(said);
+    return { ...moved, personal: moved.personal || read.personal };
   } catch {
     return read;
   }
@@ -169,15 +172,15 @@ export async function listEpisodes(params: ListEpisodesParams): Promise<EpisodeP
   const address = showAddress(params.address);
   if (params.cursor !== "") {
     const [hash = "", place = ""] = params.cursor.split(":");
-    const read = await recentFeed(address);
+    const read = await finalFeed(await recentFeed(address));
     if (hash === "" || !(read.token.hash ?? "").startsWith(hash) || !/^[0-9]{1,6}$/.test(place)) {
       throw PluginError.fromWire("unavailable", "the feed changed while it was being read");
     }
     return pageOf(read, params.showId, Number(place), params.limit);
   }
   const token = parseToken(params.token);
-  const read = await readFeed(address, token?.feed ?? {});
-  if (read.feed === undefined) {
+  const asked = await readFeed(address, token?.feed ?? {});
+  if (asked.feed === undefined) {
     const page = emptyPage();
     page.unchanged = true;
     page.token = params.token;
@@ -185,15 +188,15 @@ export async function listEpisodes(params: ListEpisodesParams): Promise<EpisodeP
       page.nextCheckMs = nextCheckMs(token.habit, Date.now());
       page.ended = token.habit.ended;
     }
-    page.personal = read.personal;
+    page.personal = asked.personal;
     return page;
   }
-  const final = await finalFeed(read);
-  const settled = final.address;
+  const read = await finalFeed(asked);
+  const settled = read.address;
   const show = params.showId === "" ? showId(settled.href) : params.showId;
   const page = pageOf(read, show, 0, params.limit);
   page.show = showRecord(read.feed, show);
-  page.personal = read.personal || final.personal;
+  page.personal = read.personal;
   if (settled.href !== address.href && settled.username === "" && settled.password === "") {
     if (namesHost(settled)) page.movedTo = settled.href;
   }

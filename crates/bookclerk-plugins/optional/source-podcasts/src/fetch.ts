@@ -9,7 +9,7 @@ import {
   type StreamedFetch,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import { showAddress } from "./episodes.ts";
+import { finalFeed, showAddress } from "./episodes.ts";
 import { USER_AGENT, readFeed, recentFeed, retryAfterMs, type ReadFeed } from "./client.ts";
 import type { FeedEpisode } from "./feed.ts";
 import { episodeId } from "./ids.ts";
@@ -121,12 +121,12 @@ export async function fetchTitle(params: FetchTitleParams): Promise<StreamedFetc
     throw PluginError.fromWire("not_found", "only episodes of a followed show can be downloaded");
   }
   const address = showAddress(params.showAddress);
-  let read = await recentFeed(address);
+  let read = await finalFeed(await recentFeed(address));
   let episode = find(read, show, params.titleId);
   if (episode === undefined) {
     // The kept copy may be from just before the episode came out.
-    const now = await readFeed(address, {});
-    if (now.feed !== undefined) read = now;
+    const now = await readFeed(read.address, {});
+    if (now.feed !== undefined) read = { ...now, personal: now.personal || read.personal };
     episode = find(read, show, params.titleId);
   }
   if (read.personal) {
