@@ -560,7 +560,12 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let proc_root = root.path().join("proc");
         for (address, information) in cards {
-            let dir = proc_root.join("driver/nvidia/gpus").join(address);
+            // A card's folder is named by its bus address, whose colons
+            // Windows refuses in a file name; the search reads the folder's
+            // contents and never its name.
+            let dir = proc_root
+                .join("driver/nvidia/gpus")
+                .join(address.replace(':', "-"));
             std::fs::create_dir_all(&dir).expect("card dir");
             std::fs::write(dir.join("information"), information).expect("information");
         }
