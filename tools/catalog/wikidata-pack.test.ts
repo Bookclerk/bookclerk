@@ -9,6 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -28,6 +29,7 @@ import {
 } from "./scripts/catalog-source.ts";
 import { idsByIdentifier } from "./scripts/pack-support.ts";
 import { fetchEntities, keepEntities } from "./scripts/kept-entities.ts";
+import { linesOf } from "./scripts/lines.ts";
 import { librivoxSteps } from "./scripts/librivox-steps.ts";
 import { wikidataSteps } from "./scripts/wikidata-steps.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -281,6 +283,22 @@ describe("live catalog source", () => {
     const at = `http://127.0.0.1:${(bad.address() as AddressInfo).port}`;
     await assert.rejects(liveSource(at, 1), /manifest is malformed/);
     bad.close();
+  });
+});
+
+describe("lines of a file", () => {
+  it("end at a line feed only", async () => {
+    const lines = ['{"a":"one\u2028two\u2029three\u0085é"}', '{"b":2}\r', "last"];
+    const bytes = Buffer.from(`${lines[0]}\n\n${lines[1]}\n${lines[2]}`);
+    // One byte at a time, so characters and lines come in pieces.
+    for (const size of [1, bytes.length]) {
+      const chunks: Buffer[] = [];
+      for (let at = 0; at < bytes.length; at += size) chunks.push(bytes.subarray(at, at + size));
+      const found: string[] = [];
+      for await (const line of linesOf(Readable.from(chunks, { objectMode: false })))
+        found.push(line);
+      assert.deepEqual(found, lines);
+    }
   });
 });
 

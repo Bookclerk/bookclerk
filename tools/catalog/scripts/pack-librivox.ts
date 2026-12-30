@@ -26,7 +26,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { gunzipSync } from "node:zlib";
 
 import type { Identifier } from "../identifiers.ts";
@@ -45,6 +44,7 @@ import { RECORD_KINDS, recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import { FACTS_GENERATION_PATTERN } from "../wikidata-facts.ts";
 import { openCatalog } from "./catalog-source.ts";
+import { linesOf } from "./lines.ts";
 import {
   editionSummaries,
   identifierText,
@@ -95,9 +95,8 @@ for (const name of readdirSync(pagesFolder)
  */
 async function* entities(name: string): AsyncGenerator<WikidataEntity> {
   if (wikidata === undefined) return;
-  const input = createReadStream(join(wikidata, name));
-  for await (const line of createInterface({ input, crlfDelay: Infinity }))
-    if (line.trim() !== "") yield JSON.parse(line) as WikidataEntity;
+  for await (const line of linesOf(createReadStream(join(wikidata, name))))
+    yield JSON.parse(line) as WikidataEntity;
 }
 
 /**
