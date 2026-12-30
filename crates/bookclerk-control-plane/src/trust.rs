@@ -384,9 +384,10 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
 /// branch shares, whose missing copy is made from the library's own stored
 /// one. A remote node's plan lists account holdings only
 /// ([`super::job_titles`]), so it would find nothing and finish the job; it
-/// stays for a node that holds the library database. False too when every
-/// title it names is an episode of a followed show, which only such a node
-/// can fetch ([`super::uploads::is_followed_episode`]).
+/// stays for a node that holds the library database. False too when an episode
+/// of a followed show is among its titles, which only such a node can fetch
+/// ([`super::uploads::is_followed_episode`]): the remote plan leaves it out,
+/// so the job would finish without it.
 ///
 /// # Errors
 ///
@@ -396,7 +397,7 @@ pub(super) async fn remote_has_titles(store: &LibraryStore, job: &JobRecord) -> 
         return Ok(true);
     }
     let Some(title) = job.payload.title.as_deref().filter(|t| !t.is_empty()) else {
-        return Ok(true);
+        return Ok(!waits_for_followed_episode(store, job).await?);
     };
     let account = job_named_account(job);
     let titles = store.acquire_titles_named(account, title).await?;
@@ -405,7 +406,34 @@ pub(super) async fn remote_has_titles(store: &LibraryStore, job: &JobRecord) -> 
     if titles.is_empty() {
         return Ok(account.is_some());
     }
-    Ok(!titles.iter().all(super::uploads::is_followed_episode))
+    Ok(!titles.iter().any(super::uploads::is_followed_episode))
+}
+
+/// Whether the acquire `job` of everything pending covers an episode of a
+/// followed show that is not downloaded yet.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+async fn waits_for_followed_episode(store: &LibraryStore, job: &JobRecord) -> Result<bool> {
+    let stores = store.stores_with_shows().await?;
+    if stores.is_empty() {
+        return Ok(false);
+    }
+    let Some(accounts) = job_item_accounts(store, job).await? else {
+        return Ok(false);
+    };
+    for (plugin_key, source) in stores {
+        let account = (plugin_key, super::open_titles::library_account_id(&source));
+        if accounts.contains(&account)
+            && store
+                .has_show_episode_to_fetch(&account.0, &account.1)
+                .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The store accounts a scan or acquire touches: its items.

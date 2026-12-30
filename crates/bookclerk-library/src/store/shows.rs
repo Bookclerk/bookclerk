@@ -20,7 +20,7 @@ use super::library_model::{find_chunked, find_chunked_paged};
 use super::write_batches::WriteBatches;
 use super::{DiscoverSubject, LibraryStore};
 use crate::column_read::SelectColumnExt as _;
-use crate::entities::{followed_shows, show_episodes, show_follows};
+use crate::entities::{followed_shows, holdings, show_episodes, show_follows};
 use crate::error::{LibraryError, Result};
 use crate::secrets::{
     build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret, upsert_secret,
@@ -344,6 +344,26 @@ fn episode_of(m: show_episodes::Model) -> StoredEpisode {
 /// Shows somebody follows.
 const HAS_FOLLOWER: &str =
     "EXISTS (SELECT 1 FROM show_follows WHERE show_follows.show_id = followed_shows.id)";
+
+/// A store the library has a show of.
+#[derive(sea_orm::FromQueryResult)]
+struct ShowStore {
+    /// PluginKey of the storefront.
+    plugin_key: String,
+    /// Display alias its library account is named after.
+    source: String,
+}
+
+/// Matches the available holding of a followed show's episode whose audio the
+/// library does not have.
+const EPISODE_TO_FETCH: &str = "EXISTS (SELECT 1 FROM store_listings \
+     JOIN show_episodes ON show_episodes.product_id = store_listings.product_id \
+     JOIN followed_shows ON followed_shows.id = show_episodes.show_id \
+     AND followed_shows.plugin_key = store_listings.plugin_key \
+     WHERE store_listings.id = holdings.listing_id \
+     AND NOT EXISTS (SELECT 1 FROM edition_acquisitions \
+     WHERE edition_acquisitions.edition_id = store_listings.edition_id \
+     AND edition_acquisitions.status = 'acquired'))";
 
 impl LibraryStore {
     /// The show `id` names.
@@ -1052,6 +1072,61 @@ impl LibraryStore {
             }
         }
         Ok(None)
+    }
+
+    /// The stores whose shows the library has.
+    ///
+    /// # Returns
+    ///
+    /// Each store's PluginKey and display alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn stores_with_shows(&self) -> Result<BTreeSet<(String, String)>> {
+        let stores = followed_shows::Entity::find()
+            .select_only()
+            .distinct()
+            .column(followed_shows::Column::PluginKey)
+            .column(followed_shows::Column::Source)
+            .into_model::<ShowStore>()
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        Ok(stores
+            .into_iter()
+            .map(|store| (store.plugin_key, store.source))
+            .collect())
+    }
+
+    /// Whether a store account holds an episode of a followed show whose
+    /// audio the library does not have yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The store.
+    /// * `account_id` - The account.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn has_show_episode_to_fetch(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<bool> {
+        let one: Vec<String> = holdings::Entity::find()
+            .select_only()
+            .filter(holdings::Column::PluginKey.eq(plugin_key))
+            .filter(holdings::Column::AccountId.eq(account_id))
+            .filter(holdings::Column::Access.eq("available"))
+            .filter(sea_orm::sea_query::Expr::cust(EPISODE_TO_FETCH))
+            .limit(1)
+            .into_column(holdings::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        Ok(!one.is_empty())
     }
 
     /// The works of a store's products the library has listed.

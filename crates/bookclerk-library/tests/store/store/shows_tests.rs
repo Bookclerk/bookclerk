@@ -322,3 +322,71 @@ async fn an_episode_leads_to_its_show() {
             .is_none());
     }
 }
+
+/// Only a listed episode of a show the library has, held and not downloaded,
+/// is one still to fetch.
+#[tokio::test]
+async fn an_episode_is_to_fetch_until_it_is_downloaded() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        assert!(store.stores_with_shows().await.unwrap().is_empty());
+        let one = show(&store, "show-1", Utc::now()).await;
+        assert_eq!(
+            store.stores_with_shows().await.unwrap(),
+            [(PLUGIN.to_string(), "podcasts".to_string())].into()
+        );
+        store
+            .scope(PLUGIN, "podcasts")
+            .upsert_account("podcasts-library", "us", Some("Podcasts"), true)
+            .await
+            .unwrap();
+        let held = store
+            .scope(PLUGIN, "podcasts")
+            .upsert_book(&bookclerk_library::NewBook {
+                product_id: "ep-1".into(),
+                plugin_key: PLUGIN.into(),
+                source: "podcasts".into(),
+                account_id: "podcasts-library".into(),
+                asin: None,
+                isbn: None,
+                marketplace: "us".into(),
+                title: "Episode 1".into(),
+                authors: None,
+                narrators: None,
+                series: None,
+                series_index: None,
+                series_asin: None,
+                purchased_at: None,
+                publisher: None,
+                length_minutes: None,
+                is_abridged: false,
+                content_kind: "episode".into(),
+                categories: None,
+                subtitle: None,
+                published_at: None,
+            })
+            .await
+            .unwrap();
+        let waits = || store.has_show_episode_to_fetch(PLUGIN, "podcasts-library");
+        assert!(!waits().await.unwrap(), "{profile:?}: no show lists it");
+        store
+            .save_show_episodes(&one.id, &[episode(1)])
+            .await
+            .unwrap();
+        assert!(waits().await.unwrap(), "{profile:?}");
+        assert!(!store
+            .has_show_episode_to_fetch(PLUGIN, "another-account")
+            .await
+            .unwrap());
+        store
+            .set_holding_acquire_status(
+                &held.holding_id,
+                bookclerk_library::AcquireStatus::Acquired,
+                Some("ep-1.mp3"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!waits().await.unwrap(), "{profile:?}: downloaded");
+    }
+}

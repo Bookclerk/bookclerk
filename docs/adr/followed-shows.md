@@ -132,7 +132,8 @@ patron's scope, as taking a [free title](open-stores.md) does.
   with them.
 - Reading a show needs its address, which leaves the library's database only
   for the store's plugin on the same node. A branch that downloads for the
-  library cannot fetch an episode.
+  library cannot fetch an episode. An acquire that covers one, a job for
+  everything pending included, waits for a node that holds the database.
 - An episode nobody downloaded has no page, place or rating. A page that
   lists a show's episodes reads the records.
 - A reading that is stopped between keeping a new episode and queueing its
