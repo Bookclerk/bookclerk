@@ -71,6 +71,9 @@ pub const TEST_NOTIFICATION_TYPE: &str = "test";
 /// patron follows has a title the library did not know before.
 pub const FOLLOW_NEW_TITLE_NOTIFICATION_TYPE: &str = "follow_new_title";
 
+/// The host's `library_books_arrived` type: a scan of a store account a
+/// patron linked brought books into the library.
+pub const LIBRARY_BOOKS_ARRIVED_NOTIFICATION_TYPE: &str = "library_books_arrived";
 /// The operational type raised when books arrive in the library, for shared
 /// channels. Patrons' own addresses get [`NEW_BOOKS_NOTIFICATION_TYPE`].
 pub const LIBRARY_NEW_BOOKS_NOTIFICATION_TYPE: &str = "library_new_books";
@@ -1240,6 +1243,12 @@ pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
         audience: NotificationAudience::Patron,
         severity: NotificationSeverity::Info,
         title: "New title from something you follow",
+    },
+    HostNotificationType {
+        id: LIBRARY_BOOKS_ARRIVED_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "Books arrived from your store accounts",
     },
     HostNotificationType {
         id: JOB_FAILED_NOTIFICATION_TYPE,

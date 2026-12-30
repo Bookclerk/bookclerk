@@ -12,12 +12,14 @@ mod challenge;
 mod internal;
 mod metadata1;
 mod page;
+mod reading;
 mod server;
 
 pub use challenge::{ChallengePrompt, MfaDevice};
 pub use internal::login_internal;
+pub use reading::{CredentialForm, Credentials, SignedIn, SubmittedLogin};
 pub use server::{
-    BufferedResponse, LoginDefaults, LoginHandler, LoginServer, LoginWaiter, ServerLogin,
+    BufferedResponse, LoginDefaults, LoginForm, LoginHandler, LoginServer, LoginWaiter, ServerLogin,
 };
 
 use base64::Engine as _;

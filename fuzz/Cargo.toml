@@ -70,7 +70,8 @@ bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
 # audible_decrypt drives the Audible plugin's progressive decrypt passes,
 # widevine_device its check of provisioned Widevine device files,
-# audible_library_item its reading of a library item.
+# audible_library_item its reading of a library item, audible_sign_in its
+# reading of the sign-in form and of Amazon's answer.
 bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 # local_identity makes a library key from known bytes.
@@ -91,6 +92,12 @@ bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
 bookclerk-tray = { path = "../crates/bookclerk-tray" }
 # title_meta_fill checks title-meta queries and the store lookups they plan.
 bookclerk-discover = { path = "../crates/bookclerk-discover" }
+# id_token and sign_in_profile read a sign-in provider's answers; the test
+# key signs the tokens id_token makes.
+bookclerk-oidc = { path = "../crates/bookclerk-oidc", features = ["test-support"] }
+openidconnect = { version = "4", default-features = false }
+# storage_naming spells storage keys as an acquire does.
+bookclerk-acquire = { path = "../crates/bookclerk-acquire" }
 http = "1"
 # The storage_reply oracle reads per-key outcomes straight from the message.
 capnp = "0.28"
@@ -111,6 +118,10 @@ rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 
 [workspace]
 members = ["."]
+
+# The same openidconnect as the workspace (Cargo.toml), which says why.
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
 
 [[bin]]
 name = "sql_parse"
@@ -1086,6 +1097,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audible_sign_in"
+path = "fuzz_targets/audible_sign_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "widevine_device"
 path = "fuzz_targets/widevine_device.rs"
 test = false
@@ -1465,6 +1483,55 @@ bench = false
 [[bin]]
 name = "transcript_words"
 path = "fuzz_targets/transcript_words.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "branch_authorize"
+path = "fuzz_targets/branch_authorize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_address"
+path = "fuzz_targets/client_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "id_token"
+path = "fuzz_targets/id_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign_in_profile"
+path = "fuzz_targets/sign_in_profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tag_fixup"
+path = "fuzz_targets/tag_fixup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "storage_naming"
+path = "fuzz_targets/storage_naming.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package_registry"
+path = "fuzz_targets/package_registry.rs"
 test = false
 doc = false
 bench = false

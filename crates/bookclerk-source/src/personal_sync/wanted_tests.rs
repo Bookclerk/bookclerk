@@ -20,8 +20,8 @@ use bookclerk_plugin_abi::{
 use super::SHELF;
 use crate::traits::{ContentSource, PortalAuthMode};
 use crate::{
-    sync_personal_state, PersonalStateQuery, PersonalStateSupport, PersonalSyncSummary,
-    PersonalWriteReply, Result, SourceAccount, SourceBrand, SourceError,
+    sync_first_wanted_titles, sync_personal_state, PersonalStateQuery, PersonalStateSupport,
+    PersonalSyncSummary, PersonalWriteReply, Result, SourceAccount, SourceBrand, SourceError,
 };
 
 /// A time after every change a test makes in the library, unix
@@ -31,6 +31,11 @@ const LATER: u64 = 32_503_680_000_000;
 /// A reading tracker: books by id, and the shelf each is on.
 #[derive(Default)]
 struct Tracker {
+    /// The tracker is a store that knows its titles by product id and
+    /// keeps no shelf but the want-to-read list, as Audible does.
+    by_product: bool,
+    /// How often its list was read.
+    lists: Mutex<usize>,
     /// The ASIN of each book the tracker knows, by its id.
     books: BTreeMap<String, String>,
     /// The shelf and change time of each shelved book, by its id.
@@ -137,7 +142,11 @@ impl ContentSource for Tracker {
         PersonalStateSupport {
             reads: SHELF,
             writes: SHELF,
-            matching: PersonalMatch::Identifiers,
+            matching: if self.by_product {
+                PersonalMatch::Products
+            } else {
+                PersonalMatch::Identifiers
+            },
             wanted_titles: true,
             ..PersonalStateSupport::default()
         }
@@ -222,6 +231,7 @@ impl ContentSource for Tracker {
         _account_id: &str,
         _cursor: &str,
     ) -> Result<Option<WantedTitles>> {
+        *self.lists.lock().unwrap() += 1;
         let left_out = self.left_out.lock().unwrap().clone();
         Ok(Some(WantedTitles {
             titles: self
@@ -292,9 +302,6 @@ impl Setup {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("sqlite");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("schema");
         let store = LibraryStore::from_connection(db);
         let user = store
             .create_user(UserRole::Member, Some("Riley"), None)
@@ -661,4 +668,75 @@ async fn a_wish_cancelled_during_its_write_comes_off_again() {
         assert!(s.titles().await.is_empty());
         assert!(s.tracker.wanted().is_empty());
     }
+}
+
+/// A store that knows its titles by product id and keeps no other shelf
+/// has its list and the wishlist joined both ways too: a wish is for a
+/// title its account does not hold, so it is found by its identifiers.
+#[tokio::test]
+async fn a_store_matched_by_product_id_syncs_its_list_both_ways() {
+    let mut s = Setup::new().await;
+    s.tracker.by_product = true;
+    s.wish(1).await;
+    s.tracker.shelve("2", Some(ReadingStatus::WantToRead), 5);
+    s.tracker.shelve("3", Some(ReadingStatus::WantToRead), 5);
+    s.sync().await;
+    assert_eq!(s.titles().await, ["Book 1", "Book 2", "Book 3"]);
+    assert_eq!(s.tracker.wanted(), ["1", "2", "3"]);
+
+    // Taken off on either side, it goes on the other; one the list merely
+    // leaves out stays.
+    s.tracker.shelve("2", None, 0);
+    s.unwish(3).await;
+    s.tracker.left_out.lock().unwrap().push("1".into());
+    s.sync().await;
+    assert_eq!(s.titles().await, ["Book 1"]);
+    assert_eq!(s.tracker.wanted(), ["1"]);
+}
+
+/// Before its first scan an account's list reaches the wishlist at once;
+/// after a full sync the run after the scan does it, so the list is not
+/// read twice each time.
+#[tokio::test]
+async fn the_list_is_synced_before_the_first_scan_only() {
+    let s = Setup::new().await;
+    s.tracker.shelve("2", Some(ReadingStatus::WantToRead), 5);
+    let scope = crate::source_scope(&s.store, &s.tracker);
+    let first = sync_first_wanted_titles(&s.store, &s.tracker, &scope, "riley")
+        .await
+        .unwrap();
+    assert_eq!((first.wished, first.skipped), (1, None));
+    assert_eq!(s.titles().await, ["Book 2"]);
+    let status = s
+        .store
+        .personal_sync_status("tracker", "riley")
+        .await
+        .unwrap();
+    assert!(status.pulled_at.is_none(), "the full sync is still to come");
+
+    s.sync().await;
+    let reads = *s.tracker.lists.lock().unwrap();
+    let later = sync_first_wanted_titles(&s.store, &s.tracker, &scope, "riley")
+        .await
+        .unwrap();
+    assert!(later.skipped.is_some());
+    assert_eq!(*s.tracker.lists.lock().unwrap(), reads);
+}
+
+/// An account whose sync is off keeps its list to itself.
+#[tokio::test]
+async fn a_list_is_not_read_before_a_scan_while_sync_is_off() {
+    let s = Setup::new().await;
+    s.tracker.shelve("2", Some(ReadingStatus::WantToRead), 5);
+    s.store
+        .set_personal_sync_enabled("tracker", "riley", false)
+        .await
+        .unwrap();
+    let scope = crate::source_scope(&s.store, &s.tracker);
+    let run = sync_first_wanted_titles(&s.store, &s.tracker, &scope, "riley")
+        .await
+        .unwrap();
+    assert!(run.skipped.is_some());
+    assert_eq!(*s.tracker.lists.lock().unwrap(), 0);
+    assert!(s.titles().await.is_empty());
 }

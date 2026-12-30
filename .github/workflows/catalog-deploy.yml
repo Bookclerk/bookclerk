@@ -140,7 +140,7 @@ jobs:
           workingDirectory: tools/catalog
           # No wranglerVersion: the action then uses the wrangler that `npm
           # ci` installed from package-lock.json, the one the tests ran.
-          command: deploy${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          command: deploy --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
           secrets: |
             B2_KEY_ID
             B2_APPLICATION_KEY

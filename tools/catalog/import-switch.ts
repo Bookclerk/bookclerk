@@ -2,7 +2,12 @@
 // (docs/adr/global-catalog.md#turning-scheduled-imports-on).
 
 /** The sources that have a scheduled import. */
-export const IMPORT_SOURCES = ["openlibrary", "wikidata"] as const;
+export const IMPORT_SOURCES = [
+  "openlibrary",
+  "wikidata",
+  "podcast-index",
+  "podcast-feeds",
+] as const;
 
 /** A source with a scheduled import. */
 export type ImportSource = (typeof IMPORT_SOURCES)[number];

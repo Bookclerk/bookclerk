@@ -264,6 +264,35 @@ impl SourceRegistry {
         self.scan_sources(library, vec![source], opts).await
     }
 
+    /// The accounts a scan with `opts` reads: of `source`, or of every
+    /// plugin as [`Self::scan_all`] visits them.
+    ///
+    /// Best effort: a store whose accounts cannot be listed is left out,
+    /// which is logged.
+    ///
+    /// # Returns
+    ///
+    /// `(plugin_key, account_id)` of each account.
+    pub async fn accounts_scanned(
+        &self,
+        library: &LibraryStore,
+        source: Option<&Arc<dyn ContentSource>>,
+        opts: &ScanOptions,
+    ) -> Vec<(String, String)> {
+        let sources = source.map_or_else(|| self.routed(), |source| vec![Arc::clone(source)]);
+        let mut accounts = Vec::new();
+        for source in sources {
+            let scope = crate::traits::source_scope(library, source.as_ref());
+            accounts.extend(
+                scanned_accounts(source.as_ref(), &scope, opts)
+                    .await
+                    .into_iter()
+                    .map(|account| (source.plugin_key().to_owned(), account.account_id)),
+            );
+        }
+        accounts
+    }
+
     /// Scans `sources` in order, merging their summaries.
     async fn scan_sources(
         &self,
@@ -290,6 +319,7 @@ impl SourceRegistry {
                     }
                     Err(err) => return Err(err),
                 };
+            sync_wanted_before_scan(library, source.as_ref(), &scope, &source_opts).await;
             match source.scan(&scope, source_opts.clone()).await {
                 Ok(summary) => {
                     any = true;
@@ -315,6 +345,68 @@ impl SourceRegistry {
     }
 }
 
+/// The accounts of `source` a scan with `opts` reads: the named ones, or
+/// every scan-enabled one. None when they cannot be listed, which is
+/// logged.
+async fn scanned_accounts(
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    opts: &ScanOptions,
+) -> Vec<SourceAccount> {
+    let accounts = match source.list_accounts(scope).await {
+        Ok(accounts) => accounts,
+        Err(err) => {
+            tracing::warn!(source = %source.id(), error = %err, "the accounts a scan reads could not be listed");
+            return Vec::new();
+        }
+    };
+    accounts
+        .into_iter()
+        .filter(|account| {
+            if opts.accounts.is_empty() {
+                account.scan_enabled
+            } else {
+                account_needle_matches_one(&opts.accounts, account, opts.account_match)
+            }
+        })
+        .collect()
+}
+
+/// Puts the want-to-read list of each account about to be scanned for the
+/// first time on its patron's wishlist, before the library arrives
+/// ([`crate::sync_first_wanted_titles`]).
+///
+/// Best effort: a failure is logged, and the sync after the scan tries
+/// again.
+async fn sync_wanted_before_scan(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    opts: &ScanOptions,
+) {
+    if !source.personal_state_support().wanted_titles || opts.is_cancelled() {
+        return;
+    }
+    for account in scanned_accounts(source, scope, opts).await {
+        if opts.is_cancelled() {
+            return;
+        }
+        match crate::sync_first_wanted_titles(library, source, scope, &account.account_id).await {
+            Ok(summary) => tracing::info!(
+                source = %source.id(),
+                wished = summary.wished,
+                skipped = summary.skipped.unwrap_or(""),
+                "wishlist sync before the first scan finished"
+            ),
+            Err(err) => tracing::warn!(
+                source = %source.id(),
+                error = %err,
+                "wishlist sync before the first scan failed"
+            ),
+        }
+    }
+}
+
 /// Syncs the patron state of the accounts a scan just read, for a store
 /// that declares personal-state fields (`docs/adr/store-personal-state.md`).
 ///
@@ -329,23 +421,9 @@ async fn sync_personal_after_scan(
     if !source.personal_state_support().any() || opts.is_cancelled() {
         return;
     }
-    let accounts = match source.list_accounts(scope).await {
-        Ok(accounts) => accounts,
-        Err(err) => {
-            tracing::warn!(source = %source.id(), error = %err, "personal-state sync could not list accounts");
+    for account in scanned_accounts(source, scope, opts).await {
+        if opts.is_cancelled() {
             return;
-        }
-    };
-    for account in accounts {
-        // The same accounts the scan read: the named ones, or every
-        // scan-enabled one.
-        let scanned = if opts.accounts.is_empty() {
-            account.scan_enabled
-        } else {
-            account_needle_matches_one(&opts.accounts, &account, opts.account_match)
-        };
-        if !scanned || opts.is_cancelled() {
-            continue;
         }
         match crate::sync_personal_state(library, source, scope, &account.account_id, None).await {
             Ok(summary) => tracing::info!(
@@ -756,9 +834,6 @@ mod tests {
         let db = bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("sqlite");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("schema");
         let store = bookclerk_library::LibraryStore::from_connection(db);
         let audible = Arc::new(AtomicUsize::new(0));
         let instance_a = Arc::new(AtomicUsize::new(0));

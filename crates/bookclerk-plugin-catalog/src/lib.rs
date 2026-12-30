@@ -33,8 +33,8 @@ mod trust;
 mod version;
 
 pub use adapters::{
-    load_static_index, CargoAdapter, NpmAdapter, PypiAdapter, RegistryAdapter, StaticAdapter,
-    StaticIndex, StaticPackage,
+    load_static_index, parse_static_index, CargoAdapter, NpmAdapter, PypiAdapter, RegistryAdapter,
+    StaticAdapter, StaticIndex, StaticPackage,
 };
 pub use bundled::{
     bundled_plugins_dir_beside, sync_bundled_platform, BundledSync, BundledSyncAction,

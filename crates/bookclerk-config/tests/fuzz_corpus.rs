@@ -1,5 +1,5 @@
 //! Replays the checked-in `bookclerk-config` fuzz corpora (`cache_settings`,
-//! `traceparent`,
+//! `traceparent`, `client_address`,
 //! `destination_id`, `diagnostics_submit_reply`, `diagnostics_lookup_reply`,
 //! `intake_settings`, `output_languages`, `relayed_log_line` and others) through their shared
 //! oracles, so ordinary CI checks every seed
@@ -10,6 +10,10 @@ use std::path::PathBuf;
 /// The `cache_settings` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/cache_settings.rs"]
 mod cache_settings_oracle;
+
+/// The `client_address` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/client_address.rs"]
+mod client_address_oracle;
 
 /// The `traceparent` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/traceparent.rs"]
@@ -230,4 +234,19 @@ fn fuzz_corpus_relayed_log_line_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no relayed_log_line seed");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_client_address_holds_invariants() {
+    let mut named = 0;
+    for path in corpus_files("client_address") {
+        let ok = client_address_oracle::check(&std::fs::read(&path).expect("read"));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds whose headers name the client say so in their name.
+        assert_eq!(ok, name.starts_with("accepted"), "seed {name}");
+        named += usize::from(ok);
+    }
+    assert!(named > 0, "no client_address seed names a client");
 }

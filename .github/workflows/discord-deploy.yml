@@ -1,0 +1,204 @@
+# Deploy the Discord bot Worker (tools/discord, docs/adr/discord-bot.md) via
+# wrangler-action when tools/discord changes on main, then register its
+# slash commands and point the Discord application at it. After the first
+# run the bot answers people in every server it is added to.
+#
+# GitHub repository secrets:
+#   CLOUDFLARE_API_TOKEN   Workers Editor for the Worker `bookclerk-discord`,
+#                          Workers Routes edit on the DOMAIN zone, and D1
+#                          edit (the first deploy creates the ROUTING
+#                          database, every deploy applies its migrations),
+#                          see docs/contributing/automation.md#cloudflare-worker-deploys
+#   CLOUDFLARE_ACCOUNT_ID
+#   DISCORD_BOT_ID         the Discord application's id
+#   DISCORD_BOT_KEY        its public key
+#   DISCORD_BOT_TOKEN      its bot's token
+#
+# Discord's developer terms forbid embedding an application's credentials in
+# an open source project, so all three are secrets, also the id and the public
+# key. The Worker holds them as secrets of the same names.
+#
+# Organization or repository variable:
+#   DOMAIN                 the Worker is served at discord.<DOMAIN>, the
+#                          address the Discord plugin dials.
+#
+# Until all of them are set the workflow notes what is missing and deploys
+# nothing.
+#
+# https://github.com/cloudflare/wrangler-action
+# GITHUB_TOKEN permission keys:
+# https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#permissions-for-the-github_token
+
+name: discord-deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/discord/**"
+  workflow_dispatch:
+
+# Least privilege for GITHUB_TOKEN:
+#   contents → checkout
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-deploy
+  cancel-in-progress: false
+
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
+jobs:
+  deploy:
+    # A manual run from another branch would put unreviewed code live.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tools/discord
+    steps:
+      # DOMAIN is checked here, before any step interpolates it. The Discord
+      # values are checked by scripts/setup.ts and never interpolated.
+      - name: Check the deploy settings
+        id: settings
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
+          DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DOMAIN: ${{ vars.DOMAIN }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID DISCORD_BOT_ID DISCORD_BOT_KEY DISCORD_BOT_TOKEN DOMAIN; do
+            [ -n "${!name:-}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::No Discord bot deploy: missing$missing (see the workflow header)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # [[ =~ ]] matches the whole value, so a trailing newline is rejected.
+          hostname_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+          if [[ ! "$DOMAIN" =~ $hostname_re ]]; then
+            echo "::error::DOMAIN is not a lowercase hostname: $DOMAIN"
+            exit 1
+          fi
+          {
+            echo "ready=true"
+            echo "host=discord.${DOMAIN}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          node-version-file: .tool-versions
+
+      - name: Install dependencies
+        if: steps.settings.outputs.ready == 'true'
+        run: npm ci
+      # Wrangler bundles the Worker without checking its types, so a deploy
+      # of a commit CI did not test still has to pass tsc.
+      - name: Type-check the Worker
+        if: steps.settings.outputs.ready == 'true'
+        run: npm run typecheck
+
+      # Reads the application and changes nothing, so secrets that were mixed
+      # up stop here, before the running bot gets them.
+      - name: Check the Discord application
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
+          DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: node scripts/setup.ts check
+
+      - name: Route the Worker
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          HOST: ${{ steps.settings.outputs.host }}
+        run: printf '\n[[routes]]\npattern = "%s"\ncustom_domain = true\n' "$HOST" >> wrangler.toml
+
+      - name: Deploy Worker
+        id: deploy
+        if: steps.settings.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: tools/discord
+          # No wranglerVersion: the action then uses the wrangler that `npm
+          # ci` installed from package-lock.json, the one the tests ran.
+          command: deploy
+          secrets: |
+            DISCORD_BOT_ID
+            DISCORD_BOT_KEY
+            DISCORD_BOT_TOKEN
+        env:
+          DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
+          DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+
+      # Cloudflare's own startup figure for this deploy
+      # (docs/contributing/ci.md#worker-startup-time); warns near the limit.
+      - name: Report the startup time
+        if: steps.settings.outputs.ready == 'true'
+        # The job runs in the Worker's directory; the script and its budgets
+        # are repository-relative. Reporting never fails a deploy.
+        working-directory: .
+        continue-on-error: true
+        env:
+          WRANGLER_OUTPUT: ${{ steps.deploy.outputs.command-output }}
+        run: python3 scripts/worker_startup.py deploy --worker discord
+
+      # The binding has no id: wrangler created the database on deploy, so
+      # migrations can only run now. Applied migrations are skipped.
+      - name: Apply database migrations
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply ROUTING --remote
+
+      # An unsigned request is refused with 401 once the Worker has its
+      # secrets and its database; without them it answers 503.
+      - name: Check the bot answers
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          HOST: ${{ steps.settings.outputs.host }}
+        run: |
+          set -euo pipefail
+          # A new custom domain can take a few minutes to answer; allow about
+          # six.
+          for attempt in 1 2 3 4 5 6 7 8; do
+            status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST "https://$HOST/v1/interactions" || true)
+            if [ "$status" = 401 ]; then
+              echo "https://$HOST refuses unsigned requests"
+              exit 0
+            fi
+            echo "attempt $attempt: status $status"
+            [ "$attempt" -lt 8 ] && sleep $((attempt * 10))
+          done
+          echo "::error::https://$HOST/v1/interactions did not answer 401 after deploy"
+          exit 1
+
+      # Last, because Discord calls the address before it accepts it.
+      - name: Register the commands and the address with Discord
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          HOST: ${{ steps.settings.outputs.host }}
+          DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
+          DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: node scripts/setup.ts apply "https://$HOST"

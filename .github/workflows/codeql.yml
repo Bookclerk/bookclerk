@@ -7,9 +7,13 @@
 # - Every run uploads all four languages: the merge rule blocks a pull
 #   request missing a configuration main has. On a pull request that
 #   changes no Rust input (scripts/codeql_languages.py), the Rust job
-#   uploads main's Rust results for the base commit again instead of a
-#   20-minute analysis (scripts/codeql_reuse.py), and analyzes when it
-#   can't find them. Main keeps those results as an artifact.
+#   uploads main's Rust results for the base commit, or for the nearest
+#   analyzed commit before it, again instead of an hour's analysis
+#   (scripts/codeql_reuse.py), and analyzes when it can't find them. Main
+#   keeps those results as an artifact.
+# - The Rust analysis leaves out the five queries that count inconsistencies
+#   in CodeQL's own model of the code. They report on CodeQL, not on this
+#   repository, and raise no alert. Every security query runs.
 # - A visual approval commit (only ui/visual/baselines.lock changed since a
 #   parent whose run passed, scripts/ci_carry.py) uploads that parent run's
 #   results for every language again instead of analyzing; each pull
@@ -49,12 +53,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Find a visual approval commit's parent run.
+      # Find a visual approval commit's parent run, and which slots other
+      # pull request runs' jobs wait in.
       actions: read
     outputs:
       matrix: ${{ steps.choose.outputs.matrix }}
       reuse-rust: ${{ steps.choose.outputs.reuse-rust }}
       carry-run: ${{ steps.carry.outputs.run-id }}
+      slots: ${{ steps.slots.outputs.slots || '{}' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,14 +102,27 @@ jobs:
           --head "$HEAD_SHA" --head-repo "$HEAD_REPO" --head-branch "$HEAD_BRANCH"
           --kind run --dest "$RUNNER_TEMP/ci-carry"
 
+      # Each language's job waits in the slot of its pool with the shortest
+      # line (docs/contributing/ci.md#pull-request-lanes). Last, so little
+      # time passes between reading the lines and joining them.
+      - name: Pick pull request slots
+        id: slots
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ steps.choose.outputs.matrix }}
+        run: |
+          python3 scripts/ci_lanes.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --slots codeql.yml --legs "$(jq -c '[.include[].language]' <<< "$MATRIX")"
+
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze (${{ matrix.language }})${{ fromJSON(needs.languages.outputs.slots || '{}')[matrix.language].label }}
     # Pull request runs take turns in seven slots so they leave runners for
     # the merge queue (docs/contributing/ci.md#pull-request-lanes): Rust,
-    # about 30 minutes, in five picked by the run id's last digit, every
-    # other language, a minute or two each, in two picked by its parity.
+    # about an hour, in five, every other language, a minute or two each, in
+    # two. scripts/ci_lanes.py picks the slot with the shortest line.
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && (matrix.language == 'rust' && format('codeql-pr-slot-rust-{0}', ((endsWith(format('{0}', github.run_id), '0') || endsWith(format('{0}', github.run_id), '5')) && '0' || (endsWith(format('{0}', github.run_id), '1') || endsWith(format('{0}', github.run_id), '6')) && '1' || (endsWith(format('{0}', github.run_id), '2') || endsWith(format('{0}', github.run_id), '7')) && '2' || (endsWith(format('{0}', github.run_id), '3') || endsWith(format('{0}', github.run_id), '8')) && '3' || '4')) || format('codeql-pr-slot-other-{0}', (endsWith(format('{0}', github.run_id), '0') || endsWith(format('{0}', github.run_id), '2') || endsWith(format('{0}', github.run_id), '4') || endsWith(format('{0}', github.run_id), '6') || endsWith(format('{0}', github.run_id), '8')) && 'even' || 'odd')) || format('codeql-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.language) }}
+      group: ${{ github.event_name == 'pull_request' && (fromJSON(needs.languages.outputs.slots || '{}')[matrix.language].group || (matrix.language == 'rust' && 'codeql-pr-slot-rust-0' || 'codeql-pr-slot-other-0')) || format('codeql-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.language) }}
       queue: max
     needs: languages
     runs-on: ubuntu-latest
@@ -115,6 +134,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.languages.outputs.matrix) }}
+    env:
+      # CodeQL's checks of its own Rust support, left out of the analysis
+      # (docs/contributing/ci.md#codeql). Here rather than in a file, so a
+      # change to it counts as a change to this workflow, which analyzes Rust.
+      RUST_CONFIG: |
+        query-filters:
+          - exclude:
+              id:
+                - rust/diagnostics/ast-consistency-counts
+                - rust/diagnostics/cfg-consistency-counts
+                - rust/diagnostics/data-flow-consistency-counts
+                - rust/diagnostics/ssa-consistency-counts
+                - rust/diagnostics/type-inference-consistency-counts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +160,8 @@ jobs:
       # its parent's, so it reuses the parent run's analysis of this
       # language. Otherwise, the Rust analysis of a pull request that changes
       # no Rust input would equal main's at the base parent, so that run's
-      # SARIF is reused. No output means analyze.
+      # SARIF is reused, or the nearest earlier one's while main is still
+      # analyzing the base. No output means analyze.
       - name: Find results to reuse
         id: reuse
         if: >-
@@ -184,6 +217,7 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          config: ${{ matrix.language == 'rust' && env.RUST_CONFIG || '' }}
 
       - name: Perform CodeQL analysis
         if: steps.reuse.outputs.sarif == ''

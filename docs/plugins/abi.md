@@ -1689,7 +1689,7 @@ demo).
    any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
-   the answer `{ status, headers, body, finished }`, in the manner of a
+   the answer `{ status, headers, body, finished, form }`, in the manner of a
    Workers `fetch` handler. Set `finished` on the answer that ends the
    browser's part: the host then drops its body and shows the library's own
    last page, which leads the person back to where they started. The request never carries the library's cookies,
@@ -1703,11 +1703,37 @@ demo).
    Only the person who started the sign-in is shown its pages. A form's
    answer page may reach the browser through a second request the guest
    does not see, so each `loginRequest` still arrives once.
+   To ask for the store's user name and password yourself, answer with one
+   [`form`](#sign-in-forms) instead of a page (`form` is an empty list
+   otherwise).
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
    seal. The host links the account and, unless `scanEnabled` is `false`,
    queues a [scan of it](../server/stores.md#the-first-scan). The path stops answering a minute after the login's time limit.
+
+##### Sign-in forms
+
+Password managers refuse to fill a sandboxed page, so a plugin that takes
+the store's user name and password describes the form and the library
+writes the page, outside the sandbox. `SignInResponse.form` holds at most
+one `SignInForm`:
+
+| Field | Meaning |
+| --- | --- |
+| `action` | Where the form posts (URL-encoded): a path under `signIn.path`. It arrives as a `loginRequest` |
+| `note`, `error` | What the form asks for, and what went wrong, in the store's own words when it said so |
+| `fields` | 1 to 16 fields, each `{ name, label, kind, value, options }`. `kind` is `username`, `password`, `choice` (with 1 to 64 `options`) or `hidden` |
+| `submitLabel` | The label of the button that sends the form |
+| `otherLabel` | A second button for another way to sign in. It sends the form unchecked, with `other=1` and without the `username` and `password` fields |
+
+Every text is plain text of at most 1,024 bytes, and the library escapes
+it. A `password` field may not carry a value, so ask again rather than
+hand a password back. A form that breaks a rule is refused with `502`. The
+library adds a line that asks for the store's account and not the
+Bookclerk password, and refuses a password that is one of its own before
+your `loginRequest` sees it. A `307` or `308` answer to the form is served
+as `303`.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with
@@ -2359,13 +2385,19 @@ patron edits or listens to a book (see
 A store that keeps a want-to-read list for the account holder sets
 `catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
 the whole account the host reads the list and brings the linked patron's
-wishlist in step with it: new titles the library does not hold are wished
+wishlist in step with it (for an account that has never synced, also
+before its first scan): new titles the library does not hold are wished
 for, and a wish whose title left the list is cancelled (see
 [Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
 The patron's own wishes go the other way when the store also has
-`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
-and `personalWrites`: the host reads each title's status and writes
-`wantToRead`, or `none` to take one off the list. Report
+`readingStatus` in both `personalReads` and `personalWrites`: the host
+reads each title's status and writes `wantToRead`, or `none` to take one
+off the list. It asks for these titles in `titles`, by their identifiers,
+also on a store with `personalMatch = "products"` (such as Audible),
+because a wished title is not in the account's library; `productIds` then
+holds the host's own keys. On such a store the reading status says only
+whether a title is on the list, and the host never reads it as a shelf.
+Report
 `readingStatusChangedAtUnixMs`, which decides when both sides changed.
 Reading the list works without any `personalReads` or `personalWrites` field, under the
 same rules: one linked patron, and the account's sync switched on.

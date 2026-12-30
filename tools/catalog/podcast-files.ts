@@ -14,6 +14,7 @@
 
 import { shardName, type RetiredFile } from "./claim-files.ts";
 import { compareBytes } from "./identifiers.ts";
+import { FEED_PARTS } from "./feed-state.ts";
 import { NAME_FILE_ROWS, RECORD_LAYOUT, writeNameFile, type NameFile } from "./name-files.ts";
 import { buildNameRun, decodeNameRun, type NameEntry, type NameSet } from "./name-runs.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
@@ -48,6 +49,17 @@ const TITLE_CUT = 2048;
 /** A set of files: records, index rows, titles by spelling, titles by sound. */
 export type PodcastPart = "r" | "i" | "n" | "s";
 
+/**
+ * The object key of a part's feed list.
+ *
+ * @param part - The part.
+ * @param bytes - The list (feedListText as UTF-8).
+ * @returns The key, which names its content.
+ */
+export async function feedListPath(part: number, bytes: Uint8Array): Promise<string> {
+  return `podcasts/f-${shardName(part)}-${await contentName(bytes)}.txt`;
+}
+
 /** What the manifest says is live. */
 export interface PodcastManifest {
   /** The day of the export it was made from, `YYYY-MM-DD`. */
@@ -60,6 +72,8 @@ export interface PodcastManifest {
   readonly index: readonly NameFile[];
   /** The titles' files, in key order. */
   readonly names: Readonly<Record<NameSet, readonly NameFile[]>>;
+  /** Object keys of the listed shows' feeds, one file a part (feedListText). */
+  readonly feeds: readonly string[];
   /** Object key of what the next run must know of the listed shows (stateText). */
   readonly state: string;
   /** Replaced files not deleted yet. */
@@ -178,7 +192,7 @@ export async function* podcastFiles(
  * The manifest after a run.
  *
  * @param made - What the run made: the export's day, the shows, the state's
- *   object key and every file, in the order podcastFiles gives them.
+ *   and the feed lists' object keys and every file, in the order podcastFiles gives them.
  * @param before - The manifest it replaces, if any.
  * @param now - Current time, seconds since the Unix epoch.
  * @returns The manifest, and the files to delete once it is published:
@@ -189,6 +203,7 @@ export function nextManifest(
     readonly export: string;
     readonly shows: number;
     readonly state: string;
+    readonly feeds: readonly string[];
     readonly files: readonly (NameFile & { readonly part: PodcastPart })[];
   },
   before: PodcastManifest | undefined,
@@ -198,7 +213,7 @@ export function nextManifest(
     made.files
       .filter((file) => file.part === part)
       .map(({ path, first, size }) => ({ path, first, size }));
-  const live = new Set([made.state, ...made.files.map((file) => file.path)]);
+  const live = new Set([made.state, ...made.feeds, ...made.files.map((file) => file.path)]);
   const waiting = [
     ...(before?.retired ?? []),
     ...livePaths(before).map((path): RetiredFile => ({ path, at: now })),
@@ -210,6 +225,7 @@ export function nextManifest(
       records: of("r"),
       index: of("i"),
       names: { names: of("n"), sounds: of("s") },
+      feeds: made.feeds,
       state: made.state,
       retired: waiting.filter(({ at }) => now - at < RETIRE_SECONDS),
     },
@@ -221,12 +237,13 @@ export function nextManifest(
  * Every file a manifest names as live.
  *
  * @param manifest - The manifest, if any.
- * @returns Their object keys, the state's included.
+ * @returns Their object keys, the state's and the feed lists' included.
  */
 export function livePaths(manifest: PodcastManifest | undefined): string[] {
   if (manifest === undefined) return [];
-  const { records, index, names, state } = manifest;
-  return [...[...records, ...index, ...names.names, ...names.sounds].map((f) => f.path), state];
+  const { records, index, names, feeds, state } = manifest;
+  const files = [...records, ...index, ...names.names, ...names.sounds];
+  return [...files.map((f) => f.path), ...feeds, state];
 }
 
 /** What a file's object key looks like, by set. */
@@ -239,6 +256,37 @@ const PATHS: Readonly<Record<PodcastPart, RegExp>> = {
 
 /** What the state's object key looks like. */
 const STATE_PATH = /^podcasts\/state-[0-9a-f]{16}\.txt$/;
+
+/** What a feed list's object key looks like: its part, then its content's name. */
+const FEEDS_PATH = /^podcasts\/f-([0-9a-f]{2})-[0-9a-f]{16}\.txt$/;
+
+/**
+ * Whether an object key is a podcast file's, the state's or a feed list's.
+ *
+ * @param key - Untrusted text.
+ * @returns True when it is one a manifest may name.
+ */
+export function isPodcastFile(key: string): boolean {
+  return [STATE_PATH, FEEDS_PATH, ...Object.values(PATHS)].some((p) => p.test(key));
+}
+
+/**
+ * Validates the feed lists.
+ *
+ * @param value - Untrusted value.
+ * @returns Their object keys, or undefined unless there is one for each
+ *   part, in order.
+ */
+function parseFeedPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length !== FEED_PARTS) return undefined;
+  const paths: string[] = [];
+  for (const [part, path] of (value as unknown[]).entries()) {
+    if (typeof path !== "string" || FEEDS_PATH.exec(path)?.[1] !== shardName(part))
+      return undefined;
+    paths.push(path);
+  }
+  return paths;
+}
 
 /** What a shard's `first` looks like. */
 const FIRST: Readonly<Record<"r" | "i", RegExp>> = { r: /^[0-9a-f]{32}$/, i: /^[0-9a-f]{2}$/ };
@@ -315,17 +363,19 @@ export function parsePodcastManifest(value: unknown): PodcastManifest | undefine
   const index = parseFiles(from["index"], "i");
   const names = parseFiles(from["names"], "n");
   const sounds = parseFiles(from["sounds"], "s");
+  const feeds = parseFeedPaths(from["feeds"]);
   if (records === undefined || index === undefined || names === undefined || sounds === undefined)
     return undefined;
+  if (feeds === undefined) return undefined;
   if (!Array.isArray(retired) || retired.length > MAX_RETIRED) return undefined;
-  const manifest = { export: day, shows, records, index, names: { names, sounds }, state };
+  const manifest = { export: day, shows, records, index, names: { names, sounds }, feeds, state };
   const live = new Set(livePaths({ ...manifest, retired: [] }));
   const waiting: RetiredFile[] = [];
   for (const item of retired as unknown[]) {
     if (typeof item !== "object" || item === null) return undefined;
     const { path, at } = item as Record<string, unknown>;
     if (typeof path !== "string" || !isWhole(at)) return undefined;
-    if (!STATE_PATH.test(path) && !Object.values(PATHS).some((p) => p.test(path))) return undefined;
+    if (!isPodcastFile(path)) return undefined;
     // A file in use is never deleted, whatever the list says.
     if (live.has(path)) return undefined;
     waiting.push({ path, at });

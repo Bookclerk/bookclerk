@@ -6,13 +6,15 @@
 //
 // The export is the SQLite file inside podcastindex_feeds.db.tgz and the
 // day is the one it was made on. The published folder holds the live
-// podcasts/manifest.json and the state file it names; without one every
+// podcasts/manifest.json, the state file it names and, if there are any, the
+// Apple numbers libraries agree on (podcasts/apple.txt); without one every
 // file is new.
 //
 // Under <out folder> it writes the changed files and the new manifest at
-// their object keys, changes/texts.jsonl ({"id", "text"} for each show
-// whose text is new or changed), changes/removed.txt (ids of shows taken
-// off) and changes/expired.txt (object keys to delete). Copy the files to
+// their object keys, changes/texts-000.jsonl and on ({"id", "show", "title",
+// "text"} for each show whose text is new or changed) with their number in
+// changes/texts-count.txt, changes/removed.txt
+// (`<id> <number>` of each show taken off) and changes/expired.txt (object keys to delete). Copy the files to
 // the bucket first and the manifest last. A run stops without writing the
 // manifest when the list changed by more than a tenth, unless told
 // --accept-change.
@@ -22,6 +24,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
+import { parseAppleNumbers } from "../apple-claim.ts";
+import { APPLE_NUMBERS_KEY } from "../catalog-outbound.ts";
 import {
   ACTIVE_SCORE,
   EXPORT_COLUMNS,
@@ -32,6 +36,7 @@ import {
 } from "../podcast-export.ts";
 import {
   contentName,
+  feedListPath,
   listChangeProblem,
   livePaths,
   nextManifest,
@@ -45,7 +50,15 @@ import {
   type PodcastManifest,
   type ShowState,
 } from "../podcast-files.ts";
-import { podcastWorkId, sharedGuids, showEntries, type ShowEntries } from "../podcast-records.ts";
+import { FEED_PARTS, feedListText, partOf } from "../feed-state.ts";
+import { REMOVED_FILE, TEXTS_COUNT_FILE, textsFile, textsFiles } from "../podcast-job.ts";
+import {
+  podcastWorkId,
+  sharedGuids,
+  showEntries,
+  withAppleNumbers,
+  type ShowEntries,
+} from "../podcast-records.ts";
 import { recordKey } from "../records.ts";
 
 const { values: options, positionals } = parseArgs({
@@ -70,6 +83,8 @@ if (existsSync(join(outFolder, PODCAST_MANIFEST_KEY)))
 let before: PodcastManifest | undefined;
 /** The shows listed before, by Podcast Index number. */
 let held = new Map<number, ShowState>();
+/** The Apple numbers libraries agree on, by feedSpelling. */
+let found = new Map<string, number>();
 if (publishedFolder !== undefined) {
   const text = readFileSync(join(publishedFolder, PODCAST_MANIFEST_KEY), "utf8");
   before = parsePodcastManifest(JSON.parse(text));
@@ -78,6 +93,12 @@ if (publishedFolder !== undefined) {
   if (state?.size !== before.shows)
     throw new Error("the published state does not match its manifest");
   held = state;
+  const numbers = join(publishedFolder, APPLE_NUMBERS_KEY);
+  if (existsSync(numbers)) {
+    const parsed = parseAppleNumbers(readFileSync(numbers, "utf8"));
+    if (parsed === undefined) throw new Error("the Apple numbers are malformed");
+    found = parsed;
+  }
 }
 
 /**
@@ -124,7 +145,7 @@ function put(path: string, bytes: Uint8Array | string): void {
   writeFileSync(target, bytes);
 }
 
-const listed = selectShows(exportShows(exportPath), held, today, minScore);
+const listed = withAppleNumbers(selectShows(exportShows(exportPath), held, today, minScore), found);
 const problem = listChangeProblem(before?.shows ?? 0, listed.length);
 if (problem !== undefined && (listed.length === 0 || options["accept-change"] !== true))
   throw new Error(`${problem}; look at the export, then run again with --accept-change`);
@@ -141,13 +162,17 @@ for (let at = 0; at < listed.length; at += BATCH) {
     batch.map(async ({ show, failing }) => {
       const claimed = show.guid !== undefined && shared.has(show.guid);
       const entry = await showEntries(show, today, claimed);
-      const text = await contentName(new TextEncoder().encode(entry.text ?? ""));
-      return { id: show.id, failing, entry, text };
+      const { id, title, author } = show;
+      const said = [entry.text ?? "", author].join("\n");
+      const text = await contentName(new TextEncoder().encode(said));
+      return { id, title, author, failing, entry, text };
     }),
   );
-  for (const { id, failing, entry, text } of made) {
+  for (const { id, title, author, failing, entry, text } of made) {
     if (entry.text !== undefined && held.get(id)?.text !== text)
-      changed.push(JSON.stringify({ id: entry.key, text: entry.text }) + "\n");
+      changed.push(
+        JSON.stringify({ id: entry.key, show: id, title, author, text: entry.text }) + "\n",
+      );
     state.set(id, { text, ...(failing === undefined ? {} : { failing }) });
     // The text is not needed again, and all of them together are large.
     entries.push({ ...entry, text: undefined });
@@ -155,7 +180,7 @@ for (let at = 0; at < listed.length; at += BATCH) {
 }
 const removed: string[] = [];
 for (const id of held.keys())
-  if (!state.has(id)) removed.push(`${recordKey((await podcastWorkId(id)).bytes)}\n`);
+  if (!state.has(id)) removed.push(`${recordKey((await podcastWorkId(id)).bytes)} ${id}\n`);
 
 const published = new Set(livePaths(before));
 const files: Omit<BuiltFile, "bytes">[] = [];
@@ -170,16 +195,27 @@ for await (const { bytes, ...file } of podcastFiles(entries)) {
 const stateBytes = new TextEncoder().encode(stateText(state));
 const statePath = `podcasts/state-${await contentName(stateBytes)}.txt`;
 if (!published.has(statePath)) put(statePath, stateBytes);
+const parts = Array.from({ length: FEED_PARTS }, (): [number, string][] => []);
+for (const { show } of listed) parts[partOf(show.id)]?.push([show.id, show.feed]);
+const feeds: string[] = [];
+for (const [part, own] of parts.entries()) {
+  const bytes = new TextEncoder().encode(feedListText(own));
+  const path = await feedListPath(part, bytes);
+  feeds.push(path);
+  if (!published.has(path)) put(path, bytes);
+}
 const { manifest, expired } = nextManifest(
-  { export: day, shows: listed.length, state: statePath, files },
+  { export: day, shows: listed.length, state: statePath, feeds, files },
   before,
   Math.floor(Date.now() / 1000),
 );
 const manifestBytes = podcastManifestBytes(manifest);
 if (parsePodcastManifest(JSON.parse(new TextDecoder().decode(manifestBytes))) === undefined)
   throw new Error("the manifest written would not be read back");
-put("changes/texts.jsonl", changed.join(""));
-put("changes/removed.txt", removed.join(""));
+const texts = textsFiles(changed);
+for (const [number, text] of texts.entries()) put(textsFile(number), text);
+put(TEXTS_COUNT_FILE, String(texts.length));
+put(REMOVED_FILE, removed.join(""));
 put("changes/expired.txt", expired.map((path) => `${path}\n`).join(""));
 put(PODCAST_MANIFEST_KEY, manifestBytes);
 console.log(

@@ -172,6 +172,27 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)
     }
+
+    /// How many titles one account came to hold at or after `since`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub async fn count_account_holdings_since(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64> {
+        use sea_orm::PaginatorTrait as _;
+        holdings::Entity::find()
+            .filter(holdings::Column::PluginKey.eq(plugin_key))
+            .filter(holdings::Column::AccountId.eq(account_id))
+            .filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()))
+            .count(&self.db)
+            .await
+            .map_err(LibraryError::Orm)
+    }
 }
 
 /// One piece of a holding's `share_title`.

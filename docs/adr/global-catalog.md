@@ -774,6 +774,7 @@ of run:
 | Open Library | When a monthly dump appears | About every three months |
 | Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
 | LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
+| Podcasts | Hourly, from the shows' own feeds ([Feed checks](#feed-checks)) | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
 
 Only a work whose text changed is embedded again. That runs in a Worker,
 with the model compiled to Wasm. At an assumed 2 million changed texts a
@@ -782,9 +783,9 @@ not measured). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
-> Built so far: both of Open Library's runs, and Wikidata's. Embedding on
-> Cloudflare, joining Wikidata again after an Open Library run and
-> LibriVox's runs are not.
+> Built so far: both of Open Library's runs, Wikidata's, and both of the
+> podcasts'. Embedding on Cloudflare, joining Wikidata again after an Open
+> Library run and LibriVox's runs are not.
 
 #### Turning scheduled imports on
 
@@ -1224,8 +1225,9 @@ book's page keeps, so the parser puts it back; it reads `(version 2)` and
 Podcast Index publishes every feed it knows once a week, as one SQLite
 file (4.8 million rows and 5.2 GB unpacked in December 2026). The import
 decides from it which shows the catalog lists, and writes only the files
-that changed. `scripts/import-podcasts.ts` runs it on a downloaded export;
-no schedule runs it yet.
+that changed. `scripts/import-podcasts.ts` runs it on a downloaded export.
+The first list is made that way; after it, [the weekly run](#the-weekly-run)
+does the same by itself.
 
 **Which shows are listed.** A show needs a feed that answered, a
 description, at least three episodes and one of these. About 221,000 shows
@@ -1299,7 +1301,7 @@ replaced last. Files it no longer names stay for an hour, since a Worker
 may hold the old manifest, and are then listed for deletion.
 
 **Embedding.** The state file keeps a hash of the text each show is
-embedded from. A run writes the texts that are new or changed, and the ids
+embedded from and of its author's name. A run writes the texts that are new or changed, and the ids
 of shows taken off, so nothing current is embedded again.
 
 The December 2026 export lists 220,933 shows in 208 MB of files. It
@@ -1311,8 +1313,357 @@ decided two things:
 - The import reads the export with Node's own SQLite and takes about two
   minutes, so it needs no DuckDB and no separate delta files.
 
-Feeds are not read by this import. Checking them for new episodes, on
-schedules of their own, is designed and not built.
+The export decides which shows are listed. Their episodes come from their
+feeds, which are checked on schedules of their own
+([Feed checks](#feed-checks)); the manifest names 64 files with the listed
+shows' numbers and feed addresses for that.
+
+#### The weekly run
+
+A cron looks for a new export at 03:20 UTC every day, once
+`SCHEDULED_IMPORTS` names `podcast-index`. The `PodcastImport` Durable
+Object (`podcast-import.ts`) asks Podcast Index only for the export's date.
+It starts a Container for one at least six days newer than the live list. The other
+days cost two requests. A run that failed is tried again the next day.
+
+The job (`scripts/podcast-job.ts`) reads the live manifest and the state
+through the Worker, downloads the export (1.9 GB, unpacked on the way to
+5.2 GB on disk) and runs the import. It holds no bucket credentials. The
+object then finishes the run and shares its code with the Wikidata import's
+(`import-object.ts`). It does not take the job's word for anything, because
+the job reads a file made elsewhere:
+
+- It compares the job's manifest with the live one itself, and copies only
+  files the live one does not name.
+- A file is copied only when its content has the hash its name states.
+- It deletes only files that the live manifest had already given up.
+- New and changed texts go to `podcasts/show-changes/<day>/`, in files of
+  about 4 MB of which an hourly run embeds at most ten, before the
+  manifest is replaced, because the new state says they are known.
+- It never makes the first list, and stops when a newer list was published
+  by hand meanwhile.
+
+A run that would change the list by more than a tenth fails, and the live
+list stays as it is.
+
+The Container has 1 vCPU, 4 GiB and 12 GB of disk. On a
+workstation the download took 53 seconds and the import 135. A first list of
+220,933 shows took 2.7 GB of memory. The same export again wrote no file. A
+run of half an hour is about 2 GiB-hours, so a month's four or five fit in the 25
+GiB-hours that the Workers plan includes (estimated; no run has been made on
+Cloudflare).
+
+#### Apple numbers
+
+Podcast Index has no Apple Podcasts number for about one listed show in nine
+(25,022 of 220,933 in December 2026). Libraries look shows up on Apple, so
+they can fill the gap. `POST /catalog/v1/podcasts/apple` takes up to 100 shows
+in a body of at most 256 KiB, signed with the key, headers and rate limit of a
+library's [fingerprints](#fingerprint-intake):
+
+```json
+{ "v": 1, "shows": [{ "apple": 1200361736, "feed": "https://feeds.example/daily" }] }
+```
+
+- `apple` and `feed` are the number and the feed address Apple gave, and
+  nothing else is taken: no title, no search, and not whether anyone follows
+  the show. An address that looks like one person's is refused.
+- The answer is `{"answers": [...]}`, one per show: `accepted`, `known`
+  (16 other keys, none younger, have stated the number), `later` (this key
+  has 50,000 numbers) or `refused`.
+
+A pair vests as an [edition claim](#edition-claims) does: two keys state the
+same feed for a number and their weights add up to one. The daily check that
+looks for a new export weighs the claims first (`apple-claim.ts`), whether or
+not the import is turned on. The import's Container asks the Worker for the vested
+numbers, and a listed show without a number gets the one of its feed or
+its former feed. A number Podcast Index has is never replaced. A claim
+nobody has stated for 400 days is deleted; the vested numbers name no library
+and stay.
+
+A contributed show is never put on the list. The filter is strict on purpose,
+and a search on Apple brings up many shows nobody chose.
+
+### Feed checks
+
+A Workflow checks the listed shows' feeds for new, changed and removed
+episodes (`feed-runs.ts`). It is off until `SCHEDULED_IMPORTS` names
+`podcast-feeds` ([Turning scheduled imports on](#turning-scheduled-imports-on)).
+
+**When a feed is checked.** A run starts every hour and reads only the feeds
+whose time has come. The first of these that applies decides when that is:
+
+1. An announcement that the feed changed. There are three sources: the
+   feed's own [hub](#hubs), which calls the catalog; Podping, a stream of
+   notices that hosting services write to the Hive blockchain; and the files
+   Podcast Index publishes every three minutes with the feeds it found
+   changed, of which only the start is read. Anyone can write a notice, so
+   one can only cause a check of a listed show, no sooner than its feed
+   allows.
+2. The schedule the feed states (`podcast:updateFrequency`). A show that
+   says it has ended is checked once a month.
+3. The usual gap between its last ten episodes. A check comes shortly
+   before the next episode is expected, then every one or two hours, then
+   less and less often, down to once a month. A show that is not due is
+   checked once a day.
+
+While announcements work for a show, its schedule is only there in case one
+gets lost: it is then checked every one to three days, by how often it
+publishes. They work when its newest episode came with one, or got one within
+six hours of a check that had found it, and that is less than 90 days ago. The
+first episode that comes without one puts the show back on its full
+schedule. A feed's own `ttl` (up to a week)
+and a site's `Retry-After` are always kept to, and a check that fails is
+tried again after an hour, then two, four and so on.
+
+**How a feed is read.** A request names Bookclerk, asks only for a feed
+that changed since the last one (`ETag`, `Last-Modified`), and waits 20
+seconds at most. Feeds on one host are read one after another, two seconds
+apart in each part. A host that answers 429 or 503 is left alone for as
+long as it asks. Up to five redirects are followed, each to a named host
+on the open internet only, and at most 8 MB is read. Audio addresses are
+used to tell an episode from a blog post and are not kept.
+
+**How changes are found.** The 64 parts of about 3,450 shows are cut by
+Podcast Index number. A part keeps one file under `podcasts/feeds/` with
+what its next check needs: the times, what the server said, and 20 bytes
+for each of a show's 50 newest episodes (a hash of the feed's id for it
+and two hashes of what it says).
+
+- An episode is new when a remembered one is listed after it. In a feed of
+  at most 50 episodes every unknown one is new. An old episode added far
+  back in a longer feed is therefore missed.
+- One of the 50 that is missing was removed when an older one is still
+  listed. A document cut short at 8 MB removes nothing, also when it ends
+  before the first remembered one, and the episode it ends in is not read.
+- Some feeds give their episodes new ids. An episode that says exactly
+  what a missing one said keeps that one's id.
+- A line of text in more than three episodes and more than a tenth of them,
+  such as a sponsor's, is left out of the episodes' notes. An episode
+  counts as changed only when its text changed both with and without those
+  lines, so a new sponsor does not change every episode.
+
+**An hour's run.** The cron starts one instance at 5 past. It gathers the
+announcements, starts an instance for each part, 35 seconds apart so that
+one host is not asked by all of them at once, and 50 minutes later
+publishes which shows changed. A part checks at most 300 feeds a round and
+takes up to three rounds. Announced feeds come first, and one that is not
+reached stays due for the next hour. It writes the changes it found under
+`podcasts/changes/<hour>/`, and the changed shows' episodes, before what it
+remembers, so a round that stops
+halfway is done again and loses nothing. One that is done again after it
+had ended writes under the next free number. A lease keeps two hours from
+checking one part at the same time.
+
+**What libraries read.** A show's episodes are a file of its own
+([Episode files](#episode-files)). `POST /catalog/v1/podcasts/changed` with
+`{"after": <hour>}` (whole hours since 1970) answers the first list after
+that hour: its `hour`, the `latest` hour there is, `complete` (false when
+older lists were deleted in between; they are kept for 14 days) and
+`shows`, the Podcast Index numbers of the shows that changed. Every
+library gets the same list, so asking says nothing of which shows it
+follows. A list holds everything since the one before it, so an hour whose
+run failed is told in the next.
+
+**The first run.** The hourly checks run only the parts whose file is in
+the bucket. `scripts/seed-feeds.ts` makes those files on a workstation: it
+reads every listed show's feed once, with the same code. Seeding 16 parts
+makes a trial with about 55,000 shows.
+
+Tried on 70 listed shows in December 2026: 68 feeds were read, with 18,294
+episodes, about 590 characters of notes each. Asking 30 of them again a
+minute later, 27 answered that nothing had changed and three sent the same
+document. The waits planned for the 70 come to about 72 checks a show in a
+month, or 16 million for the whole list, a first estimate from a small
+sample. An hour's announcements took four seconds to read.
+
+#### Hubs
+
+About half of the feeds name a hub in the way of
+[WebSub](https://www.w3.org/TR/websub/) (once PubSubHubbub), in a `Link`
+header or an `atom:link` (`podcast-hubs.ts`). The run asks a hub to call the
+catalog when the feed changes:
+
+- A hub calls `/catalog/v1/podcasts/notices/<show>/<topic>/<signature>` on
+  the host in `CATALOG_HOST`, which the deploy workflow sets. Without that
+  host no hub is asked. The signature is an HMAC under `TOKEN_SECRET`, so
+  only an address the catalog made is answered, and nothing is stored to know
+  it by. The content a hub sends is never read: a call only says that the
+  feed changed, as the other two sources do. That is why a hub gets no
+  `hub.secret` to sign with.
+- Calls wait in a Durable Object (`podcast-notices.ts`), at most two rows a
+  show, until the next run takes them. A show is let through as often as any
+  other caller ([Access](#access-one-batching-worker)), and while
+  `podcast-feeds` is off the address answers 410.
+- A lease is asked for ten days and renewed when a fifth of it is left. A hub
+  that does not confirm is asked again after a day, then two, four, up to 32.
+  One that refuses, or that kept quiet about three new episodes in a row, is
+  left alone for 180 days: many feeds name a hub that their host never tells
+  of anything.
+- A round asks at most 100 hubs, four at a time, each over https and on the
+  open internet only. A hub that has no time is not asked again in that
+  round. The first leases of a full list therefore take a few hours.
+- Replacing `TOKEN_SECRET` ends the calls until each lease is renewed, ten
+  days at most. The schedule covers that time.
+
+#### Podcasting 2.0 tags
+
+A feed can say in [tags of the podcast namespace](https://podcasting2.org/docs/podcast-namespace)
+what its notes only mention. `podcast-tags.ts` keeps every one that says
+something of the content:
+
+| Of | Kept |
+| --- | --- |
+| A show | GUID; medium (such as `audiobook`), and whether it is a list; the shows it recommends (`podroll`); its publisher's feed; its trailers' titles, dates and seasons |
+| An episode | Its season's name and the name for its number; transcripts and chapters (addresses and types); soundbites |
+| Both | People with their role and page; places with coordinates, OpenStreetMap id and country; license; funding; whether generated content was used (`txt` with the purpose `ai-content`) |
+
+- A tag that makes no sense is left out and the others stay. An address
+  that looks like one person's is not kept.
+- An episode's people replace the show's, as the namespace says. The files
+  hold both as written.
+- What a show's tags say is written with its changes when it differs from
+  the last read, of which the part keeps a hash. Addresses are compared
+  without their query, because some hosts sign them anew at every read.
+- Not kept: audio addresses (trailers, alternate enclosures, live items),
+  payment addresses (`value`), the owner's email and `locked`, which speaks
+  to hosting services, pictures, and comment threads.
+
+In the 68 feeds above, 23 state a GUID, 10 funding, 3 people and 1 the shows
+it recommends. Of the 18,294 episodes 24% have a transcript, 5% say whether
+generated content was used, 1% name a place and 0.6% have chapters.
+
+#### Episode files
+
+Each show has one file, `podcasts/episodes/<part>/<number>.jsonl.gz`: what
+its title and tags say, then a line of JSON an episode, newest first. A check that
+finds changes rewrites that show's file and nothing else.
+
+- Nothing is merged later and no layer is laid over another, so the hourly
+  runs are all the upkeep there is. The files of the other sources are
+  sorted across works, where one new episode would rewrite a whole shard.
+- The part remembers only a show's newest 50, so an old episode that is
+  given a new date looks new to it. The file tells that it was known, and the
+  search leaves out its older row.
+- Making the same changes twice gives the same file, so a round that is
+  done again does no harm.
+- An episode that the feed no longer lists because the feed only shows its
+  newest stays. One the feed removed goes, and so does the file of a show
+  that is no longer listed.
+- A show keeps its newest 20,000 episodes, up to 16 million characters.
+- A file that cannot be read stops its part's round instead of being
+  written over, because it holds episodes the feed may no longer list.
+
+`POST /catalog/v1/podcasts/episodes` with `{"show": <number>}` answers the
+newest 50: `show`, the `hour` of the last change, its `title`, `tags`, `total`,
+`episodes` and `more`. `limit` takes 1 to 200, and `after` the id of the last
+episode of the page before. An episode's id is 16 hex digits and stays the same when its feed
+gives it another. A library reads the feeds of the shows its patrons follow
+itself; this answers for the shows they only look at.
+
+The 68 shows above take 4.9 MB, 270 bytes an episode, or about 10 GB for 36
+million. A change costs one read and one write of about 70 KB, neither of which
+the bucket charges for ([price list](https://www.backblaze.com/cloud-storage/transaction-pricing),
+December 2026).
+
+#### Episode vectors
+
+The hourly run ends by embedding what its checks found (`episode-embed.ts`).
+It has the texts embedded by the same model that embeds a search, compiled to
+Wasm in a Worker of its own, and never by the parts themselves.
+
+- An episode is embedded from its title, its show's title and the first 500
+  characters of its notes. The model takes about a quarter of a millisecond a
+  character, an episode says first what it is about, and links and sponsors
+  follow. Up to 4,000 characters of the notes can still be found by their
+  words.
+- The people, the places, the season and the highlights its
+  [tags](#podcasting-20-tags) name come before the notes among those words, so
+  that a guest is found also when the notes leave them out. A show is found by
+  its author's name in the same way. Neither changes the vector.
+- What was embedded is kept as files of rows under
+  `podcasts/found/<month>/`: each episode's words and vector, and the ids of
+  episodes that went or changed. Only then is the file of changes deleted, so
+  what failed, or came while no model was bound, waits for the next hour.
+- An hour embeds at most 256 files of changes; more wait.
+
+From 68 shows we estimate 1.3 million new episodes a month, which is about
+$2 of computing. One show gave almost half of the sample's, so the number is
+rough.
+
+#### Podcast search
+
+`POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers
+`episodes`, best first, each with its `show` (the Podcast Index number), `id`,
+`title`, `podcast` (the show's title), `at` and `score`, and `meaning` as the
+search over books does. The score is that of [Search](#search), and so is the
+code: a search over books is one over a single set.
+`POST /catalog/v1/podcasts/search` does the same for the shows themselves and
+answers `podcasts`, each with `show`, `title` and `score`. The search over
+books leaves both out.
+
+**Several sets.** One set holds at most 4 million works, because a search
+keeps four bytes for each, and there are about 36 million episodes. So the
+episodes have several sets, named in `podcasts/search/manifest.json`: about
+ten of the first run, then one for each month.
+
+- A search takes the 40 groups nearest its vector out of all sets, up to
+  20,480 episodes, instead of the nearest ones of each. More sets therefore
+  cost a page and a list for each word, and no more rows. A word counts by
+  how many episodes of all sets hold it.
+- Only one set's four bytes an episode are held at a time.
+- A set lists the keys of episodes that were removed or changed while it was
+  the newest. A row of an older set that a newer one lists is not answered, so
+  nothing in an old set is ever rewritten. A show that is no longer listed
+  goes the same way. A month whose episodes all went stays as a set without
+  search files, because its list still counts. That a row is gone shows only
+  once it is read, so a search reads up to 512 further matches by words in
+  place of such rows.
+- At most 40 sets are live. Before that, after about two years, the sets are
+  folded into new ones on a workstation.
+
+**The shows** have a set of their own, `shows`: there are more than a hundred
+episodes for each, which would crowd them out. The weekly run leaves the texts
+of new and changed shows and the numbers of those taken off. The hourly run
+embeds them into rows under `podcasts/found/shows/`, and the set is built from
+all of those rows.
+
+**The running month.** Every day at 04:40 UTC an object starts a Container
+(`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
+month's set again from its rows, and that of the month before on the first.
+Should that last build fail, the next two days' builds make it up.
+It builds the shows' set too when any show was embedded since.
+The Container holds no bucket credentials: it can read those sets' rows
+through the Worker, and the object copies only the files that the set's own
+counts call for, each of exactly the size they say. The set it replaces stays
+until the next build, for searches under way. New episodes are therefore
+found by search a day later at most; their show's file has them within the
+hour. The build is on when `SCHEDULED_IMPORTS` names `podcast-feeds`.
+
+We did not add the new episodes to a live set hour by hour: the rows are
+grouped by meaning, so each hour would touch most of the files.
+
+**The first run** is embedded on a workstation. `scripts/seed-episodes.ts`
+writes the texts of the episodes `scripts/seed-feeds.ts` found and turns the
+vectors back into rows, and `scripts/build-episodes.ts` builds a set of about
+six of the 64 parts. The shows go the same way, and their rows into the
+bucket. The files under `podcasts/changes/` stay there, since the hourly run
+would embed them again.
+
+**Measured** on a workstation with made-up episodes of 150 words of notes;
+nothing has run on Cloudflare yet:
+
+| Episodes | Build | Memory |
+| --- | --- | --- |
+| 300,000 | 2.5 minutes | 1.6 GB |
+| 1,300,000 (a full month) | about 17 minutes | 6.8 GB |
+
+The Container therefore has 12 GiB. A month of builds comes to less than $1
+(estimated). A search over two sets with 1.6 million episodes made 49 reads
+and took 34 ms of computing; one over ten sets made 80 reads and took 57 ms.
+In 20 searches of the 300,000, the groups read held 99% of the ten nearest
+episodes. That share will be lower with 36 million, and has to be measured on
+real vectors. The 18,294 real episodes above were built and searched by words.
 
 ### Contributions, trust and access
 
@@ -1985,7 +2336,7 @@ Discover's ranking, and averages show quality.
   never hotlinked.
 - Podcast Index's weekly export decides which podcasts are listed (see
   [Podcast Index import](#podcast-index-import)). Its API is not copied or
-  offered again. Episodes are not in the catalog yet.
+  offered again. Episodes are not in the published files yet.
 - v1 looks up identifiers only. Search by meaning over embeddings may come
   later; there is no text search on titles.
 - Catalog packs (bulk downloads) are not part of v1: nodes look books

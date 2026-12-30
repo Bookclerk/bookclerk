@@ -1,7 +1,7 @@
 //! Replays the checked-in `node_frame`, `node_account_bundle`, `person_records`,
 //! `linked_feed`,
 //! `shared_branch_bootstrap`,
-//! `clerk_authorization`, `clerk_authorize`, `clerk_token_request`,
+//! `clerk_authorization`, `clerk_authorize`, `branch_authorize`, `clerk_token_request`,
 //! `patron_link_request`, `branch_confirm_request`, `node_enroll`,
 //! `clerk_token_answer`, `clerk_stores_answer`, `clerk_store_request`, `clerk_socket_frame`, `copy_range`, `copy_answer`
 //! `upload_part` and `tunnel_policy` fuzz corpora
@@ -41,6 +41,10 @@ mod clerk_authorization_oracle;
 /// The `clerk_authorize` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/clerk_authorize.rs"]
 mod clerk_authorize_oracle;
+
+/// The `branch_authorize` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/branch_authorize.rs"]
+mod branch_authorize_oracle;
 
 /// The `branch_confirm_request` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/branch_confirm_request.rs"]
@@ -323,6 +327,27 @@ fn fuzz_corpus_client_authorize_replays() {
     }
     assert!(accepted > 0, "no clerk_authorize seed was accepted");
     assert!(refused > 0, "every clerk_authorize seed was accepted");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_branch_authorize_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("branch_authorize") {
+        let data = std::fs::read(&path).expect("read");
+        let ok = branch_authorize_oracle::check(&data);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds say which side they are on in their name.
+        assert_eq!(ok, name.starts_with("accepted"), "seed {name}");
+        if ok {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(accepted > 0, "no branch_authorize seed was accepted");
+    assert!(refused > 0, "every branch_authorize seed was accepted");
 }
 
 #[test]

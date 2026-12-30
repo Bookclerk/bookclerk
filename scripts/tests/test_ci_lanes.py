@@ -124,10 +124,30 @@ def oracle_loads(raw: bytes) -> dict[int, int] | None:
     return loads
 
 
+def oracle_slots(raw: bytes) -> dict[tuple[str, int], int] | None:
+    """An independent walk of a job listing: slot labels compared whole."""
+    try:
+        doc = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if type(doc) is not dict or type(doc.get("jobs")) is not list:
+        return None
+    slots = [("rust", n) for n in range(5)] + [("other", n) for n in range(2)] + [("fuzz", n) for n in range(3)]
+    loads: dict[tuple[str, int], int] = {}
+    for job in doc["jobs"]:
+        if type(job) is not dict or type(job.get("name")) is not str or type(job.get("status")) is not str:
+            return None
+        for pool, n in slots:
+            if job["status"] in ACTIVE and job["name"].endswith(f" · slot {pool}-{n}"):
+                loads[pool, n] = loads.get((pool, n), 0) + 1
+    return loads
+
+
 def check_against_oracles(case: unittest.TestCase, raw: bytes, label: str) -> None:
     with case.subTest(input=label):
         case.assertEqual(cl.active_runs(raw, REPO), oracle_runs(raw))
         case.assertEqual(cl.lane_loads(raw), oracle_loads(raw))
+        case.assertEqual(cl.slot_loads(raw), oracle_slots(raw))
         case.assertEqual(cl.queue_holds_runners(raw), oracle_holds(raw))
 
 
@@ -312,6 +332,41 @@ class AssignTests(unittest.TestCase):
         self.assertTrue(cl.lanes_output({"test-0": 3}).isascii())
 
 
+class SlotTests(unittest.TestCase):
+    """CodeQL and ClusterFuzzLite jobs take the shortest line of their own pool."""
+
+    LANGUAGES = ["actions", "javascript-typescript", "python", "rust"]
+
+    def test_counts_active_slot_jobs(self) -> None:
+        self.assertEqual(cl.slot_loads(seed("jobs__slots.json")), {("rust", 3): 2, ("other", 1): 1, ("fuzz", 0): 1})
+        self.assertEqual(cl.slot_loads(seed("jobs__laned.json")), {})
+
+    def test_each_leg_takes_the_shortest_line_of_its_pool(self) -> None:
+        loads = {("rust", n): 1 for n in range(5) if n != 2} | {("other", 0): 4}
+        picked = cl.assign_slots("codeql.yml", self.LANGUAGES, loads, 9)
+        self.assertEqual(picked["rust"], ("rust", 2))
+        self.assertEqual({picked[x] for x in self.LANGUAGES[:3]}, {("other", 1)})
+        self.assertEqual(cl.assign_slots("cflite-pr.yml", ["address"], {("fuzz", 0): 1, ("fuzz", 2): 1}, 9),
+                         {"address": ("fuzz", 1)})  # fmt: skip
+
+    def test_ties_and_unread_lines_spread_by_run(self) -> None:
+        for loads in ({}, None):
+            with self.subTest(loads=loads):
+                picks = {cl.assign_slots("codeql.yml", ["rust"], loads, run)["rust"] for run in range(1, 100)}
+                self.assertEqual(picks, {("rust", n) for n in range(5)})
+
+    def test_output_reads_back(self) -> None:
+        """A name built from the label counts in the slot it was given."""
+        for workflow, pools in cl.SLOT_WORKFLOWS.items():
+            for pool in pools.values():
+                for n in range(cl.SLOT_POOLS[pool][1]):
+                    out = json.loads(cl.slots_output({"leg": (pool, n)}))["leg"]
+                    self.assertTrue(out["group"].endswith(f"-{n}"))
+                    raw = json.dumps({"jobs": [{"name": f"x{out['label']}", "status": "pending"}]}).encode()
+                    with self.subTest(workflow=workflow, pool=pool, slot=n):
+                        self.assertEqual(cl.slot_loads(raw), {(pool, n): 1})
+
+
 class FakeGh:
     """Answers `gh api` calls from a table; records them."""
 
@@ -415,11 +470,41 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.run_main(gh, "{}"), {})
         self.assertEqual(gh.calls, [])
 
+    def run_slots(self, gh: FakeGh) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            with unittest.mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": ""}):
+                argv = ["--repo", REPO, "--run-id", "99", "--slots", "codeql.yml", "--legs", '["python","rust"]']
+                self.assertEqual(cl.main(argv, gh=gh), 0)
+            return json.loads(out.read_text(encoding="utf-8").removeprefix("slots="))
+
+    def test_slots_count_the_workflows_other_runs(self) -> None:
+        pending = json.loads(seed("runs__pending_prs.json"))
+        pending["workflow_runs"] = pending["workflow_runs"][:1]
+        pending["workflow_runs"][0]["path"] = ".github/workflows/codeql.yml"
+        run_id = pending["workflow_runs"][0]["id"]
+        busy = {"jobs": [{"name": f"Analyze (rust) · slot rust-{n}", "status": "pending"} for n in range(5) if n != 4]}
+        table = {
+            f"repos/{REPO}/actions/workflows/codeql.yml/runs?status=pending": json.dumps(pending).encode(),
+            f"repos/{REPO}/actions/runs/{run_id}/jobs": json.dumps(busy).encode(),
+        }
+        slots = self.run_slots(FakeGh(table))
+        self.assertEqual(slots["rust"], {"group": "codeql-pr-slot-rust-4", "label": " · slot rust-4"})
+        self.assertRegex(slots["python"]["group"], r"\Acodeql-pr-slot-other-[01]\Z")
+        for fail in ("status=queued", "/jobs"):
+            with self.subTest(fail=fail):
+                slots = self.run_slots(FakeGh(table, fail=fail))
+                self.assertRegex(slots["rust"]["group"], r"\Acodeql-pr-slot-rust-[0-4]\Z")
+
     def test_bad_arguments(self) -> None:
         for argv in (
             ["--repo", "bad repo", "--run-id", "1", "--outputs", "{}"],
             ["--repo", REPO, "--run-id", "0", "--outputs", "{}"],
             ["--repo", REPO, "--run-id", "1", "--outputs", "[]"],
+            ["--repo", REPO, "--run-id", "1"],
+            ["--repo", REPO, "--run-id", "1", "--outputs", "{}", "--legs", "[]"],
+            ["--repo", REPO, "--run-id", "1", "--slots", "codeql.yml"],
+            ["--repo", REPO, "--run-id", "1", "--slots", "codeql.yml", "--legs", "[1]"],
         ):
             with self.subTest(argv=argv):
                 self.assertEqual(cl.main(argv, gh=FakeGh({})), 2)
@@ -441,7 +526,8 @@ class FuzzTests(unittest.TestCase):
     VALUES: list[object] = [
         None, True, False, 0, 1, -1, 1.5, "", "x", "pending", "queued", "in_progress", "completed",
         "merge_group", "pull_request", "push", ".github/workflows/ci.yml", "t · lane 3", "t · lane 49",
-        "t · lane 50", "t · lane 07", "t (windows-latest, 1/3, report only)", {"full_name": REPO}, REPO, [], {}, [1], {"a": 1},
+        "t · lane 50", "t · lane 07", "t (windows-latest, 1/3, report only)",
+        "t · slot rust-4", "t · slot rust-5", "t · slot other-1", "t · slot fuzz-2", "t · slot x-0", {"full_name": REPO}, REPO, [], {}, [1], {"a": 1},
     ]  # fmt: skip
 
     def mutate_json(self, rng: random.Random, node: object) -> object:

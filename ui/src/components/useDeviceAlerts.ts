@@ -5,6 +5,7 @@ import {
   ALERTS_STORAGE_KEY,
   alertState,
   browserPermission,
+  showFirstAlert,
   storeAlerts,
   storedAlerts,
   type AlertSink,
@@ -32,7 +33,10 @@ export interface DeviceAlerts {
   sink: AlertSink;
   /** Whether they are on, off, blocked or unavailable. */
   state: AlertState;
-  /** Turns them on, asking the browser first when it needs asking. */
+  /**
+   * Turns them on, asking the browser first when it needs asking, and shows
+   * one that says so.
+   */
   turnOn: () => Promise<void>;
   /** Turns them off here. */
   turnOff: () => void;
@@ -79,6 +83,10 @@ export function useDeviceAlerts(): DeviceAlerts {
         announce(permission === "denied" ? "blocked" : "off");
         return;
       }
+    }
+    if (!(await showFirstAlert(sink))) {
+      announce("unsupported");
+      return;
     }
     storeAlerts(true);
     announce("on");

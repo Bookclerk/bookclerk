@@ -1,0 +1,2 @@
+5 https://feeds.example.com/5.xml
+69 http://feeds.example.com/69

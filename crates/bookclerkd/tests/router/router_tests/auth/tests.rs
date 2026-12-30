@@ -2413,6 +2413,7 @@ async fn bootstrap_once_then_conflict() {
             work_lock: Mutex::new(()),
             discover_gate: Arc::new(Semaphore::new(1)),
             work_vectors: Arc::default(),
+            taste_jobs: Default::default(),
             integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
             sources: Arc::new(RwLock::new(SourceRegistry::new())),
             destinations: Arc::new(RwLock::new(DestinationRegistry::default())),
