@@ -1303,6 +1303,10 @@ destination to fix. The store product id (`<id>`, `<asin>`) doesn't count,
 because the same edition bought from two stores has two product ids, and
 not every book has an ISBN or ASIN.
 
+A title long enough to push the call number out of a name is shortened
+instead: the file name then ends with the call number, before a chapter's
+number and a copy's language.
+
 Two editions could still, very rarely, share a call number. An acquire
 whose planned name already belongs to another edition in the library, on
 any destination, stops before it downloads or writes anything. Names that
@@ -1323,7 +1327,9 @@ what no key can hold (`/` inside a name, and control characters) and leaves
 the rest to each destination ([Keys each destination stores](#keys-each-destination-stores)).
 Set `output.path_sanitization` to `windows`, `posix`, `s3` or `none` to
 apply that set everywhere instead, or list your own
-`output.replacement_characters`.
+`output.replacement_characters`. Whatever the set, a `/` or `\` in a title or an
+author never makes a folder, and a name of nothing but dots and spaces is
+left out.
 
 ## Formats and sidecars
 

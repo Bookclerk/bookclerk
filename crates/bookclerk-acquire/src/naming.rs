@@ -196,10 +196,24 @@ fn effective_rules(rules: &[ReplacementRule]) -> std::borrow::Cow<'_, [Replaceme
 }
 
 /// Final filesystem hardening applied on top of the naming engine's output:
-/// strip control characters and trim leading / trailing dots and spaces.
+/// one path segment, whatever the store's metadata holds.
+///
+/// Control characters are dropped, and so are the dots and spaces at either
+/// end, so a title of nothing but those (`. . .`) is empty rather than the
+/// parent folder. A separator no replacement rule covers (the operator's own
+/// rules may leave `/` out) becomes `_`: only a template makes folders.
 fn harden_segment(segment: &str) -> String {
-    let cleaned: String = segment.chars().filter(|c| !c.is_control()).collect();
-    cleaned.trim().trim_matches('.').trim().to_string()
+    let cleaned: String = segment
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if matches!(c, '/' | '\\') { '_' } else { c })
+        .collect();
+    cleaned
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end()
+        .trim_end_matches('.')
+        .trim_end()
+        .to_string()
 }
 
 /// Build a relative storage key for a acquired title using the default
@@ -284,9 +298,19 @@ pub fn storage_key_with_contexts(
             replacement_rules,
         )
     };
-    let key = render(folder_ctx, file_ctx);
-    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
-    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+    let (key, limited) = keep_call_number(
+        folder_ctx,
+        file_ctx,
+        "",
+        replacement_rules,
+        path_limits,
+        |folder_ctx, file_ctx| {
+            let key = render(folder_ctx, file_ctx);
+            let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
+            let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+            (key, limited)
+        },
+    );
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -424,26 +448,26 @@ pub fn chapter_storage_key_with_folder(
 /// How a split book's chapter files are named: what
 /// [`chapter_storage_key_with_folder`] takes for every chapter alike.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ChapterNaming<'a> {
+pub struct ChapterNaming<'a> {
     /// The context the folder is named by.
-    pub(crate) folder_ctx: &'a NamingContext,
+    pub folder_ctx: &'a NamingContext,
     /// The context the files are named by.
-    pub(crate) file_ctx: &'a NamingContext,
+    pub file_ctx: &'a NamingContext,
     /// The folder template; the default profile's when `None`.
-    pub(crate) folder_template: Option<&'a str>,
+    pub folder_template: Option<&'a str>,
     /// The chapter file template; the default profile's when `None`.
-    pub(crate) chapter_file_template: Option<&'a str>,
+    pub chapter_file_template: Option<&'a str>,
     /// What replaces the characters a file name can't hold.
-    pub(crate) replacement_rules: &'a [ReplacementRule],
+    pub replacement_rules: &'a [ReplacementRule],
     /// The file name and whole-key limits.
-    pub(crate) path_limits: PathLimits,
+    pub path_limits: PathLimits,
 }
 
 /// Where a chapter's file name says its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NumberPlace {
     /// Where the template writes it, or at the end when it is not in the
-    /// name ([`keep_chapter_number`]).
+    /// name ([`names_chapter_number`]).
     Template,
     /// At the end, whatever the template writes.
     End,
@@ -466,7 +490,8 @@ impl ChapterNaming<'_> {
     /// # Returns
     ///
     /// One key per chapter, in the same order.
-    pub(crate) fn keys(&self, chapters: &[(&str, &str)]) -> Vec<String> {
+    #[must_use]
+    pub fn keys(&self, chapters: &[(&str, &str)]) -> Vec<String> {
         let named = |place: NumberPlace| -> Vec<String> {
             chapters
                 .iter()
@@ -507,24 +532,51 @@ impl ChapterNaming<'_> {
                 ext,
             )
         };
+        let rules = self.replacement_rules;
         let shorten = |number: usize| {
-            let key = render(number, folder_ctx, file_ctx);
-            let altered = render(
-                number,
-                &altered_language(folder_ctx),
-                &altered_language(file_ctx),
-            );
-            let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
-            (key, limited)
+            keep_call_number(
+                folder_ctx,
+                file_ctx,
+                "",
+                rules,
+                path_limits,
+                |folder_ctx, file_ctx| {
+                    let key = render(number, folder_ctx, file_ctx);
+                    let altered = render(
+                        number,
+                        &altered_language(folder_ctx),
+                        &altered_language(file_ctx),
+                    );
+                    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+                    (key, limited)
+                },
+            )
         };
-        let (key, limited) = shorten(chapter_number);
-        let limited = match place {
+        let end_with_number = || {
+            keep_call_number(
+                folder_ctx,
+                file_ctx,
+                &format!(" - {chapter_number}"),
+                rules,
+                path_limits,
+                |folder_ctx, file_ctx| {
+                    let key = render(chapter_number, folder_ctx, file_ctx);
+                    let limited = end_with_number(&key, chapter_number, path_limits, file_ctx);
+                    (key, limited)
+                },
+            )
+        };
+        let (key, limited) = match place {
             NumberPlace::Template => {
-                keep_chapter_number(&key, limited, chapter_number, path_limits, file_ctx, || {
-                    shorten(altered_number(chapter_number)).1
-                })
+                let (key, limited) = shorten(chapter_number);
+                let other = shorten(altered_number(chapter_number)).1;
+                if names_chapter_number(&limited, &other, file_ctx) {
+                    (key, limited)
+                } else {
+                    end_with_number()
+                }
             }
-            NumberPlace::End => end_with_number(&key, chapter_number, path_limits, file_ctx),
+            NumberPlace::End => end_with_number(),
         };
         if limited != key {
             tracing::debug!(
@@ -548,45 +600,101 @@ fn altered_number(number: usize) -> usize {
     }
 }
 
-/// `limited`, chapter `number`'s key within limits, still telling its
-/// chapter apart from the copy's others.
+/// Whether `limited`, a chapter's key within limits, tells its chapter apart
+/// from the copy's others.
 ///
 /// A chapter template may leave the number out, or write it after a long
-/// title, where shortening cuts it and every chapter gets one key. When the number is
-/// not in the name (the key shortened for another number is the same), the file
-/// name ends with ` - <number>`, before the ` (<language>)` of a copy
-/// written once per language, and only what comes before is shortened.
+/// title, where shortening cuts it and every chapter gets one key. When the
+/// number is not in the name (`other`, the key shortened for another number,
+/// is the same), [`end_with_number`] puts it there.
 ///
 /// # Arguments
 ///
-/// * `key` - The key as rendered, before limits.
-/// * `limited` - `key` within `limits`.
-/// * `number` - The chapter's number, from 1.
-/// * `limits` - The file name and whole-key limits.
-/// * `ctx` - The file's naming context, for its language.
+/// * `limited` - The key within limits.
 /// * `other` - The shortened key of a chapter whose number differs in its
 ///   last digit ([`altered_number`]).
-///
-/// # Returns
-///
-/// The key to store the chapter at.
-fn keep_chapter_number(
-    key: &str,
-    limited: String,
-    number: usize,
-    limits: PathLimits,
-    ctx: &NamingContext,
-    other: impl FnOnce() -> String,
-) -> String {
+/// * `ctx` - The file's naming context, for its language.
+fn names_chapter_number(limited: &str, other: &str, ctx: &NamingContext) -> bool {
     let language = language_suffix(ctx);
     // A file system destination cuts longer names than its own limit, so
     // the number must survive that too.
     let stored = |key: &str| within_filesystem_component(key, &language);
-    let kept = stored(&limited);
-    if kept != stored(&other()) {
-        return limited;
+    stored(limited) != stored(other)
+}
+
+/// `ctx` with its call number's last character changed ([`altered_code`]).
+fn altered_call_number(ctx: &NamingContext) -> NamingContext {
+    NamingContext {
+        call_number: ctx.call_number.as_deref().map(altered_code),
+        ..ctx.clone()
     }
-    end_with_number(key, number, limits, ctx)
+}
+
+/// A key and the same within limits, still naming its edition's call number
+/// ([`NamingContext::call_number`]) where the templates write one.
+///
+/// The call number is what keeps two editions of one title apart, and a long
+/// title can push it out of a folder name, or out of a file name that does
+/// not end with it in square brackets. The key is then the same for another
+/// call number, so its file name ends with the number, as ` [<number>]` with
+/// the replacement rules applied, and only what comes before is shortened.
+///
+/// # Arguments
+///
+/// * `folder_ctx` - The context the folder is named by.
+/// * `file_ctx` - The context the file is named by.
+/// * `tail` - What the file name must say after the call number, before its
+///   language: a chapter's ` - <number>`, or nothing.
+/// * `rules` - What replaces the characters a file name can't hold.
+/// * `limits` - The file name and whole-key limits.
+/// * `name` - Renders the key for a folder and a file context, before and
+///   within limits.
+///
+/// # Returns
+///
+/// The key before limits, and the one to store the file at.
+fn keep_call_number(
+    folder_ctx: &NamingContext,
+    file_ctx: &NamingContext,
+    tail: &str,
+    rules: &[ReplacementRule],
+    limits: PathLimits,
+    name: impl Fn(&NamingContext, &NamingContext) -> (String, String),
+) -> (String, String) {
+    let (key, limited) = name(folder_ctx, file_ctx);
+    let language = language_suffix(file_ctx);
+    let stored = |key: &str| within_filesystem_component(key, &format!("{tail}{language}"));
+    let Some(call_number) = file_ctx.call_number.as_deref() else {
+        return (key, limited);
+    };
+    let kept = stored(&limited);
+    if kept == key {
+        return (key, limited);
+    }
+    let (other_key, other) = name(
+        &altered_call_number(folder_ctx),
+        &altered_call_number(file_ctx),
+    );
+    if other_key == key || stored(&other) != kept {
+        return (key, limited);
+    }
+    // A replacement may hold a separator, so what it wrote is cleaned like
+    // any name.
+    let number = bookclerk_naming::apply_path_replacements(
+        &format!("[{call_number}]"),
+        &effective_rules(rules),
+    );
+    let number = format!(" {}", harden_segment(&number));
+    let keep = format!("{number}{tail}{language}");
+    let named = with_file_stem(&key, |stem| {
+        let stem = stem.strip_suffix(&language).unwrap_or(stem);
+        format!("{}{keep}", stem.strip_suffix(&number).unwrap_or(stem))
+    });
+    let limited = within_filesystem_component(
+        &enforce_storage_key_limits_keeping(&named, limits, &keep),
+        &keep,
+    );
+    (key, limited)
 }
 
 /// `key`, a chapter's key before limits, shortened to `limits` with
@@ -835,9 +943,7 @@ mod tests {
 
     #[test]
     fn builds_safe_key() {
-        // With no rules, only harden_segment runs — `/` in authors would inject
-        // segments, so acquire always passes resolved rules. Explicit Windows
-        // map matches classic sanitization. Default Audiobookshelf profile uses
+        // The Windows map matches classic sanitization. Default Audiobookshelf profile uses
         // first author + title short in the folder and Title [ASIN] as the file.
         let key = storage_key_with_rules(
             &NamingContext {
@@ -852,6 +958,109 @@ mod tests {
             &bookclerk_config::windows_replacement_characters(),
         );
         assert_eq!(key, "A_B/Hello/Hello_ World [B00X].m4b");
+    }
+
+    #[test]
+    fn a_long_title_never_cuts_the_call_number() {
+        let named = |call_number: &str, folder: &str, file: &str, chapter: &str, rules: &[_]| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                call_number: Some(call_number.into()),
+                title: "An Exceedingly Long Title ".repeat(20),
+                language: Some("en".into()),
+                ..Default::default()
+            };
+            [0, 64, 255].map(|limit| {
+                let path_limits = PathLimits::for_host_keys(limit, "");
+                let book = storage_key_with_contexts(
+                    &ctx,
+                    &ctx,
+                    Some(folder),
+                    Some(file),
+                    "m4b",
+                    rules,
+                    path_limits,
+                );
+                let chapters = ChapterNaming {
+                    folder_ctx: &ctx,
+                    file_ctx: &ctx,
+                    folder_template: Some(folder),
+                    chapter_file_template: Some(chapter),
+                    replacement_rules: rules,
+                    path_limits,
+                }
+                .keys(&[(ctx.title.as_str(), "mp3"), (ctx.title.as_str(), "mp3")]);
+                assert_ne!(chapters[0], chapters[1]);
+                (book, chapters)
+            })
+        };
+        for profile in [NamingProfile::Audiobookshelf, NamingProfile::Classic] {
+            let of = profile.templates();
+            for rules in [
+                bookclerk_config::posix_replacement_characters(),
+                // Square brackets become round ones here.
+                bookclerk_config::s3_replacement_characters(),
+                // An operator's own rules may write separators.
+                vec![
+                    ReplacementRule {
+                        find: "[".into(),
+                        replace: "\\".into(),
+                    },
+                    ReplacementRule {
+                        find: "]".into(),
+                        replace: "/\u{7}".into(),
+                    },
+                ],
+            ] {
+                let name = |id: &str| named(id, of.folder, of.file, of.chapter_file, &rules);
+                for ((book, chapters), (other, others)) in
+                    name("k7mq2x9a").into_iter().zip(name("k7mq2x9b"))
+                {
+                    assert_ne!(book, other, "{profile:?}");
+                    assert_ne!(chapters, others, "{profile:?}");
+                    assert!(book.contains("k7mq2x9a"), "{book}");
+                    for key in chapters.iter().chain([&book]) {
+                        assert!(key.matches('/').count() <= of.folder.split('/').count());
+                        assert!(!key.contains(['\\', '\u{7}']), "{key}");
+                    }
+                    assert!(book.contains("en"), "{book}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn store_metadata_adds_no_folder_and_no_dot_segment() {
+        // An operator's own rules may cover neither separator.
+        let rules = [bookclerk_config::ReplacementRule {
+            find: ":".into(),
+            replace: "-".into(),
+        }];
+        let key = |authors: &str, title: &str| {
+            storage_key_with_rules(
+                &NamingContext {
+                    asin: "B00X".into(),
+                    title: title.into(),
+                    authors: Some(authors.into()),
+                    ..Default::default()
+                },
+                Some("<first author>/<title>"),
+                Some("<title>"),
+                "m4b",
+                &rules,
+            )
+        };
+        assert_eq!(
+            key("A/../../B", "C\\D"),
+            "A_.._.._B/C_D/C_D.m4b",
+            "a separator stays inside its folder"
+        );
+        // A title of only dots and spaces is no name at all.
+        for dots in [".", "..", ". .", ". . .", ". .. .", ".. ..", " . .. . "] {
+            assert_eq!(key("Ann", dots), "Ann/B00X.m4b", "{dots:?}");
+        }
+        assert_eq!(key("Ann", ". ..x"), "Ann/x/x.m4b");
+        assert_eq!(key("Ann", "Wait . . ."), "Ann/Wait . ./Wait . ..m4b");
     }
 
     #[test]

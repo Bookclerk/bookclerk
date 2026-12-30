@@ -2202,6 +2202,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-oidc"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bookclerk-oidc",
+ "chrono",
+ "hmac 0.13.0",
+ "jsonwebtoken",
+ "openidconnect",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "url",
+]
+
+[[package]]
 name = "bookclerk-paths"
 version = "0.1.0"
 dependencies = [
@@ -3041,6 +3058,7 @@ dependencies = [
  "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-node-proto",
+ "bookclerk-oidc",
  "bookclerk-player-api",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",

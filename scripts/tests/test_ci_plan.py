@@ -966,6 +966,20 @@ class FullSuiteTests(unittest.TestCase):
                 # Prettier formats the JSON files; nothing else reads them.
                 self.assertEqual(sorted(p.checks), ["lint"] if path.endswith(".json") else [])
 
+    def test_embedding_training_scripts_select_nothing(self) -> None:
+        # Only a maintainer runs them; the plan job's
+        # test_embedding_training.py covers them on every pull request.
+        for path in (
+            "tools/embedding-training/recipe.toml",
+            "tools/embedding-training/requirements.txt",
+            "tools/embedding-training/embedding_training/train.py",
+            "tools/embedding-training/test-sets/genre-test.jsonl",
+        ):
+            with self.subTest(path=path):
+                p = plan(path)
+                self.assertFalse(p.full_suite, p.reasons)
+                self.assertEqual(sorted(p.checks), [])
+
     def test_model_pack_pins_select_the_tests_that_hold_the_plugin_to_them(self) -> None:
         # The embedder package's model list must pin what the builder
         # publishes: bookclerk-plugin-catalog's replay test compares them,
@@ -2311,6 +2325,26 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(out["check_envelope"], "true")
         self.assertEqual(out["check_release"], "false")
         self.assertEqual(out["release_mode"], "none")
+
+    def test_release_and_envelope_build_the_same_packages_once(self) -> None:
+        # Another package set resolves other features, so the hosts would be
+        # compiled again for the envelope.
+        p = plan("crates/bookclerkd/src/api.rs")
+        self.assertTrue(p.selected("envelope"))
+        self.assertEqual(p.params("release")["mode"], "affected")
+        release = [c for key, c in planned_commands(artifact(p), "release", CTX) if not key]
+        envelope = [c for key, c in planned_commands(artifact(p), "envelope", CTX) if not key]
+        self.assertEqual(release, envelope[:1])
+        self.assertEqual(release[0].argv, ["cargo", "install-platform", "--release"])
+
+    def test_every_shipped_package_is_in_the_envelope_platform_build(self) -> None:
+        # `install-platform` builds the default members and the native
+        # platform guests, so it covers whatever an affected build would.
+        manifest = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))
+        roots = [REPO / member for member in manifest["workspace"]["default-members"]]
+        roots += [path.parent for path in REPO.glob("crates/bookclerk-plugins/platform/*/Cargo.toml")]
+        built = {tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"] for root in roots}
+        self.assertLessEqual(set(RELATIONS.release_shipped), built)
 
     def test_build_only_main_push_builds_release_and_the_envelope_seed(self) -> None:
         art = resolve(

@@ -44,6 +44,8 @@ pub use match_storage::{
     match_storage_to_library, match_storage_using_index, prepare_acquire_index,
     MatchStorageOptions, MatchStorageSummary,
 };
+#[doc(hidden)] // For the fuzz target and its replay test.
+pub use naming::ChapterNaming;
 pub use naming::{
     audio_basename, chapter_storage_key, chapter_storage_key_with_folder, default_storage_key,
     resolve_templates, sidecar_key, storage_key, storage_key_with_contexts, storage_key_with_rules,

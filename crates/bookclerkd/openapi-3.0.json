@@ -35116,7 +35116,7 @@
           {
             "name": "shared_branch_offer",
             "in": "query",
-            "description": "`1` when the joining install offers to join as a shared branch\n([`bookclerk_node_proto::SHARED_BRANCH_OFFER_PARAM`]).",
+            "description": "`1` when the joining install offers to join as a shared branch\n([`crate::SHARED_BRANCH_OFFER_PARAM`]).",
             "required": false,
             "schema": {
               "type": "string"
@@ -78488,7 +78488,7 @@
           },
           "shared_branch_offer": {
             "type": "string",
-            "description": "`1` when the joining install offers to join as a shared branch\n([`bookclerk_node_proto::SHARED_BRANCH_OFFER_PARAM`]).",
+            "description": "`1` when the joining install offers to join as a shared branch\n([`crate::SHARED_BRANCH_OFFER_PARAM`]).",
             "example": "1",
             "nullable": true
           }
