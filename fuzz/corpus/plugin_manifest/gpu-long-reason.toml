@@ -1,0 +1,13 @@
+api_version = 3
+id = "gpu_example"
+name = "Graphics card example"
+version = "0.1.0"
+runtime = "native"
+command = "./gpu-example"
+entrypoints = ["remoteLibrary"]
+
+[capabilities.network]
+mode = "deny"
+
+[capabilities.gpu]
+reason = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"

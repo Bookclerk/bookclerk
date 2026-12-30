@@ -507,7 +507,8 @@ reason = "Transcribes a book many times faster than the processor."
 - With a card the guest's environment carries `XDG_CACHE_HOME` and
   `CUDA_CACHE_PATH` (folders under its own data folder, for compiled
   shaders and kernels), `VK_LOADER_LAYERS_DISABLE=~implicit~` and, when
-  the driver's Vulkan file is installed, `VK_DRIVER_FILES` naming it. A
+  the driver's Vulkan file is installed, `VK_DRIVER_FILES` naming it; the
+  jail may read that one file wherever the driver put it. A
   plugin that uses Vulkan must still accept only a hardware adapter.
 - CUDA needs one socket that only a guest with no socket folder of its own
   is given. A plugin that also has such a folder gets the devices without

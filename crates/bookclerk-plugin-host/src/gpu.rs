@@ -411,26 +411,58 @@ fn decide(
 /// * `data` - the guest's private state folder, its `HOME`.
 #[must_use]
 pub(crate) fn guest_env(data: &Path) -> Vec<(&'static str, OsString)> {
-    let known: Vec<&Path> = VULKAN_DRIVER_FILES.iter().map(Path::new).collect();
-    guest_env_with(data, &known)
+    guest_env_with(data, vulkan_driver_file().as_deref())
 }
 
-/// [`guest_env`] with the places a Vulkan driver file is looked for given
-/// by the caller.
+/// NVIDIA's Vulkan driver file on this node, if one is installed.
+///
+/// The guest's Vulkan loader is pointed at it and its jail may read it.
+#[must_use]
+pub(crate) fn vulkan_driver_file() -> Option<PathBuf> {
+    let known: Vec<&Path> = VULKAN_DRIVER_FILES.iter().map(Path::new).collect();
+    first_file(&known)
+}
+
+/// Files a jail may read because it holds a graphics card.
+///
+/// That is the Vulkan driver file its loader is pointed at: where the
+/// driver installs it under `/etc`, the jail's system paths do not cover
+/// it. A jail with no card gets nothing.
+#[must_use]
+pub(crate) fn jail_reads(access: Option<&GpuAccess>) -> Vec<PathBuf> {
+    jail_reads_with(access, vulkan_driver_file)
+}
+
+/// [`jail_reads`] with the search for the driver file given by the caller.
+fn jail_reads_with(
+    access: Option<&GpuAccess>,
+    driver_file: impl FnOnce() -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    access.and_then(|_| driver_file()).into_iter().collect()
+}
+
+/// The first of `files` that is a file.
+fn first_file(files: &[&Path]) -> Option<PathBuf> {
+    files
+        .iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_path_buf())
+}
+
+/// [`guest_env`] with the Vulkan driver file given by the caller.
 ///
 /// # Arguments
 ///
 /// * `data` - the guest's private state folder, its `HOME`.
-/// * `driver_files` - where NVIDIA's Vulkan driver file may be, first match
-///   wins.
-fn guest_env_with(data: &Path, driver_files: &[&Path]) -> Vec<(&'static str, OsString)> {
+/// * `driver_file` - NVIDIA's Vulkan driver file, when the node has one.
+fn guest_env_with(data: &Path, driver_file: Option<&Path>) -> Vec<(&'static str, OsString)> {
     let cache = data.join("cache");
     let mut env = vec![
         ("CUDA_CACHE_PATH", cache.join("cuda").into_os_string()),
         ("XDG_CACHE_HOME", cache.into_os_string()),
         ("VK_LOADER_LAYERS_DISABLE", OsString::from("~implicit~")),
     ];
-    if let Some(driver_file) = driver_files.iter().find(|path| path.is_file()) {
+    if let Some(driver_file) = driver_file {
         env.push(("VK_DRIVER_FILES", driver_file.as_os_str().to_os_string()));
     }
     env
@@ -728,7 +760,7 @@ mod tests {
         let present = folder.path().join("nvidia_icd.json");
         std::fs::write(&present, "{}").expect("write");
         let named = |files: &[&Path]| {
-            guest_env_with(Path::new("/state/data"), files)
+            guest_env_with(Path::new("/state/data"), first_file(files).as_deref())
                 .into_iter()
                 .find(|(name, _)| *name == "VK_DRIVER_FILES")
                 .map(|(_, value)| value)
@@ -737,6 +769,28 @@ mod tests {
         assert_eq!(
             named(&[&missing, &present]),
             Some(present.clone().into_os_string())
+        );
+        // The same file is the one the jail is told it may read.
+        assert_eq!(first_file(&[&missing, &present]), Some(present));
+    }
+
+    #[test]
+    fn only_a_jail_with_a_card_may_read_the_driver_file() {
+        let file = PathBuf::from("/etc/vulkan/icd.d/nvidia_icd.json");
+        let access = GpuAccess {
+            devices: vec![PathBuf::from("/dev/nvidiactl")],
+            listen_socket: true,
+        };
+        assert_eq!(
+            jail_reads_with(Some(&access), || Some(file.clone())),
+            std::slice::from_ref(&file)
+        );
+        assert!(jail_reads_with(Some(&access), || None).is_empty());
+        assert!(jail_reads_with(None, || Some(file)).is_empty());
+        // This node's own answer is the file the loader is pointed at.
+        assert_eq!(
+            jail_reads(Some(&access)),
+            Vec::from_iter(vulkan_driver_file())
         );
     }
 

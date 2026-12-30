@@ -631,6 +631,7 @@ paths = [
     "fuzz/corpus/setting_destination/**",
     "fuzz/oracles/link_codes.rs",
     "fuzz/oracles/plugin_scopes.rs",
+    "fuzz/oracles/plugin_gpu.rs",
     "fuzz/oracles/setting_destination.rs",
     "fuzz/corpus/media_address/**",
     "fuzz/oracles/media_address.rs",

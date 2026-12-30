@@ -1194,6 +1194,12 @@ fn build_spec_with_grant(
             None => bookclerk_sandbox::CpuRate::Unspecified,
         }
     };
+    // Only the native guest computes, and only it has no network at all.
+    let gpu = (role == JailRole::Guest)
+        .then(|| crate::gpu::access_for(plugin, grant))
+        .flatten();
+    let mut reads = reads;
+    reads.extend(crate::gpu::jail_reads(gpu.as_ref()));
     Spec {
         label: format!("plugin:{}{label_suffix}", plugin.plugin_key().fs_id()),
         reads,
@@ -1210,10 +1216,7 @@ fn build_spec_with_grant(
         inherit_handles: Vec::new(),
         cgroup_dir,
         unix_socket_dirs,
-        // Only the native guest computes, and only it has no network at all.
-        gpu: (role == JailRole::Guest)
-            .then(|| crate::gpu::access_for(plugin, grant))
-            .flatten(),
+        gpu,
         // The plugin that holds the output root watches it; no other one does.
         file_events: role != JailRole::Gateway
             && local_storage_write_root(plugin, local_output_root).is_some(),
