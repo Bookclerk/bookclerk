@@ -116,7 +116,6 @@ import {
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
-import type { TextVectorsService } from "./episode-embed.ts";
 import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {
@@ -319,8 +318,6 @@ export interface Env extends BucketEnv {
    * taken. Without it the contribution routes answer 503.
    */
   readonly INTAKE?: D1Database;
-  /** Embeds texts as the catalog's are (tools/search-words), bound where it is deployed. */
-  readonly TEXT_VECTORS?: TextVectorsService;
   /** The podcast feed checks, bound where they are deployed. */
   readonly PODCAST_FEEDS?: Workflow<FeedRun>;
   /** What the feeds' hubs say between two runs, bound where the checks are deployed. */
