@@ -84,7 +84,7 @@ export function StoreAccountCard({
           connection={connection}
           busy={busy}
           onSavingChange={onSaving}
-          onChanged={(permissions) => onChanged({ permissions })}
+          onChanged={(permission) => onChanged({ permission })}
         />
         {signedOut ? null : (
           <ConnectionScan

@@ -13,7 +13,7 @@ import {
  *
  * @param props - The connection, whether the page is busy, a callback while
  *   a save is in flight (so the page holds its refresh), and a callback with
- *   the account's permissions after an answer.
+ *   each permission after its answer.
  */
 export function ConnectionPermissions({
   connection,
@@ -24,7 +24,7 @@ export function ConnectionPermissions({
   connection: PortalConnection;
   busy: boolean;
   onSavingChange: (saving: boolean) => void;
-  onChanged: (permissions: PortalConnectionPermission[]) => void;
+  onChanged: (permission: PortalConnectionPermission) => void;
 }) {
   return connection.permissions.map((permission) => (
     <ConnectionPermission
@@ -33,13 +33,7 @@ export function ConnectionPermissions({
       permission={permission}
       busy={busy}
       onSavingChange={onSavingChange}
-      onChanged={(answered) =>
-        onChanged(
-          connection.permissions.map((one) =>
-            one.permission === answered.permission ? answered : one,
-          ),
-        )
-      }
+      onChanged={onChanged}
     />
   ));
 }
