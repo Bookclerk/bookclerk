@@ -193,7 +193,7 @@ impl Loading {
     }
 }
 
-/// A model ready to run on search words.
+/// A model ready to run on search words and on texts to be found.
 #[derive(Debug)]
 pub struct SearchModel {
     /// The tokenizer.
@@ -207,10 +207,10 @@ pub struct SearchModel {
 impl SearchModel {
     /// Where the rows of a text's tokens are, in token order. The model's
     /// language packs are not used: published packs have none.
-    fn places(&self, text: &str) -> Result<Vec<RowPlace>, WordsError> {
+    fn places(&self, text: &str, role: Role) -> Result<Vec<RowPlace>, WordsError> {
         let (ids, _) = self
             .encoder
-            .resolve(text, Role::Query, |id| self.rows.locate(id).is_some());
+            .resolve(text, role, |id| self.rows.locate(id).is_some());
         ids.into_iter()
             .map(|id| self.rows.locate(id).ok_or(WordsError::BaseRow(id)))
             .collect()
@@ -220,20 +220,21 @@ impl SearchModel {
     ///
     /// # Arguments
     ///
-    /// * `text` - The search words.
+    /// * `text` - The search words, or a text to be found.
+    /// * `role` - Which of the two it is.
     ///
     /// # Errors
     ///
     /// Not for a model [`Loading::finish`] accepted.
-    pub fn plan(&self, text: &str) -> Result<Vec<Block>, WordsError> {
-        Ok(blocks(&self.places(text)?).into_values().collect())
+    pub fn plan(&self, text: &str, role: Role) -> Result<Vec<Block>, WordsError> {
+        Ok(blocks(&self.places(text, role)?).into_values().collect())
     }
 
     /// The vector of a text.
     ///
     /// # Arguments
     ///
-    /// * `text` - The search words, as [`Self::plan`] got them.
+    /// * `text`, `role` - As [`Self::plan`] got them.
     /// * `bytes` - The planned blocks' bytes, one after another.
     ///
     /// # Returns
@@ -243,8 +244,8 @@ impl SearchModel {
     /// # Errors
     ///
     /// When the bytes are not those blocks or the graph fails.
-    pub fn vector(&self, text: &str, bytes: &[u8]) -> Result<Vec<f32>, WordsError> {
-        let places = self.places(text)?;
+    pub fn vector(&self, text: &str, role: Role, bytes: &[u8]) -> Result<Vec<f32>, WordsError> {
+        let places = self.places(text, role)?;
         let mut rest = bytes;
         let mut found = BTreeMap::new();
         for (block, Block { bytes: length, .. }) in blocks(&places) {

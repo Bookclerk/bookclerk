@@ -1,0 +1,152 @@
+# Deploy the search-words Worker (tools/search-words,
+# docs/adr/global-catalog.md#search-words-to-a-vector) via wrangler-action
+# when it, or the crates its Wasm module is built from, change on main.
+#
+# GitHub repository secrets:
+#   CLOUDFLARE_API_TOKEN   Editor on the Worker `bookclerk-search-words`, and
+#                          R2 edit for the bucket that holds the model, see
+#                          docs/contributing/automation.md#cloudflare-worker-deploys
+#   CLOUDFLARE_ACCOUNT_ID
+#
+# The Worker has no address: other Workers of ours bind it. The catalog's
+# deploy needs it to exist once the catalog binds it.
+#
+# Until the secrets are set the workflow notes what is missing and deploys
+# nothing.
+#
+# https://github.com/cloudflare/wrangler-action
+# GITHUB_TOKEN permission keys:
+# https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#permissions-for-the-github_token
+
+name: search-words-deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/search-words/**"
+      - "crates/bookclerk-search-words/**"
+      - "crates/bookclerk-text-model/**"
+      - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
+  workflow_dispatch:
+
+# Least privilege for GITHUB_TOKEN:
+#   contents → checkout
+permissions:
+  contents: read
+
+concurrency:
+  group: search-words-deploy
+  cancel-in-progress: false
+
+# No job here may restore or save a cache
+# (docs/contributing/ci.md#who-may-write-the-cache).
+cache-mode: none
+
+jobs:
+  # Compiles the Wasm module apart from the deploy, so no crate's build
+  # script runs in the job that holds the Cloudflare token.
+  module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      ready: ${{ steps.settings.outputs.ready }}
+    steps:
+      - name: Check the deploy settings
+        id: settings
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TOKEN" = true ] && [ "$HAS_ACCOUNT" = true ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No search-words deploy: the Cloudflare secrets are not set (see the workflow header)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          node-version-file: .tool-versions
+
+      # Needs no npm package: the script calls cargo.
+      - name: Build the Wasm module
+        if: steps.settings.outputs.ready == 'true'
+        working-directory: tools/search-words
+        run: npm run build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.settings.outputs.ready == 'true'
+        with:
+          name: search-words-module
+          path: tools/search-words/build/search_words.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: module
+    if: needs.module.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tools/search-words
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: search-words-module
+          path: tools/search-words/build
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Wrangler bundles the Worker without checking its types, so a deploy
+      # of a commit CI did not test still has to pass tsc.
+      - name: Type-check the Worker
+        run: npm run typecheck
+
+      # Creates the bucket when it is missing. A model that is there already is
+      # left alone, and a new one is in place before the Worker names it.
+      - name: Put the model in its bucket
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run publish-model
+
+      - name: Deploy Worker
+        id: deploy
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: tools/search-words
+          # No wranglerVersion: the action then uses the wrangler that `npm
+          # ci` installed from package-lock.json, the one the tests ran.
+          command: deploy
+
+      # Cloudflare's own startup figure for this deploy
+      # (docs/contributing/ci.md#worker-startup-time); warns near the limit.
+      - name: Report the startup time
+        # The job runs in the Worker's directory; the script and its budgets
+        # are repository-relative. Reporting never fails a deploy.
+        working-directory: .
+        continue-on-error: true
+        env:
+          WRANGLER_OUTPUT: ${{ steps.deploy.outputs.command-output }}
+        run: python3 scripts/worker_startup.py deploy --worker search-words

@@ -118,6 +118,7 @@ pub async fn enroll_one(
             package_version: &package_version,
             schema: &schema_body,
             families: &families,
+            account_permissions: &plugin.manifest.account_permissions,
             node_id,
         },
     )

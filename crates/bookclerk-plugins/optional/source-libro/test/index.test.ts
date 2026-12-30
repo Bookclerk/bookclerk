@@ -214,7 +214,7 @@ test("a fetch reads the origin and container from its own settings", async () =>
       mediaType: "application/json",
       payload: new TextEncoder().encode(JSON.stringify({ base_url: BASE, container: "zip" })),
     },
-    fetch: { widevine: false, xheAac: false, downloadCover: true, downloadPdf: false },
+    fetch: { downloadCover: true, downloadPdf: false },
     refreshKeptElsewhere: false,
     resume: [],
   } as unknown as FetchTitleParams;

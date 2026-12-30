@@ -14,7 +14,7 @@ use crate::error::Result;
 /// One chapter with a start time in milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatChapter {
-    /// Chapter title after optional Unabridged/brand stripping.
+    /// Chapter title after optional Unabridged stripping.
     pub title: String,
     /// Start offset in milliseconds from the beginning of the (possibly rebased) audio.
     pub start_ms: u64,
@@ -39,17 +39,11 @@ pub fn process_chapter_titles(
     combine_nested: bool,
     merge_credits: bool,
     strip_unabridged: bool,
-    strip_brand: bool,
 ) -> Vec<FlatChapter> {
     for ch in &mut chapters {
         let mut title = ch.title.clone();
         if strip_unabridged {
             title = title.replace("(Unabridged)", "").replace("Unabridged", "");
-        }
-        if strip_brand {
-            title = title
-                .replace("Audible Studios", "")
-                .replace("Audible, Inc.", "");
         }
         if merge_credits {
             let lower = title.to_ascii_lowercase();
@@ -86,7 +80,6 @@ pub fn chapters_from_catalog_info_for_plain_audio(
     combine_nested: bool,
     merge_credits: bool,
     strip_unabridged: bool,
-    strip_brand_titles: bool,
     plain_audio_duration_ms: Option<u64>,
 ) -> Vec<(String, u64)> {
     let brand = brand_durations_from_chapter_info(info);
@@ -105,7 +98,6 @@ pub fn chapters_from_catalog_info_for_plain_audio(
         combine_nested,
         merge_credits,
         strip_unabridged,
-        strip_brand_titles,
     );
     let pairs: Vec<(String, u64)> = flat.into_iter().map(|c| (c.title, c.start_ms)).collect();
     let rebased = rebase_chapters_after_brand_trim(&pairs, brand, runtime_ms);
@@ -438,8 +430,7 @@ mod tests {
                 {"title": "End Credits", "start_offset_ms": 3_596_000, "length_ms": 4_000}
             ]
         });
-        let out =
-            chapters_from_catalog_info_for_plain_audio(&info, false, false, false, false, None);
+        let out = chapters_from_catalog_info_for_plain_audio(&info, false, false, false, None);
         assert_eq!(out[0], ("Opening Credits".into(), 0));
         // Part heading kept (distinct start from child chapters).
         assert!(
@@ -501,14 +492,8 @@ mod tests {
         });
         // Plain file duration = Audible runtime - intro - outro = 3_600_000 - 4k - 5k.
         let plain_ms = 3_600_000u64 - 4_000 - 5_000;
-        let out = chapters_from_catalog_info_for_plain_audio(
-            &info,
-            false,
-            false,
-            false,
-            false,
-            Some(plain_ms),
-        );
+        let out =
+            chapters_from_catalog_info_for_plain_audio(&info, false, false, false, Some(plain_ms));
         assert!(out.iter().any(|(t, _)| t == "Chapter 1"), "{out:?}");
         assert!(out.iter().all(|(t, _)| t != "End Credits"), "{out:?}");
     }

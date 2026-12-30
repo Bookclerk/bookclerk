@@ -82,6 +82,11 @@ export type Manifest = {
     cooldown_seconds?: number;
   };
   /**
+   * `[[account_permissions]]` — outside services an account's owner may be
+   * asked to allow. Optional, storefronts only.
+   */
+  account_permissions?: AccountPermissionToml[];
+  /**
    * `[metadata]` — how a metadata provider's calls reach its service: the
    * account they act as and that account's daily budget. Optional,
    * metadata providers only.
@@ -315,6 +320,16 @@ export type Manifest = {
   cli?: unknown;
   /** Optional `[[oidc.clients]]` relying-party templates. */
   oidc?: { clients?: Array<Record<string, unknown>> };
+};
+
+/** One `[[account_permissions]]` row. */
+export type AccountPermissionToml = {
+  /** Key the plugin names in its errors (`[a-z][a-z0-9_]*`), unique within the plugin. */
+  key: string;
+  /** What the service is for, as one line for the account's owner (at most 120 characters). */
+  title: string;
+  /** What the service would be sent, as one line for the owner (at most 600 characters). */
+  description: string;
 };
 
 /** One `[[webhooks]]` row. */
@@ -2263,6 +2278,7 @@ export function validateManifest(m: Manifest): void {
   validateMedia(m);
   validateSourceIds(m);
   validateAcquire(m);
+  validateAccountPermissions(m);
   validateMetadata(m);
   validateWebhooks(m);
   validateMetadataFiles(m);
@@ -2689,6 +2705,68 @@ function validateAcquire(m: Manifest): void {
     const value = typeof raw === "bigint" ? Number(raw) : raw;
     if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
       throw new Error(`plugin.toml: \`[acquire].${field}\` must be between ${min} and ${max}`);
+    }
+  }
+}
+
+/** Most `[[account_permissions]]` rows one plugin may declare. */
+const MAX_ACCOUNT_PERMISSIONS = 8;
+
+/** Longest `[[account_permissions]]` key, in bytes. */
+const MAX_PERMISSION_KEY_BYTES = 64;
+
+/** Each text of an `[[account_permissions]]` row with its longest length in characters. */
+const ACCOUNT_PERMISSION_TEXTS = [
+  ["title", 120],
+  ["description", 600],
+] as const;
+
+/**
+ * Checks `[[account_permissions]]` against the entrypoints and its own
+ * rules, with the host's messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} Naming the first bad row by its index.
+ */
+function validateAccountPermissions(m: Manifest): void {
+  const raw: unknown = m.account_permissions ?? [];
+  if (!Array.isArray(raw)) {
+    throw new Error("plugin.toml: `account_permissions` must be an array of tables");
+  }
+  const rows = raw as ReadonlyArray<Readonly<Record<string, unknown>>>;
+  if (rows.length === 0) return;
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  if (!entrypoints.includes("storefront")) {
+    throw new Error("plugin.toml: `[[account_permissions]]` needs the `storefront` entrypoint");
+  }
+  if (rows.length > MAX_ACCOUNT_PERMISSIONS) {
+    throw new Error(`plugin.toml: at most ${MAX_ACCOUNT_PERMISSIONS} [[account_permissions]] rows`);
+  }
+  const keys = new Set<string>();
+  for (const [i, row] of rows.entries()) {
+    const field = `plugin.toml: account_permissions[${i}]`;
+    const key = row.key;
+    if (
+      typeof key !== "string" ||
+      !/^[a-z][a-z0-9_]*$/.test(key) ||
+      key.length > MAX_PERMISSION_KEY_BYTES
+    ) {
+      throw new Error(
+        `${field}.key must be \`[a-z][a-z0-9_]*\` and at most ${MAX_PERMISSION_KEY_BYTES} chars`,
+      );
+    }
+    if (keys.has(key)) {
+      throw new Error(`${field}.key repeats an earlier row`);
+    }
+    keys.add(key);
+    for (const [name, max] of ACCOUNT_PERMISSION_TEXTS) {
+      const value = row[name];
+      const text = typeof value === "string" ? value.trim() : "";
+      // eslint-disable-next-line no-control-regex
+      const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(text);
+      if (!text || [...text].length > max || hasControl) {
+        throw new Error(`${field}.${name} must be one line of 1 to ${max} characters`);
+      }
     }
   }
 }

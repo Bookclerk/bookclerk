@@ -1434,6 +1434,7 @@ async fn a_scan_that_fails_on_a_branch_raises_its_alert() {
                 job_id: job_id.clone(),
                 fence,
                 error_kind: error_kind.into(),
+                account_permission: None,
                 message: "no".into(),
             };
             let answer = super::work::answer(&store, &host, Frame::new("f", fail)).await;

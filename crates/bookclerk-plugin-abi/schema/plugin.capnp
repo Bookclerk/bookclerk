@@ -3762,43 +3762,26 @@ struct ScanReply {
 # Fetch-relevant acquire knobs the host forwards so external load matches
 # in-process. Packaging / naming knobs stay host-side.
 struct FetchOptions {
-  # Prefer Widevine/CENC download when the store offers it.
-  widevine @0 :Bool;
-  # Prefer xHE-AAC on the Widevine path when offered.
-  xheAac @1 :Bool;
-  # Retired: hosts never send it and guests ignore it. A guest cannot read a
-  # path its jail does not hold; a plugin that takes a device file of the
-  # operator's declares a `secret` setting.
-  widevineCdmPath @2 :Text $optional;
-  # The outside service that may hand out a Widevine device file for this
-  # account: `default` for the one the plugin knows, or the service's URL.
-  # Sent only once the account's owner allowed that service. Empty means they
-  # have not: send nothing to any service, and when the download needs a file
-  # fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
-  # the host then asks the owner. `off` means the operator turned it off.
-  widevineCdmProvider @3 :Text $optional;
   # When true, download a cover image alongside audio.
-  downloadCover @4 :Bool;
+  downloadCover @0 :Bool;
   # When true, hand back the title's companion PDF as a `companionPdf` file
   # when the store has one.
-  downloadPdf @5 :Bool;
+  downloadPdf @1 :Bool;
   # Cover image size request (`500`, `1215`, or `native`).
-  coverSize @6 :Text;
+  coverSize @2 :Text;
   # Preferred chapter API layout when fetching (`tree` or `flat`).
-  chapterLayout @7 :Text;
-  # When true, trim Audible brand intro/outro from the remux window.
-  stripAudibleBrandAudio @8 :Bool;
+  chapterLayout @3 :Text;
   # When true, hand back the account's clips and bookmarks for the title as
   # an `annotations` file when the store keeps them.
-  downloadClipsBookmarks @9 :Bool;
+  downloadClipsBookmarks @4 :Bool;
   # Retired: hosts always send false and guests ignore it. A kept encrypted
   # download plays only with its keys, which the host does not store.
-  retainAaxFile @10 :Bool;
+  retainAaxFile @5 :Bool;
   # Fetch speed cap in KB/s (`0` = unlimited).
-  downloadSpeedLimitKbps @11 :UInt32;
+  downloadSpeedLimitKbps @6 :UInt32;
   # When true, hand back the store's catalog record of the title as a
   # `catalogRecord` file.
-  saveMetadataJson @12 :Bool;
+  saveMetadataJson @7 :Bool;
   # When true, hand back only the records `saveMetadataJson` and
   # `downloadClipsBookmarks` ask for, and download no audio, cover or PDF:
   # `PlainFetch.files` then holds at most one `catalogRecord` and one
@@ -3807,7 +3790,7 @@ struct FetchOptions {
   # other file is refused. Answer with an error when the store did not
   # answer, so the host can tell that from a title without records. Sent
   # only to a storefront that declares `CatalogCapabilities.storeRecords`.
-  recordsOnly @13 :Bool;
+  recordsOnly @8 :Bool;
 }
 
 # Params of `ContentSource.fetchTitle`. The plugin answers with plain
@@ -3833,6 +3816,23 @@ struct FetchTitleParams {
   # file key. Empty on a fresh start. The guest may begin those files'
   # bodies at the given offsets (`FetchedStream.startOffset`).
   resume @7 :List(FetchResume);
+  # The outside services this account's owner allows, among the permissions
+  # the plugin declares in `[[account_permissions]]`. A permission that is
+  # not here is not allowed: send nothing to its service, and when the
+  # download needs it fail with `forbidden`, `details.reason =
+  # "account_permission_needed"`, `details.permission` (the declared key) and
+  # `details.service`; the host then asks the owner.
+  accountPermissions @8 :List(AccountPermissionGrant);
+}
+
+# One outside service an account's owner allows
+# (`FetchTitleParams.accountPermissions`).
+struct AccountPermissionGrant {
+  # Key of the permission, from the plugin's `[[account_permissions]]`.
+  permission @0 :Text;
+  # The service the owner was shown and allowed, spelled as the guest named it
+  # in `details.service`. The answer covers no other service.
+  service @1 :Text;
 }
 
 # How far an earlier attempt got with one file (`FetchTitleParams.resume`).
@@ -4572,8 +4572,8 @@ struct QualityOffersParams {
   # Store product ids, as the account's scan listed them; at most
   # `maxListPage`.
   titleIds @3 :List(Text);
-  # The fetch options a download would carry (DRM path, xHE-AAC), so the
-  # answer names what that download would get.
+  # The fetch options a download would carry, so the answer names what that
+  # download would get.
   fetch @4 :FetchOptions;
   # As `AccountCredential.refreshKeptElsewhere`, for `credentials`.
   refreshKeptElsewhere @5 :Bool;

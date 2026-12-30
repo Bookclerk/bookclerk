@@ -85,6 +85,7 @@ pub mod db_stream;
 pub mod db_stream_pipe;
 pub use bookclerk_plugin_abi_sql::db_value;
 pub mod entity_listing;
+pub use bookclerk_plugin_abi_wire::account_permission;
 pub use bookclerk_plugin_abi_wire::error;
 pub mod event_read;
 mod features;
@@ -150,6 +151,7 @@ pub use bookclerk_plugin_abi_wire::plugin_capnp;
 #[cfg(feature = "host")]
 pub use bookclerk_plugin_abi_wire::plugin_host_capnp;
 
+pub use account_permission::{AccountPermission, PermissionKey, ServiceName};
 pub use backup_ops::{AdapterBackupOps, SharedAdapterBackupOps};
 pub use db::{
     binding_values_from_adapter_config, database_adapter_config_from_bindings,
@@ -189,7 +191,7 @@ pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{
-    LimitExceeded, PluginError, PluginErrorCode, Result, CDM_SERVICE_NOT_ALLOWED,
+    LimitExceeded, PluginError, PluginErrorCode, Result, ACCOUNT_PERMISSION_NEEDED,
     REFRESH_KEPT_ELSEWHERE,
 };
 pub use event_read::{

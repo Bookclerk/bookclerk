@@ -343,7 +343,7 @@ async fn fetch_via_widevine(
     let (cdm, origin) = ensure_widevine_cdm(
         options.own_device.as_ref(),
         account_cdm,
-        options.widevine_cdm_provider.as_deref(),
+        &options.device_service,
     )
     .await?;
     tracing::info!(

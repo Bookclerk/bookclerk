@@ -51,6 +51,7 @@
 //! assert_eq!(manifest.id, "echo");
 //! ```
 
+pub mod account_permissions;
 pub mod address;
 pub mod bindings;
 pub mod cron;
@@ -74,6 +75,10 @@ pub use address::{
     workerd_network_allow, CidrGrant,
 };
 
+pub use account_permissions::{
+    AccountPermissionManifest, MAX_ACCOUNT_PERMISSIONS, MAX_ACCOUNT_PERMISSION_DESCRIPTION_CHARS,
+    MAX_ACCOUNT_PERMISSION_TITLE_CHARS,
+};
 pub use bindings::{
     ActivityBindings, BindingAsk, BindingRow, BindingsManifest, DiscoverBindings,
     IdentityBindingRow, LibraryBindings,

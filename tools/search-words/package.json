@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
+    "publish-model": "node scripts/publish-model.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
     "lint": "oxlint --deny-warnings",
     "test": "vitest run",

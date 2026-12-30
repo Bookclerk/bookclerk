@@ -62,10 +62,6 @@ pub mod secret_kind {
     pub const SOURCE_AUTH: &str = "source_auth";
     /// S3 / object-storage credentials.
     pub const S3: &str = "s3";
-    /// Widevine L3 CDM device blob of older installs. Nothing writes it now
-    /// (an account's CDM is kept inside its [`SOURCE_AUTH`] credentials);
-    /// revoking an account still deletes it.
-    pub const WIDEVINE: &str = "widevine";
     /// Daemon HTTP operator API token (Bearer / GUI login).
     pub const OPERATOR_TOKEN: &str = "operator_token";
     /// The RSA key the daemon's own OIDC provider signs tokens with
@@ -117,7 +113,7 @@ pub mod secret_kind {
 /// outlive any individual store account and must never be touched by
 /// `bookclerk_library::secrets::delete_secrets_for_account`.
 pub mod secret_account_type {
-    /// Store / portal integration accounts (Audible, Libro, Chirp, GA, Widevine).
+    /// Store / portal integration accounts (Audible, Libro, Chirp, GA).
     pub const INTEGRATION: &str = "integration";
     /// Operator-owned destination / control-plane secrets (S3, …).
     pub const OPERATOR: &str = "operator";
@@ -311,7 +307,6 @@ fn register_plaintext(key: &SecretCacheKey, plaintext: &[u8]) {
     use bookclerk_config::SealedContent;
     let content = match key.kind.as_str() {
         secret_kind::SOURCE_AUTH
-        | secret_kind::WIDEVINE
         | secret_kind::LIBRARY_LINK
         | secret_kind::LIBRARY_JOIN
         | secret_kind::CLERK_CARD

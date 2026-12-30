@@ -205,9 +205,9 @@ pub struct HostJobBindings {
     /// Store credentials for the job's accounts, from the owner's handed
     /// secrets; empty without the `secrets` binding.
     pub credentials: Vec<AccountCredential>,
-    /// The Widevine device service each handed account's owner allowed, by
-    /// account id ([`bookclerk_node_proto::WorkJob::cdm_services`]).
-    pub cdm_services: std::collections::BTreeMap<String, String>,
+    /// The outside services each handed account's owner allows, by account
+    /// id ([`bookclerk_node_proto::WorkJob::account_permissions`]).
+    pub account_permissions: bookclerk_plugin_host::HandedPermissions,
 }
 
 impl std::fmt::Debug for HostJobBindings {
@@ -340,19 +340,50 @@ pub fn host_job_bindings(
         version,
         open: prepared_open_from_resolved(config_payload, secrets_payload, config.revision),
         credentials,
-        cdm_services: ctx
-            .job
-            .job
-            .cdm_services
-            .iter()
-            .map(|grant| (grant.account_id.clone(), grant.service.clone()))
-            .collect(),
+        account_permissions: handed_permissions(&ctx.job.job.account_permissions),
     })
+}
+
+/// The owners' permissions sent with a job, by account id. An entry that is
+/// not well formed is left out, so its service stays unused.
+fn handed_permissions(
+    grants: &[bookclerk_node_proto::AccountPermissionGrant],
+) -> bookclerk_plugin_host::HandedPermissions {
+    let mut handed = bookclerk_plugin_host::HandedPermissions::new();
+    for grant in grants {
+        if let Some(allowed) =
+            bookclerk_plugin_abi::AccountPermission::parse(&grant.permission, &grant.service)
+        {
+            handed
+                .entry(grant.account_id.clone())
+                .or_default()
+                .push(allowed);
+        }
+    }
+    handed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handed_permissions_are_grouped_and_checked() {
+        let grant = |account: &str, permission: &str, service: &str| {
+            bookclerk_node_proto::AccountPermissionGrant {
+                account_id: account.into(),
+                permission: permission.into(),
+                service: service.into(),
+            }
+        };
+        let handed = handed_permissions(&[
+            grant("a", "device", "one.example"),
+            grant("a", "lyrics", "two.example"),
+            grant("b", "device", "https://one.example/?key=1"),
+        ]);
+        assert_eq!(handed.len(), 1);
+        assert_eq!(handed["a"].len(), 2);
+    }
 
     /// A grant of plugin `store` approving job types `jobs`.
     fn grant(jobs: &[&str]) -> serde_json::Value {

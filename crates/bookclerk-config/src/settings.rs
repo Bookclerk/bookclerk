@@ -1045,21 +1045,6 @@ impl Config {
                 self.integrations.public_origin = Some(trimmed.to_string());
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE")
-            .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE"))
-        {
-            self.output.widevine = parse_bool(&v).unwrap_or(self.output.widevine);
-        }
-        if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_XHE_AAC")
-            .or_else(|_| std::env::var("BOOKCLERK_XHE_AAC"))
-        {
-            self.output.xhe_aac = parse_bool(&v).unwrap_or(self.output.xhe_aac);
-        }
-        if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_WIDEVINE_CDM_PROVIDER")
-            .or_else(|_| std::env::var("BOOKCLERK_WIDEVINE_CDM_PROVIDER"))
-        {
-            self.output.widevine_cdm_provider = Some(v);
-        }
         if let Ok(v) = std::env::var("BOOKCLERK_OUTPUT_NAMING_PROFILE")
             .or_else(|_| std::env::var("BOOKCLERK_NAMING_PROFILE"))
         {
@@ -1286,16 +1271,8 @@ impl Config {
         }
     }
 
-    /// Warn / note about Widevine / auth encryption setup.
+    /// Warns when `master.key` may not be wrapped by a password.
     pub fn warn_unsupported_options(&self) {
-        if self.output.widevine {
-            tracing::info!(
-                "output.widevine=true — a Widevine acquire needs an L3 CDM: the Audible plugin's \
-                 own widevine_device setting, or one from output.widevine_cdm_provider (default: \
-                 AudibleCdm, a third-party service; off = never) once the account's owner allows \
-                 it on the Accounts page"
-            );
-        }
         if self.auth_password().is_none() {
             tracing::warn!(
                 "no auth password set — master.key may be BCK1 (unwrapped DEK). \
@@ -1562,8 +1539,7 @@ scan_interval_minutes = 30
 
 [output]
 format = "enriched_m4b"
-widevine = true
-xhe_aac = false
+create_cue = true
 
 [daemon]
 listen = "0.0.0.0:8787"
@@ -1572,7 +1548,7 @@ json_logs = true
         let cfg = Config::from_toml_str(text, "test").unwrap();
         assert!(cfg.library.auto_acquire);
         assert_eq!(cfg.library.scan_interval_minutes, 30);
-        assert!(cfg.output.widevine);
+        assert!(cfg.output.create_cue);
         assert_eq!(cfg.daemon.listen.as_slice(), ["0.0.0.0:8787"]);
         assert!(!cfg.diagnostics.share_reports);
         assert_eq!(cfg.daemon.auth.tray_handoff_ttl_secs, 180);
@@ -1712,11 +1688,6 @@ upload_url = "https://example.invalid"
             "https://example.invalid/submit"
         );
         assert!(cfg.validate().is_ok());
-    }
-
-    #[test]
-    fn default_widevine_is_off() {
-        assert!(!Config::default().output.widevine);
     }
 
     #[test]

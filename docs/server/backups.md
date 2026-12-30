@@ -231,8 +231,10 @@ bookclerk import libation --from ~/LibationFiles --force
 
 ### What comes across
 
-- **Settings** go to `config.toml`: Widevine, lossy decrypt, folder and
-  file templates, and cover, cue and fix-up flags. The packaging settings
+- **Settings** go to `config.toml`: lossy decrypt, folder and
+  file templates, and cover, cue and fix-up flags. The books folder goes to
+  the `local` plugin, and the quality, Widevine, xHE-AAC and brand-trim
+  choices to the Audible plugin's own settings. The packaging settings
   seed the `core.output` document when the database has none yet. If it
   has one, Bookclerk keeps it and warns.
 - **`AccountsSettings.json`** becomes account details in `library.db`,

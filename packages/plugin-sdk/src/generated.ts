@@ -3850,27 +3850,6 @@ export type ScanReply =
  * in-process. Packaging / naming knobs stay host-side.
  */
 export interface FetchOptions {
-  /** Prefer Widevine/CENC download when the store offers it. */
-  widevine: boolean;
-  /** Prefer xHE-AAC on the Widevine path when offered. */
-  xheAac: boolean;
-  /**
-   * Retired: hosts never send it and guests ignore it. A guest cannot read a
-   * path its jail does not hold; a plugin that takes a device file of the
-   * operator's declares a `secret` setting.
-   * Omitted when absent (wire zero value).
-   */
-  widevineCdmPath?: string;
-  /**
-   * The outside service that may hand out a Widevine device file for this
-   * account: `default` for the one the plugin knows, or the service's URL.
-   * Sent only once the account's owner allowed that service. Empty means they
-   * have not: send nothing to any service, and when the download needs a file
-   * fail with `forbidden` and `details.reason = "cdm_service_not_allowed"`;
-   * the host then asks the owner. `off` means the operator turned it off.
-   * Omitted when absent (wire zero value).
-   */
-  widevineCdmProvider?: string;
   /** When true, download a cover image alongside audio. */
   downloadCover: boolean;
   /**
@@ -3882,8 +3861,6 @@ export interface FetchOptions {
   coverSize: string;
   /** Preferred chapter API layout when fetching (`tree` or `flat`). */
   chapterLayout: string;
-  /** When true, trim Audible brand intro/outro from the remux window. */
-  stripAudibleBrandAudio: boolean;
   /**
    * When true, hand back the account's clips and bookmarks for the title as
    * an `annotations` file when the store keeps them.
@@ -3944,6 +3921,29 @@ export interface FetchTitleParams {
    * bodies at the given offsets (`FetchedStream.startOffset`).
    */
   resume: FetchResume[];
+  /**
+   * The outside services this account's owner allows, among the permissions
+   * the plugin declares in `[[account_permissions]]`. A permission that is
+   * not here is not allowed: send nothing to its service, and when the
+   * download needs it fail with `forbidden`, `details.reason =
+   * "account_permission_needed"`, `details.permission` (the declared key) and
+   * `details.service`; the host then asks the owner.
+   */
+  accountPermissions: AccountPermissionGrant[];
+}
+
+/**
+ * One outside service an account's owner allows
+ * (`FetchTitleParams.accountPermissions`).
+ */
+export interface AccountPermissionGrant {
+  /** Key of the permission, from the plugin's `[[account_permissions]]`. */
+  permission: string;
+  /**
+   * The service the owner was shown and allowed, spelled as the guest named it
+   * in `details.service`. The answer covers no other service.
+   */
+  service: string;
 }
 
 /** How far an earlier attempt got with one file (`FetchTitleParams.resume`). */
@@ -4728,8 +4728,8 @@ export interface QualityOffersParams {
    */
   titleIds: string[];
   /**
-   * The fetch options a download would carry (DRM path, xHE-AAC), so the
-   * answer names what that download would get.
+   * The fetch options a download would carry, so the answer names what that
+   * download would get.
    */
   fetch: FetchOptions;
   /** As `AccountCredential.refreshKeptElsewhere`, for `credentials`. */

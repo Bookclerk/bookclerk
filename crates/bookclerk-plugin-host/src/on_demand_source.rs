@@ -100,6 +100,8 @@ struct Identity {
     personal_state: bookclerk_source::PersonalStateSupport,
     /// The declared `[acquire]` pace.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
+    /// The declared `[[account_permissions]]`.
+    account_permissions: Vec<bookclerk_source::DeclaredAccountPermission>,
 }
 
 impl Identity {
@@ -130,6 +132,7 @@ impl Identity {
             answers_feeds: guest.answers_feeds(),
             personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
+            account_permissions: guest.account_permissions().to_vec(),
         }
     }
 
@@ -165,6 +168,7 @@ impl Identity {
             answers_feeds: facts.feeds,
             personal_state: facts.personal_state,
             acquire_pace: facts.acquire_pace,
+            account_permissions: facts.account_permissions,
         }
     }
 }
@@ -486,6 +490,10 @@ impl ContentSource for OnDemandSource {
 
     fn acquire_pace(&self) -> bookclerk_library::pacing::AcquirePace {
         self.identity.acquire_pace
+    }
+
+    fn account_permissions(&self) -> &[bookclerk_source::DeclaredAccountPermission] {
+        &self.identity.account_permissions
     }
 
     fn answers_quality_offers(&self) -> bool {

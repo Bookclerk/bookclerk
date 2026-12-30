@@ -1,0 +1,2 @@
+forbidden
+{"reason":"account_permission_needed","permission":"device_service","service":"AudibleCdm","retry_after_secs":5}

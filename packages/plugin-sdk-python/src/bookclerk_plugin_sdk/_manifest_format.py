@@ -754,6 +754,20 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
             ),
         ),
         (
+            "account_permissions",
+            _non_empty_tables(
+                m,
+                "account_permissions",
+                lambda row: _table(
+                    [
+                        ("key", _str(row, "key")),
+                        ("title", _str(row, "title")),
+                        ("description", _str(row, "description")),
+                    ]
+                ),
+            ),
+        ),
+        (
             "metadata_files",
             _SKIP
             if metadata_files is None

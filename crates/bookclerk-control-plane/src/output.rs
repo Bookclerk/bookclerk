@@ -1,6 +1,6 @@
 //! `core.output`: the shared acquire-packaging domain (formerly `[output]`).
 //!
-//! One library document holds format, Widevine, naming profile and templates,
+//! One library document holds format, naming profile and templates,
 //! sidecars, path sanitization, LAME knobs, and the multi-destination policy.
 //! Per-destination roots, prefixes, and naming overrides stay on the `local` /
 //! `s3` plugin instances. The host-local scratch directory
@@ -45,9 +45,6 @@ pub const MAX_OUTPUT_REPLACEMENT_RULES: usize = 128;
 /// Maximum byte length of either side of one replacement rule.
 const MAX_REPLACEMENT_SIDE_BYTES: usize = 64;
 
-/// Maximum byte length of a path or provider string in the document.
-const MAX_PATH_BYTES: usize = 1024;
-
 /// Upper bound for `split_mp3_max_mb`.
 const MAX_SPLIT_MP3_MB: u32 = 10 * 1024;
 
@@ -66,9 +63,6 @@ pub const OUTPUT_SETTING_KEYS: &[&str] = &[
     "output.format",
     "output.copies",
     "output.languages",
-    "output.widevine",
-    "output.xhe_aac",
-    "output.widevine_cdm_provider",
     "output.naming_profile",
     "output.folder_template",
     "output.file_template",
@@ -92,7 +86,6 @@ pub const OUTPUT_SETTING_KEYS: &[&str] = &[
     "output.combine_nested_chapter_titles",
     "output.merge_opening_and_end_credits",
     "output.strip_unabridged",
-    "output.strip_audible_brand_audio",
     "output.download_clips_bookmarks",
     "output.download_speed_limit_kbps",
     "output.lame.target",
@@ -154,22 +147,6 @@ pub struct OutputSettingsV1 {
     #[serde(default)]
     #[schema(value_type = Vec<String>, max_items = 16, example = json!(["en", "es"]))]
     pub languages: Vec<bookclerk_config::OutputLanguage>,
-    /// Prefer Widevine/CENC.
-    #[schema(example = true)]
-    pub widevine: bool,
-    /// Prefer xHE-AAC on the Widevine path when offered.
-    #[schema(example = false)]
-    pub xhe_aac: bool,
-    /// The retired `.wvd` path, which the Audible plugin's jail never let it
-    /// read. Read, so a document written before it was removed still loads,
-    /// and never written or used.
-    #[serde(default, rename = "widevine_cdm", skip_serializing)]
-    #[schema(ignore)]
-    pub retired_widevine_cdm: Option<String>,
-    /// Remote L3 CDM provider endpoint URL (`None` = the built-in AudibleCdm
-    /// provider, empty/`off` disables provisioning).
-    #[schema(example = json!(null))]
-    pub widevine_cdm_provider: Option<String>,
     /// Named path-template preset.
     pub naming_profile: NamingProfile,
     /// Folder-path template override.
@@ -239,9 +216,6 @@ pub struct OutputSettingsV1 {
     /// Strip an "Unabridged" suffix from titles used in naming.
     #[schema(example = true)]
     pub strip_unabridged: bool,
-    /// Trim Audible brand intro/outro audio.
-    #[schema(example = false)]
-    pub strip_audible_brand_audio: bool,
     /// Download Audible clips/bookmarks sidecars.
     #[schema(example = false)]
     pub download_clips_bookmarks: bool,
@@ -353,10 +327,6 @@ const SEED_FIELDS: &[(&str, CopyField)] = &[
     }),
     ("languages", |to, from| {
         to.languages.clone_from(&from.languages);
-    }),
-    ("widevine_cdm_provider", |to, from| {
-        to.widevine_cdm_provider
-            .clone_from(&from.widevine_cdm_provider);
     }),
     ("folder_template", |to, from| {
         to.folder_template.clone_from(&from.folder_template);
@@ -511,10 +481,6 @@ impl OutputSettingsV1 {
             format: config.format,
             copies: config.copies.clone(),
             languages: config.languages.clone(),
-            widevine: config.widevine,
-            xhe_aac: config.xhe_aac,
-            retired_widevine_cdm: None,
-            widevine_cdm_provider: config.widevine_cdm_provider.clone(),
             naming_profile: config.naming_profile,
             folder_template: non_empty(config.folder_template.as_deref()),
             file_template: non_empty(config.file_template.as_deref()),
@@ -538,7 +504,6 @@ impl OutputSettingsV1 {
             combine_nested_chapter_titles: config.combine_nested_chapter_titles,
             merge_opening_and_end_credits: config.merge_opening_and_end_credits,
             strip_unabridged: config.strip_unabridged,
-            strip_audible_brand_audio: config.strip_audible_brand_audio,
             download_clips_bookmarks: config.download_clips_bookmarks,
             retired_retain_aax_file: None,
             download_speed_limit_kbps: config.download_speed_limit_kbps,
@@ -559,9 +524,6 @@ impl OutputSettingsV1 {
         config.format = self.format;
         config.copies = self.copies.clone();
         config.languages = self.languages.clone();
-        config.widevine = self.widevine;
-        config.xhe_aac = self.xhe_aac;
-        config.widevine_cdm_provider = self.widevine_cdm_provider.clone();
         config.naming_profile = self.naming_profile;
         config.folder_template = self.folder_template.clone();
         config.file_template = self.file_template.clone();
@@ -586,7 +548,6 @@ impl OutputSettingsV1 {
         config.combine_nested_chapter_titles = self.combine_nested_chapter_titles;
         config.merge_opening_and_end_credits = self.merge_opening_and_end_credits;
         config.strip_unabridged = self.strip_unabridged;
-        config.strip_audible_brand_audio = self.strip_audible_brand_audio;
         config.download_clips_bookmarks = self.download_clips_bookmarks;
         config.download_speed_limit_kbps = self.download_speed_limit_kbps;
         config.lame = self.lame.clone();
@@ -611,9 +572,6 @@ impl OutputSettingsV1 {
         .map_err(|err| invalid(&format!("copies: {err}")))?;
         bookclerk_config::validate_output_languages(&self.languages)
             .map_err(|err| invalid(&format!("languages: {err}")))?;
-        if let Some(provider) = &self.widevine_cdm_provider {
-            check_text("widevine_cdm_provider", provider, MAX_PATH_BYTES)?;
-        }
         for (name, template) in [
             ("folder_template", &self.folder_template),
             ("file_template", &self.file_template),
@@ -706,8 +664,7 @@ impl OutputSettingsV1 {
     /// Formats one `output.*` key for display.
     ///
     /// Enums print their stored (snake_case) name; an unset optional value
-    /// prints as an empty string. A disabled `widevine_cdm_provider` (stored
-    /// empty) prints as `off`, which [`Self::set`] reads back as disabled.
+    /// prints as an empty string.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<String> {
         Some(match key {
@@ -719,16 +676,6 @@ impl OutputSettingsV1 {
                 .collect::<Vec<_>>()
                 .join(","),
             "output.languages" => bookclerk_config::format_output_languages(&self.languages),
-            "output.widevine" => self.widevine.to_string(),
-            "output.xhe_aac" => self.xhe_aac.to_string(),
-            // `None` (the AudibleCdm default) prints empty; a disabled
-            // provider prints `off`, so `set` of the printed value keeps it
-            // disabled instead of clearing it back to the default.
-            "output.widevine_cdm_provider" => match self.widevine_cdm_provider.as_deref() {
-                None => String::new(),
-                Some(provider) if provider.trim().is_empty() => "off".into(),
-                Some(provider) => provider.to_string(),
-            },
             "output.naming_profile" => self.naming_profile.as_str().to_string(),
             "output.folder_template" => self.folder_template.clone().unwrap_or_default(),
             "output.file_template" => self.file_template.clone().unwrap_or_default(),
@@ -763,7 +710,6 @@ impl OutputSettingsV1 {
                 self.merge_opening_and_end_credits.to_string()
             }
             "output.strip_unabridged" => self.strip_unabridged.to_string(),
-            "output.strip_audible_brand_audio" => self.strip_audible_brand_audio.to_string(),
             "output.download_clips_bookmarks" => self.download_clips_bookmarks.to_string(),
             "output.download_speed_limit_kbps" => self.download_speed_limit_kbps.to_string(),
             "output.lame.target" => self.lame.target.clone(),
@@ -830,11 +776,6 @@ impl OutputSettingsV1 {
             "output.languages" => {
                 self.languages = bookclerk_config::parse_output_languages(v)
                     .map_err(|err| invalid(&format!("output.languages: {err}")))?;
-            }
-            "output.widevine" => self.widevine = bool_value(key, v)?,
-            "output.xhe_aac" => self.xhe_aac = bool_value(key, v)?,
-            "output.widevine_cdm_provider" => {
-                self.widevine_cdm_provider = (!v.is_empty()).then(|| v.to_string());
             }
             "output.naming_profile" => {
                 self.naming_profile = NamingProfile::parse(v).ok_or_else(|| {
@@ -910,9 +851,6 @@ impl OutputSettingsV1 {
                 self.merge_opening_and_end_credits = bool_value(key, v)?;
             }
             "output.strip_unabridged" => self.strip_unabridged = bool_value(key, v)?,
-            "output.strip_audible_brand_audio" => {
-                self.strip_audible_brand_audio = bool_value(key, v)?;
-            }
             "output.download_clips_bookmarks" => {
                 self.download_clips_bookmarks = bool_value(key, v)?;
             }
@@ -1219,21 +1157,13 @@ mod tests {
 
     #[test]
     fn a_document_with_a_retired_setting_still_loads() {
-        for (key, stored) in [
-            ("retain_aax_file", serde_json::json!(true)),
-            ("widevine_cdm", serde_json::json!("cdm/device.wvd")),
-            ("widevine_cdm", serde_json::Value::Null),
-        ] {
-            let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
-            assert!(value.get(key).is_none(), "{key} is never written");
-            value[key] = stored;
-            let back = serde_json::from_value::<OutputSettingsV1>(value).unwrap();
-            let written = serde_json::to_value(&back).unwrap();
-            assert!(
-                written.get(key).is_none(),
-                "{key} is dropped on the next write"
-            );
-        }
+        const KEY: &str = "retain_aax_file";
+        let mut value = serde_json::to_value(OutputSettingsV1::default()).unwrap();
+        assert!(value.get(KEY).is_none(), "never written");
+        value[KEY] = serde_json::json!(true);
+        let back = serde_json::from_value::<OutputSettingsV1>(value).unwrap();
+        let written = serde_json::to_value(&back).unwrap();
+        assert!(written.get(KEY).is_none(), "dropped on the next write");
     }
 
     #[test]
@@ -1331,9 +1261,9 @@ mod tests {
     #[test]
     fn set_is_strict_and_get_round_trips() {
         let mut body = OutputSettingsV1::default();
-        body.set("output.widevine", "yes").unwrap();
-        assert!(body.widevine);
-        assert!(body.clone().set("output.widevine", "maybe").is_err());
+        body.set("output.create_cue", "yes").unwrap();
+        assert!(body.create_cue);
+        assert!(body.clone().set("output.create_cue", "maybe").is_err());
         body.set("output.format", "mp3").unwrap();
         assert_eq!(body.get("output.format").as_deref(), Some("single_mp3"));
         body.set("output.multi_destination", "refetch-all").unwrap();
@@ -1384,28 +1314,5 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{key}: {err}"));
             assert_eq!(copy, body, "{key} round trip");
         }
-    }
-
-    #[test]
-    fn disabled_cdm_provider_survives_get_set_round_trip() {
-        const KEY: &str = "output.widevine_cdm_provider";
-        // A TOML `widevine_cdm_provider = ""` seed disables the remote CDM.
-        let disabled = OutputSettingsV1::from_config(&OutputConfig {
-            widevine_cdm_provider: Some(String::new()),
-            ..OutputConfig::default()
-        })
-        .unwrap();
-        let shown = disabled.get(KEY).unwrap();
-        assert_eq!(shown, "off");
-        let mut copy = disabled.clone();
-        copy.set(KEY, &shown).unwrap();
-        assert_eq!(copy.widevine_cdm_provider.as_deref(), Some("off"));
-
-        // The default (AudibleCdm) still prints empty and stays the default.
-        let default = OutputSettingsV1::default();
-        assert_eq!(default.widevine_cdm_provider, None);
-        let mut copy = default.clone();
-        copy.set(KEY, &default.get(KEY).unwrap()).unwrap();
-        assert_eq!(copy.widevine_cdm_provider, None);
     }
 }

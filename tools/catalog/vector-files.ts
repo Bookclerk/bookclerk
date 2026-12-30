@@ -56,6 +56,21 @@ export interface VectorRow {
   readonly vector: Int8Array;
   /** Multiplies each byte back into the model's float value. */
   readonly scale: number;
+  /**
+   * What the text it was made from hashes to (embed-changes.ts); only in a
+   * set of changes, where every row has it.
+   */
+  readonly text?: string;
+}
+
+/** Vectors made since a model's files were packed, over those files. */
+export interface VectorChanges {
+  /** Their own generation, whose folder holds their files: a new one each run. */
+  readonly generation: string;
+  /** The generation of record changes they follow. */
+  readonly records: string;
+  /** The files, in key order. A work in them has its vector there, not in the base. */
+  readonly files: readonly NameFile[];
 }
 
 /** One model's vector files. */
@@ -77,6 +92,8 @@ export interface VectorModel {
   readonly revision?: string;
   /** The files, in key order. */
   readonly files: readonly NameFile[];
+  /** Newer vectors of some works; absent when none were made since. */
+  readonly changes?: VectorChanges;
 }
 
 /** The vector set's manifest. */
@@ -160,6 +177,7 @@ export function writeVectorFile(
       throw new RangeError("vector keys must be rising hex ids");
     previous = row.key;
   }
+  const texts = rows.flatMap(({ text }) => (text === undefined ? [] : [text]));
   return parquetWriteBuffer({
     codec: "SNAPPY",
     rowGroupSize,
@@ -175,6 +193,9 @@ export function writeVectorFile(
         statistics: false,
       },
       { name: "scale", data: rows.map((r) => r.scale), type: "FLOAT", nullable: false },
+      ...(texts.length === rows.length && rows.length > 0
+        ? [{ name: "text", data: texts, type: "STRING" as const, nullable: false }]
+        : []),
     ],
   });
 }
@@ -220,7 +241,7 @@ export async function readVectorPrefix(
       rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
     });
     for (const row of rows) {
-      const { key, vector, scale } = row;
+      const { key, vector, scale, text } = row;
       if (typeof key !== "string" || !key.startsWith(prefix) || !KEY_PATTERN.test(key)) continue;
       if (!(vector instanceof Uint8Array) || vector.length !== dims) continue;
       if (typeof scale !== "number" || !Number.isFinite(scale)) continue;
@@ -228,6 +249,7 @@ export async function readVectorPrefix(
         key,
         vector: new Int8Array(vector.buffer, vector.byteOffset, vector.length),
         scale,
+        ...(typeof text === "string" ? { text } : {}),
       });
     }
   }
@@ -255,6 +277,70 @@ export function vectorFilePath(generation: string, model: string, index: number)
 }
 
 /**
+ * Validates a list of a model's files.
+ *
+ * @param value - Untrusted value.
+ * @param generation - The generation whose folder they are in.
+ * @param model - The model.
+ * @returns The files, or undefined when malformed.
+ */
+function parseFiles(value: unknown, generation: string, model: string): NameFile[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const folder = `vectors/${generation}/${model}/`;
+  const list: NameFile[] = [];
+  let previous = "";
+  for (const item of value as unknown[]) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { path, first, size } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !path.startsWith(folder) ||
+      !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
+    )
+      return undefined;
+    if (typeof first !== "string" || first.length > 64 || first < previous) return undefined;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
+    previous = first;
+    list.push({ path, first, size });
+  }
+  return list;
+}
+
+/**
+ * Validates a model's newer vectors.
+ *
+ * @param value - Untrusted value.
+ * @param base - The set's generation, which they may not share.
+ * @param model - The model.
+ * @returns The changes, or undefined when malformed.
+ */
+function parseChanges(value: unknown, base: string, model: string): VectorChanges | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { generation, records, files } = value as Record<string, unknown>;
+  if (typeof generation !== "string" || !GENERATION_PATTERN.test(generation)) return undefined;
+  if (typeof records !== "string" || !GENERATION_PATTERN.test(records)) return undefined;
+  if (generation === base) return undefined;
+  const list = parseFiles(files, generation, model);
+  return list === undefined ? undefined : { generation, records, files: list };
+}
+
+/**
+ * A vector manifest as the bucket holds it.
+ *
+ * @param manifest - The manifest.
+ * @returns The JSON text parseVectorManifest reads back.
+ */
+export function vectorManifestJson(manifest: VectorManifest): string {
+  const models = Object.fromEntries(
+    Object.entries(manifest.models).map(([model, { textFormat, ...rest }]) => [
+      model,
+      { ...rest, ...(textFormat === undefined ? {} : { text_format: textFormat }) },
+    ]),
+  );
+  return JSON.stringify({ version: 1, generation: manifest.generation, models });
+}
+
+/**
  * Validates a vector manifest read from the bucket.
  *
  * @param value - Untrusted value.
@@ -262,7 +348,8 @@ export function vectorFilePath(generation: string, model: string, index: number)
  *   name MODEL_PATTERN accepts, whole dimensions in range, a whole text
  *   format and a REVISION_PATTERN revision where it states them, and files under
  *   `vectors/<generation>/<model>/` with string first keys that do not
- *   fall and positive sizes.
+ *   fall and positive sizes. Its changes, where it has any, are listed the
+ *   same way under a generation of their own.
  */
 export function parseVectorManifest(value: unknown): VectorManifest | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
@@ -275,7 +362,7 @@ export function parseVectorManifest(value: unknown): VectorManifest | undefined 
   const out: Record<string, VectorModel> = {};
   for (const [model, spec] of entries) {
     if (!MODEL_PATTERN.test(model) || typeof spec !== "object" || spec === null) return undefined;
-    const { dims, text_format, revision, files } = spec as Record<string, unknown>;
+    const { dims, text_format, revision, files, changes } = spec as Record<string, unknown>;
     if (typeof dims !== "number" || !Number.isInteger(dims) || dims < MIN_DIMS || dims > MAX_DIMS)
       return undefined;
     if (
@@ -291,29 +378,15 @@ export function parseVectorManifest(value: unknown): VectorManifest | undefined 
       (typeof revision !== "string" || !REVISION_PATTERN.test(revision))
     )
       return undefined;
-    if (!Array.isArray(files)) return undefined;
-    const folder = `vectors/${generation}/${model}/`;
-    const list: NameFile[] = [];
-    let previous = "";
-    for (const item of files) {
-      if (typeof item !== "object" || item === null) return undefined;
-      const { path, first, size } = item as Record<string, unknown>;
-      if (
-        typeof path !== "string" ||
-        !path.startsWith(folder) ||
-        !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
-      )
-        return undefined;
-      if (typeof first !== "string" || first.length > 64 || first < previous) return undefined;
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
-      previous = first;
-      list.push({ path, first, size });
-    }
+    const list = parseFiles(files, generation, model);
+    const over = changes === undefined ? undefined : parseChanges(changes, generation, model);
+    if (list === undefined || (changes !== undefined && over === undefined)) return undefined;
     out[model] = {
       dims,
       ...(text_format === undefined ? {} : { textFormat: text_format }),
       ...(revision === undefined ? {} : { revision }),
       files: list,
+      ...(over === undefined ? {} : { changes: over }),
     };
   }
   return { generation, models: out };

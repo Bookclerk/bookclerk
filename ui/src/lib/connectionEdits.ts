@@ -1,9 +1,10 @@
-import type { PortalConnection } from "@/lib/api";
+import type { PortalConnection, PortalConnectionPermission } from "@/lib/api";
 
 /** A setting the Accounts page changes on one connection. */
-export type ConnectionPatch = Partial<
-  Pick<PortalConnection, "pace" | "personal_sync" | "scan" | "widevine_device">
->;
+export type ConnectionPatch = Partial<Pick<PortalConnection, "pace" | "personal_sync" | "scan">> & {
+  /** One answered permission; the connection's other permissions keep their answers. */
+  permission?: PortalConnectionPermission;
+};
 
 /** One numbered setting change, kept so a read that started before it keeps it. */
 export interface ConnectionEdit {
@@ -19,6 +20,24 @@ export interface ConnectionEdit {
 
 /** Most setting changes kept for reads in flight; reads finish long before this many. */
 export const MAX_KEPT_EDITS = 50;
+
+/**
+ * Applies one change to a connection.
+ *
+ * @param connection - The connection as shown.
+ * @param patch - The changed setting.
+ * @returns The changed connection.
+ */
+function patched(connection: PortalConnection, patch: ConnectionPatch): PortalConnection {
+  const { permission, ...settings } = patch;
+  const next = { ...connection, ...settings };
+  if (permission) {
+    next.permissions = next.permissions.map((one) =>
+      one.permission === permission.permission ? permission : one,
+    );
+  }
+  return next;
+}
 
 /**
  * Lays the changes made after `since` over a connections list.
@@ -41,7 +60,7 @@ export function withEditsSince(
     later.reduce(
       (acc, edit) =>
         edit.plugin_key === acc.plugin_key && edit.account_id === acc.account_id
-          ? { ...acc, ...edit.patch }
+          ? patched(acc, edit.patch)
           : acc,
       item,
     ),

@@ -3046,6 +3046,7 @@ async fn report(
             fence,
             error_kind: bounded(err.kind),
             message: bounded(bookclerk_config::redact_str(&err.message)),
+            account_permission: err.account_permission,
         },
     };
     send_final(

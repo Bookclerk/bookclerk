@@ -26,10 +26,44 @@ id = "normal"
 label = "Normal"
 
 [[settings]]
+key = "widevine"
+label = "Prefer Widevine"
+type = "bool"
+default = false
+description = "Ask for Audible's other delivery first, which often has better quality. Books Audible sends no other way use it anyway."
+
+[[settings]]
+key = "xhe_aac"
+label = "Prefer xHE-AAC with Widevine"
+type = "bool"
+default = false
+description = "Ask for the newer xHE-AAC audio when Audible has it. Some players can't play it."
+
+[[settings]]
+key = "strip_brand_audio"
+label = "Trim Audible's intro and outro"
+type = "bool"
+default = false
+description = "Cut the \"This is Audible\" opening and closing from new downloads."
+
+[[settings]]
 key = "widevine_device"
 label = "Your own Widevine device file"
 type = "secret"
 description = "The .wvd file in base64. When set, it is the only device used, and no outside service is asked for one."
+
+[[settings]]
+key = "device_service"
+label = "Get a Widevine device file from an outside service"
+type = "bool"
+default = true
+description = "When an account needs a device file and has none, ask its owner whether to get one from an outside service. Off means no service is ever asked."
+
+[[settings]]
+key = "device_service_url"
+label = "Address of another device file service"
+type = "secret"
+description = "Used instead of AudibleCdm. Allow the plugin to reach its host under network access first."
 
 [secrets]
 
@@ -49,6 +83,11 @@ fetches = ["audio"]
 downloads_per_day = 100
 min_gap_seconds = 30
 cooldown_seconds = 86400
+
+[[account_permissions]]
+key = "device_service"
+title = "Get a device file"
+description = "Some Audible books need a device file, which this outside service hands out. It would be sent a token that names your Audible sign-in, and could read your account details. It doesn't get your password and can't make other requests as you."
 
 [capabilities.network]
 mode = "outbound"

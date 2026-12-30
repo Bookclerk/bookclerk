@@ -168,6 +168,9 @@ a later change supersedes one, its **Status** says so.
   variables (only under `BOOKCLERK_PLUGIN_<ID>__`) and files read-only,
   never inside a protected folder, through consent, and the host reads
   them for it.
+- [Plugin account permissions](plugin-account-permissions.md): a storefront
+  asks an account's owner before it uses a service the store doesn't run,
+  and one store's settings stay out of the core.
 - [Copy sources](copy-sources.md): every copy into storage goes through
   the receiver's acquire, and an offer carries the whole edition in
   playing order.
