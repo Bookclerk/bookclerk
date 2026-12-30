@@ -128,6 +128,9 @@ describe("setup", () => {
     assert.equal(after("Our bot. "), "Our bot.\n\nhttps://bookclerk.app");
     assert.match(after(null) ?? "", /^Your Bookclerk/);
     assert.equal(after("See https://bookclerk.app/docs"), undefined);
+    assert.equal(after("See https://bookclerk.app."), undefined);
+    // Another site that only starts like it.
+    assert.match(after("See https://bookclerk.app.example") ?? "", /\n\nhttps:\/\/bookclerk\.app$/);
     assert.equal(after("x".repeat(390)), undefined);
   });
 

@@ -77,6 +77,19 @@ const SITE = "https://bookclerk.app";
 /** What the description says when nobody wrote one. */
 const DESCRIPTION = "Your Bookclerk audiobook library in Discord, and a book club for your server.";
 
+/**
+ * Whether a text has an address of the website in it.
+ *
+ * @param text - The text.
+ * @returns True for the website's own host, not for one that starts like it.
+ */
+function namesSite(text: string): boolean {
+  const { host } = new URL(SITE);
+  return (text.match(/https:\/\/[^\s)>\]]+/g) ?? []).some(
+    (address) => URL.canParse(address) && new URL(address).hostname.replace(/\.$/, "") === host,
+  );
+}
+
 /** Longest description that is changed, in UTF-16 code units. */
 const MAX_DESCRIPTION = 400;
 
@@ -92,7 +105,7 @@ const MAX_DESCRIPTION = 400;
 export function describe(text: string): string | undefined {
   const json: unknown = JSON.parse(text);
   const had = isObject(json) && typeof json["description"] === "string" ? json["description"] : "";
-  if (had.includes(SITE)) return undefined;
+  if (namesSite(had)) return undefined;
   const linked = `${had.trim() === "" ? DESCRIPTION : had.trimEnd()}\n\n${SITE}`;
   return linked.length > MAX_DESCRIPTION ? undefined : linked;
 }
