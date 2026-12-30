@@ -34,6 +34,8 @@ describe("visitor totals", () => {
       ["fil-PH", "fil"],
       // Nothing a sender chose survives: unknown, private and odd tags.
       ["qqz", "und"],
+      ["und", "und"],
+      ["und-BR", "und"],
       ["en-x-jane-doe", "en"],
       ["x-jane-doe", "und"],
       ["janedoe", "und"],

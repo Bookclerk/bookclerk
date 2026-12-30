@@ -330,7 +330,8 @@ database. It needs no setting and no secret.
 
 Counting runs after the redirect to the waiting page; a failure is logged
 and dropped. The sweep deletes totals after 400 days. The website's
-[privacy page](../site/src/privacy.md) describes them, so change both
+privacy page ([HTML](../site/src/privacy.html) and
+[Markdown](../site/src/privacy.md)) describes them, so change both
 together.
 
 To read the last 90 days (`country` works the same way):
