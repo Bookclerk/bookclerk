@@ -607,6 +607,9 @@ pub fn check_message(message: &NotificationMessage) -> Result<(), NotificationEr
     if let Some(url) = message.unsubscribe_url.as_deref().filter(|l| !l.is_empty()) {
         check_link(url)?;
     }
+    if let Some(url) = message.open_image_url.as_deref().filter(|l| !l.is_empty()) {
+        check_link(url)?;
+    }
     check_fields(&message.fields)?;
     check_group_key(message.group_key.as_deref())?;
     check_alert(message.alert_action, message.alert_key.as_deref())
@@ -1582,6 +1585,11 @@ mod tests {
         m.unsubscribe_url = Some("https://library.example.com/unsubscribe/abc".into());
         check_message(&m).expect("https unsubscribe link");
         m.unsubscribe_url = Some("javascript:alert(1)".into());
+        assert!(check_message(&m).is_err());
+        let mut m = message();
+        m.open_image_url = Some("https://library.example.com/m/abc.gif".into());
+        check_message(&m).expect("https open image");
+        m.open_image_url = Some("http://library.example.com/m/abc.gif".into());
         assert!(check_message(&m).is_err());
     }
 

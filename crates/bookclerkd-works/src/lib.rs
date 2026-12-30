@@ -29,6 +29,8 @@ pub mod discover_events;
 pub mod discover_jobs;
 pub mod edition_lookup;
 pub mod embedding;
+pub mod engagement_api;
+pub mod engagement_events;
 pub mod entity_pages;
 pub mod follows;
 pub mod free_titles;

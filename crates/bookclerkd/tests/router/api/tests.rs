@@ -2046,6 +2046,7 @@ fn request_spans_leave_unsubscribe_tokens_out_of_the_path() {
     assert_eq!(super::traced_path("/unsubscribe/"), "/unsubscribe/{token}");
     assert_eq!(super::traced_path("/api/status"), "/api/status");
     assert_eq!(super::traced_path("/unsubscribed"), "/unsubscribed");
+    assert_eq!(super::traced_path("/m/AQID.gif"), "/m/{token}");
     assert_eq!(
         super::traced_path("/hooks/q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rS/events"),
         "/hooks/{token}/{name}"

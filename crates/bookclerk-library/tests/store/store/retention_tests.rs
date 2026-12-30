@@ -177,6 +177,15 @@ async fn seed(db: &impl ConnectionTrait) {
                 at(-31),
                 at(-1)
             ),
+            // What a patron was shown goes after 90 days.
+            format!(
+                "INSERT INTO engagement_exposures (id, user_id, surface, campaign, run, \
+                 placement, landing, created_at) VALUES \
+                 ('x-old', 1, 'email', 'c', 'r1', 'p', '/books/w', '{}'), \
+                 ('x-recent', 1, 'email', 'c', 'r2', 'p', '/books/w', '{}')",
+                at(-91),
+                at(-89)
+            ),
             format!(
                 "INSERT INTO email_verifications (token_hash, user_id, email, expires_at, \
                  created_at) VALUES ('v-old', 1, 'a@example.com', '{}', '{t}')",
@@ -227,7 +236,7 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         }
         assert_eq!(
             removed,
-            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
             "{name}"
         );
         let grants: Vec<String> = crate::test_support::uncapped(

@@ -227,3 +227,27 @@ test("a patron's own copy carries the one-click unsubscribe headers and footer l
     assert.ok(!plain.includes("Stop getting these notifications"), String(variant.unsubscribeUrl));
   }
 });
+
+test("the open image is the last thing in the HTML body, and nowhere else", async () => {
+  const url = "https://library.example.com/m/AQAAAABpL_abc-123.gif";
+  const image = `<img src="${url}" alt="" width="1" height="1" style="display:block;border:0">`;
+  const plainly: NotificationMessage = { ...MESSAGE, sensitive: false };
+  const asked: NotificationMessage = { ...plainly, openImageUrl: url };
+  for (const render of [renderBranded, async () => Promise.reject(new Error("no layout"))]) {
+    const { html } = await htmlBody(asked, "Riverside Library", render as BrandedRenderer);
+    assert.ok(html.includes(`${image}</body>`), html.slice(-400));
+    assert.equal(html.split('<img src="https://library.example.com/m/').length, 2);
+    const without = await htmlBody(plainly, "Riverside Library", render as BrandedRenderer);
+    assert.equal(html.replace(image, ""), without.html);
+  }
+  const envelope: Envelope = {
+    from: "clerk@example.com",
+    fromName: "Riverside Library",
+    to: ["pat@example.org"],
+    destinationId: "p1",
+    date: "Mon, 23 Nov 2026 05:00:00 +0000",
+    boundary: "=_b",
+  };
+  const [plain] = (await compose(asked, envelope, renderBranded)).split("text/html");
+  assert.ok(!plain?.includes("/m/"), "never in the plain text");
+});

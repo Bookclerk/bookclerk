@@ -399,6 +399,28 @@ pub(super) fn split_page<T>(mut rows: Vec<T>, size: u64) -> (Vec<T>, bool) {
     (rows, more)
 }
 
+/// The statements that keep `works` as shown to the patron of `new` by its
+/// link, for a patron who records visits; none when the link is not one a
+/// visit is recorded for ([`crate::engagement::attribution_of`]).
+fn shown_by_link(new: &NewNotification, works: &[String]) -> Vec<TypedDbStatement> {
+    let now = Utc::now();
+    let (Some(patron), Some(at), Some(landing)) = (
+        new.patron,
+        crate::engagement::attribution_of(new, now),
+        new.link_path.as_deref(),
+    ) else {
+        return Vec::new();
+    };
+    super::engagement::exposure_statements(
+        patron,
+        crate::engagement::Surface::Email,
+        &at,
+        landing,
+        works,
+        now,
+    )
+}
+
 impl LibraryStore {
     /// The read window for a listing page of `limit` rows under this
     /// database's result-row cap.
@@ -502,7 +524,7 @@ impl LibraryStore {
             return Ok(None);
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let announced = works
+        let mut also: Vec<_> = works
             .iter()
             .map(|work| {
                 batch::exec(
@@ -511,7 +533,8 @@ impl LibraryStore {
                 )
             })
             .collect();
-        self.route_with(id, new, announced, limits).await.map(Some)
+        also.extend(shown_by_link(new, works));
+        self.route_with(id, new, also, limits).await.map(Some)
     }
 
     /// The works of `ids` that a notice of new books already announced to
@@ -556,7 +579,9 @@ impl LibraryStore {
     /// [`Self::route_alert`] for a notice of new books, also keeping which
     /// works it announces (`notification_works`), so none is announced again
     /// ([`Self::announced_works`]) and a plugin that posts to the same
-    /// channel can tell what is already there.
+    /// channel can tell what is already there. For a patron who records
+    /// visits, a notice that links to its one book is also stored as shown
+    /// by its campaign ([`crate::engagement::attribution_of`]).
     ///
     /// # Arguments
     ///
@@ -587,6 +612,9 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `new` - The notification, already rendered.
+    /// * `works` - The new titles it is about. For a patron who records
+    ///   visits, the notification's link is stored with them as shown by
+    ///   this campaign ([`crate::engagement::attribution_of`]).
     /// * `seen` - The follow and the time it is checked up to.
     /// * `limits` - The queue limits the send jobs are admitted under.
     ///
@@ -596,12 +624,14 @@ impl LibraryStore {
     pub async fn route_follow_notification(
         &self,
         new: &NewNotification,
+        works: &[String],
         seen: &FollowSeen,
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
-        let moved = super::follows::follow_seen_statement(&seen.row, seen.at);
+        let mut also = vec![super::follows::follow_seen_statement(&seen.row, seen.at)];
+        also.extend(shown_by_link(new, works));
         let id = uuid::Uuid::new_v4().to_string();
-        self.route_with(id, new, vec![moved], limits).await
+        self.route_with(id, new, also, limits).await
     }
 
     /// [`Self::route_notification`] under the fresh id `id`, with `also`

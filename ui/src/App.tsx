@@ -18,6 +18,7 @@ import {
   type AuthRole,
   type AuthSession,
 } from "@/lib/api";
+import { arrivalReturn, watchArrival } from "@/lib/arrival";
 import { impersonationOverNotice, oneTabAtATime, watchImpersonation } from "@/lib/impersonation";
 import {
   dismissWelcome,
@@ -155,7 +156,7 @@ const WelcomeScreen = lazy(() =>
  */
 function restoreApproveReturn(): void {
   if (window.location.pathname !== "/") return;
-  const back = takeApproveReturn();
+  const back = takeApproveReturn() ?? arrivalReturn(new URL(window.location.href));
   if (back) window.history.replaceState(null, "", back);
 }
 
@@ -635,6 +636,14 @@ export default function App() {
       cancelled = true;
     };
   }, [auth, join, warmIdentity]);
+
+  // A page opened from one of the library's messages is reported once the
+  // person it was sent to is signed in and uses it.
+  const visitorId = session?.impersonating ? null : (session?.user?.id ?? null);
+  useEffect(() => {
+    if (auth !== "authed" || join != null || visitorId === null) return;
+    return watchArrival();
+  }, [auth, join, visitorId]);
 
   // Signing in on the consent page (or a patron link's callback) with SSO
   // leaves the SPA and comes back to `/`: remember where to return.

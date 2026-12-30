@@ -188,6 +188,9 @@ POST /api/discover/title-ratings OperatorOrPortal admit_clerk_token > require_op
 POST /api/discover/title-reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/title-sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/download-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/engagement/report OperatorOrUser require_operator_or_user_auth
+GET /api/engagement/settings OperatorOrUser require_operator_or_user_auth
+PUT /api/engagement/settings OperatorOrUser require_operator_or_user_auth
 GET /api/events OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/events/deliveries OperatorOrAdministrator require_operator_or_administrator_auth
 POST /api/events/deliveries/{id}/acknowledge OperatorOrAdministrator require_operator_or_administrator_auth
@@ -252,6 +255,10 @@ POST /api/me/connected-services/code OperatorOrUser require_operator_or_user_aut
 POST /api/me/connected-services/confirm OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/pending OperatorOrUser require_operator_or_user_auth
 POST /api/me/connected-services/remove OperatorOrUser require_operator_or_user_auth
+GET /api/me/engagement OperatorOrUser require_operator_or_user_auth
+PUT /api/me/engagement OperatorOrUser require_operator_or_user_auth
+POST /api/me/engagement/shelf-visits OperatorOrUser require_operator_or_user_auth
+POST /api/me/engagement/visits OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/me/linked-libraries OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/callback OperatorOrUser require_operator_or_user_auth
 POST /api/me/linked-libraries/start OperatorOrUser require_operator_or_user_auth
@@ -395,6 +402,7 @@ POST /hooks/{token}/{name} Public -
 POST /integrations/{id}/scan OperatorOrAdministrator require_operator_or_administrator_auth
 GET /jobs OperatorOrAdministrator require_operator_or_administrator_auth
 POST /jobs/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
+GET /m/{token} Public -
 GET /oidc/authorize Public -
 POST /oidc/authorize Public -
 GET /oidc/jwks Public -

@@ -6390,6 +6390,8 @@ def _write_notification_message(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
         s.set_text(10, v["libraryOrigin"])
     if v.get("unsubscribeUrl") is not None:
         s.set_text(11, v["unsubscribeUrl"])
+    if v.get("openImageUrl") is not None:
+        s.set_text(12, v["openImageUrl"])
 
 
 def _read_notification_message(s: _StructReader, caps: _CapTable) -> Any:
@@ -6424,11 +6426,14 @@ def _read_notification_message(s: _StructReader, caps: _CapTable) -> Any:
     unsubscribe_url = s.get_text(11)
     if not (unsubscribe_url == ""):
         out["unsubscribeUrl"] = unsubscribe_url
+    open_image_url = s.get_text(12)
+    if not (open_image_url == ""):
+        out["openImageUrl"] = open_image_url
     return out
 
 
-_notification_message_codec = _Codec(1, 12, _write_notification_message, _read_notification_message)
-"""Wire codec for ``NotificationMessage`` (1 data words, 12 pointers)."""
+_notification_message_codec = _Codec(1, 13, _write_notification_message, _read_notification_message)
+"""Wire codec for ``NotificationMessage`` (1 data words, 13 pointers)."""
 
 
 def _write_notify_destination(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6451,7 +6456,7 @@ _notify_destination_codec = _Codec(1, 2, _write_notify_destination, _read_notify
 
 def _write_notify_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
-        _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
+        _notification_message_codec.write(s.init_struct(0, 1, 13), v["message"], caps)
     if v.get("destination") is not None:
         _notify_destination_codec.write(s.init_struct(1, 1, 2), v["destination"], caps)
     s.set_text_list(2, v["recipients"])
@@ -6459,7 +6464,7 @@ def _write_notify_send_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_notify_send_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
+        "message": _notification_message_codec.read(s.get_struct(0, 1, 13), caps),
         "destination": _notify_destination_codec.read(s.get_struct(1, 1, 2), caps),
         "recipients": s.get_text_list(2),
     }
@@ -6703,12 +6708,12 @@ _notify_validate_reply_codec = _Codec(1, 1, _write_notify_validate_reply, _read_
 
 def _write_notify_deliverability_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("message") is not None:
-        _notification_message_codec.write(s.init_struct(0, 1, 12), v["message"], caps)
+        _notification_message_codec.write(s.init_struct(0, 1, 13), v["message"], caps)
 
 
 def _read_notify_deliverability_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "message": _notification_message_codec.read(s.get_struct(0, 1, 12), caps),
+        "message": _notification_message_codec.read(s.get_struct(0, 1, 13), caps),
     }
 
 

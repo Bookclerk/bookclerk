@@ -189,6 +189,21 @@ const TAGS: &[(&str, &str, &str)] = &[
         "/unsubscribe",
         "Channels, routing rules, patron offers, the delivery log, each user's own notification settings and inbox, and one-click unsubscribe links.",
     ),
+    (
+        "Engagement",
+        "/api/engagement",
+        "What recommendations led to: what is recorded, who allows it, and the totals.",
+    ),
+    (
+        "Engagement",
+        "/api/me/engagement",
+        "What recommendations led to: what is recorded, who allows it, and the totals.",
+    ),
+    (
+        "Engagement",
+        "/m",
+        "What recommendations led to: what is recorded, who allows it, and the totals.",
+    ),
     ("Events", "/api/events", "Domain events and their deliveries."),
     ("Events", "/api/queues", "Domain events and their deliveries."),
     ("Live", "/api/live", "The web interface's live-updates socket."),

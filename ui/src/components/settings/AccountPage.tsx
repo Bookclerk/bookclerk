@@ -13,6 +13,7 @@ import {
   Row,
   SettingsTitle,
 } from "@/components/settings/rows";
+import { EngagementGroup } from "@/components/settings/EngagementGroup";
 import { SharingGroup } from "@/components/settings/SharingGroup";
 import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { TotpSetupHint } from "@/components/TotpSetupHint";
@@ -680,6 +681,7 @@ export function AccountPage({
       )}
 
       {user && !isImpersonating ? <SharingGroup whose="me" /> : null}
+      {user && !isImpersonating ? <EngagementGroup /> : null}
 
       {user && !isImpersonating ? (
         <Group title="How you sign in">

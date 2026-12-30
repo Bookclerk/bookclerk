@@ -603,8 +603,10 @@ events:
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
 | `progress_finished`, `rating_saved`, `rating_removed` | A patron finishes, rates or clears their rating of a book. | A fetch for that patron, when they have shelves. |
 | `follow_added`, `follow_updated`, `follow_removed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
+| `recommendation_visited` | A patron opens a book from a message or a shelf, and allows visits to count toward their taste. | A fetch for that patron, when they have shelves. |
 
-Every event but the follow events also queues one ranking of the shared
+Every event but the follow events and `recommendation_visited` also queues
+one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one

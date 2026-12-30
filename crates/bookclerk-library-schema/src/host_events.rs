@@ -97,7 +97,24 @@ pub const REVIEW_REMOVED: &str = "review_removed";
 /// `batchId`, `state`, `source`, `intakeInstance`, `detail`).
 pub const INGEST_BATCH_FINISHED: &str = "ingest_batch_finished";
 
-/// Every event type above, in the order the documentation lists them.
+/// Prefix of the event types only the host may read. A plugin's manifest
+/// cannot name a type with a colon, so no plugin can subscribe to one, and
+/// `EVENTS.read` never returns one.
+pub const HOST_ONLY_PREFIX: &str = "host:";
+
+/// A patron who allows it visited a page a message or a shelf showed them.
+/// Host only: what a person looked at is not shared with plugins.
+///
+/// Payload: `userId`, whose suggestions may have changed. What they visited
+/// is only in the records they can delete.
+pub const RECOMMENDATION_VISITED: &str = "host:recommendation_visited";
+/// A visit was followed by a wish, an acquisition or listening. Host only.
+///
+/// Payload: `kind` (`wishlist`, `acquisition`, `started` or `finished`),
+/// `surface` (`email` or `discover`), `campaign` and `run`. It names nobody.
+pub const RECOMMENDATION_CONVERTED: &str = "host:recommendation_converted";
+
+/// Every event type a plugin may subscribe to, in the order the documentation lists them.
 pub const ALL: [&str; 27] = [
     BOOK_QUEUED,
     BOOK_DOWNLOAD_STARTED,

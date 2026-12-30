@@ -450,6 +450,56 @@ What these say:
   scaling does not touch. The similar-taste shelf's limit of two by one author
   applies after this ranking and is not measured here.
 
+## Visits
+
+A patron can let the books they only opened from an email or a shelf count
+toward their taste (see [What suggestions led
+to](../server/notifications.md#what-suggestions-led-to)). A visit is weak
+evidence, and it can only happen to a book the library chose to show. So the
+question was how little a visit should count.
+
+`crates/bookclerk-discover/src/taste_eval_visits.rs` adds 1, 4 or 12 visited
+books to each taste that leaves some kind out. The visits either agree with
+the taste (books of its first kind) or don't (books of a kind it has nothing
+of). The visited books are left out of the ranking.
+
+| Visits | Each counts | Agreeing visits: own kinds in ten | Other visits: own kinds in ten | Other visits: visited kind in ten |
+| --- | --- | --- | --- | --- |
+| 1 | Nothing | 0.957 | 0.959 | 0.000 |
+| 1 | 0.25, 1 together (shipped) | 0.954 | 0.957 | 0.000 |
+| 1 | 0.5 | 0.963 | 0.949 | 0.006 |
+| 1 | 1.5, as a wish | 0.963 | 0.809 | 0.144 |
+| 4 | Nothing | 0.954 | 0.959 | 0.000 |
+| 4 | 0.1 | 0.941 | 0.897 | 0.069 |
+| 4 | 0.25, 0.5 together | 0.940 | 0.890 | 0.078 |
+| 4 | 0.25, 1 together (shipped) | 0.949 | 0.846 | 0.134 |
+| 4 | 0.5 | 0.953 | 0.759 | 0.222 |
+| 4 | 1.5, as a wish | 0.963 | 0.319 | 0.665 |
+| 12 | Nothing | 0.928 | 0.959 | 0.000 |
+| 12 | 0.25, 1 together (shipped) | 0.925 | 0.932 | 0.041 |
+| 12 | 0.25, no cap | 0.931 | 0.882 | 0.101 |
+| 12 | 1.5, as a wish | 0.949 | 0.376 | 0.612 |
+
+What it says:
+
+- One visit changes nearly nothing. Four to books of a new kind earn it
+  about one place in ten, where four wishes would take over the row.
+- The cap on all visits together matters once there are many: without it,
+  twelve visits take twice as many places.
+- Visits that agree with a taste do not make its ten best any better. The
+  use of visits is to notice a new interest, a little.
+- Counting less (0.1, or a cap of 0.5) halves that notice and protects
+  agreeing visits no better, so 0.25 and 1 were kept.
+
+The test holds the shipped weights to at most 0.15 of the ten for a kind
+known from visits alone.
+
+This measures the effect on a taste, not whether patrons like the result. A
+campaign's own totals (visits, wishes, starts and finishes) are reported
+separately and never feed a ranking. Passing a suggestion over counts as
+nothing, and rows shared between interests keep showing books nobody has
+visited yet.
+
 ## Harder tastes
 
 A third test (`harder_tastes_are_measured`) draws tastes whose wanted

@@ -1122,7 +1122,7 @@ async fn notify_new_titles(
     };
     let limits = crate::notify_jobs::notify_queue_limits(state).await;
     match library
-        .route_follow_notification(&notification, &seen, limits)
+        .route_follow_notification(&notification, new, &seen, limits)
         .await
     {
         Ok(_) => Ok(true),

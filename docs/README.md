@@ -159,6 +159,7 @@ Build and agent conventions for this repository live in
 - [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
 - [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio, and a library introduces its branches and clerks to each other
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
+- [Link attribution](adr/link-attribution.md): readable campaign links and the library's own opt-in records measure what suggestions lead to, with no tracker
 - [One-click unsubscribe](adr/one-click-unsubscribe.md): a signed link in each patron notification turns that type off at that address, with no sign-in
 - [Drop folders](adr/drop-folders.md): a storage instance can be a watched drop folder instead of a destination, settled by the host and added by the ingest job
 - [Model plugins and the AI binding](adr/ai-models.md): models run in jailed plugins behind an `ai` entrypoint, and every caller reaches them through one `AI` binding

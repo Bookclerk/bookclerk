@@ -9,9 +9,12 @@ use crate::taste_profile::{Evidence, ProfileMember, SemanticProfile};
 /// same.
 const LEAST_OWN: usize = 5;
 
-/// Whether a member is the person's own, not lent by the household's taste.
+/// Whether a member is the person's own: not lent by the household's taste,
+/// and more than a page they looked at from a suggestion, which says too
+/// little to know them by.
 fn is_own(member: &ProfileMember) -> bool {
     !member.evidence.contains(&Evidence::Household)
+        && member.evidence.iter().any(|e| *e != Evidence::Visited)
 }
 
 /// Whether a taste says enough about its person to be compared: at least
@@ -168,6 +171,11 @@ mod tests {
             percent(&mine, &taste("other", &[0, 1], Evidence::Finished)),
             None,
             "another model's"
+        );
+        assert_eq!(
+            percent(&mine, &taste("m", &[0, 1], Evidence::Visited)),
+            None,
+            "only visited"
         );
         assert_eq!(
             percent(&mine, &taste("m", &[], Evidence::Finished)),

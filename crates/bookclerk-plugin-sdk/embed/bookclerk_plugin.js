@@ -7710,7 +7710,7 @@ var NotificationFieldCodec = {
 };
 var NotificationMessageCodec = {
   dataWords: 1,
-  pointerCount: 12,
+  pointerCount: 13,
   write(s, v, caps) {
     s.setText(0, v.notificationId ?? "");
     s.setText(1, v.notificationType ?? "");
@@ -7746,6 +7746,9 @@ var NotificationMessageCodec = {
     }
     if (v.unsubscribeUrl !== void 0) {
       s.setText(11, v.unsubscribeUrl ?? "");
+    }
+    if (v.openImageUrl !== void 0) {
+      s.setText(12, v.openImageUrl ?? "");
     }
   },
   read(s, caps) {
@@ -7787,6 +7790,10 @@ var NotificationMessageCodec = {
     if (!(unsubscribeUrlValue === "")) {
       out.unsubscribeUrl = unsubscribeUrlValue;
     }
+    const openImageUrlValue = s.getText(12);
+    if (!(openImageUrlValue === "")) {
+      out.openImageUrl = openImageUrlValue;
+    }
     return out;
   }
 };
@@ -7813,7 +7820,7 @@ var NotifySendParamsCodec = {
   pointerCount: 3,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 13), v.message, caps);
     }
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
@@ -7822,7 +7829,7 @@ var NotifySendParamsCodec = {
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 13), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps),
       recipients: s.getTextList(2)
     };
@@ -8003,12 +8010,12 @@ var NotifyDeliverabilityParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 13), v.message, caps);
     }
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps)
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 13), caps)
     };
   }
 };

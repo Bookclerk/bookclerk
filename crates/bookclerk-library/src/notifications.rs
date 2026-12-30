@@ -1519,6 +1519,7 @@ impl NewNotification {
             sensitive: false,
             library_origin,
             unsubscribe_url: None,
+            open_image_url: None,
         }
     }
 }

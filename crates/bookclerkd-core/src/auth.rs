@@ -1178,6 +1178,26 @@ pub async fn caller_subject(
     }
 }
 
+/// Whether an admitted request comes from the signed-in person, not from an
+/// operator acting as them. What only the person can do or agree to (allow
+/// their visits to be recorded, be the one who visited) asks this.
+///
+/// # Arguments
+///
+/// * `library` - The library the request reads.
+/// * `headers` - Request headers.
+///
+/// # Returns
+///
+/// `false` for any operator session, and when the library could not say.
+#[doc(hidden)]
+pub async fn is_themselves(library: &bookclerk_library::LibraryStore, headers: &HeaderMap) -> bool {
+    match lookup_operator_session(library, headers).await {
+        OperatorSessionLookup::Absent => true,
+        OperatorSessionLookup::Found(_) | OperatorSessionLookup::Unavailable => false,
+    }
+}
+
 /// The Discover subject a caller's preferences key names.
 ///
 /// A key that names no subject is refused, never read as the operator's:

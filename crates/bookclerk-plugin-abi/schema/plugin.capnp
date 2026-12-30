@@ -5640,6 +5640,13 @@ struct NotificationMessage {
   # credential (its token turns the type off without signing in): the
   # plugin and SDKs must never log it, even when `sensitive` is false.
   unsubscribeUrl @14 :Text $optional;
+  # A 1 by 1 pixel image to load from the library, so it can estimate how
+  # many of its book messages are opened. Set only on an email to a patron
+  # who allows it, about books, while the administrators have the estimate
+  # turned on; absent on everything else, account mail always. It names no
+  # patron or message. Only an HTML email body shows it, as an image with an
+  # empty `alt`; every other notifier leaves it out.
+  openImageUrl @15 :Text $optional;
 }
 
 # Where a `Notifier.send` goes.

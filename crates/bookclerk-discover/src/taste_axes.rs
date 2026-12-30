@@ -50,6 +50,22 @@ pub const MAX_AXIS_SEEDS: usize = 400;
 /// says "I want this", a finish says "I read all of it".
 pub const WISH_SEED_WEIGHT: f64 = 1.5;
 
+/// The most a work counts that its reader only visited from a message or a
+/// shelf: half of a book on the library's shelves. See
+/// `docs/internals/taste-evaluation.md`, *Visits*, for how it was chosen.
+pub const VISIT_SEED_WEIGHT: f64 = 0.25;
+
+/// The most every visited work counts together: less than one wish.
+pub const VISIT_SEED_MASS: f64 = 1.0;
+
+/// How much each of `works` visited works counts: [`VISIT_SEED_WEIGHT`],
+/// or an even part of [`VISIT_SEED_MASS`] once that is less.
+#[must_use]
+pub fn visit_seed_weight(works: usize) -> f64 {
+    let count = u32::try_from(works.max(1)).unwrap_or(u32::MAX);
+    VISIT_SEED_WEIGHT.min(VISIT_SEED_MASS / f64::from(count))
+}
+
 /// Rounds of reassignment after which the grouping stops even if works
 /// still move.
 const CLUSTER_ROUNDS: usize = 25;

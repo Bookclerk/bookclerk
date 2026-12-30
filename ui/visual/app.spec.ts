@@ -414,6 +414,20 @@ const PAGES: AppPage[] = [
     path: "/settings/signin",
     prepare: settingsRow("Google"),
   },
+  // What suggestions led to: a run with enough patrons, and one without.
+  {
+    name: "settings-messages",
+    viewer: "owner",
+    path: "/settings/messages",
+    prepare: async (page) => {
+      for (const row of await page
+        .getByRole("region", { name: "What suggestions led to" })
+        .locator("summary")
+        .all()) {
+        await row.click();
+      }
+    },
+  },
   { name: "settings-branches", viewer: "owner", path: "/settings/branches" },
   {
     name: "settings-branches-operator",

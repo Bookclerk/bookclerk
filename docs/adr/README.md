@@ -119,6 +119,9 @@ a later change supersedes one, its **Status** says so.
 - [Notifications](notifications.md): the host routes events into send
   jobs by administrator rules and patron preferences, notifier plugins
   send them, and account mail carries reset and recovery.
+- [Link attribution](link-attribution.md): readable campaign links and the
+  library's own opt-in records measure what suggestions lead to, with no
+  redirect and no outside service.
 - [One-click unsubscribe](one-click-unsubscribe.md): a signed link in each
   patron notification turns that type off at that address, with no
   sign-in.

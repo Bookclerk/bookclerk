@@ -1314,6 +1314,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "attribution"
+path = "fuzz_targets/attribution.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unsubscribe_token"
 path = "fuzz_targets/unsubscribe_token.rs"
 test = false
