@@ -316,7 +316,7 @@ pub use store::{
     cover_fingerprints::{CoverPrint, NearCover, NearCovers, MAX_COVER_CANDIDATES, MAX_COVER_SCAN},
     default_track, edition_lookup_backoff,
     entity_pages::{
-        BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
+        main_role, BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
         SeriesPlace, TastePageCursor, TastePageCursorError, MAX_BROWSE_CURSOR_BYTES,
         MAX_BROWSE_CURSOR_FIELD_BYTES,
@@ -424,6 +424,7 @@ pub use store::{
         LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
         PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
+    themes::{StoredTheme, THEME_RETENTION_DAYS},
     transcript_words::MAX_WORD_SEGMENTS,
     transcripts::{FileTranscript, NewCopyTranscript, NewFileTranscript, MAX_TRANSCRIPT_FILES},
     usage::{next_usage_day, usage_day},

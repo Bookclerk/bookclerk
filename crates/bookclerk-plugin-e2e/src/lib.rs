@@ -80,13 +80,18 @@ pub const EXAMPLE_PLUGINS: &[&str] = &[
     "echo_workerd_fetch",
 ];
 
+/// Example themes staged beside the Echo guests. A theme is data: it is read,
+/// never started.
+pub const EXAMPLE_THEMES: &[&str] = &["theme_harbor", "theme_reading_room"];
+
 /// Environment variable selecting a subset of staged guests to check.
 pub const STAGED_PLUGINS_ENV: &str = "BOOKCLERK_STAGED_PLUGINS";
 
 /// Environment variable turning missing staging prerequisites into failures.
 pub const REQUIRE_STAGED_ENV: &str = "BOOKCLERK_REQUIRE_STAGED_PLUGINS";
 
-/// Every first-party plugin id the full installation must contain.
+/// Every first-party plugin id with a guest that the full installation must
+/// contain. Its themes are [`EXAMPLE_THEMES`].
 ///
 /// # Returns
 ///
@@ -134,9 +139,9 @@ impl StagedScope {
         let known = all_expected_plugins();
         let mut ids = BTreeSet::new();
         for id in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if !known.contains(&id) {
+            if !known.contains(&id) && !EXAMPLE_THEMES.contains(&id) {
                 return Err(format!(
-                    "{STAGED_PLUGINS_ENV}: unknown plugin id `{id}` (known: {known:?})"
+                    "{STAGED_PLUGINS_ENV}: unknown plugin id `{id}` (known: {known:?} {EXAMPLE_THEMES:?})"
                 ));
             }
             if !PLATFORM_PLUGINS.contains(&id) {
@@ -176,11 +181,25 @@ impl StagedScope {
         }
     }
 
-    /// Ids that must be discovered for this scope.
+    /// Themes that must be discovered for this scope.
     ///
     /// # Returns
     ///
-    /// Platform ids followed by the scoped ids (all expected ids when full).
+    /// Every example theme when full, or the ones the scope names.
+    pub fn required_themes(&self) -> Vec<&'static str> {
+        EXAMPLE_THEMES
+            .iter()
+            .copied()
+            .filter(|id| self.includes(id))
+            .collect()
+    }
+
+    /// Ids of the guests that must be discovered for this scope.
+    ///
+    /// # Returns
+    ///
+    /// Platform ids followed by the scoped ids (all expected ids when full),
+    /// without themes.
     pub fn required_ids(&self) -> Vec<String> {
         match self {
             Self::Full => all_expected_plugins()
@@ -191,6 +210,7 @@ impl StagedScope {
                 .iter()
                 .map(|s| s.to_string())
                 .chain(ids.iter().cloned())
+                .filter(|id| !EXAMPLE_THEMES.contains(&id.as_str()))
                 .collect(),
         }
     }
@@ -283,6 +303,16 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_is_asked_for_apart_from_the_guests() {
+        let scope = StagedScope::parse(Some("theme_harbor")).unwrap();
+        assert_eq!(scope.required_themes(), ["theme_harbor"]);
+        assert!(!scope.required_ids().iter().any(|id| id == "theme_harbor"));
+        assert_eq!(StagedScope::Full.required_themes(), EXAMPLE_THEMES);
+        let guests = StagedScope::parse(Some("libro")).unwrap();
+        assert!(guests.required_themes().is_empty());
+    }
+
+    #[test]
     fn unknown_id_is_rejected() {
         let err = StagedScope::parse(Some("libro,libr0")).unwrap_err();
         assert!(err.contains("libr0"), "{err}");
@@ -327,7 +357,7 @@ mod tests {
     fn every_first_party_guest_is_listed() {
         assert_tier_listed("crates/bookclerk-plugins/platform", PLATFORM_PLUGINS);
         assert_tier_listed("crates/bookclerk-plugins/optional", OPTIONAL_PLUGINS);
-        assert_tier_listed("examples", EXAMPLE_PLUGINS);
+        assert_tier_listed("examples", &[EXAMPLE_PLUGINS, EXAMPLE_THEMES].concat());
     }
 
     #[test]

@@ -39,6 +39,8 @@ fn empyrean(rows: &[Row]) -> SeriesBooks {
                     titles: vec![(*title).into()],
                     published_at: out.map(str::to_string),
                     evidence: BTreeSet::new(),
+                    kind: Some(bookclerk_resolve::ExpressionKind::Narration),
+                    media: BTreeSet::from([bookclerk_resolve::MediaKind::Audio]),
                 }],
             );
             SeriesEntryRow {

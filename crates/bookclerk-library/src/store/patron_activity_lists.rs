@@ -374,8 +374,7 @@ impl LibraryStore {
                 follow: ActivityFollowRef {
                     kind: match kind {
                         FollowKind::Series => ActivityFollowKind::Series,
-                        FollowKind::Author => ActivityFollowKind::Author,
-                        FollowKind::Narrator => ActivityFollowKind::Narrator,
+                        FollowKind::Person => ActivityFollowKind::Person,
                     },
                     id,
                 },

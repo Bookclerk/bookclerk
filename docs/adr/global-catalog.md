@@ -119,6 +119,17 @@ would cost about $100 a month at 300 million uncached block reads, and
 nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
+Because of that latency, a request never reads one piece after another
+when it can help it. Manifests, prefixes, sources and the blocks of a
+range are read side by side, eight prefixes at a time, since an
+invocation waits for at most six connections; a block two of them need
+is read once. The first live requests, which read one piece at a time,
+took 5 to 9 seconds for a handful of records. The Worker also runs next
+to the bucket (`[placement]` in `wrangler.toml`), not next to the caller:
+a request crosses the distance once instead of on every read, and the
+block cache, kept per data centre, is then shared by all callers.
+Parsed footers stay in an isolate's memory up to about 32 MB.
+
 B2 does not accept conditional writes, so the one
 write that must succeed only once, an import's claim on a generation
 name, goes through a Durable Object (`CatalogClaims`) that serializes
@@ -1624,6 +1635,19 @@ episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
 embeds them into rows under `podcasts/found/shows/`, and the set is built from
 all of those rows.
+
+A show is mostly looked for by its name, so unlike a book a show
+whose title is the search comes first, with a score of 1. Case, accents and
+punctuation make no difference, and a leading "the", "a" or "an" only decides
+between two such shows. Words are compared whole: "Politically" does not lead a
+search for politics. At most three shows lead this way, since dozens share a
+title such as "Conversations"; the others are weighed as usual. The set holds
+each whole title as one more term, so this costs one page and one short list,
+and it finds titles such as "The Business", whose every word is too common to
+have a list. An episode titled as the search leads the same way, but its title is
+no term: 39 million of them would add much to the files and to the memory a
+build needs. Only the titles of the 256 best matches are compared, which come
+with their rows.
 
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running

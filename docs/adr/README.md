@@ -185,6 +185,8 @@ a later change supersedes one, its **Status** says so.
 - [Work formats and shared pages](work-formats.md): a format is worked out
   from a title's records, every page has one row of format tabs, and one
   card and one page show a book in all its formats.
+- [One page per person](person-pages.md): someone who writes, reads and hosts
+  has one page and one follow, and every work says what they did in it.
 - [Store state syncs both ways](store-personal-state.md): a patron's
   position, finished mark, ratings and review sync with their store
   account through a three-way merge; reviews post only when asked.
@@ -210,6 +212,8 @@ a later change supersedes one, its **Status** says so.
 - [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
   `link.<DOMAIN>` relays a provider's callback to the library that started
   the sign-in, by redirect or sealed for an unreachable library to fetch.
+- [Global themes](global-themes.md): a library's look is data without
+  code, checked by the host, and frozen in the database when it is chosen.
 - [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
   commands to the library a person linked, over a WebSocket the library
   opened, and keeps only who linked what.

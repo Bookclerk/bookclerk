@@ -198,6 +198,11 @@ function percentBytes(text: string): Uint8Array {
 /** A hub that was never asked. */
 const NEW: Push = { hub: HUB, topic: FEED, next: NOW, tries: 0, missed: 0 };
 
+/** The hub's route reads no catalog file, so it asks for nothing to read them with. */
+const noDeps = (): never => {
+  throw new Error("asked for the bucket");
+};
+
 describe("hubs fuzz", () => {
   it("replays the seed corpus", () => {
     for (const [name, text] of seeds("hub_link")) checkHeader(text, name);
@@ -354,7 +359,11 @@ describe("the route hubs call", () => {
     const path = await noticePath(await importSecret(SECRET), show, FEED);
     const url = `https://api.example.com${path}${query}`;
     const body = method === "POST" ? "<rss/>" : undefined;
-    return handle(new Request(url, { method, ...(body === undefined ? {} : { body }) }), bindings);
+    return handle(
+      new Request(url, { method, ...(body === undefined ? {} : { body }) }),
+      bindings,
+      noDeps,
+    );
   };
 
   it("answers the challenge of what was asked for, and nothing else", async () => {
@@ -377,7 +386,7 @@ describe("the route hubs call", () => {
     assert.deepEqual([(await call("POST")).status, told], [202, [[5]]]);
     assert.equal((await call("DELETE")).status, 405);
     const wrong = new Request("https://api.example.com/catalog/v1/podcasts/notices/5/x/y");
-    assert.equal((await handle(wrong, env())).status, 404);
+    assert.equal((await handle(wrong, env(), noDeps)).status, 404);
   });
 
   it("listens to nobody while the checks are off, or to one who calls without end", async () => {

@@ -1446,6 +1446,7 @@ pub async fn run_account_mail_send(
             destination_id: format!("account:{}", user.id),
             address_json: serde_json::json!({ "email": mail.address }).to_string(),
         },
+        theme: bookclerk_control_plane::current_message_theme(&library).await,
         recipients: Vec::new(),
     };
     if let Err(err) = check_send_params(&params) {

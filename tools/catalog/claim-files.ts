@@ -13,6 +13,7 @@ import { formatPrefix } from "./lookup-request.ts";
 import { lookupPrefix, type IndexRow } from "./parquet-index.ts";
 import {
   blockFile,
+  eachPrefix,
   lookupPrefixes,
   type BlockReader,
   type FooterCache,
@@ -196,9 +197,13 @@ export async function lookupIdentifiers(
   readBlock: BlockReader,
   footers: FooterCache,
 ): Promise<Map<number, IndexRow[]>> {
-  const results = await lookupPrefixes(prefixes, manifest, readBlock, footers);
-  for (const files of layers)
-    for (const [prefix, rows] of results)
-      results.set(prefix, [...rows, ...(await lookupLayer(prefix, files, readBlock, footers))]);
+  const [results, ...others] = await Promise.all([
+    lookupPrefixes(prefixes, manifest, readBlock, footers),
+    ...layers.map((files) =>
+      eachPrefix(prefixes, (prefix) => lookupLayer(prefix, files, readBlock, footers)),
+    ),
+  ]);
+  for (const [prefix, rows] of results)
+    results.set(prefix, [...rows, ...others.flatMap((found) => found.get(prefix) ?? [])]);
   return results;
 }

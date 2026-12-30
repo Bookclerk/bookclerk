@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bindingWarnings, type SourceLanguage } from "./binding-scan.js";
+import { packagedTheme } from "./theme.js";
 import { readManifestText } from "./toml-exact.js";
 import {
   assertPathInside,
@@ -203,6 +204,8 @@ export function checkPlugin(pluginDir: string): string {
     if (!fs.existsSync(resolved) && fs.existsSync(assertPathInside(root, ".require-binary"))) {
       throw new Error(`native command not found: ${resolved}`);
     }
+  } else if (runtime === "data") {
+    packagedTheme(root, m);
   }
   return `ok id=${m.id} entrypoints=${(m.entrypoints ?? []).join(",")} runtime=${runtime}`;
 }

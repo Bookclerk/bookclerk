@@ -1592,6 +1592,8 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::observability_query::get_observability_trace))
         .routes(routes!(crate::plugin_names_api::get_plugin_names))
+        .routes(routes!(crate::theme_api::get_themes))
+        .routes(routes!(crate::theme_api::put_theme))
         .routes(routes!(
             crate::connected_services::get_library_link_codes,
             crate::connected_services::post_library_link_code
@@ -1765,7 +1767,12 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
 /// The group's routes, without auth layers (see [`route_groups`]).
 #[inline(never)]
 fn public_routes() -> OpenApiRouter<Arc<AppState>> {
-    OpenApiRouter::new().routes(routes!(health))
+    OpenApiRouter::new()
+        .routes(routes!(health))
+        // The sign-in page wears the library's look too.
+        .routes(routes!(crate::theme_api::get_theme))
+        .routes(routes!(crate::theme_api::get_theme_css))
+        .routes(routes!(crate::theme_api::get_theme_logo))
 }
 
 /// Wraps a route group in the auth middleware its access names.
@@ -2024,9 +2031,11 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/",
                 "/discover",
                 "/library",
-                // Series, author and narrator pages; the id is the
-                // library's own series or contributor id.
+                // Series and person pages; the id is the library's own
+                // series or contributor id. The web app moves the two
+                // addresses a person had by role to their one page.
                 "/series/{id}",
+                "/people/{id}",
                 "/authors/{id}",
                 "/narrators/{id}",
                 // A book's page: a library work by its id, a title only the
@@ -4634,6 +4643,7 @@ pub async fn get_plugin_consent(
     let runtime = match plugin.manifest.runtime {
         PluginRuntimeKind::Native => "native",
         PluginRuntimeKind::Workerd => "workerd",
+        PluginRuntimeKind::Data => "data",
     }
     .to_string();
     Ok(Json(PluginConsentResponse {
@@ -5125,6 +5135,7 @@ pub async fn post_plugin_consent(
     let runtime = match plugin.manifest.runtime {
         PluginRuntimeKind::Native => "native",
         PluginRuntimeKind::Workerd => "workerd",
+        PluginRuntimeKind::Data => "data",
     }
     .to_string();
     // An approval can leave a structural capability unticked; it stays

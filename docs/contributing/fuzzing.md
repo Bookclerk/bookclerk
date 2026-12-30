@@ -226,6 +226,7 @@ boundary extends it.
 | `tray_menu`                  | Menu requests to the Linux tray, which any program on the desktop user's session bus can send: entry ids, layout depths, property names and events                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-tray`                                                                                                                                                                                                                                                                                                                                                                                            |
 | `media_controls`             | Seek and position requests to the desktop window's media controls on Linux, which any program on the desktop user's session bus can send: offsets, positions and track ids                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-window-policy`                                                                                                                                                                                                                                                                                                                                                                                   |
 | `window_policy`              | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open there or in the system browser, and which pages may start the window's live updates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-window-policy`                                                                                                                                                                                                                                                                                                                                                                                   |
+| `theme_package` | A theme plugin's `theme.json` and PNG logos, and the frozen theme the library stores and reads back | `bookclerk-theme` |
 
 Some boundaries need more than a cell:
 
@@ -630,6 +631,16 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   An accepted frame re-encodes to exactly its own bytes, and an accepted
   reply carries only JPEG-signed images and a nonzero size. The shared
   oracle is `fuzz/oracles/cover_wire.rs`, replayed from `bookclerk-cover`.
+- **`theme_package`**: the first byte picks the reader: a package's
+  `theme.json`, a logo, a logo whose chunk checksums are corrected first,
+  or a frozen document. An accepted `theme.json` freezes to a document
+  that reads back to the same theme under its own revision and no other,
+  and an accepted frozen document is byte for byte what the theme writes.
+  The style sheet holds only the variables the oracle lists, with values
+  from a closed grammar, and its text has WCAG AA contrast by the oracle's
+  own formula. An accepted logo is within the size limits by its raw header
+  bytes, with nothing after the image. The shared oracle is
+  `fuzz/oracles/theme_package.rs`, replayed from `bookclerk-theme`.
 - **`tags_read`**: the input is a whole media file. The reader is driven
   twice, supplying each round's spans in order and then reversed, and both
   drives must give the same answer as reading with every byte available up
@@ -2625,6 +2636,27 @@ value holds (signed 64-bit in `[vars]`, up to unsigned 64-bit in an event
   refusal, the free-form range refusal when the oracle's parse holds an
   integer outside the signed 64-bit range, and (TypeScript) the
   date refusal when JavaScript `Date` rolls the refused date forward.
+
+### Plugin SDK theme checks (TypeScript and Python)
+
+Both SDKs' author tools check a theme package's `theme.json` and logos
+themselves, with the host's rules and messages. The host checks the package
+again with `bookclerk-theme`, which `theme_package` fuzzes.
+
+- Readers: `packages/plugin-sdk/src/tools/theme.ts` and
+  `packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_theme.py`.
+- Tests and corpus: `packages/plugin-sdk/scripts/fuzz-theme.mjs` (part of
+  `test:tools`) and `packages/plugin-sdk-python/tests/test_theme_fuzz.py`.
+  Each replays the shared `theme-cases.json` and `fuzz/corpus/theme_package/`,
+  then checks seeded mutations of them, generated documents, and logos put
+  together from random chunks.
+- Oracle: the published JSON schema, `crates/bookclerk-theme/schema/theme.json`,
+  with a small grammar for fonts, descriptions and paths. A document is
+  accepted only when it fits, and refused for its shape only when it does
+  not. Accepted text has WCAG AA contrast by the test's own formula, and a
+  contrast refusal names the number the formula finds. A logo gives the
+  answer its parts call for, and an accepted logo with any byte changed,
+  added or cut is refused.
 
 ### Docs publishing (Python)
 

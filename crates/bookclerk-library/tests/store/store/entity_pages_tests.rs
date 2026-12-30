@@ -2,6 +2,8 @@
 //! profile: pages follow merges, read in series order and find people at
 //! every credit level; browse lists count only held works inside a scope.
 
+use std::collections::BTreeSet;
+
 use bookclerk_resolve as resolve;
 use chrono::{Duration, TimeZone as _, Utc};
 use sea_orm::{ActiveModelTrait as _, ColumnTrait as _, EntityTrait as _, QueryFilter as _, Set};
@@ -181,28 +183,71 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
 
         // The author's page lists both works; a narrator's lists theirs.
         let author = store
-            .person_page_rows(&authors[0].entity.id, PersonRole::Author)
+            .person_page_rows(&authors[0].entity.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(author.work_ids.len(), 2, "{profile:?}");
+        assert_eq!(author.work_ids().len(), 2, "{profile:?}");
+        let wrote = BTreeSet::from([PersonRole::Author]);
+        assert!(author.works.values().all(|roles| *roles == wrote));
+        assert_eq!(crate::main_role(author.works.values()), PersonRole::Author);
         assert_eq!(
             author.store.keys,
             [key(StoreEntityKindKey::Contributor, "AU-COREY")]
         );
         let narrator = store
-            .person_page_rows(&narrators[0].entity.id, PersonRole::Narrator)
+            .person_page_rows(&narrators[0].entity.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(narrator.work_ids.len(), 1, "{profile:?}");
-        // In another role the person is credited on nothing.
-        let as_narrator = store
-            .person_page_rows(&authors[0].entity.id, PersonRole::Narrator)
+        assert_eq!(narrator.work_ids().len(), 1, "{profile:?}");
+        let read = BTreeSet::from([PersonRole::Narrator]);
+        assert!(narrator.works.values().all(|roles| *roles == read));
+        assert_eq!(
+            crate::main_role(narrator.works.values()),
+            PersonRole::Narrator
+        );
+    }
+}
+
+/// Both roles somebody has on one record are read, also where a page of the
+/// read ends between them.
+#[tokio::test]
+async fn a_person_keeps_every_role_on_one_work() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for listing in [
+            expanse("B2", "Caliban's War", "9781478951728", "2"),
+            expanse("B1", "Leviathan Wakes", "9781478951711", "1"),
+        ] {
+            store.record_catalog_listing(&listing).await.unwrap();
+        }
+        let wrote = credits::Entity::find()
+            .filter(credits::Column::Role.eq("author"))
+            .all(store.db())
+            .await
+            .unwrap();
+        assert!(!wrote.is_empty(), "{profile:?}");
+        for credit in &wrote {
+            let mut read: credits::ActiveModel = credit.clone().into();
+            read.role = Set("narrator".into());
+            credits::Entity::insert(read)
+                .exec(store.db())
+                .await
+                .unwrap();
+        }
+        let person = store
+            .person_page_rows(&wrote[0].contributor_id)
             .await
             .unwrap()
             .unwrap();
-        assert!(as_narrator.work_ids.is_empty());
+        assert_eq!(person.works.len(), 2, "{profile:?}");
+        let both = BTreeSet::from(PersonRole::ALL);
+        assert!(
+            person.works.values().all(|roles| *roles == both),
+            "{profile:?}: {:?}",
+            person.works
+        );
     }
 }
 
@@ -569,8 +614,9 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
             ..WorkScope::default()
         };
-        assert!(scope.hides_name(WorkFacet::Author, " frank HERBERT "));
-        assert!(!scope.hides_name(WorkFacet::Narrator, "Frank Herbert"));
+        assert!(scope.hides_person(" frank HERBERT "));
+        assert!(!scope.hides_series("Frank Herbert"));
+        assert!(!scope.hides_person("Chiwetel Ejiofor"));
         let series = store
             .library_entities_page(BrowseKind::Series, None, 10, Some(&scope), None)
             .await

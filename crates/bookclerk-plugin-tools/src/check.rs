@@ -88,6 +88,9 @@ pub fn check_plugin(plugin_dir: &Path) -> Result<String> {
                 )));
             }
         }
+        PluginRuntimeKind::Data => {
+            packaged_theme(plugin_dir, &manifest)?;
+        }
         PluginRuntimeKind::Workerd => {
             let w = manifest
                 .workerd
@@ -145,6 +148,25 @@ pub fn check_plugin(plugin_dir: &Path) -> Result<String> {
             .join(","),
         manifest.runtime
     ))
+}
+
+/// Reads and checks the theme of a `runtime = "data"` package.
+///
+/// # Errors
+///
+/// Returns [`SdkError`] when the manifest has no `[theme]`, a file is
+/// missing or a link, or the theme breaks a rule of its format.
+pub(crate) fn packaged_theme(
+    plugin_dir: &Path,
+    manifest: &PluginManifest,
+) -> Result<bookclerk_theme::PackagedTheme> {
+    let theme = manifest
+        .theme
+        .as_ref()
+        .ok_or_else(|| SdkError::message("theme config missing"))?;
+    let name = manifest.name.as_deref().unwrap_or(&manifest.id);
+    bookclerk_theme::PackagedTheme::read(plugin_dir, &theme.file, name)
+        .map_err(|err| SdkError::message(err.to_string()))
 }
 
 /// Requires every `[[modules]]` row to be a file the modules walk embeds.

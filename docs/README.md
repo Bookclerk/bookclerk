@@ -1,8 +1,8 @@
 # Bookclerk documentation
 
-Bookclerk gathers the audiobooks you bought from several stores into one
-library that you control: it syncs what you own, downloads your copies, saves
-them where you choose, and connects to library servers such as Audiobookshelf.
+Bookclerk is your personal book clerk: it gives every reader the freedom to
+discover, buy, organize and enjoy books across formats, stores and devices,
+starting with audiobooks.
 
 The docs are grouped by what you want to do. Start with the first group; the
 others go deeper.
@@ -12,7 +12,7 @@ others go deeper.
 - [Use Bookclerk](guide/README.md): the shelf for people who buy audiobooks
 - [What is Bookclerk?](guide/what-is-bookclerk.md): what it does, whether it is ready, and how to try the demo
 - [Getting started](guide/getting-started.md): install Bookclerk, create your account, connect a store and bring in your books
-- [Stores](guide/stores.md): Audible, Libro.fm, Chirp, GraphicAudio and LibriVox
+- [Stores](guide/stores.md): Libro.fm, Chirp, GraphicAudio, LibriVox and others
 - [Where your books go](guide/where-books-go.md): folders, cloud storage and file names
 - [Discover and wishlist](guide/discover.md): suggestions, catalog search and the wishlist
 - [The web app](guide/web-app.md): the screens, roles and ways to sign in
@@ -39,6 +39,7 @@ others go deeper.
 - [Integrations and sign-in](server/integrations.md): Audiobookshelf, invites and identity providers
 - [Managing plugins](server/plugins.md): install, approve, configure and place plugins; isolation modes
 - [Libraries and branches](server/branches.md): join a library, shared branches and consent
+- [The library's look](server/look.md): choose a theme for the web app and email
 - [Notifications](server/notifications.md): channels, routes, patron choices, the inbox and the delivery log
 - [Public address](server/ingress.md): reach the library from the internet through an ingress plugin, with no port forwarding
 - [Media worker](server/media.md): the confined process that handles audio files
@@ -58,6 +59,7 @@ others go deeper.
 - [plugin.toml](plugins/manifest.md): package layout, identity, entrypoints and settings
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
+- [Themes](plugins/themes.md): write a theme for the web app and email, with colors, fonts and a logo
 - [Workers compatibility](plugins/compatibility.md): which Workers features work, are clamped or are refused on the pinned `workerd`
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
 - [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
@@ -156,6 +158,7 @@ Build and agent conventions for this repository live in
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
+- [Global themes](adr/global-themes.md): a library's look is data without code, checked by the host and frozen when it is chosen
 - [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
 - [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio, and a library introduces its branches and clerks to each other
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery
@@ -175,6 +178,7 @@ Build and agent conventions for this repository live in
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
 - [Series and contributor identity](adr/entity-identity.md): when two series or people are one: by a store id, a work, a series or a co-author they share, and people also by their name
 - [Work formats and shared pages](adr/work-formats.md): a format is worked out from a title's records, every page has one row of format tabs, and one card and one page show a book in all its formats
+- [One page per person](adr/person-pages.md): someone who writes, reads and hosts has one page and one follow, and every work on it says what they did
 - [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Store prices](adr/store-prices.md): every price a store quotes is kept in its own currency with its sale and credit terms, answers before the store is asked again, and becomes a price history

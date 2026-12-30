@@ -19,7 +19,7 @@ import {
   type SearchManifest,
   type TermEntry,
 } from "./search-files.ts";
-import { searchTerms, termHash, type TermHash } from "./search-terms.ts";
+import { searchTerms, termHash, titleTerm, type TermHash } from "./search-terms.ts";
 import { plainDescription, type WorkFields } from "./work-texts.ts";
 
 /** Works per cluster the build aims for. */
@@ -301,6 +301,8 @@ const B = 0.75;
 export class WordIndex {
   /** Each stem's number. */
   private readonly terms = new Map<string, number>();
+  /** The numbers of the terms that stand for a whole title. */
+  private readonly titles = new Set<number>();
   /** How many works hold each stem. */
   private readonly held: number[] = [];
   /** A stem's number and its repeats, for each word of each work. */
@@ -312,16 +314,21 @@ export class WordIndex {
    * Adds the next work.
    *
    * @param text - Everything a search may find it by.
+   * @param title - Its title, when a search for exactly that is to find it
+   *   first (titleTerm).
    */
-  add(text: string): void {
+  add(text: string, title = ""): void {
     const repeats = new Map<string, number>();
     const words = searchTerms(text);
     for (const word of words) repeats.set(word, (repeats.get(word) ?? 0) + 1);
+    const whole = titleTerm(title);
+    if (whole !== undefined) repeats.set(whole, 1);
     for (const [word, count] of repeats) {
       let term = this.terms.get(word);
       if (term === undefined) {
         term = this.terms.size;
         this.terms.set(word, term);
+        if (word === whole) this.titles.add(term);
       }
       this.held[term] = (this.held[term] ?? 0) + 1;
       this.words.push(term);
@@ -361,7 +368,10 @@ export class WordIndex {
         if (kept[term] === 0) continue;
         const at = next[term]!++;
         rows[at] = rowOf[work] as number;
-        weights[at] = Math.max(1, Math.round((repeats / (repeats + k)) * 255));
+        // A title is the search or it is not, however long the text.
+        weights[at] = this.titles.has(term)
+          ? 255
+          : Math.max(1, Math.round((repeats / (repeats + k)) * 255));
       }
     });
     for (const [word, term] of this.terms) {

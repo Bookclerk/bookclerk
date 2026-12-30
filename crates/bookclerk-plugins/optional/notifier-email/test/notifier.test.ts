@@ -25,6 +25,7 @@ import {
 } from "../src/notifier.ts";
 import { SmtpFailure } from "../src/smtp.ts";
 import { type ServerScript, accepting, decodeQp, seen, type Seen } from "./server.ts";
+import { NO_THEME, READING_ROOM } from "./themes.ts";
 
 /**
  * A grant whose `server` setting is in `state` at `destination`.
@@ -201,9 +202,31 @@ function sendParams(kind: "channel" | "personal", addressJson = ""): NotifySendP
   return {
     message: MESSAGE,
     destination: { kind, destinationId: kind === "personal" ? "p1" : "c1", addressJson },
+    theme: NO_THEME,
     recipients: [],
   };
 }
+
+test("a send is laid out in the look the host sent with it", async () => {
+  const [connect, s] = server();
+  const looks: unknown[] = [];
+  const notifier = new EmailNotifier(
+    openRelay(),
+    outside(connect, {
+      render: (props) => {
+        looks.push(props.theme);
+        return Promise.resolve("<!doctype html><p>x</p>");
+      },
+    }),
+  );
+  await notifier.send({ ...sendParams("channel"), theme: READING_ROOM });
+  await notifier.send(sendParams("channel"));
+  const [themed, plain] = looks as [{ page: string; logo: unknown }, unknown];
+  assert.equal(themed.page, "#eef3ee");
+  assert.deepEqual(themed.logo, { width: 120, height: 30, alt: "Elm Street" });
+  assert.equal(plain, undefined);
+  assert.ok(s.data.join("").includes('filename="logo.png"'));
+});
 
 test("a personal send goes to the patron", async () => {
   const [connect, s] = server();
@@ -438,7 +461,7 @@ test("a deliverability check runs every checker and merges advice", async () => 
   const report = await new EmailNotifier(
     openRelay({ mail_tester_account: "acct" }),
     outside(connect, { checkers }),
-  ).checkDeliverability({ message: MESSAGE });
+  ).checkDeliverability({ message: MESSAGE, theme: NO_THEME });
   assert.deepEqual(calls, [
     "spamcheck",
     "txt example.com",
@@ -471,6 +494,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
     openRelay(),
     outside(unused, { checkers: canned(calls, [new CheckerFailure("unused")]) }),
   ).checkDeliverability({
+    theme: NO_THEME,
     message: MESSAGE,
   });
   assert.equal(report.checks[2]!.outcome, "skipped");
@@ -485,6 +509,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
     openRelay({ mail_tester_account: "acct" }),
     outside(hangUp, { checkers: canned(calls, [new CheckerFailure("unused")]) }),
   ).checkDeliverability({
+    theme: NO_THEME,
     message: MESSAGE,
   });
   assert.equal(report.checks[2]!.outcome, "skipped");
@@ -497,6 +522,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
     openRelay({ mail_tester_account: "bad name!" }),
     outside(unused, { checkers: canned(calls, ["{}"]) }),
   ).checkDeliverability({
+    theme: NO_THEME,
     message: MESSAGE,
   });
   assert.equal(report.checks[2]!.outcome, "skipped");
@@ -513,7 +539,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
   report = await new EmailNotifier(
     openRelay(),
     outside(unused, { checkers: down }),
-  ).checkDeliverability({ message: MESSAGE });
+  ).checkDeliverability({ message: MESSAGE, theme: NO_THEME });
   assert.deepEqual(
     report.checks.map((c) => c.outcome),
     ["skipped", "skipped", "skipped"],
@@ -522,6 +548,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
   const broken: Checkers = { ...down, spamcheck: () => Promise.reject(new TypeError("bug")) };
   await assert.rejects(
     new EmailNotifier(openRelay(), outside(unused, { checkers: broken })).checkDeliverability({
+      theme: NO_THEME,
       message: MESSAGE,
     }),
     TypeError,
@@ -529,6 +556,7 @@ test("a check without an account skips mail-tester, and a refused send is advice
 
   await assert.rejects(
     new EmailNotifier(new SmtpFailure("invalid_params", "x"), outside(unused)).checkDeliverability({
+      theme: NO_THEME,
       message: MESSAGE,
     }),
     SmtpFailure,
@@ -542,7 +570,7 @@ test("mail-tester out of reach on every poll is reported", async () => {
   const report = await new EmailNotifier(
     openRelay({ mail_tester_account: "acct" }),
     outside(connect, { checkers }),
-  ).checkDeliverability({ message: MESSAGE });
+  ).checkDeliverability({ message: MESSAGE, theme: NO_THEME });
   assert.equal(report.checks[2]!.outcome, "skipped");
   assert.match(report.checks[2]!.summary, /could not be reached/);
   assert.equal(calls.filter((c) => c.startsWith("mail-tester")).length, 12);
@@ -565,6 +593,7 @@ test("the check keeps to its time budget", async () => {
     openRelay({ mail_tester_account: "acct" }),
     outside(connect, { checkers: slow, clock: () => now }),
   ).checkDeliverability({
+    theme: NO_THEME,
     message: MESSAGE,
   });
   assert.equal(report.checks[2]!.outcome, "skipped");
@@ -584,6 +613,7 @@ test("the check keeps to its time budget", async () => {
     openRelay({ mail_tester_account: "acct" }),
     outside(connect, { checkers: polling, clock: () => now }),
   ).checkDeliverability({
+    theme: NO_THEME,
     message: MESSAGE,
   });
   assert.ok(calls.filter((c) => c.startsWith("mail-tester")).length < 12);

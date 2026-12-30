@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
-use bookclerk_resolve::MediaKind;
+use bookclerk_resolve::{ExpressionKind, MediaKind, WorkFormat, WorkKind};
 
 use super::library_model::{find_chunked, find_chunked_columns, find_chunked_paged};
 use super::LibraryStore;
@@ -65,6 +65,26 @@ pub struct WorkRecording {
     /// telling later whether they still hold: one for each different name
     /// an edition or a listing gives it, as `EVIDENCE_TEXT` writes it.
     pub evidence: BTreeSet<String>,
+    /// What it is as a thing to read or hear ([`ExpressionKind`]); `None` for
+    /// a kind this version does not know.
+    pub kind: Option<ExpressionKind>,
+    /// The media its editions come in.
+    pub media: BTreeSet<MediaKind>,
+}
+
+impl WorkRecording {
+    /// The formats a work of `work` kind has through this recording.
+    ///
+    /// # Arguments
+    ///
+    /// * `work` - The kind of the work it is of.
+    #[must_use]
+    pub fn formats(&self, work: WorkKind) -> BTreeSet<WorkFormat> {
+        self.kind
+            .into_iter()
+            .flat_map(|kind| self.media.iter().map(move |media| WorkFormat::of(work, kind, *media)))
+            .collect()
+    }
 }
 
 /// What SQL makes a text of [`WorkRecording::evidence`] with, of a recording
@@ -228,6 +248,11 @@ impl LibraryStore {
                     &x.abridgement,
                     x.language.as_deref(),
                 ),
+                kind: ExpressionKind::parse(&x.kind),
+                media: own
+                    .iter()
+                    .filter_map(|e| MediaKind::parse(&e.media_kind))
+                    .collect(),
                 held: held.contains(&x.id),
                 expression_id: x.id,
                 listing_ids,
