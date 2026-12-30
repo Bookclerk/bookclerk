@@ -92,7 +92,10 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::unsubscribe::post_unsubscribe
         ))
         // The open image in a message: one pixel for anyone who asks.
-        .routes(routes!(crate::open_image::get_open_image))
+        .routes(routes!(
+            crate::open_image::get_open_image,
+            crate::open_image::head_open_image
+        ))
         .routes(routes!(crate::auth::list_users, crate::auth::create_user))
         .routes(routes!(crate::auth::patch_user, crate::auth::delete_user))
         .routes(routes!(

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderName, HeaderValue, Method};
+use axum::http::{header, HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use bookclerk_library::engagement::{open_message_token, OpenImageKey, OPEN_IMAGE_SUFFIX};
 use tokio::sync::Semaphore;
@@ -62,17 +62,37 @@ static COUNTING: Semaphore = Semaphore::const_new(COUNTING_AT_ONCE);
 )]
 pub(crate) async fn get_open_image(
     State(state): State<Arc<AppState>>,
-    method: Method,
     Path(token): Path<String>,
 ) -> Response {
-    // A `HEAD` shows nobody anything.
-    if method == Method::GET
-        && tokio::time::timeout(COUNT_WITHIN, count(&state, &token))
-            .await
-            .is_err()
+    if tokio::time::timeout(COUNT_WITHIN, count(&state, &token))
+        .await
+        .is_err()
     {
         warn!("an open image was not counted in time");
     }
+    picture()
+}
+
+/// Describes the picture in a message about books, without counting it.
+///
+/// Some mail services ask this way before they load a picture. Nobody sees
+/// anything, so it is never counted.
+///
+/// Access: anyone; nothing about the caller is read or kept.
+#[utoipa::path(
+    head,
+    path = "/m/{token}",
+    params(("token" = String, Path, description = "The token from the message, followed by `.gif`.")),
+    responses(
+        (status = 200, description = "The headers of the picture, whatever the token.", content_type = "image/gif"),
+    ),
+)]
+pub(crate) async fn head_open_image() -> Response {
+    picture()
+}
+
+/// The picture and its headers, the same for every request.
+fn picture() -> Response {
     let mut res = PIXEL.into_response();
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/gif"));

@@ -3534,6 +3534,40 @@
         },
         "security": [],
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      },
+      "head": {
+        "tags": [
+          "Engagement"
+        ],
+        "summary": "Describes the picture in a message about books, without counting it.",
+        "description": "Some mail services ask this way before they load a picture. Nobody sees\nanything, so it is never counted.\n\nAccess: anyone; nothing about the caller is read or kept.",
+        "operationId": "head_open_image",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The token from the message, followed by `.gif`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The headers of the picture, whatever the token.",
+            "content": {
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
     "/api/users": {

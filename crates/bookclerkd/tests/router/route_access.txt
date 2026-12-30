@@ -403,6 +403,7 @@ POST /integrations/{id}/scan OperatorOrAdministrator require_operator_or_adminis
 GET /jobs OperatorOrAdministrator require_operator_or_administrator_auth
 POST /jobs/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
 GET /m/{token} Public -
+HEAD /m/{token} Public -
 GET /oidc/authorize Public -
 POST /oidc/authorize Public -
 GET /oidc/jwks Public -

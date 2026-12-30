@@ -421,6 +421,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/me/engagement/visits", "allow"],
   // The demo sends no mail, so no message carries the picture.
   ["GET", "/m/{token}", "deny"],
+  ["HEAD", "/m/{token}", "deny"],
   ["GET", "/api/me/linked-libraries", "allow"],
   ["POST", "/api/me/linked-libraries/start", "deny"],
   ["POST", "/api/me/linked-libraries/callback", "deny"],
